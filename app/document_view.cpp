@@ -2,6 +2,8 @@
 
 #include "onpdf/core/view/tile.h"
 
+#include "design/components.h"
+#include "design/theme.h"
 #include "document_tile_source.h"
 #include "form_field_editor.h"
 #include "qt_image.h"
@@ -30,15 +32,7 @@ namespace onpdf::app {
 
 namespace {
 constexpr int kSingleStep = 40;
-constexpr int kShadow = 2;
-const QColor kBackground(0x80, 0x80, 0x80);
-const QColor kShadowColor(0, 0, 0, 60);
-const QColor kSelectionColor(0, 120, 215, 90);
-constexpr QColor kAnnotationOutline(0, 120, 215, 255);  // 선택한 주석 테두리
-constexpr QColor kInkPreview(200, 0, 120, 200);         // 그리는 중인 펜
-constexpr double kMoveThresholdPt = 4.0;                // 이보다 짧은 드래그는 이동이 아니다
-const QColor kSearchHitColor(255, 220, 0, 110);
-const QColor kSearchCurrentColor(255, 140, 0, 150);
+constexpr double kMoveThresholdPt = 4.0;  // 이보다 짧은 드래그는 이동이 아니다
 constexpr double kLinkClickSlop = 4.0;  // 이 거리(논리 px) 미만 이동이면 클릭
 constexpr int kMultiClickMs = 500;
 constexpr int kAutoscrollMs = 30;
@@ -505,7 +499,8 @@ void DocumentView::on_tile_refused(int page, const QString& reason) {
   const onpdf::Rect rect = layout_->page_rect(page);
   const QRectF logical(horizontal_offset_logical() + rect.x / d - horizontalScrollBar()->value(),
                        rect.y / d - verticalScrollBar()->value(), rect.w / d, rect.h / d);
-  viewport()->update(logical.toAlignedRect().adjusted(-1, -1, kShadow + 1, kShadow + 1));
+  const int shadow = design::page_shadow_extent();
+  viewport()->update(logical.toAlignedRect().adjusted(-shadow, -shadow, shadow, shadow));
   emit page_refused(page, reason);
 }
 
@@ -517,7 +512,8 @@ void DocumentView::on_tile_ready(const view::TileKey& key) {
   // 교차하는 것만)
   const QRectF logical(horizontal_offset_logical() + page.x / d - horizontalScrollBar()->value(),
                        page.y / d - verticalScrollBar()->value(), page.w / d, page.h / d);
-  viewport()->update(logical.toAlignedRect().adjusted(-1, -1, kShadow + 1, kShadow + 1));
+  const int shadow = design::page_shadow_extent();
+  viewport()->update(logical.toAlignedRect().adjusted(-shadow, -shadow, shadow, shadow));
   emit tiles_changed();
   if (first_view_pending_ && scheduler_ && scheduler_->pending_visible() == 0) {
     first_view_pending_ = false;
@@ -537,9 +533,10 @@ void DocumentView::emit_page_if_changed() {
 
 void DocumentView::paintEvent(QPaintEvent* event) {
   QPainter painter(viewport());
-  painter.fillRect(event->rect(), kBackground);
+  const design::Theme& theme = design::current();
+  painter.fillRect(event->rect(), design::to_qcolor(theme.colors.canvas));
   if (!layout_) {
-    painter.setPen(QColor(0xf0, 0xf0, 0xf0));
+    painter.setPen(design::to_qcolor(theme.colors.canvas_text));
     painter.drawText(viewport()->rect(), Qt::AlignCenter, placeholder_);
     return;
   }
@@ -550,24 +547,18 @@ void DocumentView::paintEvent(QPaintEvent* event) {
   for (int page : layout_->pages_in(vp)) {
     const onpdf::Rect r = layout_->page_rect(page);
     const QRectF logical(ox + r.x / d, oy + r.y / d, r.w / d, r.h / d);
-    if (!logical.adjusted(0, 0, kShadow, kShadow).intersects(QRectF(event->rect()))) continue;
+    const int shadow = design::page_shadow_extent(theme);
+    if (!logical.adjusted(-shadow, -shadow, shadow, shadow).intersects(QRectF(event->rect())))
+      continue;
     paint_page(painter, page, logical);
   }
 }
 
 void DocumentView::paint_page(QPainter& painter, int page, const QRectF& page_logical) {
   const double d = dpr();
-  painter.fillRect(page_logical.translated(kShadow, kShadow), kShadowColor);
-  painter.fillRect(page_logical, Qt::white);
+  design::paint_page_surface(painter, page_logical);
   if (refused_.contains(page)) {  // 렌더 거부 쪽 (#121): 타일 대신 안내만
-    painter.save();
-    painter.setPen(QColor(128, 128, 128));
-    QFont font = painter.font();
-    font.setPointSizeF(12.0);
-    painter.setFont(font);
-    painter.drawText(page_logical.adjusted(24, 24, -24, -24), Qt::AlignCenter | Qt::TextWordWrap,
-                     tr("This page cannot be displayed"));
-    painter.restore();
+    design::paint_page_notice(painter, page_logical, tr("This page cannot be displayed"), font());
     return;
   }
 
@@ -739,7 +730,7 @@ void DocumentView::paint_form(QPainter& painter, int page, const QRectF& page_lo
   if (list == nullptr) return;
   const double k = layout_->scale() / dpr();  // 포인트 → 논리 px
   painter.setPen(Qt::NoPen);
-  painter.setBrush(QColor(0, 110, 230, 34));
+  painter.setBrush(design::to_qcolor(design::current().colors.form_field_fill));
   for (const auto& w : *list) {
     if (!engine::is_fillable(w.type) || w.read_only) continue;
     if (form_editor_ && form_editor_->page() == page && form_editor_->widget().ref == w.ref)
@@ -1456,7 +1447,7 @@ void DocumentView::paint_annotations(QPainter& painter, int page, const QRectF& 
   if (selected_annot_ && selected_annot_->page == page) {
     const onpdf::Rect& r = selected_annot_->info.rect;
     painter.setBrush(Qt::NoBrush);
-    painter.setPen(QPen(kAnnotationOutline, 2));
+    painter.setPen(design::selection_pen());
     painter.drawRect(
         QRectF(page_logical.x() + r.x * k, page_logical.y() + r.y * k, r.w * k, r.h * k)
             .adjusted(-2, -2, 2, 2));
@@ -1470,8 +1461,7 @@ void DocumentView::paint_annotations(QPainter& painter, int page, const QRectF& 
         if (l.id != hovered_line_->second) continue;
         const onpdf::Rect& r = l.bbox;
         painter.setBrush(Qt::NoBrush);
-        painter.setPen(
-            QPen(l.editable ? kAnnotationOutline : QColor(128, 128, 128, 200), 1, Qt::DotLine));
+        painter.setPen(design::selection_pen(l.editable, 1, Qt::DotLine));
         painter.drawRect(
             QRectF(page_logical.x() + r.x * k, page_logical.y() + r.y * k, r.w * k, r.h * k)
                 .adjusted(-2, -2, 2, 2));
@@ -1481,8 +1471,7 @@ void DocumentView::paint_annotations(QPainter& painter, int page, const QRectF& 
   if (selected_line_ && selected_line_->page == page) {
     const onpdf::Rect& r = selected_line_->info.bbox;
     painter.setBrush(Qt::NoBrush);
-    painter.setPen(
-        QPen(selected_line_->info.editable ? kAnnotationOutline : QColor(128, 128, 128, 255), 2));
+    painter.setPen(design::selection_pen(selected_line_->info.editable));
     painter.drawRect(
         QRectF(page_logical.x() + r.x * k, page_logical.y() + r.y * k, r.w * k, r.h * k)
             .adjusted(-2, -2, 2, 2));
@@ -1491,16 +1480,14 @@ void DocumentView::paint_annotations(QPainter& painter, int page, const QRectF& 
     const onpdf::Rect& r = selected_text_->bbox;
     const QRectF box(page_logical.x() + r.x * k, page_logical.y() + r.y * k, r.w * k, r.h * k);
     painter.setBrush(Qt::NoBrush);
-    painter.setPen(QPen(kAnnotationOutline, 2));
+    painter.setPen(design::selection_pen());
     painter.drawRect(box.adjusted(-2, -2, 2, 2));
     if (drag_ == Drag::kMoveText) {
-      painter.setPen(QPen(kAnnotationOutline, 1, Qt::DashLine));
+      painter.setPen(design::selection_pen(true, 1, Qt::DashLine));
       painter.drawRect(box.translated(move_delta_.x * k, move_delta_.y * k));
     }
     {
       // 핸들 (논리 8px): 이미지 = 모서리 4개, 텍스트 상자 = 좌우 2개 (폭)
-      painter.setPen(QPen(Qt::white, 1));
-      painter.setBrush(kAnnotationOutline);
       const QPointF mid_left(box.left(), box.center().y()),
           mid_right(box.right(), box.center().y());
       const bool image = selected_text_->kind == engine::ObjectKind::kImage;
@@ -1509,19 +1496,19 @@ void DocumentView::paint_annotations(QPainter& painter, int page, const QRectF& 
                                        box.bottomRight()}
                 : std::vector<QPointF>{mid_left, mid_right};
       if (!selected_object_locked()) {  // 기존 이미지는 핸들 없음 (#57)
-        for (const QPointF& c : handles) painter.drawRect(QRectF(c.x() - 4, c.y() - 4, 8, 8));
+        for (const QPointF& c : handles) design::paint_handle(painter, c);
       }
       painter.setBrush(Qt::NoBrush);
       if (drag_ == Drag::kResize) {
         const onpdf::Rect& p = resize_preview_;
-        painter.setPen(QPen(kAnnotationOutline, 1, Qt::DashLine));
+        painter.setPen(design::selection_pen(true, 1, Qt::DashLine));
         painter.drawRect(
             QRectF(page_logical.x() + p.x * k, page_logical.y() + p.y * k, p.w * k, p.h * k));
       }
     }
   }
   if (drag_ == Drag::kInk && ink_page_ == page && ink_points_.size() >= 2) {
-    QPen pen(kInkPreview, std::max(1.0, 2.0 * k));
+    QPen pen(design::to_qcolor(design::current().colors.ink_preview), std::max(1.0, 2.0 * k));
     pen.setCapStyle(Qt::RoundCap);
     pen.setJoinStyle(Qt::RoundJoin);
     painter.setPen(pen);
@@ -1533,7 +1520,8 @@ void DocumentView::paint_annotations(QPainter& painter, int page, const QRectF& 
   }
   if (drag_ == Drag::kShape && shape_page_ == page) {
     const onpdf::Rect r = shape_rect();
-    QPen pen(kInkPreview, std::max(1.0, 2.0 * k), Qt::DashLine);
+    QPen pen(design::to_qcolor(design::current().colors.ink_preview), std::max(1.0, 2.0 * k),
+             Qt::DashLine);
     painter.setPen(pen);
     painter.setBrush(Qt::NoBrush);
     const QRectF box(page_logical.x() + r.x * k, page_logical.y() + r.y * k, r.w * k, r.h * k);
@@ -1752,7 +1740,7 @@ void DocumentView::paint_selection(QPainter& painter, int page, const QRectF& pa
   if (range.empty()) return;
   const double k = layout_->scale() / dpr();  // 포인트 → 논리 px
   painter.setPen(Qt::NoPen);
-  painter.setBrush(kSelectionColor);
+  painter.setBrush(design::to_qcolor(design::current().colors.selection_fill));
   for (const onpdf::Rect& r : index->selection_rects(range)) {
     painter.drawRect(
         QRectF(page_logical.x() + r.x * k, page_logical.y() + r.y * k, r.w * k, r.h * k));
@@ -1776,7 +1764,8 @@ void DocumentView::paint_search(QPainter& painter, int page, const QRectF& page_
   painter.setPen(Qt::NoPen);
   for (std::size_t i = 0; i < hits->size() && i < rects->size(); ++i) {
     const bool is_current = current && current->page == page && current->range == (*hits)[i];
-    painter.setBrush(is_current ? kSearchCurrentColor : kSearchHitColor);
+    painter.setBrush(design::to_qcolor(is_current ? design::current().colors.search_current
+                                                  : design::current().colors.search_hit));
     for (const onpdf::Rect& r : (*rects)[i]) {
       painter.drawRect(
           QRectF(page_logical.x() + r.x * k, page_logical.y() + r.y * k, r.w * k, r.h * k));

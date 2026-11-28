@@ -1,5 +1,6 @@
 #include "thumbnail_panel.h"
 
+#include "design/theme.h"
 #include "qt_image.h"
 #include "ui_dispatcher.h"
 #include <QAbstractListModel>
@@ -173,13 +174,12 @@ class ThumbnailDelegate : public QStyledItemDelegate {
     painter->save();
     painter->setRenderHint(QPainter::SmoothPixmapTransform);
     const QImage image = panel_->thumbnail(page);
+    const design::Theme& theme = design::current();
     if (image.isNull()) {
-      painter->fillRect(box, Qt::white);
+      painter->fillRect(box, design::to_qcolor(theme.colors.page));
       if (panel_->is_refused(page)) {  // 렌더 거부 쪽 (#121)
-        painter->setPen(QColor(128, 128, 128));
-        QFont small = option.font;
-        small.setPointSizeF(std::max(7.0, option.font.pointSizeF() * 0.8));
-        painter->setFont(small);
+        painter->setPen(design::to_qcolor(theme.colors.page_muted_text));
+        painter->setFont(design::font(design::TextRole::kCaption, option.font));
         painter->drawText(box.adjusted(2, 2, -2, -2), Qt::AlignCenter | Qt::TextWordWrap,
                           ThumbnailPanel::tr("Cannot display"));
       }
@@ -187,22 +187,19 @@ class ThumbnailDelegate : public QStyledItemDelegate {
       painter->drawImage(QRectF(box), image);  // 이전 폭의 썸네일은 늘려 그린다
     }
     const bool current = page == panel_->current_page();
-    if ((option.state & QStyle::State_Selected) != 0) {  // 다중 선택: 연한 배경
-      QColor tint = option.palette.color(QPalette::Highlight);
-      tint.setAlpha(60);
-      painter->fillRect(area, tint);
+    if ((option.state & QStyle::State_Selected) != 0) {  // 다중 선택: 연한 강조 배경
+      painter->fillRect(area, design::to_qcolor(theme.colors.ui_accent.with_alpha(60)));
     }
-    if (current) {
-      painter->setPen(QPen(option.palette.color(QPalette::Highlight), 3));
+    if (current) {  // 현재 쪽: 강조색 3px 링 (Fluent 선택 표시·macOS 미리보기 사이드바와 같은 모양)
+      painter->setPen(QPen(design::to_qcolor(theme.colors.ui_accent), 3));
       painter->drawRect(box.adjusted(-2, -2, 1, 1));
     } else {
-      painter->setPen(QPen(option.palette.color(QPalette::Mid), 1));
+      painter->setPen(QPen(design::to_qcolor(theme.colors.divider), 1));
       painter->drawRect(box.adjusted(0, 0, -1, -1));
     }
     const QRect label(area.left(), box.bottom() + 2, area.width(), kLabelHeight);
-    QFont font = option.font;
-    font.setBold(current);
-    painter->setFont(font);
+    painter->setFont(design::font(
+        current ? design::TextRole::kBodyStrong : design::TextRole::kCaption, option.font));
     painter->setPen(option.palette.color(QPalette::Text));
     painter->drawText(label, Qt::AlignHCenter | Qt::AlignVCenter, QString::number(page + 1));
     painter->restore();

@@ -151,8 +151,8 @@
 <context>
     <name>onpdf::app::MainWindow</name>
     <message>
-        <source>Open a file or drop it here (Ctrl+O)</source>
-        <translation>파일을 열거나 여기로 끌어다 놓으세요 (Ctrl+O)</translation>
+        <source>Open a file or drop it here (%1)</source>
+        <translation>파일을 열거나 여기로 끌어다 놓으세요 (%1)</translation>
     </message>
     <message>
         <source>Thumbnails</source>
@@ -1656,6 +1656,22 @@ Other pages, search, editing and saving work as usual.</source>
     <message>
         <source>Language:</source>
         <translation>언어:</translation>
+    </message>
+    <message>
+        <source>Match system</source>
+        <translation>시스템 설정에 맞춤</translation>
+    </message>
+    <message>
+        <source>Light</source>
+        <translation>밝게</translation>
+    </message>
+    <message>
+        <source>Dark</source>
+        <translation>어둡게</translation>
+    </message>
+    <message>
+        <source>Appearance:</source>
+        <translation>모양:</translation>
     </message>
     <message>
         <source>Fit width</source>

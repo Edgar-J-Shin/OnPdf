@@ -35,6 +35,7 @@ class SettingsDialog : public QDialog {
 
   Settings& settings_;
   QComboBox* language_ = nullptr;
+  QComboBox* appearance_ = nullptr;
   QComboBox* start_zoom_ = nullptr;
   QComboBox* sidebar_ = nullptr;
   QComboBox* border_width_ = nullptr;

@@ -1,19 +1,19 @@
 #include "search_bar.h"
 
+#include "design/components.h"
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
-#include <QPalette>
-#include <QStyle>
 #include <QToolButton>
 
 namespace onpdf::app {
 
 SearchBar::SearchBar(QWidget* parent) : QWidget(parent) {
   auto* layout = new QHBoxLayout(this);
-  layout->setContentsMargins(8, 4, 8, 4);
-  layout->setSpacing(4);
+  layout->setContentsMargins(design::space::kS, design::space::kXs, design::space::kS,
+                             design::space::kXs);
+  layout->setSpacing(design::space::kXs);
 
   edit_ = new QLineEdit(this);
   edit_->setPlaceholderText(tr("Find in document"));
@@ -94,14 +94,8 @@ void SearchBar::close_bar() {
 }
 
 void SearchBar::set_no_match(bool no_match) {
-  // stylesheet 는 네이티브 테두리를 없애므로 팔레트만 바꾼다
-  QPalette palette = edit_->style()->standardPalette();
-  palette = QPalette(edit_->palette().resolve(QPalette()));
-  if (no_match) {
-    palette.setColor(QPalette::Base, QColor(0xff, 0xe0, 0xe0));
-    palette.setColor(QPalette::Text, Qt::black);
-  }
-  edit_->setPalette(no_match ? palette : QPalette());
+  design::set_field_state(*edit_,
+                          no_match ? design::FieldState::kError : design::FieldState::kNormal);
 }
 
 void SearchBar::set_status(std::size_t ordinal, std::size_t total, bool searching, bool truncated,

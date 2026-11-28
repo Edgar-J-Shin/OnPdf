@@ -15,6 +15,7 @@
 
 #include "crash_handler.h"
 #include "crash_report.h"
+#include "design/theme.h"
 #include "file_open_filter.h"
 #include "i18n.h"
 #include "main_window.h"
@@ -47,6 +48,8 @@ int main(int argc, char** argv) {
   // 설정 저장소(QSettings, #129)의 위치를 정한다 — 언어 결정보다 먼저
   QApplication::setOrganizationName(QStringLiteral("OnPdf"));
   QApplication::setOrganizationDomain(QStringLiteral("onpdf.app"));
+  // 디자인 시스템: 플랫폼 글꼴 (Windows 11 Segoe UI Variable + 맑은 고딕, macOS 시스템 글꼴)
+  onpdf::app::design::install(app);
 
   // UI 언어 (#8): --lang → ONPDF_LANG → 설정(#129) → 시스템 선호 언어(ko 외에는 영어). 파서의
   // 도움말 문구도 번역되도록 파서보다 먼저 argv 를 훑는다

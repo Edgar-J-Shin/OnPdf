@@ -1,5 +1,6 @@
 #include "outline_panel.h"
 
+#include "design/components.h"
 #include <QHeaderView>
 #include <QLabel>
 #include <QSignalBlocker>
@@ -51,7 +52,7 @@ OutlinePanel::OutlinePanel(QWidget* parent) : QWidget(parent) {
   notice_label_ =
       new QLabel(tr("The outline is damaged or too large, so only part of it is shown"), this);
   notice_label_->setWordWrap(true);
-  notice_label_->setContentsMargins(6, 4, 6, 4);
+  design::style_notice_banner(*notice_label_);
   notice_label_->hide();
 
   column->addWidget(stack_, 1);
