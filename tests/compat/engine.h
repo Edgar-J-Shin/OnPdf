@@ -1,0 +1,156 @@
+#pragma once
+
+// 독립 렌더 엔진 (#173·#179): compat 테스트가 같은 저장본을 엔진마다 렌더·텍스트 추출해 PDFium 과
+// 비교한다. 엔진은 외부 명령줄 도구다 — Poppler(pdftoppm·pdftotext·pdffonts, CI Linux 의 apt
+// 도구)와 CoreGraphics(macOS 미리보기 엔진, 테스트 빌드가 만드는 onpdf_cg_tool). 도구가 없으면 그
+// 엔진만 SKIP, 엔진의 필수 환경 변수가 1 이면 실패
+
+#include "poppler.h"
+#include <filesystem>
+#include <string>
+#include <string_view>
+
+#ifndef ONPDF_CG_TOOL
+#define ONPDF_CG_TOOL ""  // macOS 밖에서는 CoreGraphics 엔진이 없다 (tests/CMakeLists.txt)
+#endif
+
+namespace onpdf::test::compat {
+
+namespace pp = onpdf::test::poppler;
+using Path = std::filesystem::path;
+
+// 렌더 비교 한도 (72dpi, 8×8 블록 평균 회색 차, 0~255). 엔진 간 픽셀 일치는 기대하지 않고 "내용이
+// 빠지거나 자리를 옮기지 않았다" 를 본다
+struct Limits {
+  double mean = 0.0;
+  double max = 0.0;
+};
+
+class Engine {
+ public:
+  virtual ~Engine() = default;
+  [[nodiscard]] virtual std::string_view name() const = 0;
+  [[nodiscard]] virtual bool available(const Path& scratch) const = 0;
+  [[nodiscard]] virtual std::string version(const Path& scratch) const = 0;
+  [[nodiscard]] virtual const char* required_env() const = 0;
+  [[nodiscard]] virtual std::string install_hint() const = 0;
+  // 쪽(1부터)을 dpi 로 렌더 (BGRA). 실패하면 빈 비트맵
+  [[nodiscard]] virtual Bitmap render(const Path& pdf, int page, int dpi, const Path& scratch,
+                                      pp::Result* result) const = 0;
+  // 쪽(1부터)의 텍스트, UTF-8
+  [[nodiscard]] virtual std::string text(const Path& pdf, int page, const Path& scratch,
+                                         pp::Result* result) const = 0;
+  [[nodiscard]] virtual Limits limits() const = 0;
+  // 글꼴 목록(pdffonts)·문법 경고를 낼 수 있는가 (Poppler 만)
+  [[nodiscard]] virtual bool lists_fonts() const { return false; }
+  // 자간(Tc)을 넓힌 줄을 글자마다 띄어 추출하는가 — PDFKit 은 원본 파일도 "C h a r s p a c e d" 로
+  // 뽑는다(엔진 고유 동작). 그런 엔진은 공백을 모두 지우고 비교한다 (단어 그대로인지는 Poppler 가
+  // 본다, #79)
+  [[nodiscard]] virtual bool splits_spaced_letters() const { return false; }
+};
+
+class PopplerEngine final : public Engine {
+ public:
+  std::string_view name() const override { return "poppler"; }
+  bool available(const Path& scratch) const override { return pp::available(scratch); }
+  std::string version(const Path& scratch) const override { return pp::version(scratch); }
+  const char* required_env() const override { return "ONPDF_POPPLER_REQUIRED"; }
+  std::string install_hint() const override {
+    return "poppler-utils not installed (brew install poppler / apt install poppler-utils)";
+  }
+  Bitmap render(const Path& pdf, int page, int dpi, const Path& scratch,
+                pp::Result* result) const override {
+    return pp::render(pdf, page, dpi, scratch, result);
+  }
+  std::string text(const Path& pdf, int page, const Path& scratch,
+                   pp::Result* result) const override {
+    return pp::text(pdf, page, scratch, result);
+  }
+  // 정상 저장본 측정 최대: 평균 0.96·최대 50.7 (#173 03-qa)
+  Limits limits() const override { return {2.0, 80.0}; }
+  bool lists_fonts() const override { return true; }
+};
+
+class CoreGraphicsEngine final : public Engine {
+ public:
+  std::string_view name() const override { return "coregraphics"; }
+  bool available(const Path& scratch) const override {
+    return !tool().empty() &&
+           pp::run(pp::quoted(tool()) + " --version", scratch / "cg.out", scratch / "cg.err");
+  }
+  std::string version(const Path& scratch) const override {
+    pp::run(pp::quoted(tool()) + " --version", scratch / "cg.out", scratch / "cg.err");
+    const std::string text = pp::read_text(scratch / "cg.out");
+    return text.substr(0, text.find('\n'));
+  }
+  const char* required_env() const override { return "ONPDF_COREGRAPHICS_REQUIRED"; }
+  std::string install_hint() const override {
+    return "CoreGraphics tool not built (macOS only — onpdf_cg_tool)";
+  }
+  Bitmap render(const Path& pdf, int page, int dpi, const Path& scratch,
+                pp::Result* result) const override {
+    const Path png = scratch / "cg.png";
+    std::filesystem::remove(png);
+    const bool ok =
+        pp::run(pp::quoted(tool()) + " render " + pp::quoted(pdf) + " " + std::to_string(page) +
+                    " " + std::to_string(dpi) + " " + pp::quoted(png),
+                scratch / "cg.out", scratch / "cg.err");
+    if (result) *result = {ok, pp::read_text(scratch / "cg.err")};
+    if (!ok) return {};
+    auto bitmap = image::read_png(png);
+    return bitmap ? std::move(*bitmap) : Bitmap{};
+  }
+  std::string text(const Path& pdf, int page, const Path& scratch,
+                   pp::Result* result) const override {
+    const bool ok =
+        pp::run(pp::quoted(tool()) + " text " + pp::quoted(pdf) + " " + std::to_string(page),
+                scratch / "cg.txt", scratch / "cg.err");
+    if (result) *result = {ok, pp::read_text(scratch / "cg.err")};
+    return pp::read_text(scratch / "cg.txt");
+  }
+  // 정상 저장본 측정 최대(macOS 26.6): 평균 1.28(이미지)·최대 73.5(메모 아이콘 — NoZoom 아이콘을
+  // PDFKit 이 몇 px 옮겨 그린다). 주석을 통째로 빠뜨리면 최대 106 (03-qa)
+  Limits limits() const override { return {2.0, 90.0}; }
+  bool splits_spaced_letters() const override { return true; }
+
+ private:
+  static Path tool() { return Path(ONPDF_CG_TOOL); }
+};
+
+inline const Engine& engine_named(std::string_view name) {
+  static const PopplerEngine poppler;
+  static const CoreGraphicsEngine coregraphics;
+  if (name == coregraphics.name()) return coregraphics;
+  return poppler;
+}
+
+// 연속 공백·개행·탭·NBSP(U+00A0)·폼 피드를 공백 하나로 — 엔진마다 줄바꿈·단어 간격 규칙이 다르다
+inline std::string normalize_space(std::string_view text) {
+  std::string out;
+  bool space = false;
+  for (std::size_t i = 0; i < text.size(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(text[i]);
+    bool blank = c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == '\f';
+    if (c == 0xC2 && i + 1 < text.size() && static_cast<unsigned char>(text[i + 1]) == 0xA0) {
+      blank = true;
+      ++i;
+    }
+    if (blank) {
+      space = !out.empty();
+      continue;
+    }
+    if (space) out.push_back(' ');
+    space = false;
+    out.push_back(static_cast<char>(c));
+  }
+  return out;
+}
+
+// 공백류를 모두 지운다 (splits_spaced_letters 엔진의 비교용)
+inline std::string strip_space(std::string_view text) {
+  std::string out = normalize_space(text);
+  std::erase(out, ' ');
+  return out;
+}
+
+}  // namespace onpdf::test::compat

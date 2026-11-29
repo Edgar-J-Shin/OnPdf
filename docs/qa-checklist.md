@@ -24,7 +24,8 @@ v1.0 게이트 #117 의 두 번째 조건 "실기기·타 뷰어 수동 QA" 를 
 - Windows 설치기 리허설: 조용한 설치 → 설치본 self-test → 레지스트리(ProgId·OpenWithProgids·Applications) → 조용한 제거 → 폴더·키 잔여 없음
 - macOS 번들의 아키텍처·minos ≤ 13.0·`LSMinimumSystemVersion`·번들 밖 의존 없음
 - 렌더 회귀(기준 PNG, 자식 경로 포함), 왕복 코퍼스 260개, 단위·앱 테스트, 번역 누락(`i18n_check`)
-- **독립 엔진(Poppler) 표시**(#173, CI linux-x64 의 `onpdf_compat_tests`): E-1(줄 수정 — 추출에 새 문장이 단어 그대로, 글자 사이 공백 없음)·E-2(한글 텍스트 상자, 회전 쪽 — 추출 한글·글꼴 임베딩·ToUnicode)·E-3(주석)·E-4(CFF 대체 글꼴 — `CID Type 0C` 임베딩·추출)·E-5/5b(폼 한글 — 비임베딩 CID 없음, 칸에 글자)·E-6(쪽 편집)·E-7(이미지)의 저장본을 `pdftoppm` 렌더(PDFium 과 블록 평균 비교)·`pdftotext`·`pdffonts` 와 Poppler 문법 경고로 확인. 그래서 E 절은 **Adobe Reader·macOS 미리보기**(그리고 Firefox) 화면만 본다
+- **독립 엔진(Poppler) 표시**(#173, CI linux-x64 의 `onpdf_compat_tests`): E-1(줄 수정 — 추출에 새 문장이 단어 그대로, 글자 사이 공백 없음)·E-2(한글 텍스트 상자, 회전 쪽 — 추출 한글·글꼴 임베딩·ToUnicode)·E-3(주석)·E-4(CFF 대체 글꼴 — `CID Type 0C` 임베딩·추출)·E-5/5b(폼 한글 — 비임베딩 CID 없음, 칸에 글자)·E-6(쪽 편집)·E-7(이미지)의 저장본을 `pdftoppm` 렌더(PDFium 과 블록 평균 비교)·`pdftotext`·`pdffonts` 와 Poppler 문법 경고로 확인
+- **macOS 미리보기 엔진(CoreGraphics·PDFKit) 표시**(#179, CI macos-arm64 의 같은 `onpdf_compat_tests`): 위 E-1~E-7 저장본을 미리보기·Safari·Quick Look 이 쓰는 PDFKit 으로 렌더(주석·폼 칸 포함, PDFium 과 블록 비교)하고, OnPdf 가 넣은 글자 자리에 잉크가 있는지(CFF charset 회귀 #73 은 그 줄만 사라진다 — Poppler 는 못 잡는다)·PDFKit 추출에 넣은 문장이 있는지 확인. 그래서 E 절은 **Adobe Reader**(그리고 Firefox) 화면과, 미리보기는 **CI 러너와 다른 macOS 판(13 등)에서 한 번 훑기**만 남는다. 수동 확인용 저장본은 `ONPDF_COMPAT_KEEP=<폴더> ./build/dev/bin/onpdf_compat_tests` 로 만들 수 있다
 - 한글·**이모지·공백** 경로의 열기·저장·병합·분할(단위) + 배포물 self-test(Windows zip·설치본·macOS, #173)
 - 렌더 자식이 부모(앱)를 잃으면 끝나는지(macOS·Linux, `RenderChild.ExitsWhenParentIsKilled`) — Windows 는 Job 개체
 - **직전 공개 릴리스 → 새 판 업그레이드**(release.yml, #173): 설치 버전(DisplayVersion)이 새 판, 사용자 설정 키 유지, 이전 판에만 있던 파일 잔여 없음
@@ -88,7 +89,7 @@ v1.0 게이트 #117 의 두 번째 조건 "실기기·타 뷰어 수동 QA" 를 
 
 ## E. 타 뷰어 표시 (저장본을 Adobe Reader·Chrome·Edge·미리보기에서)
 
-**Poppler(독립 엔진) 판정은 CI 가 매 PR 에서 한다**(#173 — 위 "자동으로 확인되는 것"). 여기서는 상용·GUI 뷰어(**Adobe Reader, macOS 미리보기**, Firefox)의 화면과 Reader 서명 패널처럼 자동화할 수 없는 것만 본다. Chrome·Edge 는 PDFium 이라 OnPdf 와 같은 엔진이므로 한 번씩만 열어 본다.
+**Poppler·macOS 미리보기 엔진(CoreGraphics·PDFKit) 판정은 CI 가 매 PR 에서 한다**(#173·#179 — 위 "자동으로 확인되는 것"). 여기서는 상용 뷰어 **Adobe Reader**·Firefox 의 화면, Reader 서명 패널처럼 자동화할 수 없는 것, 그리고 CI 러너와 다른 macOS 판(Intel Mac·macOS 13)의 미리보기만 본다. Chrome·Edge 는 PDFium 이라 OnPdf 와 같은 엔진이므로 한 번씩만 열어 본다.
 
 **저장본 만들기**(두 플랫폼 중 한쪽에서 만들고 양쪽 뷰어로 본다): 아래 편집을 각각 한 파일에 하고 다른 이름으로 저장한다.
 
