@@ -389,6 +389,76 @@ def make_form_fields() -> bytes:
     return w.write(root=root, info=info, file_id=g.file_id_for("form-fields.pdf"))
 
 
+# ----------------------------------------------------------------- 8b2. form-shared (#169)
+
+
+def make_form_shared() -> bytes:
+    """같은 이름 위젯 공유(#169): 텍스트(title)·체크박스(ok)·콤보(color)·목록(tags) 필드가 각각 1쪽·2쪽에 위젯을
+    하나씩 둔다(부모 필드 + /Kids). 3쪽은 폼이 없다. 값을 바꾸면 두 쪽 위젯의 모양이 함께 바뀌어야 한다."""
+    w = PdfWriter()
+    pages = w.reserve()
+    helv = g.simple_font(w)
+    zadb = w.add(b"<< /Type /Font /Subtype /Type1 /BaseFont /ZapfDingbats >>")
+    page_nums = [w.reserve(), w.reserve(), w.reserve()]
+    res_font = b"<< /Font << /Helv %d 0 R /ZaDb %d 0 R >> >>" % (helv, zadb)
+    mk = b"/MK << /BG [0.95 0.95 1] /BC [0 0 0] >>"
+
+    def ap(width: float, height: float, *ops: str) -> int:
+        return w.stream(b"/Type /XObject /Subtype /Form /BBox [0 0 %s %s] /Resources %s"
+                        % (fmt(width).encode(), fmt(height).encode(), res_font), content(*ops))
+
+    def text_ap(width: float, height: float, value: str = "") -> int:
+        ops = ["0.95 0.95 1 rg 0 0 %s %s re f" % (fmt(width), fmt(height)),
+               "0 G 0.5 w 0.25 0.25 %s %s re S" % (fmt(width - 0.5), fmt(height - 0.5))]
+        if value:
+            ops.append("/Tx BMC BT /Helv 12 Tf 0 g 3 %s Td %s Tj ET EMC"
+                       % (fmt(height - 16), g.lit(value).decode("latin-1")))
+        return ap(width, height, *ops)
+
+    def rect(x0: float, y0: float, x1: float, y1: float) -> bytes:
+        return b"/Rect [%s %s %s %s]" % tuple(fmt(v).encode() for v in (x0, y0, x1, y1))
+
+    annots: list[list[int]] = [[], [], []]
+    on = ap(18, 18, "0 G 1 w 0.5 0.5 17 17 re S", "0 g BT /ZaDb 14 Tf 3 3 Td (4) Tj ET")
+    off = ap(18, 18, "0 G 1 w 0.5 0.5 17 17 re S")
+
+    def shared(parent_body: bytes, r: tuple[float, float, float, float], widget_extra: bytes) -> int:
+        parent = w.reserve()
+        kids = []
+        for page in (0, 1):
+            k = w.add(b"<< /Type /Annot /Subtype /Widget /Parent %d 0 R %s /F 4 /P %d 0 R %s >>"
+                      % (parent, rect(*r), page_nums[page], widget_extra))
+            kids.append(k)
+            annots[page].append(k)
+        w.set(parent, b"<< %s /Kids [%d 0 R %d 0 R] >>" % (parent_body, kids[0], kids[1]))
+        return parent
+
+    fields = [
+        shared(b"/FT /Tx /T (title) /V (Draft) /DA (/Helv 12 Tf 0 g)", (150, 690, 350, 714),
+               mk + b" /AP << /N %d 0 R >>" % text_ap(200, 24, "Draft")),
+        shared(b"/FT /Btn /T (ok) /V /Off /DA (/ZaDb 0 Tf 0 g)", (150, 640, 168, 658),
+               b"/AS /Off /MK << /CA (4) >> /AP << /N << /Yes %d 0 R /Off %d 0 R >> >>" % (on, off)),
+        shared(b"/FT /Ch /Ff 131072 /T (color) /V (Red) /Opt [(Red) (Green) (Blue)] /DA (/Helv 12 Tf 0 g)",
+               (150, 590, 310, 614), mk + b" /AP << /N %d 0 R >>" % text_ap(160, 24, "Red")),
+        shared(b"/FT /Ch /Ff 2097152 /T (tags) /Opt [(Alpha) (Beta) (Gamma)] /DA (/Helv 12 Tf 0 g)",
+               (150, 500, 310, 560), mk + b" /AP << /N %d 0 R >>" % text_ap(160, 60)),
+    ]
+    labels = [_label(72, 696, 12, "Title:"), _label(72, 644, 12, "OK:"), _label(72, 596, 12, "Color:"),
+              _label(72, 540, 12, "Tags:")]
+    for i, title in enumerate(("Shared fields (page 1)", "Shared fields (page 2)", "No form on this page")):
+        body = [_label(72, 740, 18, title)] + (labels if i < 2 else [])
+        c = w.stream(b"", content(*body))
+        g.page(w, pages, g.LETTER, c, b"<< /Font << /F1 %d 0 R >> >>" % helv, annots=annots[i] or None,
+               num=page_nums[i])
+    g.pages_tree(w, pages, page_nums)
+    acro = (b" /AcroForm << /Fields [" + b" ".join(b"%d 0 R" % f for f in fields)
+            + b"] /DR << /Font << /Helv %d 0 R /ZaDb %d 0 R >> >> /DA (/Helv 0 Tf 0 g) /NeedAppearances false >>"
+            % (helv, zadb))
+    root = g.catalog(w, pages, acro)
+    info = g.info_dict(w, "Shared form fields")
+    return w.write(root=root, info=info, file_id=g.file_id_for("form-shared.pdf"))
+
+
 # ----------------------------------------------------------------- 8c. form-appearance (#163)
 
 

@@ -17,6 +17,7 @@
 | `form-acro.pdf` | ok |  | 1 | gen | Apache-2.0 | AcroForm: 텍스트·체크박스·라디오·콤보(외형 스트림 포함). 위젯은 폼 필 환경의 FPDF_FFLDraw 로 그린다 (#51) |
 | `form-fields.pdf` | ok |  | 2 | gen | Apache-2.0 | 폼 채우기(#51): 한 줄·여러 줄·읽기 전용·MaxLen 텍스트, 체크박스, 기본 선택 없는 라디오, 편집 가능 콤보, 다중 목록. 2쪽(/Rotate 90)에 이름 필드 둘째 위젯·서명 칸 |
 | `form-appearance.pdf` | ok |  | 1 | gen | Apache-2.0 | 폼 외형 임베딩(#163): 정렬(/Q 0·1·2)·자동 크기·콤(MaxLen 6)·비스듬 테두리(W 2 B)·회전 칸(/MK /R 90)·여러 줄 자동 크기+빨강·표시 문자열이 한글인 콤보·비밀번호 칸. 값은 비어 있다 |
+| `form-shared.pdf` | ok |  | 3 | gen | Apache-2.0 | 같은 이름 위젯(#169): 텍스트(title)·체크박스(ok)·콤보(color)·다중 목록(tags) 필드가 1쪽·2쪽에 같은 Rect 의 위젯을 하나씩, 3쪽은 폼 없음 — 값을 바꾸면 두 쪽 모양이 함께 바뀐다 |
 | `bookmarks.pdf` | ok |  | 10 | gen | Apache-2.0 | 3단계 Outline(한글 제목), 10쪽 |
 | `large-1000.pdf` | ok |  | 1000 | gen | Apache-2.0 | 1,000쪽, xref 스트림 + 객체 스트림 |
 | `mixed-sizes.pdf` | ok |  | 7 | gen | Apache-2.0 | A4/Letter/A5/명함, /Rotate 90·270 (p5 렌더 비교) |
