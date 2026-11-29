@@ -3,6 +3,7 @@
 #include "onpdf/core/fnv.h"
 #include "onpdf/core/platform/path.h"
 
+#include "sfnt_name.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -183,6 +184,81 @@ std::string FontFace::style_name() const {
   return buffer;
 }
 
+namespace {
+
+// 이름 표 문자열 (기본 언어 — 영어 우선). 없으면 빈 문자열
+std::string name_of(hb_face_t* face, hb_ot_name_id_t id) {
+  if (id == HB_OT_NAME_ID_INVALID) return {};
+  unsigned len = hb_ot_name_get_utf8(face, id, HB_LANGUAGE_INVALID, nullptr, nullptr);
+  if (len == 0) return {};
+  std::string out(len + 1, '\0');
+  ++len;  // 입력은 NUL 포함 버퍼 크기
+  hb_ot_name_get_utf8(face, id, HB_LANGUAGE_INVALID, &len, out.data());
+  out.resize(len);
+  return out;
+}
+
+constexpr std::size_t kMaxPostScriptBody = 56;  // 태그 7자 + 56 = 63 (PostScript 이름 상한)
+
+// 고정 인스턴스(wght 400, 다른 축은 기본값)의 PostScript 이름. 그런 인스턴스가 없으면 빈 문자열
+std::string pinned_instance_name(hb_face_t* face, const std::string& postscript) {
+  const unsigned axis_count = hb_ot_var_get_axis_count(face);
+  if (axis_count == 0) return {};
+  std::vector<hb_ot_var_axis_info_t> axes(axis_count);
+  unsigned got = axis_count;
+  hb_ot_var_get_axis_infos(face, 0, &got, axes.data());
+  axes.resize(got);
+  const unsigned instances = hb_ot_var_get_named_instance_count(face);
+  for (unsigned i = 0; i < instances; ++i) {
+    std::vector<float> coords(axes.size());
+    unsigned n = static_cast<unsigned>(coords.size());
+    hb_ot_var_named_instance_get_design_coords(face, i, &n, coords.data());
+    if (n != axes.size()) continue;
+    bool match = true;
+    for (std::size_t a = 0; a < axes.size() && match; ++a) {
+      const float want = axes[a].tag == kWghtTag ? kWeight : axes[a].default_value;
+      match = coords[a] == want;
+    }
+    if (!match) continue;
+    std::string prefix = name_of(face, HB_OT_NAME_ID_VARIATIONS_PS_PREFIX);
+    if (prefix.empty()) {
+      if (const auto dash = postscript.rfind('-'); dash != std::string::npos && dash > 0)
+        prefix = postscript.substr(0, dash);
+    }
+    if (prefix.empty()) prefix = name_of(face, HB_OT_NAME_ID_TYPOGRAPHIC_FAMILY);
+    if (prefix.empty()) prefix = name_of(face, HB_OT_NAME_ID_FONT_FAMILY);
+    const std::string subfamily =
+        name_of(face, hb_ot_var_named_instance_get_subfamily_name_id(face, i));
+    return detail::instance_postscript_name(prefix, subfamily);
+  }
+  return {};
+}
+
+}  // namespace
+
+std::string subset_tag(std::string_view hex_key) {
+  std::string tag;
+  for (std::size_t i = 0; i < 6; ++i) {
+    const char c = i < hex_key.size() ? hex_key[i] : '0';
+    const int v = (c >= '0' && c <= '9') ? c - '0' : (c >= 'a' && c <= 'f') ? c - 'a' + 10 : 0;
+    tag += static_cast<char>('A' + v);
+  }
+  return tag;
+}
+
+std::string FontFace::postscript_name() const {
+  hb_face_t* face = impl_->face.get();
+  const std::string postscript = name_of(face, HB_OT_NAME_ID_POSTSCRIPT_NAME);
+  std::string name;
+  if (impl_->has_wght) name = pinned_instance_name(face, postscript);
+  if (name.empty()) name = postscript;
+  name = detail::sanitize_postscript_name(name, kMaxPostScriptBody);
+  if (name.empty())
+    name = detail::sanitize_postscript_name(
+        detail::instance_postscript_name(family_name(), style_name()), kMaxPostScriptBody);
+  return name.empty() ? std::string("OnPdf") : name;
+}
+
 std::string FontFace::family_name() const {
   char buffer[128] = {};
   unsigned len = sizeof buffer;
@@ -261,6 +337,50 @@ std::u32string FontFace::missing(std::string_view utf8) const {
   return out;
 }
 
+namespace {
+
+// 서브셋 글꼴의 name 표 ID 6 을 ps_name 으로 바꿔 다시 조립한다. 나머지 표는 바이트 그대로.
+// face builder 는 CFF 표가 있으면 sfnt 버전을 OTTO 로 쓰고 표 체크섬을 계산한다 (hb-subset 출력과
+// 같은 조립기)
+Result<std::vector<std::uint8_t>> rename_font(hb_blob_t* font, const std::string& ps_name) {
+  constexpr hb_tag_t kName = HB_TAG('n', 'a', 'm', 'e');
+  Face parsed(hb_face_create(font, 0));
+  Face builder(hb_face_builder_create());
+  if (!parsed || !builder) return make_error(ErrorCode::kInvalidState, "subset rename failed");
+  bool ok = true;
+  const unsigned total = hb_face_get_table_tags(parsed.get(), 0, nullptr, nullptr);
+  std::vector<hb_tag_t> tags(total);
+  unsigned count = total;
+  hb_face_get_table_tags(parsed.get(), 0, &count, tags.data());
+  tags.resize(count);
+  for (const hb_tag_t tag : tags) {
+    if (tag == kName) continue;
+    Blob table(hb_face_reference_table(parsed.get(), tag));
+    ok = ok && hb_face_builder_add_table(builder.get(), tag, table.get());
+  }
+  Blob old_name(hb_face_reference_table(parsed.get(), kName));
+  unsigned old_length = 0;
+  const char* old_data = hb_blob_get_data(old_name.get(), &old_length);
+  const std::vector<std::uint8_t> name_table = detail::rename_postscript(
+      std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(old_data),
+                                    old_data == nullptr ? 0 : old_length),
+      ps_name);
+  Blob new_name(hb_blob_create(reinterpret_cast<const char*>(name_table.data()),
+                               static_cast<unsigned>(name_table.size()), HB_MEMORY_MODE_DUPLICATE,
+                               nullptr, nullptr));
+  ok = ok && hb_face_builder_add_table(builder.get(), kName, new_name.get());
+  if (!ok) return make_error(ErrorCode::kInvalidState, "subset rename failed");
+  Blob blob(hb_face_reference_blob(builder.get()));
+  unsigned length = 0;
+  const char* data = hb_blob_get_data(blob.get(), &length);
+  if (data == nullptr || length == 0)
+    return make_error(ErrorCode::kInvalidState, "subset rename failed");
+  return std::vector<std::uint8_t>(reinterpret_cast<const std::uint8_t*>(data),
+                                   reinterpret_cast<const std::uint8_t*>(data) + length);
+}
+
+}  // namespace
+
 Result<FontSubset> FontFace::subset(const std::vector<std::uint32_t>& gids) const {
   SubsetInput input(hb_subset_input_create_or_fail());
   if (!input) return make_error(ErrorCode::kInvalidState, "hb_subset_input_create failed");
@@ -293,12 +413,18 @@ Result<FontSubset> FontFace::subset(const std::vector<std::uint32_t>& gids) cons
   }
   Face face(hb_subset_plan_execute_or_fail(plan.get()));
   if (!face) return make_error(ErrorCode::kInvalidState, "hb_subset failed");
-  Blob blob(hb_face_reference_blob(face.get()));
-  unsigned length = 0;
-  const char* data = hb_blob_get_data(blob.get(), &length);
-  if (data == nullptr || length == 0) return make_error(ErrorCode::kInvalidState, "empty subset");
-  out.ttf.assign(reinterpret_cast<const std::uint8_t*>(data),
-                 reinterpret_cast<const std::uint8_t*>(data) + length);
+  Blob raw(hb_face_reference_blob(face.get()));
+  unsigned raw_length = 0;
+  const char* raw_data = hb_blob_get_data(raw.get(), &raw_length);
+  if (raw_data == nullptr || raw_length == 0)
+    return make_error(ErrorCode::kInvalidState, "empty subset");
+  // 서브셋 태그: 이름을 바꾸기 전 바이트에서 (같은 글리프 집합 = 같은 태그, #175)
+  out.postscript_name = subset_tag(onpdf::fnv1a_hex(std::span<const std::uint8_t>(
+                            reinterpret_cast<const std::uint8_t*>(raw_data), raw_length))) +
+                        "+" + postscript_name();
+  auto renamed = rename_font(raw.get(), out.postscript_name);
+  if (!renamed) return std::unexpected(renamed.error());
+  out.ttf = std::move(*renamed);
   out.glyph_count = hb_face_get_glyph_count(face.get());
   out.cid_to_gid.resize(static_cast<std::size_t>(out.glyph_count) * 2);
   for (unsigned i = 0; i < out.glyph_count; ++i) {

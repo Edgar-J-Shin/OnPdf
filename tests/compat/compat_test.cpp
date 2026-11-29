@@ -1,0 +1,373 @@
+// 독립 엔진 호환 (#173): v1.0 QA 체크리스트 E 절(타 뷰어 표시)의 저장본을 테스트가 만들고 Poppler
+// 로 렌더·텍스트 추출·글꼴 목록을 확인한다. Chrome·Edge 는 PDFium 이라 같은 엔진이고 Adobe
+// Reader·macOS 미리보기는 자동화하지 않는다(수동 QA). Poppler 가 없으면 SKIP,
+// ONPDF_POPPLER_REQUIRED=1 이면 실패 (CI linux-x64 가 poppler-utils 를 설치하고 켠다)
+
+#include "onpdf/core/engine/pdfium_document.h"
+#include "onpdf/core/engine/save.h"
+#include "onpdf/core/image/png_io.h"
+#include "onpdf/core/platform/path.h"
+#include "onpdf/edit/add_text_command.h"
+#include "onpdf/edit/annotation_commands.h"
+#include "onpdf/edit/delete_pages.h"
+#include "onpdf/edit/form_appearance.h"
+#include "onpdf/edit/form_commands.h"
+#include "onpdf/edit/insert_pages.h"
+#include "onpdf/edit/move_pages.h"
+#include "onpdf/edit/object_commands.h"
+#include "onpdf/edit/text_line_commands.h"
+
+#include "../test_support.h"
+#include "poppler.h"
+#include <cstdlib>
+#include <gtest/gtest.h>
+#include <iostream>
+#include <set>
+#include <string>
+
+namespace onpdf::engine {
+namespace {
+
+using onpdf::test::ScopedTempDir;
+using onpdf::test::testdata;
+namespace pp = onpdf::test::poppler;
+
+// 렌더 비교 한도 (72dpi, 8×8 블록 평균 회색 차). 정상 저장본의 측정값(03-qa) 위에 여유를 둔다 —
+// 엔진 간 픽셀 일치는 기대하지 않고 "내용이 빠지거나 자리를 옮기지 않았다" 를 본다
+constexpr double kMaxMeanBlockDiff = 2.0;
+constexpr double kMaxBlockDiff = 80.0;
+
+std::shared_ptr<const edit::FontFace> korean_font() {
+  static const auto face = [] {
+    auto loaded = edit::FontFace::load(testdata("fonts") / "NotoSansKR-subset.ttf");
+    EXPECT_TRUE(loaded);
+    return loaded ? *loaded : nullptr;
+  }();
+  return face;
+}
+
+class CompatTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    if (!pp::available(scratch_.path())) {
+      const char* require = std::getenv("ONPDF_POPPLER_REQUIRED");
+      if (require != nullptr && std::string(require) == "1")
+        FAIL() << "poppler-utils is required (ONPDF_POPPLER_REQUIRED=1)";
+      GTEST_SKIP()
+          << "poppler-utils not installed (brew install poppler / apt install poppler-utils)";
+    }
+    static bool printed = false;
+    if (!printed) std::cout << "[compat] " << pp::version(scratch_.path()) << "\n";
+    printed = true;
+  }
+
+  std::filesystem::path out(const char* name) const { return dir_ / name; }
+
+  // 원본에 없던 Poppler 문법 오류·경고가 없어야 한다 (testdata 자체의 경고는 저장 탓이 아니다)
+  void expect_no_new_syntax_problems(const std::filesystem::path& original,
+                                     const std::filesystem::path& saved) {
+    pp::Result before, after;
+    (void)pp::text(original, 1, scratch_.path(), &before);
+    (void)pp::text(saved, 1, scratch_.path(), &after);
+    const auto old_lines = pp::syntax_problems(before.stderr_text);
+    const auto new_lines = pp::syntax_problems(after.stderr_text);
+    EXPECT_LE(new_lines.size(), old_lines.size()) << saved.filename() << ":\n" << after.stderr_text;
+  }
+
+  // 쪽마다 PDFium(저장본을 다시 연 것)과 Poppler 렌더를 블록 평균으로 비교한다
+  void expect_same_rendering(const std::filesystem::path& saved, const char* label) {
+    auto doc = PdfiumDocument::open(saved);
+    ASSERT_TRUE(doc) << label;
+    for (int page = 0; page < doc->page_count(); ++page) {
+      RenderOptions o;
+      o.scale = 1.0f;
+      auto ours = doc->render_page(page, o);
+      ASSERT_TRUE(ours) << label << " p" << page;
+      pp::Result result;
+      const Bitmap theirs = pp::render(saved, page + 1, 72, scratch_.path(), &result);
+      ASSERT_TRUE(result.ok && !theirs.empty())
+          << label << " p" << page << ": " << result.stderr_text;
+      const pp::BlockDiff d = pp::block_diff(*ours, theirs);
+      std::cout << "[compat] " << label << " p" << page << " mean " << d.mean << " max " << d.max
+                << " size " << d.width_delta << "," << d.height_delta << "\n";
+      EXPECT_LE(std::abs(d.width_delta), 2) << label << " p" << page;
+      EXPECT_LE(std::abs(d.height_delta), 2) << label << " p" << page;
+      EXPECT_LE(d.mean, kMaxMeanBlockDiff) << label << " p" << page;
+      EXPECT_LE(d.max, kMaxBlockDiff) << label << " p" << page;
+    }
+  }
+
+  // 우리가 넣은 글꼴: 임베딩·ToUnicode·서브셋 태그(Poppler 의 sub 열은 BaseFont 의 "ABCDEF+" 로
+  // 판정 — #175). 비임베딩 CID(PDFium 의 Adobe-Korea1 대체) 없음
+  static void expect_embedded_cid(const std::vector<pp::Font>& fonts, const std::string& type,
+                                  const char* label) {
+    int ours = 0;
+    for (const auto& f : fonts) {
+      if (f.type.find(type) != std::string::npos && f.embedded) {
+        ++ours;
+        EXPECT_TRUE(f.subset) << label << ": " << f.name << " (subset tag)";
+        EXPECT_TRUE(f.unicode) << label << ": " << f.name << " (ToUnicode)";
+      }
+      if (f.type.find("CID") != std::string::npos)
+        EXPECT_TRUE(f.embedded) << label << ": non-embedded CID font " << f.name << " " << f.type;
+    }
+    EXPECT_GE(ours, 1) << label << ": no embedded " << type << " font";
+  }
+
+  ScopedTempDir scratch_;
+  ScopedTempDir dir_;
+};
+
+// E-1: 기존 줄 수정·삭제 — Poppler 추출에도 새 문장이 단어 그대로(자간 Tc, 글자 사이 공백 없음 #79)
+TEST_F(CompatTest, EditedLines) {
+  auto face = korean_font();
+  struct Case {
+    const char* file;
+    const char* target;
+    const char* replacement;
+    const char* removed;
+  };
+  for (const Case c :
+       {Case{"text-lines-basic.pdf", "Hello world line", "Hello saved line", "Delete me entirely"},
+        Case{"text-lines-kern.pdf", "Char spaced line here", "Char spaced saved",
+             "Plain line without spacing"}}) {
+    auto doc = PdfiumDocument::open(testdata(c.file));
+    ASSERT_TRUE(doc) << c.file;
+    // 줄 id 는 같은 문서 바이트에서만 유효하다 — 수술(교체) 뒤에는 목록을 다시 받는다
+    auto find = [&](const char* needle) {
+      auto lines = doc->text_lines(0);
+      EXPECT_TRUE(lines) << c.file;
+      if (lines)
+        for (const auto& l : *lines)
+          if (l.text.find(needle) != std::string::npos) return l.id;
+      return std::string();
+    };
+    edit::ReplaceTextLineCommand replace(0, find(c.target), std::string(c.replacement),
+                                         std::nullopt, std::nullopt, face);
+    ASSERT_TRUE(replace.execute(*doc)) << c.file;
+    edit::RemoveTextLineCommand remove(0, find(c.removed));
+    ASSERT_TRUE(remove.execute(*doc)) << c.file;
+    EXPECT_FALSE(doc->settle_letter_spacing().lost) << c.file;
+    const auto saved = out(c.file);
+    ASSERT_TRUE(save_document_safely(*doc, saved, {})) << c.file;
+    pp::Result result;
+    const std::string text = pp::text(saved, 1, scratch_.path(), &result);
+    ASSERT_TRUE(result.ok) << result.stderr_text;
+    EXPECT_NE(text.find(c.replacement), std::string::npos) << c.file << ":\n" << text;
+    EXPECT_EQ(text.find(c.target), std::string::npos) << c.file;
+    EXPECT_EQ(text.find(c.removed), std::string::npos) << c.file;
+    expect_no_new_syntax_problems(testdata(c.file), saved);
+    expect_same_rendering(saved, c.file);
+  }
+}
+
+// E-2: 한글+영문 텍스트 상자(번들 글꼴 서브셋) — 회전 쪽 포함. 추출이 한글(ToUnicode), 글꼴 임베딩
+TEST_F(CompatTest, AddedKoreanText) {
+  auto doc = PdfiumDocument::open(testdata("simple.pdf"));
+  ASSERT_TRUE(doc);
+  ASSERT_TRUE(doc->set_page_rotation(1, 1));
+  const std::string sentence = "한글 텍스트 추가 검증 임베딩 왕복";
+  for (int page : {0, 1}) {
+    edit::TextBoxSpec spec;
+    spec.page = page;
+    spec.origin = {60, 120};
+    spec.size = 18;
+    spec.utf8 = sentence + "\nOnPdf 2026 (M3)";
+    spec.face = korean_font();
+    edit::AddTextCommand add(spec);
+    ASSERT_TRUE(add.execute(*doc)) << page;
+  }
+  const auto saved = out("text.pdf");
+  ASSERT_TRUE(save_document_safely(*doc, saved, {}));
+  for (int page : {1, 2}) {
+    pp::Result result;
+    const std::string text = pp::text(saved, page, scratch_.path(), &result);
+    ASSERT_TRUE(result.ok) << result.stderr_text;
+    EXPECT_NE(text.find(sentence), std::string::npos) << "p" << page << ":\n" << text;
+    EXPECT_NE(text.find("OnPdf 2026 (M3)"), std::string::npos) << "p" << page;
+  }
+  pp::Result result;
+  expect_embedded_cid(pp::fonts(saved, scratch_.path(), &result), "CID TrueType", "text");
+  expect_no_new_syntax_problems(testdata("simple.pdf"), saved);
+  expect_same_rendering(saved, "text");
+}
+
+// E-3: 주석(마크업·메모·펜·채운 사각형·원) — Poppler 도 저장된 AP 를 그린다
+TEST_F(CompatTest, Annotations) {
+  auto doc = PdfiumDocument::open(testdata("simple.pdf"));
+  ASSERT_TRUE(doc);
+  auto text = doc->load_text(0);
+  ASSERT_TRUE(text);
+  const std::vector<Rect> line = text->selection_rects({0, std::min(12, text->char_count())});
+  std::vector<std::pair<int, AnnotationSpec>> items;
+  for (auto kind : {AnnotationKind::kHighlight, AnnotationKind::kUnderline}) {
+    AnnotationSpec s;
+    s.kind = kind;
+    s.quads = line;
+    items.emplace_back(0, s);
+  }
+  AnnotationSpec note;
+  note.kind = AnnotationKind::kText;
+  note.rect = {400, 100, 20, 20};
+  note.flags = kAnnotFlagPrint | kAnnotFlagNoZoom | kAnnotFlagNoRotate;
+  note.contents = "검토 필요: 한글 메모";
+  items.emplace_back(0, note);
+  AnnotationSpec ink;
+  ink.kind = AnnotationKind::kInk;
+  ink.ink = {{{100, 300}, {140, 280}, {180, 300}, {220, 280}}};
+  ink.rect = {98, 278, 124, 24};
+  ink.border_width = 2.0;
+  ink.color = {255, 0, 0, 255};
+  items.emplace_back(0, ink);
+  AnnotationSpec square;
+  square.kind = AnnotationKind::kSquare;
+  square.rect = {100, 400, 200, 80};
+  square.border_width = 2.0;
+  square.color = {255, 0, 0, 128};
+  square.interior = Color{255, 230, 230, 128};
+  items.emplace_back(0, square);
+  AnnotationSpec circle;
+  circle.kind = AnnotationKind::kCircle;
+  circle.rect = {320, 100, 120, 120};
+  circle.border_width = 2.0;
+  circle.color = {0, 0, 255, 255};
+  items.emplace_back(1, circle);
+  edit::AddAnnotationsCommand add(items);
+  ASSERT_TRUE(add.execute(*doc));
+  const auto saved = out("annotations.pdf");
+  ASSERT_TRUE(save_document_safely(*doc, saved, {}));  // save_to 가 AP 를 만든다 (#53)
+  expect_no_new_syntax_problems(testdata("simple.pdf"), saved);
+  expect_same_rendering(saved, "annotations");
+}
+
+// E-4: 대체 글꼴이 OTF(CFF) — 저장 후처리가 FontFile3/OpenType + CIDFontType0 으로 바꾼다(#71).
+// Poppler 는 CFF charset 을 따르므로 charset 이 틀리면 글자가 사라진다
+TEST_F(CompatTest, CffFallbackFont) {
+  auto cff = edit::FontFace::load(testdata("fonts") / "NotoSansCJKkr-subset.otf");
+  ASSERT_TRUE(cff);
+  auto doc = PdfiumDocument::open(testdata("text-lines-basic.pdf"));
+  ASSERT_TRUE(doc);
+  auto lines = doc->text_lines(0);
+  ASSERT_TRUE(lines);
+  std::string target;
+  for (const auto& l : *lines)
+    if (l.text.find("Hello world line") != std::string::npos) target = l.id;
+  ASSERT_FALSE(target.empty());
+  edit::ReplaceTextLineCommand replace(0, target, std::string("Hello 한글 CID"), std::nullopt,
+                                       std::nullopt, *cff);
+  ASSERT_TRUE(replace.execute(*doc));
+  const auto saved = out("cff.pdf");
+  auto result_save = save_document_safely(*doc, saved, {});
+  ASSERT_TRUE(result_save);
+  EXPECT_TRUE(result_save->fonts_converted);
+  pp::Result result;
+  const auto fonts = pp::fonts(saved, scratch_.path(), &result);
+  bool cid_cff = false;
+  for (const auto& f : fonts)
+    cid_cff = cid_cff || (f.type.find("CID Type 0C") != std::string::npos && f.embedded);
+  EXPECT_TRUE(cid_cff) << "embedded CID Type 0C font expected";
+  expect_embedded_cid(fonts, "CID Type 0C", "cff");
+  const std::string text = pp::text(saved, 1, scratch_.path(), &result);
+  EXPECT_NE(text.find("Hello 한글 CID"), std::string::npos) << text;
+  expect_no_new_syntax_problems(testdata("text-lines-basic.pdf"), saved);
+  expect_same_rendering(saved, "cff");
+}
+
+// E-5/5b: 폼 한글 값 — 임베딩 서브셋 AP(#163). Poppler 는 시스템 글꼴 없이도 칸에 글자를 그린다
+TEST_F(CompatTest, KoreanFormValues) {
+  auto doc = PdfiumDocument::open(testdata("form-appearance.pdf"));
+  ASSERT_TRUE(doc);
+  ASSERT_TRUE(doc->set_form_text(0, {"left", 0}, "서울특별시"));
+  ASSERT_TRUE(doc->set_form_text(0, {"center", 0}, "한글 텍스트"));
+  ASSERT_TRUE(doc->set_form_selection(0, {"pick", 0}, {0}));  // 표시 문자열 서울특별시
+  auto widgets = doc->form_widgets(0);
+  ASSERT_TRUE(widgets);
+  Rect left{};
+  for (const auto& w : *widgets)
+    if (w.ref.name == "left") left = w.rect;
+  ASSERT_FALSE(left.empty());
+  SaveOptions options;
+  options.form_appearances = std::make_shared<edit::FontFormAppearanceBuilder>(korean_font());
+  const auto saved = out("form.pdf");
+  auto result_save = save_document_safely(*doc, saved, options);
+  ASSERT_TRUE(result_save) << result_save.error().message;
+  EXPECT_EQ(result_save->form_appearances, 3);
+  pp::Result result;
+  expect_embedded_cid(pp::fonts(saved, scratch_.path(), &result), "CID TrueType", "form");
+  const Bitmap theirs = pp::render(saved, 1, 72, scratch_.path(), &result);
+  ASSERT_FALSE(theirs.empty());
+  EXPECT_GT(pp::ink(theirs, static_cast<int>(left.x) + 2, static_cast<int>(left.y) + 2,
+                    static_cast<int>(left.right()) - 2, static_cast<int>(left.bottom()) - 2),
+            30)
+      << "left 칸에 글자가 그려진다";
+  expect_no_new_syntax_problems(testdata("form-appearance.pdf"), saved);
+  expect_same_rendering(saved, "form");
+}
+
+// E-6: 쪽 회전·삭제·삽입·이동 — 쪽 크기·순서·내용
+TEST_F(CompatTest, PageOperations) {
+  auto doc = PdfiumDocument::open(testdata("bookmarks.pdf"));
+  ASSERT_TRUE(doc);
+  ASSERT_TRUE(doc->set_page_rotation(1, 1));
+  edit::DeletePagesCommand del({4});
+  ASSERT_TRUE(del.execute(*doc));
+  edit::InsertPagesCommand insert(testdata("simple.pdf"), "", {}, doc->page_count());
+  ASSERT_TRUE(insert.execute(*doc));
+  edit::MovePagesCommand move({2}, 0);
+  ASSERT_TRUE(move.execute(*doc));
+  const auto saved = out("pages.pdf");
+  ASSERT_TRUE(save_document_safely(*doc, saved, {}));
+  auto reopened = PdfiumDocument::open(saved);
+  ASSERT_TRUE(reopened);
+  pp::Result result;
+  for (int page = 0; page < reopened->page_count(); ++page) {
+    auto index = reopened->load_text(page);
+    ASSERT_TRUE(index) << "p" << page;
+    const std::string ours = index->all_text();
+    const std::string theirs = pp::text(saved, page + 1, scratch_.path(), &result);
+    const std::string first = ours.substr(0, ours.find('\n'));
+    if (!first.empty())
+      EXPECT_NE(theirs.find(first.substr(0, std::min<std::size_t>(first.size(), 12))),
+                std::string::npos)
+          << "p" << page << " pdfium: " << first << "\npoppler: " << theirs;
+  }
+  expect_no_new_syntax_problems(testdata("bookmarks.pdf"), saved);
+  expect_same_rendering(saved, "pages");
+}
+
+// E-7: 스캔본에 투명 PNG·JPEG 추가 — 투명 영역이 아래를 비친다(/SMask), JPEG 원본 그대로
+TEST_F(CompatTest, AddedImages) {
+  auto doc = PdfiumDocument::open(testdata("scanned.pdf"));
+  ASSERT_TRUE(doc);
+  ImagePixels pixels;
+  pixels.width = 40;
+  pixels.height = 20;
+  pixels.bgra.assign(40 * 20 * 4, 0);
+  for (std::size_t k = 0; k < pixels.bgra.size(); k += 4) {
+    pixels.bgra[k + 2] = 255;
+    pixels.bgra[k + 3] = (k / 4) % 40 < 20 ? 255 : 0;  // 오른쪽 절반 투명
+  }
+  ImageSpec png;
+  png.source = pixels;
+  png.rect = {60, 60, 160, 80};
+  edit::AddImageCommand add_png(0, png);
+  ASSERT_TRUE(add_png.execute(*doc));
+  Bitmap gray;
+  gray.width = gray.height = 16;
+  gray.stride = 64;
+  gray.pixels.assign(16 * 16 * 4, 96);
+  auto jpeg = image::encode_jpeg(gray);
+  ASSERT_TRUE(jpeg);
+  ImageSpec jpg;
+  jpg.source = JpegBytes{*jpeg, 16, 16};
+  jpg.rect = {300, 300, 96, 96};
+  edit::AddImageCommand add_jpg(0, jpg);
+  ASSERT_TRUE(add_jpg.execute(*doc));
+  const auto saved = out("images.pdf");
+  ASSERT_TRUE(save_document_safely(*doc, saved, {}));
+  expect_no_new_syntax_problems(testdata("scanned.pdf"), saved);
+  expect_same_rendering(saved, "images");
+}
+
+}  // namespace
+}  // namespace onpdf::engine

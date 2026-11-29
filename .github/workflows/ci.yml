@@ -75,6 +75,11 @@ jobs:
         if: runner.os == 'Linux'
         run: python3 testdata/gen/make_all.py --check
 
+      # 독립 엔진 호환 (#173): QA 체크리스트 E 절 저장본을 Poppler 로 렌더·추출·글꼴 확인 — 도구만(제품 의존성 아님)
+      - name: Install Poppler
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq poppler-utils && pdftoppm -v
+
       - name: Configure
         run: cmake --preset ${{ matrix.preset }}
         env:
@@ -88,6 +93,7 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
           ONPDF_CORPUS_REQUIRED: 1  # 코퍼스 파일이 빠지면 SKIP 이 아니라 실패 (#119)
+          ONPDF_POPPLER_REQUIRED: ${{ runner.os == 'Linux' && '1' || '' }}  # Linux 는 Poppler 가 없으면 실패 (#173)
 
   app:
     name: app-linux (Qt)

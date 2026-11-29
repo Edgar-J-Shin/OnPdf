@@ -219,6 +219,51 @@ TEST(QpdfTools, MergeRecoversDamagedInputWithWarnings) {
 }
 
 // 분할: 범위마다 추출해 전부-또는-없음으로 쓴다
+// 이모지·공백·한글 경로의 병합·분할 (#173, QA G-5): 입력·출력·분할 이름 패턴 모두
+TEST(QpdfTools, EmojiPathsMergeAndSplit) {
+  ScopedTempDir dir;
+  const auto folder = dir.path() / path_from_utf8("병합 🧩 폴더");
+  std::filesystem::create_directories(folder);
+  const auto a = folder / path_from_utf8("첫째 😀.pdf");
+  const auto b = folder / path_from_utf8("둘째 🎉.pdf");
+  std::filesystem::copy_file(testdata("bookmarks.pdf"), a);
+  std::filesystem::copy_file(testdata("simple.pdf"), b);
+  const auto merged = folder / path_from_utf8("합본 📚.pdf");
+  auto saved = merge_safely({{a, ""}, {b, ""}}, merged, 12);
+  ASSERT_TRUE(saved) << saved.error().message;
+  EXPECT_EQ(*QpdfTools::page_count(merged), 12);
+  const StructureInput in{merged, ""};
+  const auto ranges = ranges_every(5, 12);
+  std::vector<std::filesystem::path> outs;
+  for (std::size_t i = 0; i < ranges.size(); ++i) {
+    outs.push_back(folder /
+                   path_from_utf8(output_name("조각 %d 🧩.pdf", static_cast<int>(i) + 1,
+                                              static_cast<int>(ranges.size()), ranges[i], 12)));
+  }
+  SafeWriteHooks hooks;
+  hooks.write = [&](const std::vector<std::filesystem::path>& temps) -> Result<void> {
+    for (std::size_t i = 0; i < temps.size(); ++i) {
+      if (auto r = QpdfTools::extract(in, ranges[i], temps[i]); !r)
+        return std::unexpected(r.error());
+    }
+    return {};
+  };
+  hooks.verify = [&](std::size_t i, const std::filesystem::path&,
+                     const std::filesystem::path& temp) -> Result<void> {
+    auto n = QpdfTools::page_count(temp);
+    if (!n) return std::unexpected(n.error());
+    if (*n != ranges[i].last - ranges[i].first + 1)
+      return make_error(ErrorCode::kSaveVerifyFailed, "pages");
+    return {};
+  };
+  ASSERT_TRUE(write_files_safely(outs, hooks));
+  for (std::size_t i = 0; i < outs.size(); ++i) {
+    ASSERT_TRUE(std::filesystem::exists(outs[i])) << path_to_utf8(outs[i]);
+    EXPECT_EQ(*QpdfTools::page_count(outs[i]), ranges[i].last - ranges[i].first + 1);
+  }
+  EXPECT_EQ(files_in(folder), 3u + outs.size()) << "입력 2 + 합본 + 조각, 임시 파일 없음";
+}
+
 TEST(QpdfTools, ExtractRangesAllOrNothing) {
   ScopedTempDir dir;
   const StructureInput in{testdata("bookmarks.pdf"), ""};
