@@ -635,6 +635,25 @@ TEST_F(PageOpsTest, SignatureWarningCancelLeavesDocument) {
   EXPECT_FALSE(window_.isWindowModified());
 }
 
+// 빈 서명 칸만 있는 문서는 서명 문서가 아니다 (#165): 구조 편집에 서명 경고가 뜨지 않는다
+// when_dialog 는 대화상자가 안 뜨면 타이머가 테스트 뒤까지 남으므로 이 범위의 타이머로 지켜본다
+TEST_F(PageOpsTest, EmptySignatureFieldDoesNotWarn) {
+  open_copy("form-fields.pdf");
+  bool warned = false;
+  QTimer guard;
+  guard.setInterval(10);
+  QObject::connect(&guard, &QTimer::timeout, [&warned] {
+    if (QWidget* w = test::find_dialog("signature_warning")) {
+      warned = true;
+      if (auto* box = qobject_cast<QMessageBox*>(w)) box->reject();
+    }
+  });
+  guard.start();
+  ASSERT_TRUE(window_.delete_pages({1}));
+  ASSERT_TRUE(spin_until([&] { return idle() && window_.document_view()->page_count() == 1; }));
+  EXPECT_FALSE(warned);
+}
+
 // macOS 가 Finder·Dock 에서 연 문서는 QFileOpenEvent 로 온다 (#90) — 앱에 설치한 필터가 창에서 연다
 TEST_F(EditTest, FileOpenEventOpensTheDocument) {
   FileOpenFilter filter(window_);

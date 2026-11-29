@@ -1258,37 +1258,101 @@ double media_box_area(QPDFPageObjectHelper& page) {
 
 }  // namespace
 
-Result<std::vector<RenderHazard>> QpdfTools::scan_render_hazards(
-    const std::vector<std::uint8_t>& bytes, std::string_view password) {
+namespace {
+
+std::vector<RenderHazard> hazards_of(QPDF& q) {
+  HazardScan scan;
+  auto pages = QPDFPageDocumentHelper(q).getAllPages();
+  for (std::size_t i = 0; i < pages.size(); ++i) {
+    QPDFPageObjectHelper& page = pages[i];
+    const int index = static_cast<int>(i);
+    const double area = media_box_area(page);
+    // 쪽마다 방문 집합을 새로 — 같은 Form 을 여러 쪽이 쓰면 쪽마다 판정해야 한다
+    scan.visited.clear();
+    walk_resources(page.getAttribute("/Resources", false), index, area, 0, scan);
+    walk_annotations(page.getObjectHandle(), index, area, scan);
+  }
+  std::vector<RenderHazard> out;
+  out.reserve(scan.best.size());
+  for (auto& [page, hazard] : scan.best) out.push_back(hazard);
+  std::sort(out.begin(), out.end(),
+            [](const RenderHazard& a, const RenderHazard& b) { return a.page < b.page; });
+  return out;
+}
+
+SignatureScan signatures_of(QPDF& q) {
+  SignatureScan scan;
+  QPDFObjectHandle root = q.getRoot();
+  // AcroForm 이 없으면 도우미를 만들지 않는다 — 분석이 모든 쪽의 주석을 훑는다
+  QPDFObjectHandle acro_form = root.getKey("/AcroForm");
+  if (acro_form.isDictionary() && acro_form.getKey("/Fields").isArray()) {
+    // getFormFields 는 /Fields 를 따라 말단 필드를 모은다(순환은 qpdf 가 막는다). getFieldType·
+    // getValue 는 /FT·/V 상속을 본다
+    QPDFAcroFormDocumentHelper acro(q);
+    for (QPDFFormFieldObjectHelper& field : acro.getFormFields()) {
+      if (field.getFieldType() != "/Sig") continue;
+      if (field.getValue().isDictionary()) {
+        ++scan.signed_fields;
+      } else {
+        ++scan.empty_fields;
+      }
+    }
+  }
+  QPDFObjectHandle perms = root.getKey("/Perms");
+  if (perms.isDictionary()) {
+    scan.doc_mdp = perms.hasKey("/DocMDP");
+    scan.usage_rights = perms.hasKey("/UR3") || perms.hasKey("/UR");
+  }
+  return scan;
+}
+
+// 메모리의 문서를 qpdf 로 열어 fn(q) — 예외는 kPasswordRequired/kInvalidFormat
+template <class Fn>
+auto with_memory_document(const std::vector<std::uint8_t>& bytes, std::string_view password,
+                          Fn&& fn) -> Result<decltype(fn(std::declval<QPDF&>()))> {
   try {
     QPDF q;
     q.setSuppressWarnings(true);
     const std::string pw(password);
     q.processMemoryFile("document", reinterpret_cast<const char*>(bytes.data()), bytes.size(),
                         pw.empty() ? nullptr : pw.c_str());
-    HazardScan scan;
-    auto pages = QPDFPageDocumentHelper(q).getAllPages();
-    for (std::size_t i = 0; i < pages.size(); ++i) {
-      QPDFPageObjectHelper& page = pages[i];
-      const int index = static_cast<int>(i);
-      const double area = media_box_area(page);
-      // 쪽마다 방문 집합을 새로 — 같은 Form 을 여러 쪽이 쓰면 쪽마다 판정해야 한다
-      scan.visited.clear();
-      walk_resources(page.getAttribute("/Resources", false), index, area, 0, scan);
-      walk_annotations(page.getObjectHandle(), index, area, scan);
-    }
-    std::vector<RenderHazard> out;
-    out.reserve(scan.best.size());
-    for (auto& [page, hazard] : scan.best) out.push_back(hazard);
-    std::sort(out.begin(), out.end(),
-              [](const RenderHazard& a, const RenderHazard& b) { return a.page < b.page; });
-    return out;
+    return fn(q);
   } catch (const std::exception& e) {
     const std::string what = e.what();
     return make_error(
         is_password_error(what) ? ErrorCode::kPasswordRequired : ErrorCode::kInvalidFormat,
         "qpdf: " + tidy_error(what));
   }
+}
+
+}  // namespace
+
+Result<std::vector<RenderHazard>> QpdfTools::scan_render_hazards(
+    const std::vector<std::uint8_t>& bytes, std::string_view password) {
+  return with_memory_document(bytes, password, hazards_of);
+}
+
+// ---------------------------------------------------------------- 서명 판정 (#165)
+
+Result<SignatureScan> QpdfTools::scan_signatures(const std::vector<std::uint8_t>& bytes,
+                                                 std::string_view password) {
+  return with_memory_document(bytes, password, signatures_of);
+}
+
+Result<DocumentScan> QpdfTools::scan_document(const std::vector<std::uint8_t>& bytes,
+                                              std::string_view password) {
+  return with_memory_document(bytes, password, [](QPDF& q) {
+    DocumentScan out;
+    try {
+      out.hazards = hazards_of(q);
+    } catch (const std::exception&) {  // 위험 없음으로 둔다 — scan_render_hazards 실패와 같다
+    }
+    try {
+      out.signatures = signatures_of(q);
+    } catch (const std::exception&) {  // 호출자가 보수적으로(PDFium 원시 개수)
+    }
+    return out;
+  });
 }
 
 }  // namespace onpdf::engine

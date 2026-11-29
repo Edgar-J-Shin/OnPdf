@@ -273,7 +273,7 @@ TEST_F(FormToolTest, SaveCommitsOpenEditor) {
 }
 
 // 한글 값은 저장 때 번들 글꼴 서브셋을 임베딩한 AP 로 (#163): 받는 쪽에 한국어 글꼴이 없어도
-// 보인다. form-fields.pdf 는 빈 서명 칸 때문에 증분 저장(대상 아님)이라 서명 칸 없는 파일로 본다
+// 보인다
 TEST_F(FormToolTest, SaveEmbedsFontForKoreanValue) {
   ASSERT_TRUE(window_.set_text_font(
       QString::fromStdString(onpdf::path_to_utf8(testdata("fonts") / "NotoSansKR-subset.ttf"))));

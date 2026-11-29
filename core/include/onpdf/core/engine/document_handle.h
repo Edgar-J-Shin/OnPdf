@@ -45,7 +45,7 @@ struct DocumentInfo {
   view::PrintPreferences print;  // 인쇄 권한·문서 인쇄 기본값
   EditPermissions
       permissions;  // 편집 권한 (종류별). 소유자 암호로 열었거나 암호화되지 않았으면 모두 참
-  int signature_count = 0;               // 전자서명 수. 0 보다 크면 저장은 증분 저장
+  int signature_count = 0;  // 보존할 서명 수(빈 서명 칸 제외, #165). 0 보다 크면 저장은 증분 저장
   FormType form_type = FormType::kNone;  // AcroForm·XFA (#51)
   std::vector<RenderHazard> hazards;  // 열 때 찾은 렌더 위험 쪽 (#121). 구조 편집 뒤에는 갱신 안 함
 };
