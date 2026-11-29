@@ -88,6 +88,15 @@ onpdf_add_test(onpdf_corpus_tests
 target_compile_definitions(onpdf_corpus_tests PRIVATE ONPDF_TEST_GLOBAL_PDFIUM=1)
 set_tests_properties(onpdf_corpus_tests PROPERTIES TIMEOUT 900 LABELS corpus)
 
+# 독립 엔진 호환 (#173): QA 체크리스트 E 절 저장본을 Poppler(pdftoppm·pdftotext·pdffonts)로 확인.
+# 도구가 없으면 SKIP, ONPDF_POPPLER_REQUIRED=1 이면 실패 (CI linux-x64)
+onpdf_add_test(onpdf_compat_tests
+  compat/compat_test.cpp
+)
+target_compile_definitions(onpdf_compat_tests PRIVATE ONPDF_TEST_GLOBAL_PDFIUM=1)
+target_link_libraries(onpdf_compat_tests PRIVATE onpdf::edit)
+set_tests_properties(onpdf_compat_tests PROPERTIES TIMEOUT 300 LABELS compat)
+
 onpdf_add_test(onpdf_worker_tests
   unit/pdfium_worker_test.cpp
   unit/document_handle_test.cpp

@@ -232,12 +232,17 @@ jobs:
       - name: Self-test the packaged app
         shell: pwsh
         run: |
-          # 한글 경로에서도 열리는지 (경로 변환은 path_from_utf8 규칙)
-          $dir = Join-Path $env:RUNNER_TEMP "한글 경로"
-          New-Item -ItemType Directory -Force -Path $dir | Out-Null
-          foreach ($src in @("testdata/simple.pdf", "testdata/한글 파일명.pdf")) {
-            $pdf = Join-Path $dir (Split-Path $src -Leaf)
-            Copy-Item $src $pdf
+          # 한글·이모지·공백 경로에서도 열리는지 (경로 변환은 path_from_utf8 규칙, QA G-5 #173)
+          $cases = @(
+            @{ dir = "한글 경로"; src = "testdata/simple.pdf"; name = "simple.pdf" },
+            @{ dir = "한글 경로"; src = "testdata/한글 파일명.pdf"; name = "한글 파일명.pdf" },
+            @{ dir = "이모지 📄 경로"; src = "testdata/simple.pdf"; name = "문서 😀.pdf" }
+          )
+          foreach ($c in $cases) {
+            $dir = Join-Path $env:RUNNER_TEMP $c.dir
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            $pdf = Join-Path $dir $c.name
+            Copy-Item $c.src $pdf
             # GUI 실행 파일이라 표준 출력이 없다 — 종료 코드로 판정. 대화상자 등으로 멈추면 2분 뒤 실패
             $p = Start-Process -FilePath "$env:STAGE/onpdf_app.exe" -ArgumentList @('--self-test', "`"$pdf`"") -PassThru
             if (-not $p.WaitForExit(120000)) { $p.Kill(); Write-Output "::error::self-test timed out: $pdf"; exit 1 }
@@ -307,6 +312,48 @@ jobs:
             & $signtool.FullName verify /pa /v $env:SETUP
             if ($LASTEXITCODE -ne 0) { exit 1 }
           }
+      - name: Upgrade from the previous release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # QA A-5 (#173): 직전 공개 릴리스를 실제로 설치한 위에 새 설치기를 돌린다 — 버전이 바뀌고, 사용자 설정
+          # (HKCU\Software\OnPdf\OnPdf)은 남고, 이전 판에만 있던 파일은 남지 않아야 한다. 이전 릴리스가 없거나
+          # 받지 못하면 건너뛴다 (합성 리허설은 다음 단계가 항상 한다)
+          $tags = gh release list --repo $env:GITHUB_REPOSITORY --limit 10 --json tagName,isDraft,isPrerelease --jq '[.[] | select((.isDraft or .isPrerelease) | not) | .tagName] | .[]'
+          $prev = $tags | Where-Object { $_ -ne "v$env:VERSION" } | Select-Object -First 1
+          if (-not $prev) { Write-Output "::notice::no previous release to upgrade from"; exit 0 }
+          $dl = Join-Path $env:RUNNER_TEMP "prev-release"
+          gh release download $prev --repo $env:GITHUB_REPOSITORY --pattern '*-windows-x64-setup.exe' --dir $dl
+          $prevsetup = Get-ChildItem $dl -Filter '*-setup.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($null -eq $prevsetup) { Write-Output "::notice::could not download the installer of $prev"; exit 0 }
+          $appdir = Join-Path $env:LOCALAPPDATA "Programs\OnPdf"
+          $uninstkey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{6F5FEE03-64B4-45E4-A23D-1AC76FAB33AC}_is1"
+          $p0 = Start-Process -FilePath $prevsetup.FullName -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -PassThru
+          if (-not $p0.WaitForExit(180000)) { $p0.Kill(); Write-Output "::error::install of $prev timed out"; exit 1 }
+          if ($p0.ExitCode -ne 0) { Write-Output "::error::install of $prev failed: $($p0.ExitCode)"; exit 1 }
+          $oldver = (Get-ItemProperty $uninstkey).DisplayVersion
+          Write-Output "installed $prev (DisplayVersion $oldver)"
+          $oldfiles = Get-ChildItem $appdir -Recurse -File | ForEach-Object { $_.FullName.Substring($appdir.Length + 1) }
+          New-Item -Path "HKCU:\Software\OnPdf\OnPdf" -Force | Out-Null
+          Set-ItemProperty -Path "HKCU:\Software\OnPdf\OnPdf" -Name "qa_upgrade_marker" -Value "1"
+          $p = Start-Process -FilePath (Resolve-Path $env:SETUP) -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -PassThru
+          if (-not $p.WaitForExit(180000)) { $p.Kill(); Write-Output "::error::upgrade from $prev timed out"; exit 1 }
+          if ($p.ExitCode -ne 0) { Write-Output "::error::upgrade from $prev failed: $($p.ExitCode)"; exit 1 }
+          $newver = (Get-ItemProperty $uninstkey).DisplayVersion
+          if ($newver -ne $env:VERSION) { Write-Output "::error::DisplayVersion after upgrade is '$newver', expected $env:VERSION"; exit 1 }
+          $marker = (Get-ItemProperty -Path "HKCU:\Software\OnPdf\OnPdf" -ErrorAction SilentlyContinue).qa_upgrade_marker
+          if ($marker -ne "1") { Write-Output "::error::user settings were lost by the upgrade"; exit 1 }
+          $stage = (Resolve-Path $env:STAGE).Path
+          $leftover = $oldfiles | Where-Object { -not (Test-Path (Join-Path $stage $_)) -and ($_ -notlike 'unins*') -and (Test-Path (Join-Path $appdir $_)) }
+          if ($leftover) { $leftover | ForEach-Object { Write-Output "::error::file only in $prev survived the upgrade: $_" }; exit 1 }
+          Write-Output "upgrade $prev ($oldver) -> $env:VERSION OK"
+          Remove-ItemProperty -Path "HKCU:\Software\OnPdf\OnPdf" -Name "qa_upgrade_marker"
+          $unins = Get-ChildItem $appdir -Filter "unins*.exe" | Select-Object -First 1
+          $u = Start-Process -FilePath $unins.FullName -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -PassThru
+          if (-not $u.WaitForExit(120000)) { $u.Kill(); Write-Output "::error::uninstall after upgrade timed out"; exit 1 }
+          for ($i = 0; $i -lt 30; $i++) { if (-not (Test-Path $appdir)) { break }; Start-Sleep -Seconds 1 }
+          if (Test-Path $appdir) { Write-Output "::error::install folder remains after uninstalling the upgraded app"; exit 1 }
       - name: Self-test the installer
         shell: pwsh
         run: |
@@ -327,13 +374,16 @@ jobs:
           if (Test-Path $stale) { Get-Content $log | Select-String -Pattern "previous|Uninstall" | Select-Object -First 10; Write-Output "::error::stale file from the previous version survived the upgrade"; exit 1 }
           if (-not (Test-Path $exe)) { Get-Content $log; Write-Output "::error::installed exe not found after upgrade: $exe"; exit 1 }
           Write-Output "upgrade removed the previous version's stale file"
-          $dir = Join-Path $env:RUNNER_TEMP "설치 점검"
+          $dir = Join-Path $env:RUNNER_TEMP "설치 점검 📄"
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
           Copy-Item "testdata/한글 파일명.pdf" $dir
-          $t = Start-Process -FilePath $exe -ArgumentList @('--self-test', "`"$(Join-Path $dir '한글 파일명.pdf')`"") -PassThru
-          if (-not $t.WaitForExit(120000)) { $t.Kill(); Write-Output "::error::installed self-test timed out"; exit 1 }
-          Write-Output "installed self-test -> $($t.ExitCode)"
-          if ($t.ExitCode -ne 0) { exit 1 }
+          Copy-Item "testdata/simple.pdf" (Join-Path $dir "문서 😀.pdf")
+          foreach ($name in @('한글 파일명.pdf', '문서 😀.pdf')) {
+            $t = Start-Process -FilePath $exe -ArgumentList @('--self-test', "`"$(Join-Path $dir $name)`"") -PassThru
+            if (-not $t.WaitForExit(120000)) { $t.Kill(); Write-Output "::error::installed self-test timed out: $name"; exit 1 }
+            Write-Output "installed self-test $name -> $($t.ExitCode)"
+            if ($t.ExitCode -ne 0) { exit 1 }
+          }
           $openwith = Get-ItemProperty -Path "HKCU:\Software\Classes\.pdf\OpenWithProgids" -ErrorAction SilentlyContinue
           if ($null -eq $openwith -or $null -eq $openwith.PSObject.Properties['OnPdf.Document']) { Write-Output "::error::OpenWithProgids registration missing"; exit 1 }
           $default = (Get-ItemProperty -Path "HKCU:\Software\Classes\.pdf" -ErrorAction SilentlyContinue).'(default)'
@@ -484,6 +534,10 @@ jobs:
             cp "$src" "$dir/"
             $runner "$APP/Contents/MacOS/onpdf_app" --self-test "$dir/$(basename "$src")"
           done
+          # 이모지·공백 경로 (QA G-5, #173)
+          emoji="$RUNNER_TEMP/이모지 📄 경로"; mkdir -p "$emoji"
+          cp testdata/simple.pdf "$emoji/문서 😀.pdf"
+          $runner "$APP/Contents/MacOS/onpdf_app" --self-test "$emoji/문서 😀.pdf"
       - name: Create DMG
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
