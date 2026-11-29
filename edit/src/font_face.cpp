@@ -4,6 +4,7 @@
 #include "onpdf/core/platform/path.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -131,6 +132,47 @@ bool FontFace::is_cff() const noexcept {
 }
 unsigned FontFace::face_index() const noexcept {
   return impl_->face_index;
+}
+
+int FontFace::advance_1000(std::uint32_t gid) const {
+  const Font font = impl_->make_font();
+  const hb_position_t advance = hb_font_get_glyph_h_advance(font.get(), gid);
+  return static_cast<int>(std::lround(advance * 1000.0 / static_cast<double>(upem())));
+}
+
+FontMetrics FontFace::metrics(const std::vector<std::uint32_t>& gids) const {
+  const Font font = impl_->make_font();
+  const double scale = 1000.0 / static_cast<double>(upem());
+  auto to1000 = [&](double v) { return static_cast<int>(std::lround(v * scale)); };
+  FontMetrics m;
+  hb_font_extents_t extents{};
+  if (hb_font_get_h_extents(font.get(), &extents)) {  // shape 의 ascent/descent 와 같은 값
+    m.ascent = to1000(extents.ascender);
+    m.descent = to1000(extents.descender);
+  } else {
+    m.ascent = 880;
+    m.descent = -120;
+  }
+  hb_position_t cap = 0;
+  m.cap_height = hb_ot_metrics_get_position(font.get(), HB_OT_METRICS_TAG_CAP_HEIGHT, &cap)
+                     ? to1000(cap)
+                     : m.ascent * 7 / 10;
+  bool any = false;
+  for (const std::uint32_t gid : gids) {
+    hb_glyph_extents_t e{};
+    if (!hb_font_get_glyph_extents(font.get(), gid, &e) || e.width == 0) continue;
+    const std::array<int, 4> box{to1000(e.x_bearing), to1000(e.y_bearing + e.height),
+                                 to1000(e.x_bearing + e.width), to1000(e.y_bearing)};
+    if (!any) {
+      m.bbox = box;
+      any = true;
+    } else {
+      m.bbox = {std::min(m.bbox[0], box[0]), std::min(m.bbox[1], box[1]),
+                std::max(m.bbox[2], box[2]), std::max(m.bbox[3], box[3])};
+    }
+  }
+  if (!any) m.bbox = {0, m.descent, 1000, m.ascent};
+  return m;
 }
 
 std::string FontFace::style_name() const {

@@ -677,7 +677,8 @@ TEST(SaveDocument, ForeignOttoFontIsLeftAlone) {
   EXPECT_EQ(census->fontfile2_otto, 1);
   // 그 파일을 "다른 프로그램 산출물"로 보고 빈 키·다른 키로 재작성
   const auto out = dir / "rewritten.pdf";
-  auto report = QpdfTools::rewrite(raw, out, {}, RewriteOptions{{"0000000000000000"}});
+  auto report =
+      QpdfTools::rewrite(raw, out, {}, RewriteOptions{.convert_cff_keys = {"0000000000000000"}});
   ASSERT_TRUE(report) << report.error().message;
   EXPECT_EQ(report->converted_fonts, 0);
   auto census2 = QpdfTools::font_census(out);
@@ -686,7 +687,8 @@ TEST(SaveDocument, ForeignOttoFontIsLeftAlone) {
   EXPECT_EQ(census2->cid_type2, 1);
   // 맞는 키면 변환
   const auto out2 = dir / "converted.pdf";
-  auto report2 = QpdfTools::rewrite(raw, out2, {}, RewriteOptions{doc->cff_font_keys()});
+  auto report2 =
+      QpdfTools::rewrite(raw, out2, {}, RewriteOptions{.convert_cff_keys = doc->cff_font_keys()});
   ASSERT_TRUE(report2) << report2.error().message;
   EXPECT_EQ(report2->converted_fonts, 1);
 }

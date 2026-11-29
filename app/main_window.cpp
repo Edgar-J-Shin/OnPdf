@@ -9,6 +9,7 @@
 #include "onpdf/edit/add_text_command.h"
 #include "onpdf/edit/annotation_commands.h"
 #include "onpdf/edit/delete_pages.h"
+#include "onpdf/edit/form_appearance.h"
 #include "onpdf/edit/insert_pages.h"
 #include "onpdf/edit/move_pages.h"
 #include "onpdf/edit/object_commands.h"
@@ -1275,11 +1276,13 @@ bool MainWindow::set_text_font(const QString& path) {
   if (!face) {
     text_font_.reset();
     text_font_path_.clear();
+    form_appearance_builder_.reset();
     update_edit_actions();
     return false;
   }
   text_font_ = *face;
   text_font_path_ = path;
+  form_appearance_builder_ = std::make_shared<edit::FontFormAppearanceBuilder>(text_font_);
   update_edit_actions();
   return true;
 }
@@ -2329,9 +2332,11 @@ bool MainWindow::start_save(const QString& path, std::function<void()> then) {
   UiDispatcher* dispatcher = &dispatcher_;
   QPointer<MainWindow> self(this);
   const int generation = document_generation_;  // 문서를 열 때마다 증가
+  engine::SaveOptions options;
+  options.form_appearances = form_appearance_builder_;  // 폼 한글 값 AP 임베딩 (#163)
   session_.handle().save(
       onpdf::path_from_utf8(std::string(utf8.constData(), static_cast<std::size_t>(utf8.size()))),
-      {},
+      std::move(options),
       // 워커 스레드: 메인으로 넘기기만
       [dispatcher, self, path, generation,
        then = std::move(then)](onpdf::Result<engine::SaveResult> result) {

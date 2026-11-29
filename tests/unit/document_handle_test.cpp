@@ -2,6 +2,7 @@
 
 #include "onpdf/core/engine/pdfium_document.h"
 #include "onpdf/core/engine/pdfium_worker.h"
+#include "onpdf/core/engine/qpdf_tools.h"
 
 #include "../test_support.h"
 #include <chrono>
@@ -143,6 +144,35 @@ TEST_F(DocumentHandleTest, SignedDocumentSavesIncrementally) {
   auto saved = get_or_fail(saved_future);
   ASSERT_TRUE(saved) << saved.error().message;
   EXPECT_TRUE(saved->incremental);
+}
+
+// 빈 서명 칸만 있는 문서는 서명 문서가 아니다 (#165): 비증분 저장이고 서명 칸은 남는다.
+// /Kids 아래 서명(PDFium 이 못 세는 것)은 증분 저장 — 놓침 방지
+TEST_F(DocumentHandleTest, EmptySignatureFieldSavesNormally) {
+  auto opened_future = DocumentHandle::open(worker_, testdata("form-fields.pdf"));
+  auto opened = get_or_fail(opened_future);
+  ASSERT_TRUE(opened) << opened.error().message;
+  EXPECT_EQ(opened->info().signature_count, 0);
+  onpdf::test::ScopedTempDir dir;
+  const auto target = dir / "form.pdf";
+  auto saved_future = opened->save(target);
+  auto saved = get_or_fail(saved_future);
+  ASSERT_TRUE(saved) << saved.error().message;
+  EXPECT_FALSE(saved->incremental);
+  auto scan = QpdfTools::scan_signatures(onpdf::test::read_bytes(target));
+  ASSERT_TRUE(scan) << scan.error().message;
+  EXPECT_EQ(scan->empty_fields, 1) << "빈 서명 칸은 저장본에 남는다";
+
+  for (const char* file : {"signature-nested.pdf", "signature-ur3.pdf"}) {
+    auto signed_future = DocumentHandle::open(worker_, testdata(file));
+    auto signed_doc = get_or_fail(signed_future);
+    ASSERT_TRUE(signed_doc) << file << ": " << signed_doc.error().message;
+    EXPECT_EQ(signed_doc->info().signature_count, 1) << file;
+    auto kept_future = signed_doc->save(dir / file);
+    auto kept = get_or_fail(kept_future);
+    ASSERT_TRUE(kept) << file << ": " << kept.error().message;
+    EXPECT_TRUE(kept->incremental) << file;
+  }
 }
 
 TEST_F(DocumentHandleTest, OpenReturnsPrintPreferences) {

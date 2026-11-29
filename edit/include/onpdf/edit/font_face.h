@@ -7,6 +7,7 @@
 
 #include "onpdf/core/error.h"
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -41,6 +42,15 @@ struct FontSubset {
   unsigned glyph_count = 0;
 };
 
+// 글꼴 지표 (1000 단위, 변형 폰트는 wght 400 — subset 과 같은 인스턴스). PDF FontDescriptor 용
+// (#163)
+struct FontMetrics {
+  int ascent = 0;
+  int descent = 0;  // 음수
+  int cap_height = 0;
+  std::array<int, 4> bbox{};  // 주어진 글리프 외곽 합집합 (llx lly urx ury)
+};
+
 class FontFace {
  public:
   ~FontFace();
@@ -62,6 +72,10 @@ class FontFace {
   // gids(원본 GID) 만 남긴 정적 서브셋. .notdef(0) 는 항상 포함
   [[nodiscard]] Result<FontSubset> subset(const std::vector<std::uint32_t>& gids) const;
   [[nodiscard]] unsigned upem() const noexcept;
+  // 글리프 기본 전진폭(1000 단위, 커닝 없음 — PDF /W 와 같은 값). 서브셋은 GPOS 를 버리므로
+  // 임베딩 본문은 이 폭으로 글자를 놓는다 (#163)
+  [[nodiscard]] int advance_1000(std::uint32_t gid) const;
+  [[nodiscard]] FontMetrics metrics(const std::vector<std::uint32_t>& gids) const;
   [[nodiscard]] bool has_weight_axis() const noexcept;
   [[nodiscard]] std::string family_name() const;
   [[nodiscard]] std::string style_name() const;  // name ID 2 ("Regular", "Bold"…)

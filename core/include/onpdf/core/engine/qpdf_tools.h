@@ -4,6 +4,7 @@
 // PDFium 과 무관하므로 어느 스레드에서든 부를 수 있다 (한 번에 하나씩 — 호출자가 직렬화).
 // 출력은 호출자가 write_files_safely 의 임시 파일을 넘겨 "임시 → 검증 → 교체" 를 지킨다
 
+#include "onpdf/core/engine/form_appearance.h"
 #include "onpdf/core/engine/render_hazard.h"
 #include "onpdf/core/error.h"
 #include "onpdf/core/page_ranges.h"
@@ -12,6 +13,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -27,14 +29,20 @@ struct StructureInput {
 struct JobReport {
   std::vector<std::string> warnings;  // qpdf 경고 (손상 복구 등). 비어 있지 않아도 성공이다
   int converted_fonts = 0;            // rewrite 가 CFF 규격으로 바꾼 글꼴 수 (#73)
+  int form_appearances = 0;           // rewrite 가 임베딩 글꼴로 다시 그린 폼 위젯 수 (#163)
 };
 
 // rewrite 옵션 (#73): OnPdf 가 FPDFText_LoadCidType2Font 로 넣은 OTF(CFF) 서브셋은 /FontFile2 안의
 // CFF 라 규격 위반이다. FontFile2 바이트의 FNV-1a 64 hex(= 엔진의 서브셋 key)가 convert_cff_keys 에
 // 있으면 FontFile3/OpenType + CIDFontType0
 // + charset 항등으로 바꾼다. 비어 있으면 재작성만 한다
+// form_fields·form_builder (#163): 이 이름의 텍스트 칸·콤보 위젯 가운데 AP 가 비임베딩 Type0 글꼴을
+// 쓰는 것(PDFium 의 CJK 대체)의 `/Tx BMC … EMC` 본문을 빌더가 만든 임베딩 서브셋 본문으로 바꾼다.
+// 빌더 오류·대상 없음이면 그 부분만 건너뛴다(재작성은 계속)
 struct RewriteOptions {
   std::vector<std::string> convert_cff_keys;
+  std::vector<std::string> form_fields;
+  const FormAppearanceBuilder* form_builder = nullptr;  // 비소유 — 호출 동안만
 };
 
 // 글꼴 통계 (테스트·검증용)
@@ -45,6 +53,28 @@ struct FontCensus {
   int fontfile3_opentype = 0;
   int cid_to_gid_maps = 0;
   bool charsets_identity = true;  // FontFile3/OpenType 의 CID-keyed CFF charset 이 모두 항등
+};
+
+// 서명 판정 (#165): 빈 서명 칸(/V 없음)은 서명이 아니다. PDFium FPDF_GetSignatureCount 는 최상위
+// /Fields 의 /FT /Sig 를 값과 무관하게 세고, /Kids 아래(상속 /FT) 서명은 놓친다
+struct SignatureScan {
+  int signed_fields = 0;      // /FT /Sig(상속 포함) + /V 가 사전
+  int empty_fields = 0;       // /FT /Sig 이고 /V 가 사전이 아님 (정보용)
+  bool doc_mdp = false;       // /Root /Perms /DocMDP — 인증 서명
+  bool usage_rights = false;  // /Root /Perms /UR3 (또는 /UR) — Reader 확장 기능
+  // 비증분 저장이 깨뜨릴 서명 수. /DocMDP 는 보통 서명 칸의 /V 와 같은 사전이라 칸이 없을 때만
+  // 더한다
+  [[nodiscard]] int preserved() const {
+    return signed_fields + (usage_rights ? 1 : 0) + (doc_mdp && signed_fields == 0 ? 1 : 0);
+  }
+};
+
+// 열 때 한 번의 qpdf 파싱으로 두 검사 (#121·#165). 파싱이 비용의 거의 전부라(코퍼스 최대 1.1초,
+// 디버그) 따로 열지 않는다. 두 검사는 서로 격리된다 — 한쪽이 구조 오류로 실패해도 다른 쪽은 남는다
+// (AcroForm 이 깨진 파일이 렌더 위험 거절(#121)을 빼면 안 된다). 실패한 쪽은 nullopt
+struct DocumentScan {
+  std::optional<std::vector<RenderHazard>> hazards;
+  std::optional<SignatureScan> signatures;
 };
 
 using ProgressFn = std::function<void(int percent)>;  // 작업 스레드에서 호출된다
@@ -119,13 +149,20 @@ class QpdfTools {
   // 요구한다 (#53 검증용)
   [[nodiscard]] static Result<int> direct_annotation_count(const std::filesystem::path& file,
                                                            std::string_view password = {});
-  // 렌더 위험 검사 (#121): 쪽마다 /Resources(상속)·Form XObject·패턴 자신의 자원·주석 /AP 를 깊이 8,
-  // 방문 집합으로 걷어 타일링 패턴(PatternType 1)의 쪽당 타일 수 ≈ 쪽 면적(MediaBox) /
+  // 렌더 위험 검사 (#121): 쪽마다 /Resources(상속)·Form XObject·패턴 자신의 자원·주석 /AP 를 깊이
+  // 8, 방문 집합으로 걷어 타일링 패턴(PatternType 1)의 쪽당 타일 수 ≈ 쪽 면적(MediaBox) /
   // (|XStep·YStep|·|det(Matrix)|) 를 추정한다. kMaxPatternTilesPerPage 를 넘거나 0·비유한이면
   // RenderHazard(쪽마다 가장 큰 것 하나). 열지 못하면 kPasswordRequired/kInvalidFormat — 호출자는
   // "위험 없음" 으로 두고 PDFium 에 맡긴다
   [[nodiscard]] static Result<std::vector<RenderHazard>> scan_render_hazards(
       const std::vector<std::uint8_t>& bytes, std::string_view password = {});
+  // 서명 판정 (#165): AcroForm 필드 트리 전체의 서명 칸과 /Perms. 열지 못하면
+  // kPasswordRequired/kInvalidFormat — 호출자는 보수적으로(서명 있음 쪽) 판단한다
+  [[nodiscard]] static Result<SignatureScan> scan_signatures(const std::vector<std::uint8_t>& bytes,
+                                                             std::string_view password = {});
+  // scan_render_hazards + scan_signatures 를 한 번 열어서
+  [[nodiscard]] static Result<DocumentScan> scan_document(const std::vector<std::uint8_t>& bytes,
+                                                          std::string_view password = {});
 };
 
 }  // namespace onpdf::engine

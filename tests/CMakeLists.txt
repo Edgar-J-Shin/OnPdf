@@ -54,6 +54,7 @@ onpdf_add_test(onpdf_unit_tests
   unit/form_test.cpp
   unit/object_commands_test.cpp
   unit/form_commands_test.cpp
+  unit/form_appearance_test.cpp
   unit/page_ranges_test.cpp
   unit/qpdf_tools_test.cpp
   unit/render_hazard_test.cpp

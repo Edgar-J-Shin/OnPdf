@@ -147,6 +147,7 @@ PdfiumDocument& PdfiumDocument::operator=(PdfiumDocument&& other) noexcept {
   next_snapshot_ = other.next_snapshot_;
   fonts_ = std::move(other.fonts_);
   cff_keys_ = std::move(other.cff_keys_);
+  form_fields_touched_ = std::move(other.form_fields_touched_);
   detached_ = std::move(other.detached_);
   next_detached_ = other.next_detached_;
   form_type_ = other.form_type_;
@@ -160,6 +161,7 @@ PdfiumDocument& PdfiumDocument::operator=(PdfiumDocument&& other) noexcept {
   next_state_ = other.next_state_;
   dropped_marks_ = std::move(other.dropped_marks_);
   hazards_ = std::move(other.hazards_);
+  signature_count_ = other.signature_count_;
   return *this;
 }
 
@@ -1685,7 +1687,32 @@ Result<void> PdfiumDocument::save_to(const std::filesystem::path& path, bool inc
 
 int PdfiumDocument::signature_count() const {
   PdfiumLibrary::assert_current_thread();
-  return std::max(0, FPDF_GetSignatureCount(doc_.get()));
+  if (signature_count_) return *signature_count_;
+  // PDFium: 최상위 /Fields 의 서명 칸 수(빈 칸 포함) 가운데 값(/V 의 /Contents)이 있는 것
+  const int raw = std::max(0, FPDF_GetSignatureCount(doc_.get()));
+  int with_value = 0;
+  for (int i = 0; i < raw; ++i) {
+    FPDF_SIGNATURE signature = FPDF_GetSignatureObject(doc_.get(), i);  // 문서 소유, 해제 없음
+    if (signature != nullptr && FPDFSignatureObj_GetContents(signature, nullptr, 0) > 0)
+      ++with_value;
+  }
+  // qpdf: 중첩 필드·/Perms 까지 본다. 못 열면 원시 개수 — 서명 문서를 놓치면 비증분 저장이
+  // 서명을 깨뜨리므로 보수적으로. 열기(open_on_worker)는 이것을 렌더 위험보다 먼저 부르므로 한
+  // 파싱으로 렌더 위험 캐시도 채운다
+  std::optional<SignatureScan> scan;
+  if (!hazards_) {
+    std::unordered_map<int, RenderHazard> map;  // qpdf 실패 = 위험 없음 (ensure_hazards 와 같다)
+    if (auto both = QpdfTools::scan_document(data_, password_)) {
+      if (both->hazards)
+        for (auto& h : *both->hazards) map.emplace(h.page, std::move(h));
+      scan = both->signatures;
+    }
+    hazards_ = std::move(map);
+  } else if (auto only = QpdfTools::scan_signatures(data_, password_)) {
+    scan = *only;
+  }
+  signature_count_ = scan ? std::max(scan->preserved(), with_value) : raw;
+  return *signature_count_;
 }
 
 EditPermissions PdfiumDocument::edit_permissions() const {
@@ -2270,6 +2297,7 @@ Result<std::vector<int>> PdfiumDocument::set_form_text(int page_index, const Fie
   }
   if (!FORM_ForceToKillFocus(form))
     return make_error(ErrorCode::kInvalidState, "FORM_ForceToKillFocus failed");
+  form_fields_touched_.insert(ref.name);  // 저장 후처리의 임베딩 AP 대상 (#163)
   return pages_of_field(ref.name, info->control_count, page_index);
 }
 
@@ -2357,6 +2385,7 @@ Result<std::vector<int>> PdfiumDocument::set_form_selection(int page_index, cons
   }
   if (!FORM_ForceToKillFocus(form))
     return make_error(ErrorCode::kInvalidState, "FORM_ForceToKillFocus failed");
+  form_fields_touched_.insert(ref.name);  // 저장 후처리의 임베딩 AP 대상 (#163)
   return pages_of_field(ref.name, info->control_count, page_index);
 }
 
