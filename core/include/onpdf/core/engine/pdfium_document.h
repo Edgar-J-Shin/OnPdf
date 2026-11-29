@@ -165,6 +165,10 @@ class PdfiumDocument final : public EditableDocument {
   // 파일에 스트림으로 저장한다 (FPDF_SaveAsCopy). incremental 이면 원본 바이트 뒤에 변경만
   // 덧붙인다(서명 보존). 원자적 교체·검증은 save_document_safely 가 맡는다
   [[nodiscard]] Result<void> save_to(const std::filesystem::path& path, bool incremental) const;
+  // 보존할 서명 수 (#165): 값(/V)이 있는 서명 칸(/Kids 아래 포함) + /Perms(DocMDP·UR3). 빈 서명
+  // 칸은 세지 않는다. qpdf 판정과 PDFium 의 값 있는 서명 수 중 큰 값, qpdf 가 못 열면 PDFium 원시
+  // 개수(빈 칸 포함 — 놓치지 않는 쪽). 첫 호출(열기) 때 원본 바이트로 정해 고정한다. 0 보다 크면
+  // 저장은 증분(서명 보존)
   [[nodiscard]] int signature_count() const;
   // 편집 권한 (보안 처리기 리비전에 따라 비트 해석). 암호화되지 않았거나 소유자 암호로 열었으면
   // 모두 참
@@ -253,6 +257,7 @@ class PdfiumDocument final : public EditableDocument {
   void ensure_hazards() const;
   [[nodiscard]] const RenderHazard* hazard_for(int page_index) const;
   mutable std::optional<std::unordered_map<int, RenderHazard>> hazards_;
+  mutable std::optional<int> signature_count_;  // 서명 판정 캐시 (#165)
 
   // 선언 순서 중요: doc_ 가 data_ 를 참조하므로 doc_ 가 먼저 소멸해야 한다.
   std::vector<std::uint8_t> data_;

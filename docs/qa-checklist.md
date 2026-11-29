@@ -92,11 +92,12 @@ v1.0 게이트 #117 의 두 번째 조건 "실기기·타 뷰어 수동 QA" 를 
 | E-2 `simple.pdf` → `e2.pdf` | 한글+영문 텍스트 상자 2개 추가(번들 글꼴), 하나는 회전 쪽 | 한글이 깨지지 않고 같은 위치. 텍스트 선택·복사가 한글로 나온다(ToUnicode) |
 | E-3 `annotations.pdf` → `e3.pdf` | 하이라이트·밑줄·메모(한글 내용)·펜·사각형(채움 50%)·원 추가, 기존 하이라이트 색 변경 | Adobe Reader 에서 **같은 모양·색·불투명도**, 메모는 아이콘 + 팝업 내용. 인쇄 플래그: Reader 의 인쇄 미리보기에 주석이 보인다 |
 | E-4 `text-lines-type3.pdf` → `e4.pdf` | Type3 줄과 한글 줄을 수정 → 대체 글꼴 선택에서 **시스템 OTF(CFF) 글꼴**(macOS: Apple SD Gothic Neo·Noto Sans CJK OTF) 을 고른다 | 저장 때 "글꼴 변환" 후처리(`FontFile3/OpenType`). Adobe Reader·미리보기(CoreGraphics)에서 **글자가 보인다**(빈 네모·물음표면 실패 — CFF charset 문제) |
-| E-5 `form-fields.pdf` → `e5.pdf` | 모든 칸 입력(한글 포함), 체크·라디오·콤보 | Adobe Reader 에서 값이 같고 한글 칸이 보인다(이 파일은 빈 서명 칸 때문에 증분 저장이라 **비임베딩** Adobe-Korea1 — Reader 가 글꼴 팩을 요구할 수 있다, 비고에 적는다). Chrome·Edge 에서도 값 표시 |
+| E-5 `form-fields.pdf` → `e5.pdf` | 모든 칸 입력(한글 포함), 체크·라디오·콤보 | Adobe Reader 에서 값이 같고 한글 칸이 보인다(빈 서명 칸은 서명이 아니라 일반 저장 — 한글 칸은 임베딩 서브셋, #165. 저장본에 빈 서명 칸이 남아 Reader 에서 서명할 수 있다). Chrome·Edge 에서도 값 표시 |
 | E-5b `form-appearance.pdf` → `e5b.pdf` | 모든 텍스트 칸·콤보(서울특별시)에 한글 입력(가운데·오른쪽·자동 크기·콤·여러 줄·회전 칸 포함) → 저장 | **Firefox(pdf.js)**·Chrome·Edge·Adobe Reader·미리보기·휴대폰에서 한글이 OnPdf 와 같은 위치·정렬로 보인다(임베딩 서브셋, #163). 비밀번호 칸은 `*`. `pdffonts e5b.pdf`(있으면) 에 emb=yes 인 `…+NotoSansKR` 하나 |
 | E-6 `bookmarks.pdf` → `e6.pdf` | 2쪽 회전, 5쪽 삭제, `simple.pdf` 끝에 삽입, 3쪽을 맨 앞으로 이동 | 쪽 순서·회전이 같고 목차가 살아 있다(지운 쪽 항목은 비활성) |
 | E-7 `scanned.pdf` → `e7.pdf` | PNG(투명)·JPEG 이미지 추가, 크기 조절 | 투명 영역이 아래 스캔 이미지를 비친다. JPEG 화질 그대로 |
 | E-8 `signed-dummy.pdf` → `e8.pdf` | 하이라이트 하나 추가 → 저장 | Adobe Reader 서명 패널: "문서가 서명 뒤 수정됨" 이되 **서명이 깨지지 않음**(증분 저장). 원본 바이트가 앞부분에 그대로(`cmp -n <원본 크기>`) |
+| E-8b `signature-ur3.pdf`·`signature-nested.pdf` → `e8b-*.pdf` | 각각 하이라이트 하나 → 저장 | 원본 바이트가 앞부분에 그대로(증분 저장 — Reader 확장 기능·중첩 서명 보존, #165). 쪽 편집 때 서명 경고가 뜬다 |
 
 각 저장본은 `qpdf --check e*.pdf`(또는 `onpdf_cli check`) 가 오류 0 이어야 한다.
 

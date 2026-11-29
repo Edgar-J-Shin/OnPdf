@@ -780,6 +780,51 @@ def make_signed_dummy() -> bytes:
     return w.write(root=root, info=info, file_id=g.file_id_for("signed-dummy.pdf"))
 
 
+def _dummy_signature(w: PdfWriter) -> int:
+    """가짜 서명 사전(/Type /Sig) — 암호학적으로 유효하지 않다."""
+    return w.add(b"<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached "
+                 b"/ByteRange [0 0 0 0] /Contents <" + b"00" * 64 + b"> /M (D:20260101000000Z) >>")
+
+
+def make_signature_nested() -> bytes:
+    """부모 필드(form, /FT /Sig 를 자식이 상속) 아래 서명된 칸 1개 + 빈 서명 칸 1개 (#165).
+    PDFium FPDF_GetSignatureCount 는 최상위 부모만 세고 그 값(/V)은 없어 놓친다 — 서명 판정은 1."""
+    w = PdfWriter()
+    pages = w.reserve()
+    helv = g.simple_font(w)
+    page_num = w.reserve()
+    parent = w.reserve()
+    sig_value = _dummy_signature(w)
+    signed = w.add(b"<< /Type /Annot /Subtype /Widget /Parent %d 0 R /T (signed) /V %d 0 R /F 132 "
+                   b"/Rect [72 600 272 640] /P %d 0 R >>" % (parent, sig_value, page_num))
+    blank = w.add(b"<< /Type /Annot /Subtype /Widget /Parent %d 0 R /T (blank) /F 4 "
+                  b"/Rect [72 540 272 580] /P %d 0 R >>" % (parent, page_num))
+    w.set(parent, b"<< /FT /Sig /T (form) /Kids [%d 0 R %d 0 R] >>" % (signed, blank))
+    c = w.stream(b"", content(_label(72, 720, 18, "Nested signature fields"),
+                              _label(72, 690, 12, "form.signed has a (dummy) value, form.blank is empty.")))
+    kids = [g.page(w, pages, g.LETTER, c, _helv_resources(helv), annots=[signed, blank], num=page_num)]
+    g.pages_tree(w, pages, kids)
+    root = g.catalog(w, pages, b" /AcroForm << /Fields [%d 0 R] /SigFlags 3 >>" % parent)
+    info = g.info_dict(w, "Nested signature fields")
+    return w.write(root=root, info=info, file_id=g.file_id_for("signature-nested.pdf"))
+
+
+def make_signature_ur3() -> bytes:
+    """서명 칸 없이 /Perms /UR3(Reader 확장 기능, 가짜 서명 사전)만 (#165). 비증분 저장하면 Reader 가
+    확장 기능을 끄므로 서명 문서로 본다 — 서명 판정 1, PDFium FPDF_GetSignatureCount 0."""
+    w = PdfWriter()
+    pages = w.reserve()
+    helv = g.simple_font(w)
+    ur3 = _dummy_signature(w)
+    c = w.stream(b"", content(_label(72, 720, 18, "Usage rights signature (/Perms /UR3)"),
+                              _label(72, 690, 12, "No signature field. Saving must be incremental.")))
+    kids = [g.page(w, pages, g.LETTER, c, _helv_resources(helv))]
+    g.pages_tree(w, pages, kids)
+    root = g.catalog(w, pages, b" /Perms << /UR3 %d 0 R >>" % ur3)
+    info = g.info_dict(w, "Usage rights signature")
+    return w.write(root=root, info=info, file_id=g.file_id_for("signature-ur3.pdf"))
+
+
 def make_perm_modify_only() -> bytes:
     """내용 수정(비트 4)만 허용, 주석(비트 6)·조립 없음 — 텍스트 도구 게이트 테스트 (#45)."""
     return make_simple(encrypt=g.Encryption("", "owner", permissions=-3896), title="Permissions: modify contents only",

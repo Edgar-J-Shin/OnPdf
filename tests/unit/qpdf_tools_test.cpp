@@ -95,6 +95,56 @@ TEST(QpdfTools, MergeKeepsPrimaryOutlineAndPages) {
   EXPECT_EQ(doc->signature_count(), 0);
 }
 
+// 서명 판정 (#165): 빈 서명 칸은 서명이 아니고, /Kids 아래 서명·/Perms /UR3 는 서명이다
+TEST(QpdfTools, ScanSignaturesCountsOnlySignedFields) {
+  struct Case {
+    const char* file;
+    int signed_fields;
+    int empty_fields;
+    bool usage_rights;
+    int preserved;
+  };
+  for (const Case c :
+       {Case{"signed-dummy.pdf", 1, 0, false, 1}, Case{"form-fields.pdf", 0, 1, false, 0},
+        Case{"signature-nested.pdf", 1, 1, false, 1}, Case{"signature-ur3.pdf", 0, 0, true, 1},
+        Case{"simple.pdf", 0, 0, false, 0}}) {
+    auto scan = QpdfTools::scan_signatures(onpdf::test::read_bytes(testdata(c.file)));
+    ASSERT_TRUE(scan) << c.file << ": " << scan.error().message;
+    EXPECT_EQ(scan->signed_fields, c.signed_fields) << c.file;
+    EXPECT_EQ(scan->empty_fields, c.empty_fields) << c.file;
+    EXPECT_EQ(scan->usage_rights, c.usage_rights) << c.file;
+    EXPECT_FALSE(scan->doc_mdp) << c.file;
+    EXPECT_EQ(scan->preserved(), c.preserved) << c.file;
+  }
+  EXPECT_FALSE(QpdfTools::scan_signatures({'n', 'o', 't', ' ', 'p', 'd', 'f'}));
+  auto encrypted = onpdf::test::read_bytes(testdata("encrypted-aes256.pdf"));
+  auto locked = QpdfTools::scan_signatures(encrypted);
+  ASSERT_FALSE(locked);
+  EXPECT_EQ(locked.error().code, ErrorCode::kPasswordRequired);
+  EXPECT_TRUE(QpdfTools::scan_signatures(encrypted, "user"));
+}
+
+// PdfiumDocument::signature_count 는 qpdf 판정과 PDFium 의 값 있는 서명 수 중 큰 값 (#165)
+TEST(QpdfTools, DocumentSignatureCountIgnoresEmptyFields) {
+  for (const auto& [file, expected] :
+       {std::pair{"signed-dummy.pdf", 1}, std::pair{"form-fields.pdf", 0},
+        std::pair{"signature-nested.pdf", 1}, std::pair{"signature-ur3.pdf", 1}}) {
+    auto doc = PdfiumDocument::open(testdata(file));
+    ASSERT_TRUE(doc) << file;
+    EXPECT_EQ(doc->signature_count(), expected) << file;
+  }
+  // 열기 순서(서명 → 렌더 위험)면 한 파싱으로 렌더 위험 캐시도 채운다
+  auto bomb = PdfiumDocument::open(testdata("pattern-bomb.pdf"));
+  ASSERT_TRUE(bomb);
+  EXPECT_EQ(bomb->signature_count(), 0);
+  EXPECT_FALSE(bomb->render_hazards().empty());
+  auto both = QpdfTools::scan_document(onpdf::test::read_bytes(testdata("signature-nested.pdf")));
+  ASSERT_TRUE(both);
+  ASSERT_TRUE(both->hazards && both->signatures);
+  EXPECT_TRUE(both->hazards->empty());
+  EXPECT_EQ(both->signatures->preserved(), 1);
+}
+
 TEST(QpdfTools, MergeRejectsBadInputsWithoutOutput) {
   ScopedTempDir dir;
   const auto out = dir / "merged.pdf";

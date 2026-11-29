@@ -243,6 +243,20 @@ TEST(TextLines, SignedDocumentIsRefused) {
   EXPECT_EQ(removed.error().code, ErrorCode::kUnsupported);
 }
 
+// 빈 서명 칸은 서명이 아니다 (#165): 줄 수정이 "서명된 문서" 로 거절되지 않는다
+TEST(TextLines, EmptySignatureFieldDoesNotBlockEditing) {
+  auto doc = PdfiumDocument::open(testdata("form-fields.pdf"));
+  ASSERT_TRUE(doc);
+  auto lines = doc->text_lines(0);
+  ASSERT_TRUE(lines);
+  const TextLineInfo* target = nullptr;
+  for (const TextLineInfo& line : *lines)
+    if (line.editable) target = &line;
+  ASSERT_NE(target, nullptr);
+  auto removed = doc->remove_text_line(0, target->id);
+  ASSERT_TRUE(removed) << removed.error().message;
+}
+
 TEST(TextLines, FormXObjectLinesAreEditableOneLevelDeep) {
   auto doc = PdfiumDocument::open(testdata("text-lines-form.pdf"));
   ASSERT_TRUE(doc);

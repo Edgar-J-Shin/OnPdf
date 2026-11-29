@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -52,6 +53,28 @@ struct FontCensus {
   int fontfile3_opentype = 0;
   int cid_to_gid_maps = 0;
   bool charsets_identity = true;  // FontFile3/OpenType 의 CID-keyed CFF charset 이 모두 항등
+};
+
+// 서명 판정 (#165): 빈 서명 칸(/V 없음)은 서명이 아니다. PDFium FPDF_GetSignatureCount 는 최상위
+// /Fields 의 /FT /Sig 를 값과 무관하게 세고, /Kids 아래(상속 /FT) 서명은 놓친다
+struct SignatureScan {
+  int signed_fields = 0;      // /FT /Sig(상속 포함) + /V 가 사전
+  int empty_fields = 0;       // /FT /Sig 이고 /V 가 사전이 아님 (정보용)
+  bool doc_mdp = false;       // /Root /Perms /DocMDP — 인증 서명
+  bool usage_rights = false;  // /Root /Perms /UR3 (또는 /UR) — Reader 확장 기능
+  // 비증분 저장이 깨뜨릴 서명 수. /DocMDP 는 보통 서명 칸의 /V 와 같은 사전이라 칸이 없을 때만
+  // 더한다
+  [[nodiscard]] int preserved() const {
+    return signed_fields + (usage_rights ? 1 : 0) + (doc_mdp && signed_fields == 0 ? 1 : 0);
+  }
+};
+
+// 열 때 한 번의 qpdf 파싱으로 두 검사 (#121·#165). 파싱이 비용의 거의 전부라(코퍼스 최대 1.1초,
+// 디버그) 따로 열지 않는다. 두 검사는 서로 격리된다 — 한쪽이 구조 오류로 실패해도 다른 쪽은 남는다
+// (AcroForm 이 깨진 파일이 렌더 위험 거절(#121)을 빼면 안 된다). 실패한 쪽은 nullopt
+struct DocumentScan {
+  std::optional<std::vector<RenderHazard>> hazards;
+  std::optional<SignatureScan> signatures;
 };
 
 using ProgressFn = std::function<void(int percent)>;  // 작업 스레드에서 호출된다
@@ -133,6 +156,13 @@ class QpdfTools {
   // "위험 없음" 으로 두고 PDFium 에 맡긴다
   [[nodiscard]] static Result<std::vector<RenderHazard>> scan_render_hazards(
       const std::vector<std::uint8_t>& bytes, std::string_view password = {});
+  // 서명 판정 (#165): AcroForm 필드 트리 전체의 서명 칸과 /Perms. 열지 못하면
+  // kPasswordRequired/kInvalidFormat — 호출자는 보수적으로(서명 있음 쪽) 판단한다
+  [[nodiscard]] static Result<SignatureScan> scan_signatures(const std::vector<std::uint8_t>& bytes,
+                                                             std::string_view password = {});
+  // scan_render_hazards + scan_signatures 를 한 번 열어서
+  [[nodiscard]] static Result<DocumentScan> scan_document(const std::vector<std::uint8_t>& bytes,
+                                                          std::string_view password = {});
 };
 
 }  // namespace onpdf::engine
