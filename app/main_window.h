@@ -1,5 +1,6 @@
 #pragma once
 
+#include "onpdf/core/engine/form_appearance.h"
 #include "onpdf/core/engine/pdfium_worker.h"
 #include "onpdf/core/view/search.h"
 #include "onpdf/core/view/text_index.h"
@@ -407,7 +408,9 @@ class MainWindow : public QMainWindow {
   double shape_border_width_ = 2.0;
   std::uint8_t shape_alpha_ = 255;
   std::shared_ptr<const edit::FontFace> text_font_;  // 새 텍스트 글꼴 (불변, Command 와 공유)
-  FontCatalogLoader* catalog_loader_ = nullptr;      // 시스템 글꼴 스캔 (#73)
+  // 저장 때 폼 한글 값 AP 를 번들 글꼴 서브셋으로 다시 그린다 (#163). 글꼴이 없으면 null
+  std::shared_ptr<const engine::FormAppearanceBuilder> form_appearance_builder_;
+  FontCatalogLoader* catalog_loader_ = nullptr;  // 시스템 글꼴 스캔 (#73)
   std::shared_ptr<const edit::FontCatalog> font_catalog_;
   bool font_scan_started_ = false;
   std::vector<std::pair<std::string, std::shared_ptr<const edit::FontFace>>>

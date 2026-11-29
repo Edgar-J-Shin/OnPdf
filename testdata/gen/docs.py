@@ -389,6 +389,73 @@ def make_form_fields() -> bytes:
     return w.write(root=root, info=info, file_id=g.file_id_for("form-fields.pdf"))
 
 
+# ----------------------------------------------------------------- 8c. form-appearance (#163)
+
+
+def make_form_appearance() -> bytes:
+    """폼 외형 임베딩(#163) 배치 테스트: 정렬(/Q 0·1·2), 자동 크기(Tf 0), 콤(MaxLen 6), 비스듬 테두리(/BS /S /B /W 2),
+    회전 칸(/MK /R 90), 여러 줄 자동 크기 + 빨강, 표시 문자열이 한글인 콤보, 비밀번호 칸. 값은 비어 있다(영문 AP)."""
+    w = PdfWriter()
+    pages = w.reserve()
+    helv = g.simple_font(w)
+    p1 = w.reserve()
+    res_font = b"<< /Font << /Helv %d 0 R >> >>" % helv
+
+    def box_ap(width: float, height: float) -> int:
+        ops = ["0.95 0.95 1 rg 0 0 %s %s re f" % (fmt(width), fmt(height)),
+               "0 G 1 w 0.5 0.5 %s %s re S" % (fmt(width - 1), fmt(height - 1)),
+               "/Tx BMC EMC"]
+        return w.stream(b"/Type /XObject /Subtype /Form /BBox [0 0 %s %s] /Resources %s"
+                        % (fmt(width).encode(), fmt(height).encode(), res_font), content(*ops))
+
+    fields: list[int] = []
+    rows = [  # (이름, x, y, 폭, 높이, 추가 키)
+        ("left", 150, 700, 200, 24, b""),
+        ("center", 150, 666, 200, 24, b" /Q 1"),
+        ("right", 150, 632, 200, 24, b" /Q 2"),
+        ("auto", 150, 598, 200, 24, b" /DA (/Helv 0 Tf 0 g)"),
+        ("comb", 150, 564, 180, 24, b" /Ff 16777216 /MaxLen 6"),
+        ("bevel", 150, 530, 200, 24, b" /BS << /W 2 /S /B >>"),
+        ("memo", 150, 440, 300, 60, b" /Ff 4096 /DA (/Helv 0 Tf 1 0 0 rg)"),
+        ("secret", 150, 406, 200, 24, b" /Ff 8192"),
+    ]
+    for title, x, y, width, height, extra in rows:
+        da = b"" if b"/DA" in extra else b" /DA (/Helv 12 Tf 0 g)"
+        fields.append(w.add(
+            b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (%s)%s%s /Rect [%s %s %s %s] /F 4 /P %d 0 R "
+            b"/MK << /BG [0.95 0.95 1] /BC [0 0 0] >> /AP << /N %d 0 R >> >>"
+            % (title.encode(), da, extra, *(fmt(v).encode() for v in (x, y, x + width, y + height)), p1,
+               box_ap(width, height))))
+    # 회전 칸: 세로로 긴 Rect, /MK /R 90 → AP 는 가로로 긴 BBox (200×24)
+    fields.append(w.add(
+        b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (rotated) /DA (/Helv 12 Tf 0 g) /Rect [480 300 504 500] "
+        b"/F 4 /P %d 0 R /MK << /R 90 /BG [0.95 0.95 1] /BC [0 0 0] >> "
+        b"/AP << /N %d 0 R >> >>" % (p1, w.stream(b"/Type /XObject /Subtype /Form /BBox [0 0 200 24] "
+                                                  b"/Matrix [0 1 -1 0 24 0] /Resources " + res_font,
+                                                  content("0.95 0.95 1 rg 0 0 200 24 re f", "/Tx BMC EMC")))))
+    # 콤보: 내보내기 값 (seoul) 의 표시 문자열이 한글 "서울특별시"
+    seoul = "서울특별시".encode("utf-16-be").hex().upper().encode()
+    fields.append(w.add(
+        b"<< /Type /Annot /Subtype /Widget /FT /Ch /Ff 131072 /T (pick) /V (busan) "
+        b"/Opt [[(seoul) <FEFF%s>] [(busan) (Busan)]] /DA (/Helv 12 Tf 0 g) /Rect [150 370 310 394] /F 4 "
+        b"/P %d 0 R /MK << /BG [0.95 0.95 1] /BC [0 0 0] >> /AP << /N %d 0 R >> >>"
+        % (seoul, p1, box_ap(160, 24))))
+
+    c1 = w.stream(b"", content(
+        _label(72, 740, 18, "Form appearance test"),
+        _label(72, 706, 12, "Left:"), _label(72, 672, 12, "Center:"), _label(72, 638, 12, "Right:"),
+        _label(72, 604, 12, "Auto:"), _label(72, 570, 12, "Comb:"), _label(72, 536, 12, "Bevel:"),
+        _label(72, 486, 12, "Memo:"), _label(72, 412, 12, "Secret:"), _label(72, 376, 12, "Pick:"),
+    ))
+    g.page(w, pages, g.LETTER, c1, b"<< /Font << /F1 %d 0 R >> >>" % helv, annots=fields, num=p1)
+    g.pages_tree(w, pages, [p1])
+    acro = (b" /AcroForm << /Fields [" + b" ".join(b"%d 0 R" % f for f in fields)
+            + b"] /DR << /Font << /Helv %d 0 R >> >> /DA (/Helv 0 Tf 0 g) /NeedAppearances false >>" % helv)
+    root = g.catalog(w, pages, acro)
+    info = g.info_dict(w, "Form appearance")
+    return w.write(root=root, info=info, file_id=g.file_id_for("form-appearance.pdf"))
+
+
 # ----------------------------------------------------------------- 9. bookmarks
 
 

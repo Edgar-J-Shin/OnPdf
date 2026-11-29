@@ -128,6 +128,12 @@ class PdfiumDocument final : public EditableDocument {
   // 폰트 캐시 가운데 OTF(CFF) 서브셋의 key (#73). 저장 후처리가 FontFile2 바이트 해시로 찾아
   // 규격(FontFile3)으로 바꾼다. 미참조여도 포함한다 (재작성이 어차피 떨어뜨린다)
   [[nodiscard]] std::vector<std::string> cff_font_keys() const;
+  // 이 문서를 연 뒤 값을 바꾼 텍스트·선택 필드의 전체 이름 (#163). 저장 후처리가 이 필드의 PDFium
+  // AP 가운데 비임베딩 CJK 글꼴로 그린 것을 임베딩 서브셋으로 다시 그린다. 실행 취소도 값을 만진
+  // 것이라 남는다(줄 수정의 다시 열기·구조 편집에도 이름은 그대로)
+  [[nodiscard]] const std::set<std::string>& touched_form_fields() const noexcept {
+    return form_fields_touched_;
+  }
 
   // ---- 기존 텍스트 줄 수정 (#65) ----
   [[nodiscard]] Result<std::vector<TextLineInfo>> text_lines(int page_index) const override;
@@ -236,8 +242,8 @@ class PdfiumDocument final : public EditableDocument {
   [[nodiscard]] Result<bool> reapply_spacing(int page_index);
 
   // 보조 문서: 삭제 취소용 쪽 사본 또는 삽입 소스 파일. data 가 doc 보다 오래 살아야 한다 (선언
-  // 순서). hazards 는 스냅샷 쪽별 렌더 위험(#121) — 삽입할 때 끼운 쪽에 이식한다 (쪽 사본은 바이트가
-  // 없어 재검사할 수 없으므로 복사할 때 함께 담는다)
+  // 순서). hazards 는 스냅샷 쪽별 렌더 위험(#121) — 삽입할 때 끼운 쪽에 이식한다 (쪽 사본은
+  // 바이트가 없어 재검사할 수 없으므로 복사할 때 함께 담는다)
   struct Snapshot {
     std::vector<std::uint8_t> data;
     ScopedDocument doc;
@@ -264,6 +270,7 @@ class PdfiumDocument final : public EditableDocument {
   // 비지만 글꼴은 바이트에 남아 있으므로 따로 기억한다. 취소로 사라진 key 는 재작성이 그냥
   // 지나친다(변환 0)
   std::unordered_set<std::string> cff_keys_;
+  std::set<std::string> form_fields_touched_;  // 값을 바꾼 폼 필드 이름 (#163)
   // 떼어 낸 쪽 객체 (삭제·추가 취소, #49). doc_ 보다 뒤에 선언 → 문서보다 먼저 Destroy 된다
   struct Detached {
     int page = 0;

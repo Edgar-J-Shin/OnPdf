@@ -30,6 +30,7 @@ GENERATED = {
     "scanned.pdf": docs.make_scanned,
     "form-acro.pdf": docs.make_form_acro,
     "form-fields.pdf": docs.make_form_fields,
+    "form-appearance.pdf": docs.make_form_appearance,
     "bookmarks.pdf": docs.make_bookmarks,
     "large-1000.pdf": docs.make_large,
     "mixed-sizes.pdf": docs.make_mixed_sizes,
