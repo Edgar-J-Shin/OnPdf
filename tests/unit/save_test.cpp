@@ -91,6 +91,30 @@ TEST(SaveDocument, KoreanPathSaveAs) {
   EXPECT_GT(text->char_count(), 0);
 }
 
+// 이모지·공백·한글이 섞인 경로 (#173, QA G-5): 열기 → 원래 경로에 저장(임시 파일·교체) → 다시 열기,
+// 다른 이름으로 저장. Windows 는 path_from_utf8 이 UTF-16 으로 만든다
+TEST(SaveDocument, EmojiAndSpacePaths) {
+  ScopedTempDir dir;
+  const auto folder = dir.path() / onpdf::path_from_utf8("테스트 📄 폴더");
+  std::filesystem::create_directories(folder);
+  const auto source = folder / onpdf::path_from_utf8("한글 파일 😀.pdf");
+  std::filesystem::copy_file(testdata("simple.pdf"), source);
+  {
+    auto doc = PdfiumDocument::open(source);
+    ASSERT_TRUE(doc) << doc.error().message;
+    ASSERT_TRUE(doc->set_page_rotation(0, 1));
+    auto saved = save_document_safely(*doc, source, {});
+    ASSERT_TRUE(saved) << saved.error().message;
+    const auto copy = folder / onpdf::path_from_utf8("사본 🧾 copy.pdf");
+    ASSERT_TRUE(save_document_safely(*doc, copy, {}));
+    EXPECT_TRUE(std::filesystem::exists(copy));
+  }
+  auto reopened = PdfiumDocument::open(source);
+  ASSERT_TRUE(reopened) << reopened.error().message;
+  EXPECT_EQ(*reopened->page_rotation(0), 1);
+  EXPECT_EQ(files_in(folder), 2u) << "임시 파일이 남지 않는다";
+}
+
 // 암호화 문서는 암호화를 유지한 채 저장되고 같은 암호로 다시 열린다
 TEST(SaveDocument, EncryptedDocumentsStayEncrypted) {
   for (const char* name : {"encrypted-rc4-user.pdf", "encrypted-aes256.pdf"}) {

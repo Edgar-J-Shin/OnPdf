@@ -18,12 +18,17 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <future>
 #include <gtest/gtest.h>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
+#ifndef _WIN32
+#include <cerrno>
+#include <csignal>
+#endif
 
 namespace onpdf::engine {
 namespace {
@@ -392,12 +397,83 @@ TEST_F(RenderProcessTest, HazardPagesAreRefusedByChildToo) {
   EXPECT_EQ(rp.stats().restarts, 0);  // 사전 검사가 막아 자식은 죽지 않는다
 }
 
+// ---------------------------------------------------------------- 자식 잔여 (QA B-5, #173)
+
+// 부모(앱)가 죽으면 렌더 자식도 끝난다 — 파이프 EOF 또는 getppid 감시(#145). 이 테스트 바이너리를
+// 중간 부모(--orphan-parent)로 띄우고, 그것이 렌더 자식을 낳아 pid 를 파일에 적으면 중간 부모를
+// 죽여 손자가 사라지는지 본다. Windows 는 Job(KILL_ON_JOB_CLOSE) 이 커널에서 보장하고, 테스트가
+// 중간 부모를 자기 Job 에 넣어 죽이면 손자도 같은 Job 으로 죽어 판정이 무의미하다 — POSIX 만
+TEST(RenderChild, ExitsWhenParentIsKilled) {
+#ifdef _WIN32
+  GTEST_SKIP() << "Windows: job object KILL_ON_JOB_CLOSE (kernel)";
+#else
+  onpdf::test::ScopedTempDir dir;
+  const auto pidfile = dir / "child.pid";
+  auto dummy = platform::Pipe::create();
+  ASSERT_TRUE(dummy);
+  platform::ChildProcess::Spawn spawn;
+  spawn.exe = self_exe;
+  spawn.child_read = dummy->read.native();
+  spawn.child_write = dummy->write.native();
+  (void)platform::ChildProcess::child_handle_strings(spawn);
+  spawn.args = {"--orphan-parent", pidfile.string()};
+  auto parent = platform::ChildProcess::spawn(spawn);
+  ASSERT_TRUE(parent) << parent.error().message;
+  long long child = 0;
+  for (int i = 0; i < 100 && child == 0; ++i) {
+    std::ifstream in(pidfile);
+    if (!(in >> child)) child = 0;
+    if (child == 0) std::this_thread::sleep_for(50ms);
+  }
+  ASSERT_GT(child, 0) << "intermediate parent did not start a render child";
+  ASSERT_EQ(::kill(static_cast<pid_t>(child), 0), 0) << "render child is running";
+  parent->kill();  // SIGKILL — 정리 코드 없이 사라진 앱
+  (void)parent->wait(5000ms);
+  bool gone = false;
+  for (int i = 0; i < 40 && !gone; ++i) {  // 2초
+    gone = ::kill(static_cast<pid_t>(child), 0) != 0 && errno == ESRCH;
+    if (!gone) std::this_thread::sleep_for(50ms);
+  }
+  if (!gone) ::kill(static_cast<pid_t>(child), SIGKILL);  // 테스트 뒤에 남기지 않는다
+  EXPECT_TRUE(gone) << "render child " << child << " outlived its parent";
+#endif
+}
+
 }  // namespace
 }  // namespace onpdf::engine
+
+// 테스트 보조: 렌더 자식을 하나 낳고 pid 를 파일에 적은 뒤 (죽을 때까지) 기다린다 — 앱 부모 흉내
+int run_orphan_parent(const char* pidfile) {
+  using namespace onpdf;
+  auto to_child = platform::Pipe::create();
+  auto from_child = platform::Pipe::create();
+  if (!to_child || !from_child) return 2;
+  platform::ChildProcess::Spawn spawn;
+  spawn.exe = onpdf::engine::self_exe;
+  spawn.child_read = to_child->read.native();
+  spawn.child_write = from_child->write.native();
+  const auto [in_str, out_str] = platform::ChildProcess::child_handle_strings(spawn);
+  spawn.args = {"--render-child", in_str, out_str};
+  auto child = platform::ChildProcess::spawn(spawn);
+  if (!child) return 3;
+  to_child->read.close();
+  from_child->write.close();
+  {
+    std::ofstream out(std::string(pidfile) + ".tmp");
+    out << child->pid() << "\n";
+  }
+  std::filesystem::rename(std::string(pidfile) + ".tmp", pidfile);
+  std::this_thread::sleep_for(std::chrono::seconds(60));
+  return 0;
+}
 
 int main(int argc, char** argv) {
   if (argc >= 2 && std::strcmp(argv[1], "--render-child") == 0) {
     return onpdf::engine::run_render_child(argc, argv);
+  }
+  if (argc >= 3 && std::strcmp(argv[1], "--orphan-parent") == 0) {
+    onpdf::engine::self_exe = std::filesystem::absolute(argv[0]);
+    return run_orphan_parent(argv[2]);
   }
   onpdf::engine::self_exe = std::filesystem::absolute(argv[0]);
   ::testing::InitGoogleTest(&argc, argv);
