@@ -40,7 +40,13 @@ struct FontSubset {
   std::vector<std::uint8_t> cid_to_gid;  // Identity (2바이트 big-endian × 글리프 수)
   std::string key;                       // ttf 의 FNV-1a 64 (16진) — 문서 폰트 캐시 키
   unsigned glyph_count = 0;
+  // ttf 의 name 표 ID 6 = 서브셋 태그 + FontFace::postscript_name() ("KLMNOP+NotoSansKR-Regular").
+  // PDFium 이 이 이름으로 /BaseFont·/FontName 을 만든다 (규격 9.6.4, #175)
+  std::string postscript_name;
 };
+
+// 서브셋 태그 (대문자 6자, 규격 9.6.4): 16진 키의 앞 6자리를 A~P 로. 짧으면 '0'(=A)으로 채운다
+[[nodiscard]] std::string subset_tag(std::string_view hex_key);
 
 // 글꼴 지표 (1000 단위, 변형 폰트는 wght 400 — subset 과 같은 인스턴스). PDF FontDescriptor 용
 // (#163)
@@ -69,7 +75,8 @@ class FontFace {
   [[nodiscard]] ShapedText shape(std::string_view utf8, double size_pt) const;
   // 글리프가 없는 글자 (공백·탭·개행 제외, 중복 제거, 입력 순서)
   [[nodiscard]] std::u32string missing(std::string_view utf8) const;
-  // gids(원본 GID) 만 남긴 정적 서브셋. .notdef(0) 는 항상 포함
+  // gids(원본 GID) 만 남긴 정적 서브셋. .notdef(0) 는 항상 포함. name 표 ID 6 은 태그 붙은
+  // postscript_name 으로 바뀐다 (#175)
   [[nodiscard]] Result<FontSubset> subset(const std::vector<std::uint32_t>& gids) const;
   [[nodiscard]] unsigned upem() const noexcept;
   // 글리프 기본 전진폭(1000 단위, 커닝 없음 — PDF /W 와 같은 값). 서브셋은 GPOS 를 버리므로
@@ -79,6 +86,10 @@ class FontFace {
   [[nodiscard]] bool has_weight_axis() const noexcept;
   [[nodiscard]] std::string family_name() const;
   [[nodiscard]] std::string style_name() const;  // name ID 2 ("Regular", "Bold"…)
+  // 서브셋이 쓰는 PostScript 이름 (태그 없음, 56자 이하). 변형 글꼴은 고정한 wght 400 인스턴스의
+  // 이름(접두 + "-" + 인스턴스 이름 — 원본 ID 6 은 기본 인스턴스 "…-Thin" 일 수 있다), 아니면 ID 6,
+  // 없으면 family-style, 그것도 없으면 "OnPdf"
+  [[nodiscard]] std::string postscript_name() const;
   [[nodiscard]] bool is_cff()
       const noexcept;  // CFF/CFF2 외곽선 — 서브셋이 OTTO 로 나온다 (#73 저장 후처리 대상)
   [[nodiscard]] unsigned face_index() const noexcept;

@@ -97,17 +97,15 @@ class CompatTest : public ::testing::Test {
     }
   }
 
-  // 우리가 넣은 글꼴: 임베딩·ToUnicode(·서브셋 태그). 비임베딩 CID(PDFium 의 Adobe-Korea1 대체)
-  // 없음. subset_tag: Poppler 의 sub 열은 BaseFont 의 "ABCDEF+" 태그로 판정한다. 폼 AP(#163)는
-  // 태그를 붙이지만 텍스트 상자·대체 글꼴(FPDFText_LoadCidType2Font)은 BaseFont 에 태그가 없다 —
-  // 규격 9.6.4 와 다른 점(표시에는 영향 없음, #173 에서 발견 — 후속)
+  // 우리가 넣은 글꼴: 임베딩·ToUnicode·서브셋 태그(Poppler 의 sub 열은 BaseFont 의 "ABCDEF+" 로
+  // 판정 — #175). 비임베딩 CID(PDFium 의 Adobe-Korea1 대체) 없음
   static void expect_embedded_cid(const std::vector<pp::Font>& fonts, const std::string& type,
-                                  const char* label, bool subset_tag) {
+                                  const char* label) {
     int ours = 0;
     for (const auto& f : fonts) {
       if (f.type.find(type) != std::string::npos && f.embedded) {
         ++ours;
-        if (subset_tag) EXPECT_TRUE(f.subset) << label << ": " << f.name;
+        EXPECT_TRUE(f.subset) << label << ": " << f.name << " (subset tag)";
         EXPECT_TRUE(f.unicode) << label << ": " << f.name << " (ToUnicode)";
       }
       if (f.type.find("CID") != std::string::npos)
@@ -189,7 +187,7 @@ TEST_F(CompatTest, AddedKoreanText) {
     EXPECT_NE(text.find("OnPdf 2026 (M3)"), std::string::npos) << "p" << page;
   }
   pp::Result result;
-  expect_embedded_cid(pp::fonts(saved, scratch_.path(), &result), "CID TrueType", "text", false);
+  expect_embedded_cid(pp::fonts(saved, scratch_.path(), &result), "CID TrueType", "text");
   expect_no_new_syntax_problems(testdata("simple.pdf"), saved);
   expect_same_rendering(saved, "text");
 }
@@ -268,7 +266,7 @@ TEST_F(CompatTest, CffFallbackFont) {
   for (const auto& f : fonts)
     cid_cff = cid_cff || (f.type.find("CID Type 0C") != std::string::npos && f.embedded);
   EXPECT_TRUE(cid_cff) << "embedded CID Type 0C font expected";
-  expect_embedded_cid(fonts, "CID Type 0C", "cff", false);
+  expect_embedded_cid(fonts, "CID Type 0C", "cff");
   const std::string text = pp::text(saved, 1, scratch_.path(), &result);
   EXPECT_NE(text.find("Hello 한글 CID"), std::string::npos) << text;
   expect_no_new_syntax_problems(testdata("text-lines-basic.pdf"), saved);
@@ -295,7 +293,7 @@ TEST_F(CompatTest, KoreanFormValues) {
   ASSERT_TRUE(result_save) << result_save.error().message;
   EXPECT_EQ(result_save->form_appearances, 3);
   pp::Result result;
-  expect_embedded_cid(pp::fonts(saved, scratch_.path(), &result), "CID TrueType", "form", true);
+  expect_embedded_cid(pp::fonts(saved, scratch_.path(), &result), "CID TrueType", "form");
   const Bitmap theirs = pp::render(saved, 1, 72, scratch_.path(), &result);
   ASSERT_FALSE(theirs.empty());
   EXPECT_GT(pp::ink(theirs, static_cast<int>(left.x) + 2, static_cast<int>(left.y) + 2,

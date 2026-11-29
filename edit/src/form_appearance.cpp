@@ -247,20 +247,8 @@ Result<engine::FormAppearancePlan> FontFormAppearanceBuilder::build(
   font.descent = m.descent;
   font.cap_height = m.cap_height;
   font.bbox = m.bbox;
-  // 서브셋 태그(대문자 6자, 규격 9.6.4) — 내용 해시에서 결정적으로
-  std::string tag;
-  for (std::size_t i = 0; i < 6; ++i) {
-    const char c = i < subset->key.size() ? subset->key[i] : '0';
-    const int v = (c >= '0' && c <= '9') ? c - '0' : (c >= 'a' && c <= 'f') ? c - 'a' + 10 : 0;
-    tag += static_cast<char>('A' + v);
-  }
-  std::string name = face_->family_name();
-  if (const std::string style = face_->style_name(); !style.empty()) name += "-" + style;
-  std::erase_if(name, [](char c) {  // PDF 이름에 쓸 수 없는 글자·공백 제거
-    return c <= ' ' || c > '~' || c == '/' || c == '(' || c == ')' || c == '<' || c == '>' ||
-           c == '[' || c == ']' || c == '{' || c == '}' || c == '%' || c == '#';
-  });
-  font.base_font = tag + "+" + (name.empty() ? std::string("OnPdf") : name);
+  // 글꼴 파일의 name 표 ID 6 과 같은 이름 (서브셋 태그 포함, 규격 9.6.4 — #175)
+  font.base_font = subset->postscript_name;
   return plan;
 }
 

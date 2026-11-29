@@ -1,9 +1,12 @@
 // 글꼴 서비스(HarfBuzz): 로드·배치·글리프 없음·서브셋·ToUnicode (#45). PDFium 없음
 #include "onpdf/edit/font_face.h"
 
+#include "onpdf/core/fnv.h"
+
 #include "../test_support.h"
 #include <algorithm>
 #include <gtest/gtest.h>
+#include <regex>
 #include <set>
 
 namespace onpdf::edit {
@@ -172,6 +175,91 @@ TEST(FontFace, LoadsTtcFaceByIndexAndDetectsCff) {
   EXPECT_EQ(std::string(cff_subset->ttf.begin(), cff_subset->ttf.begin() + 4), "OTTO")
       << "CFF 서브셋은 OpenType(OTTO)";
   EXPECT_NE(cff_subset->key, subset->key);
+}
+
+// #175: 서브셋의 name 표 ID 6 = 태그 + PostScript 이름 (PDFium 이 /BaseFont·/FontName 으로 쓴다)
+TEST(FontFace, SubsetCarriesTaggedPostScriptName) {
+  struct Case {
+    const char* file;
+    unsigned index;
+    const char* text;
+    bool cff;
+  };
+  const Case cases[] = {{"NotoSansKR-subset.ttf", 0, "한글 ABC", false},
+                        {"NotoSansCJKkr-subset.otf", 0, "한글 ABC", true},
+                        {"SourceSans3-subset.otf", 0, "ABC abc", true},
+                        {"NotoSansKR-subset.ttc", 1, "한글 ABC", false}};
+  const std::regex tagged("[A-P]{6}\\+[!-~]+");
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.file);
+    auto face = FontFace::load(testdata("fonts") / c.file, c.index);
+    ASSERT_TRUE(face) << face.error().message;
+    const std::string body = (*face)->postscript_name();
+    EXPECT_FALSE(body.empty());
+    EXPECT_EQ(body.find('+'), std::string::npos) << "태그 없는 본체";
+    std::vector<std::uint32_t> gids;
+    for (const auto& g : (*face)->shape(c.text, 12.0).glyphs) gids.push_back(g.gid);
+    auto subset = (*face)->subset(gids);
+    ASSERT_TRUE(subset) << subset.error().message;
+    EXPECT_TRUE(std::regex_match(subset->postscript_name, tagged)) << subset->postscript_name;
+    EXPECT_EQ(subset->postscript_name.substr(7), body);
+    EXPECT_EQ(subset->key, onpdf::fnv1a_hex(subset->ttf)) << "key 는 최종 바이트";
+    ASSERT_GE(subset->ttf.size(), 4u);
+    EXPECT_EQ(std::equal(subset->ttf.begin(), subset->ttf.begin() + 4, "OTTO"), c.cff)
+        << "다시 조립해도 CFF 면 OTTO";
+    // 다시 열면 같은 이름·글리프 수, 다른 이름 레코드(family)는 그대로
+    auto reloaded = FontFace::load_from_memory(subset->ttf);
+    ASSERT_TRUE(reloaded) << reloaded.error().message;
+    EXPECT_EQ((*reloaded)->postscript_name(), subset->postscript_name);
+    EXPECT_EQ((*reloaded)->family_name(), (*face)->family_name());
+    EXPECT_EQ((*reloaded)->is_cff(), c.cff);
+    const ShapedText again = (*reloaded)->shape(c.text, 12.0);
+    for (const auto& g : again.glyphs) EXPECT_NE(g.gid, 0u) << "서브셋 cmap 유지";
+  }
+}
+
+TEST(FontFace, SubsetTagIsDeterministicPerGlyphSet) {
+  auto face = test_font();
+  ASSERT_NE(face, nullptr);
+  auto gids_of = [&](const char* text) {
+    std::vector<std::uint32_t> gids;
+    for (const auto& g : face->shape(text, 12.0).glyphs) gids.push_back(g.gid);
+    return gids;
+  };
+  auto a = face->subset(gids_of("한글"));
+  auto b = face->subset(gids_of("한글"));
+  auto c = face->subset(gids_of("텍스트"));
+  ASSERT_TRUE(a && b && c);
+  EXPECT_EQ(a->postscript_name, b->postscript_name);
+  EXPECT_EQ(a->ttf, b->ttf);
+  EXPECT_NE(a->postscript_name.substr(0, 6), c->postscript_name.substr(0, 6))
+      << "다른 글리프 집합은 다른 태그";
+}
+
+TEST(FontFace, SubsetTagFromHexKey) {
+  EXPECT_EQ(subset_tag("0123456789abcdef"), "ABCDEF");
+  EXPECT_EQ(subset_tag("fedcba"), "PONMLK");
+  EXPECT_EQ(subset_tag("f"), "PAAAAA") << "짧으면 0(=A)";
+}
+
+// 번들 가변 글꼴의 ID 6 은 기본 인스턴스 "NotoSansKR-Thin" — 고정한 wght 400 인스턴스 이름을 쓴다
+TEST(FontFace, VariableFontUsesPinnedInstanceName) {
+  const auto bundled = testdata("..") / "third_party" / "fonts" / "NotoSansKR[wght].ttf";
+  if (!std::filesystem::exists(bundled))
+    GTEST_SKIP() << "번들 글꼴 없음 (python3 third_party/fetch_fonts.py)";
+  auto face = FontFace::load(bundled);
+  ASSERT_TRUE(face) << face.error().message;
+  ASSERT_TRUE((*face)->has_weight_axis());
+  EXPECT_EQ((*face)->postscript_name(), "NotoSansKR-Regular");
+  std::vector<std::uint32_t> gids;
+  for (const auto& g : (*face)->shape("한글 ABC", 12.0).glyphs) gids.push_back(g.gid);
+  auto subset = (*face)->subset(gids);
+  ASSERT_TRUE(subset) << subset.error().message;
+  EXPECT_EQ(subset->postscript_name.substr(6), "+NotoSansKR-Regular");
+  auto reloaded = FontFace::load_from_memory(subset->ttf);
+  ASSERT_TRUE(reloaded) << reloaded.error().message;
+  EXPECT_FALSE((*reloaded)->has_weight_axis()) << "wght 고정 인스턴스";
+  EXPECT_EQ((*reloaded)->postscript_name(), subset->postscript_name);
 }
 }  // namespace
 }  // namespace onpdf::edit

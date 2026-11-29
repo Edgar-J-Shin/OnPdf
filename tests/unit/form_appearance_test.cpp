@@ -5,6 +5,7 @@
 #include "onpdf/core/engine/pdfium_document.h"
 #include "onpdf/core/engine/qpdf_tools.h"
 #include "onpdf/core/engine/save.h"
+#include "onpdf/edit/font_face.h"
 #include "onpdf/edit/form_appearance.h"
 
 #include "../test_support.h"
@@ -237,6 +238,10 @@ TEST(FormAppearanceBuilder, BuildsOneSubsetAndBodies) {
   EXPECT_EQ(font.base_font.size() > 7 ? font.base_font[6] : '\0', '+');
   EXPECT_TRUE(std::all_of(font.base_font.begin(), font.base_font.begin() + 6,
                           [](char c) { return c >= 'A' && c <= 'Z'; }));
+  // 글꼴 파일의 PostScript 이름(name ID 6)과 /BaseFont 가 같다 (#175)
+  auto embedded = edit::FontFace::load_from_memory(font.font_file);
+  ASSERT_TRUE(embedded) << embedded.error().message;
+  EXPECT_EQ((*embedded)->postscript_name(), font.base_font);
   EXPECT_NE(font.to_unicode.find("beginbfchar"), std::string::npos);
   EXPECT_NE(font.to_unicode.find("<C11C>"), std::string::npos) << "서 U+C11C";
   EXPECT_LT(font.descent, 0);
