@@ -31,6 +31,7 @@ GENERATED = {
     "form-acro.pdf": docs.make_form_acro,
     "form-fields.pdf": docs.make_form_fields,
     "form-appearance.pdf": docs.make_form_appearance,
+    "form-shared.pdf": docs.make_form_shared,
     "bookmarks.pdf": docs.make_bookmarks,
     "large-1000.pdf": docs.make_large,
     "mixed-sizes.pdf": docs.make_mixed_sizes,

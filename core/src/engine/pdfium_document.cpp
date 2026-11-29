@@ -2249,6 +2249,35 @@ Result<std::vector<FormWidgetInfo>> PdfiumDocument::form_widgets(int page_index)
 
 namespace {
 
+// 같은 이름 위젯이 다른 쪽에도 있으면 값 설정 동안 그 쪽들의 페이지 뷰를 열어 둔다 (#169).
+// PDFium 은 값이 바뀌면 로드된 페이지 뷰의 위젯만 AP 를 다시 만든다(ResetFieldAppearance) — 편집한
+// 쪽만 열면 다른 쪽 위젯이 옛 모양으로 저장된다. 편집한 쪽은 넣지 않는다(같은 쪽에 뷰를 두 번 열면
+// 안쪽 OnBeforeClosePage 가 바깥 뷰를 닫는다). 소멸은 멤버 역순: 뷰 → 쪽
+class FieldPageViews {
+ public:
+  // pages 가운데 skip 이 아닌 쪽을 load(p) → Result<ScopedPage> 로 열어 뷰를 붙인다. 못 연 쪽은
+  // 건너뛴다(그 위젯만 옛 모양 — 편집은 계속)
+  template <class Load>
+  FieldPageViews(FPDF_FORMHANDLE form, const std::vector<int>& pages, int skip, Load&& load)
+      : form_(form) {
+    for (int p : pages) {
+      if (p == skip) continue;
+      if (auto page = load(p)) add(std::move(*page));
+    }
+  }
+
+ private:
+  // 쪽을 먼저 보관한다 — 뷰 push_back 이 던져도 임시 unique_ptr 이 뷰를 닫고 쪽은 pages_ 에 남는다
+  void add(ScopedPage page) {
+    pages_.push_back(std::move(page));
+    views_.push_back(std::make_unique<detail::FormPageView>(pages_.back().get(), form_));
+  }
+
+  FPDF_FORMHANDLE form_;
+  std::vector<ScopedPage> pages_;
+  std::vector<std::unique_ptr<detail::FormPageView>> views_;  // FormPageView 는 이동 불가
+};
+
 // 쪽에서 필드 이름 + 그 쪽 안의 순서로 위젯을 찾는다 (form_widgets 와 같은 주석 순서)
 ScopedAnnotation find_widget(FPDF_PAGE page, FPDF_FORMHANDLE form, const FieldRef& ref) {
   const int count = FPDFPage_GetAnnotCount(page);
@@ -2280,6 +2309,9 @@ Result<std::vector<int>> PdfiumDocument::set_form_text(int page_index, const Fie
   }
   if (info->read_only)
     return make_error(ErrorCode::kPermissionDenied, "read-only field: " + ref.name);
+  const std::vector<int> pages = pages_of_field(ref.name, info->control_count, page_index);
+  // 다른 쪽 같은 이름 위젯도 AP 를 다시 만들게 (#169)
+  const FieldPageViews others(form, pages, page_index, [this](int p) { return load_page(p); });
   if (!FORM_SetFocusedAnnot(form, annot.get()))
     return make_error(ErrorCode::kInvalidState, "FORM_SetFocusedAnnot failed");
   // 값 설정 경로 (#51 프로브): 전체 선택 → 바꾸기 → 포커스 해제가 JS 없이 값과 AP 를 확정한다
@@ -2298,7 +2330,7 @@ Result<std::vector<int>> PdfiumDocument::set_form_text(int page_index, const Fie
   if (!FORM_ForceToKillFocus(form))
     return make_error(ErrorCode::kInvalidState, "FORM_ForceToKillFocus failed");
   form_fields_touched_.insert(ref.name);  // 저장 후처리의 임베딩 AP 대상 (#163)
-  return pages_of_field(ref.name, info->control_count, page_index);
+  return pages;
 }
 
 Result<std::vector<int>> PdfiumDocument::set_form_checked(int page_index, const FieldRef& ref,
@@ -2324,6 +2356,9 @@ Result<std::vector<int>> PdfiumDocument::set_form_checked(int page_index, const 
   if (type == FPDF_FORMFIELD_RADIOBUTTON && !checked) {
     return make_error(ErrorCode::kUnsupported, "a radio button group cannot be cleared");
   }
+  // /AS 는 문서 계층이 모든 위젯에 맞추지만 위젯 AP 재생성 경로는 텍스트·선택과 같게 (#169)
+  const std::vector<int> pages = pages_of_field(ref.name, control_count, page_index);
+  const FieldPageViews others(form, pages, page_index, [this](int p) { return load_page(p); });
   // 위젯 가운데를 누르고 뗀다 (체크박스는 토글, 라디오는 선택). 좌표는 사용자 좌표
   FS_RECTF r{};
   if (!FPDFAnnot_GetRect(annot.get(), &r))
@@ -2335,7 +2370,7 @@ Result<std::vector<int>> PdfiumDocument::set_form_checked(int page_index, const 
   if (static_cast<bool>(FPDFAnnot_IsChecked(form, annot.get())) != checked) {
     return make_error(ErrorCode::kInvalidState, "check state did not change: " + ref.name);
   }
-  return pages_of_field(ref.name, control_count, page_index);
+  return pages;
 }
 
 Result<std::vector<int>> PdfiumDocument::set_form_selection(int page_index, const FieldRef& ref,
@@ -2365,6 +2400,9 @@ Result<std::vector<int>> PdfiumDocument::set_form_selection(int page_index, cons
     return make_error(ErrorCode::kInvalidArgument, "field allows one selection");
   if (info->type == FieldType::kComboBox && wanted.empty())
     return make_error(ErrorCode::kInvalidArgument, "combo box needs a selection");
+  const std::vector<int> pages = pages_of_field(ref.name, info->control_count, page_index);
+  const FieldPageViews others(form, pages, page_index,
+                              [this](int p) { return load_page(p); });  // #169
   if (!FORM_SetFocusedAnnot(form, annot.get()))
     return make_error(ErrorCode::kInvalidState, "FORM_SetFocusedAnnot failed");
   if (info->type == FieldType::kComboBox || !info->multi_select) {
@@ -2386,7 +2424,7 @@ Result<std::vector<int>> PdfiumDocument::set_form_selection(int page_index, cons
   if (!FORM_ForceToKillFocus(form))
     return make_error(ErrorCode::kInvalidState, "FORM_ForceToKillFocus failed");
   form_fields_touched_.insert(ref.name);  // 저장 후처리의 임베딩 AP 대상 (#163)
-  return pages_of_field(ref.name, info->control_count, page_index);
+  return pages;
 }
 
 Result<std::map<std::string, std::string>> PdfiumDocument::form_values() const {
