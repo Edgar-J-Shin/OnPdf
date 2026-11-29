@@ -1,5 +1,6 @@
 #pragma once
 
+#include "onpdf/core/engine/document_security.h"
 #include "onpdf/core/engine/form_appearance.h"
 #include "onpdf/core/engine/pdfium_worker.h"
 #include "onpdf/core/view/search.h"
@@ -80,6 +81,8 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] QAction* delete_pages_action() const noexcept { return delete_pages_action_; }
   [[nodiscard]] QAction* merge_action() const noexcept { return merge_action_; }
   [[nodiscard]] QAction* split_action() const noexcept { return split_action_; }
+  [[nodiscard]] QAction* security_action() const noexcept { return security_action_; }
+  [[nodiscard]] const DocumentSession& session() const noexcept { return session_; }
   [[nodiscard]] StructureJob* structure_job() const noexcept { return structure_job_; }
   [[nodiscard]] QAction* tool_action(AnnotationTool tool) const;
   [[nodiscard]] QAction* delete_annotation_action() const noexcept {
@@ -294,6 +297,12 @@ class MainWindow : public QMainWindow {
   void on_print();
   // 인쇄 금지 문서의 권한(소유자) 암호 해제 (#23): 안내 → maybe_save → 암호 → 같은 파일을 다시 연다
   void offer_print_unlock();
+  // 문서 보안 (#181): 파일 > 문서 보안… 서명 문서는 안내, 소유자 권한이 없으면 권한 암호로 다시 연
+  // 뒤 대화상자. 결과는 다음 저장에 적용(output_security_)
+  void on_security_action();
+  void show_security_dialog();
+  // 저장하지 않은 변경: 편집(실행 취소 스택) 또는 보안 설정
+  [[nodiscard]] bool document_modified() const;
 
  public:
   // 테스트용: 권한 암호 해제 뒤 인쇄 대화상자를 자동으로 열지 않는다 (macOS offscreen 의 네이티브
@@ -301,7 +310,8 @@ class MainWindow : public QMainWindow {
   void set_auto_print_after_unlock(bool on) noexcept { auto_print_after_unlock_ = on; }
 
  private:
-  void prompt_print_unlock_password(const QString& note);
+  // for_security: 문서 보안을 바꾸려고 권한 암호를 받는다 (#181) — 다시 연 뒤 보안 대화상자
+  void prompt_print_unlock_password(const QString& note, bool for_security = false);
   void on_print_finished(PrintJob::Outcome outcome);
   void cancel_print();
   // 인쇄 중 새 문서를 열려 할 때 확인. "인쇄 취소하고 열기" 면 인쇄를 취소하고 true
@@ -386,6 +396,7 @@ class MainWindow : public QMainWindow {
   QAction* insert_pages_action_ = nullptr;
   QAction* merge_action_ = nullptr;
   QAction* split_action_ = nullptr;
+  QAction* security_action_ = nullptr;  // (#181)
   StructureJob* structure_job_ = nullptr;
   QProgressDialog* structure_progress_ = nullptr;
   std::vector<std::filesystem::path>
@@ -465,12 +476,17 @@ class MainWindow : public QMainWindow {
   std::optional<PendingInsert>
       pending_insert_;             // 암호가 필요하면 물은 뒤 같은 삽입을 다시 시도한다
   bool signature_warned_ = false;  // 서명 문서 구조 편집 경고는 문서마다 한 번
+  // 문서 보안 (#181): 저장에 적용할 출력 보안. 문서를 연 동안 이후 저장에도 유지, 새로 열면 지운다.
+  // 메모리 안 문서는 원래 암호화 그대로다(엔진이 저장 때 바꾼다)
+  std::optional<engine::DocumentSecurity> output_security_;
+  bool security_pending_ = false;  // 아직 저장하지 않은 보안 변경 (수정 표시)
   EditController* edit_ = nullptr;
   bool saving_ = false;
   bool allow_close_ = false;  // 저장 확인을 거쳐 닫기로 했다
   QProgressDialog* print_progress_ = nullptr;
   struct PendingPrintUnlock {
-    int page = 0;  // 다시 연 뒤 되살릴 현재 쪽
+    int page = 0;               // 다시 연 뒤 되살릴 현재 쪽
+    bool for_security = false;  // 인쇄가 아니라 문서 보안 변경을 위해 (#181)
   };
   std::optional<PendingPrintUnlock> print_unlock_;  // 권한 암호로 다시 여는 중 (#23)
   bool auto_print_after_unlock_ = true;

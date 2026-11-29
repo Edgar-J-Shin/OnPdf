@@ -4,6 +4,7 @@
 // PDFium 과 무관하므로 어느 스레드에서든 부를 수 있다 (한 번에 하나씩 — 호출자가 직렬화).
 // 출력은 호출자가 write_files_safely 의 임시 파일을 넘겨 "임시 → 검증 → 교체" 를 지킨다
 
+#include "onpdf/core/engine/document_security.h"
 #include "onpdf/core/engine/form_appearance.h"
 #include "onpdf/core/engine/render_hazard.h"
 #include "onpdf/core/error.h"
@@ -30,6 +31,7 @@ struct JobReport {
   std::vector<std::string> warnings;  // qpdf 경고 (손상 복구 등). 비어 있지 않아도 성공이다
   int converted_fonts = 0;            // rewrite 가 CFF 규격으로 바꾼 글꼴 수 (#73)
   int form_appearances = 0;           // rewrite 가 임베딩 글꼴로 다시 그린 폼 위젯 수 (#163)
+  bool security_applied = false;      // rewrite 가 RewriteOptions::security 를 적용했다 (#181)
 };
 
 // rewrite 옵션 (#73): OnPdf 가 FPDFText_LoadCidType2Font 로 넣은 OTF(CFF) 서브셋은 /FontFile2 안의
@@ -43,6 +45,9 @@ struct RewriteOptions {
   std::vector<std::string> convert_cff_keys;
   std::vector<std::string> form_fields;
   const FormAppearanceBuilder* form_builder = nullptr;  // 비소유 — 호출 동안만
+  // 출력 보안 (#181): 비면 입력의 암호화 유지. 있으면 입력을 password 로 풀고 이 설정으로 쓴다 —
+  // 두 암호가 비면 평문, 아니면 AES-256(R6)·메타데이터 암호화
+  std::optional<DocumentSecurity> security;
 };
 
 // 글꼴 통계 (테스트·검증용)

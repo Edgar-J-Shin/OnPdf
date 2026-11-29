@@ -10,6 +10,7 @@ add_library(onpdf_core STATIC
   src/engine/text_lines.cpp
   src/engine/form_env.cpp
   src/engine/save.cpp
+  src/engine/document_security.cpp
   src/engine/qpdf_tools.cpp
   src/engine/cff_charset.cpp
   src/page_ranges.cpp

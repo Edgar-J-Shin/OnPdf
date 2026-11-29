@@ -671,7 +671,7 @@ Result<JobReport> QpdfTools::rewrite(const std::filesystem::path& input,
     return make_error(ErrorCode::kInvalidArgument, "output must differ from input");
   }
   const bool embed_forms = options.form_builder != nullptr && !options.form_fields.empty();
-  if (!options.convert_cff_keys.empty() || embed_forms) {
+  if (!options.convert_cff_keys.empty() || embed_forms || options.security) {
     // 객체 모델 경로: 글꼴 사전을 고친 뒤 쓴다. QPDFWriter 는 트레일러에서 닿는 객체만 쓰므로
     // 미참조 폐기는 같다
     try {
@@ -687,8 +687,19 @@ Result<JobReport> QpdfTools::rewrite(const std::filesystem::path& input,
             embed_form_appearances(q, options.form_fields, *options.form_builder);
       QPDFWriter w(q, path_to_utf8(output).c_str());
       w.setObjectStreamMode(qpdf_o_preserve);
-      w.setPreserveEncryption(true);
+      w.setPreserveEncryption(!options.security);
+      if (options.security && options.security->encrypted()) {  // (#181) 평문이면 매개변수 없음
+        const DocumentSecurity& s = *options.security;
+        const SecurityPermissions& p = s.permissions;
+        const qpdf_r3_print_e print = p.print == PrintPermission::kFull            ? qpdf_r3p_full
+                                      : p.print == PrintPermission::kLowResolution ? qpdf_r3p_low
+                                                                                   : qpdf_r3p_none;
+        w.setR6EncryptionParameters(s.user_password.c_str(), s.effective_owner().c_str(),
+                                    /*allow_accessibility=*/true, p.copy, p.assemble, p.annotate,
+                                    p.fill_forms, p.modify, print, /*encrypt_metadata_aes=*/true);
+      }
       w.write();
+      report.security_applied = options.security.has_value();
       for (const auto& warning : q.getWarnings()) report.warnings.push_back(warning.what());
       return report;
     } catch (const std::exception& e) {

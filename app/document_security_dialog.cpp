@@ -1,0 +1,164 @@
+#include "document_security_dialog.h"
+
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QGroupBox>
+#include <QLabel>
+#include <QLineEdit>
+#include <QVBoxLayout>
+
+namespace onpdf::app {
+namespace {
+
+QLineEdit* password_field(QWidget* parent, const char* name) {
+  auto* field = new QLineEdit(parent);
+  field->setObjectName(QString::fromLatin1(name));
+  field->setEchoMode(QLineEdit::Password);
+  return field;
+}
+
+QCheckBox* check(QWidget* parent, const QString& text, const char* name, bool on) {
+  auto* box = new QCheckBox(text, parent);
+  box->setObjectName(QString::fromLatin1(name));
+  box->setChecked(on);
+  return box;
+}
+
+std::string utf8(const QLineEdit* field) {
+  // macOS 입력기는 한글을 NFD 로 줄 수 있다 — 다른 기기에서 같은 암호로 열리도록 NFC 로
+  return field->text().normalized(QString::NormalizationForm_C).toStdString();
+}
+
+}  // namespace
+
+DocumentSecurityDialog::DocumentSecurityDialog(const Initial& initial, QWidget* parent)
+    : QDialog(parent) {
+  setObjectName(QStringLiteral("document_security"));
+  setWindowTitle(tr("Document Security"));
+  auto* layout = new QVBoxLayout(this);
+
+  auto* intro = new QLabel(
+      tr("Passwords and permissions are applied when you save (AES-256 encryption)."), this);
+  intro->setWordWrap(true);
+  layout->addWidget(intro);
+
+  auto* open_group = new QGroupBox(this);
+  auto* open_form = new QFormLayout(open_group);
+  open_required_ = check(open_group, tr("Require a password to open the document"), "open_required",
+                         initial.open_required);
+  user_password_ = password_field(open_group, "user_password");
+  user_confirm_ = password_field(open_group, "user_confirm");
+  open_form->addRow(open_required_);
+  open_form->addRow(tr("Open password:"), user_password_);
+  open_form->addRow(tr("Confirm:"), user_confirm_);
+  layout->addWidget(open_group);
+
+  auto* perm_group = new QGroupBox(this);
+  auto* perm_form = new QFormLayout(perm_group);
+  restrict_ =
+      check(perm_group, tr("Restrict printing and editing"), "restrict", initial.restricted);
+  owner_password_ = password_field(perm_group, "owner_password");
+  owner_confirm_ = password_field(perm_group, "owner_confirm");
+  print_ = new QComboBox(perm_group);
+  print_->setObjectName(QStringLiteral("print_permission"));
+  print_->addItem(tr("High resolution"), static_cast<int>(engine::PrintPermission::kFull));
+  print_->addItem(tr("Low resolution"), static_cast<int>(engine::PrintPermission::kLowResolution));
+  print_->addItem(tr("Not allowed"), static_cast<int>(engine::PrintPermission::kNone));
+  print_->setCurrentIndex(print_->findData(static_cast<int>(initial.permissions.print)));
+  const auto& p = initial.permissions;
+  copy_ = check(perm_group, tr("Copy text and images"), "allow_copy", p.copy);
+  modify_ = check(perm_group, tr("Edit content"), "allow_modify", p.modify);
+  annotate_ = check(perm_group, tr("Add comments"), "allow_annotate", p.annotate);
+  fill_forms_ = check(perm_group, tr("Fill in forms"), "allow_forms", p.fill_forms);
+  assemble_ =
+      check(perm_group, tr("Insert, delete and rotate pages"), "allow_assemble", p.assemble);
+  perm_form->addRow(restrict_);
+  perm_form->addRow(tr("Permissions password:"), owner_password_);
+  perm_form->addRow(tr("Confirm:"), owner_confirm_);
+  perm_form->addRow(tr("Printing:"), print_);
+  for (QCheckBox* box : {copy_, modify_, annotate_, fill_forms_, assemble_}) perm_form->addRow(box);
+  layout->addWidget(perm_group);
+
+  auto* warning = new QLabel(
+      tr("If you forget the open password, the document cannot be opened. OnPdf cannot recover "
+         "it."),
+      this);
+  warning->setWordWrap(true);
+  layout->addWidget(warning);
+
+  error_ = new QLabel(this);
+  error_->setObjectName(QStringLiteral("security_error"));
+  error_->setWordWrap(true);
+  error_->setStyleSheet(QStringLiteral("color: #c00;"));
+  error_->hide();
+  layout->addWidget(error_);
+
+  auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
+  connect(buttons, &QDialogButtonBox::accepted, this, &DocumentSecurityDialog::accept);
+  connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+  layout->addWidget(buttons);
+
+  connect(open_required_, &QCheckBox::toggled, this, &DocumentSecurityDialog::update_enabled);
+  connect(restrict_, &QCheckBox::toggled, this, &DocumentSecurityDialog::update_enabled);
+  update_enabled();
+}
+
+void DocumentSecurityDialog::update_enabled() {
+  const bool open = open_required_->isChecked();
+  user_password_->setEnabled(open);
+  user_confirm_->setEnabled(open);
+  const bool restricted = restrict_->isChecked();
+  for (QWidget* w : std::initializer_list<QWidget*>{owner_password_, owner_confirm_, print_, copy_,
+                                                    modify_, annotate_, fill_forms_, assemble_})
+    w->setEnabled(restricted);
+}
+
+QString DocumentSecurityDialog::problem() const {
+  const bool open = open_required_->isChecked();
+  const bool restricted = restrict_->isChecked();
+  if (open) {
+    if (user_password_->text().isEmpty()) return tr("Enter an open password.");
+    if (user_password_->text() != user_confirm_->text())
+      return tr("The open passwords do not match.");
+  }
+  if (restricted) {
+    if (owner_password_->text().isEmpty()) return tr("Enter a permissions password.");
+    if (owner_password_->text() != owner_confirm_->text())
+      return tr("The permissions passwords do not match.");
+    if (open && owner_password_->text() == user_password_->text())
+      return tr("The permissions password must be different from the open password.");
+  }
+  if ((open && utf8(user_password_).size() > engine::kMaxPasswordBytes) ||
+      (restricted && utf8(owner_password_).size() > engine::kMaxPasswordBytes))
+    return tr("The password is too long.");
+  return {};
+}
+
+engine::DocumentSecurity DocumentSecurityDialog::security() const {
+  engine::DocumentSecurity s;
+  if (open_required_->isChecked()) s.user_password = utf8(user_password_);
+  if (restrict_->isChecked()) {
+    s.owner_password = utf8(owner_password_);
+    s.permissions.print = static_cast<engine::PrintPermission>(print_->currentData().toInt());
+    s.permissions.copy = copy_->isChecked();
+    s.permissions.modify = modify_->isChecked();
+    s.permissions.annotate = annotate_->isChecked();
+    s.permissions.fill_forms = fill_forms_->isChecked();
+    s.permissions.assemble = assemble_->isChecked();
+  }
+  return s;
+}
+
+void DocumentSecurityDialog::accept() {
+  const QString reason = problem();
+  if (!reason.isEmpty()) {
+    error_->setText(reason);
+    error_->show();
+    return;
+  }
+  QDialog::accept();
+}
+
+}  // namespace onpdf::app
