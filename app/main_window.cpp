@@ -21,6 +21,7 @@
 #include "annotation_dialog.h"
 #include "crash_handler.h"
 #include "crash_report.h"
+#include "document_security_dialog.h"
 #include "document_view.h"
 #include "form_field_editor.h"
 #include "image_import.h"
@@ -297,6 +298,12 @@ void MainWindow::build_menus() {
   split_action_->setStatusTip(tr("Split the current document every N pages"));
   split_action_->setEnabled(false);
   file->addSeparator();
+  security_action_ =
+      file->addAction(tr("Document Sec&urity..."), this, &MainWindow::on_security_action);
+  security_action_->setObjectName(QStringLiteral("security_action"));
+  security_action_->setStatusTip(tr("Set, change or remove the document's passwords"));
+  security_action_->setEnabled(false);
+  file->addSeparator();
   print_action_ =
       file->addAction(tr("&Print..."), QKeySequence::Print, this, &MainWindow::on_print);
   print_action_->setEnabled(false);
@@ -446,6 +453,8 @@ void MainWindow::on_open_action() {
 }
 
 void MainWindow::on_opened(const QString& path, int page_count) {
+  output_security_.reset();  // 보안 설정은 문서마다 (#181)
+  security_pending_ = false;
   edit_->set_document(page_count > 0 ? session_.handle() : engine::DocumentHandle{});
   update_title();
   statusBar()->clearMessage();  // "여는 중" 임시 메시지가 문서 정보를 가리지 않게
@@ -510,7 +519,13 @@ void MainWindow::on_opened(const QString& path, int page_count) {
     const PendingPrintUnlock unlock = *print_unlock_;
     print_unlock_.reset();
     if (unlock.page > 0) view_->go_to_page(unlock.page);
-    if (session_.handle().info().print.allowed) {
+    if (unlock.for_security) {  // (#181)
+      if (session_.handle().info().security.owner_access) {
+        QTimer::singleShot(0, this, &MainWindow::show_security_dialog);
+      } else {
+        prompt_print_unlock_password(tr("That is not the permissions password."), true);
+      }
+    } else if (session_.handle().info().print.allowed) {
       show_transient(tr("Printing unlocked"));
       if (auto_print_after_unlock_)
         QTimer::singleShot(0, this, &MainWindow::on_print);  // 바로 인쇄 대화상자로
@@ -574,7 +589,11 @@ void MainWindow::update_title() {
   }
   // [*] 자리에 수정 표시가 붙는다 (macOS 는 닫기 버튼의 점)
   setWindowTitle(QStringLiteral("%1[*] — OnPdf").arg(QFileInfo(session_.path()).fileName()));
-  setWindowModified(edit_->is_modified());
+  setWindowModified(document_modified());
+}
+
+bool MainWindow::document_modified() const {
+  return edit_->is_modified() || security_pending_;
 }
 
 void MainWindow::update_edit_actions() {
@@ -684,8 +703,9 @@ void MainWindow::update_edit_actions() {
                                           : tr("&Undo"));
   redo_action_->setText(edit_->can_redo() ? tr("&Redo %1").arg(command_label(edit_->redo_id()))
                                           : tr("&Redo"));
-  save_action_->setEnabled(session_.has_document() && edit_->is_modified() && !saving_ &&
+  save_action_->setEnabled(session_.has_document() && document_modified() && !saving_ &&
                            !edit_->busy());
+  security_action_->setEnabled(session_.has_document() && !saving_ && !edit_->busy());
   save_as_action_->setEnabled(has_pages && !saving_ && !edit_->busy());
 }
 
@@ -2063,7 +2083,7 @@ void MainWindow::on_split_action() {
   if (!split_action_->isEnabled() || !session_.has_document()) return;
   // 분할은 디스크의 파일을 읽는다: 수정됐으면 먼저 저장할지 묻는다 (저장 안 함이면 디스크 상태로
   // 나눈다)
-  if (edit_->is_modified()) {
+  if (document_modified()) {
     maybe_save([this] { prompt_split(); });
     return;
   }
@@ -2334,6 +2354,7 @@ bool MainWindow::start_save(const QString& path, std::function<void()> then) {
   const int generation = document_generation_;  // 문서를 열 때마다 증가
   engine::SaveOptions options;
   options.form_appearances = form_appearance_builder_;  // 폼 한글 값 AP 임베딩 (#163)
+  options.security = output_security_;                  // 문서 보안 (#181)
   session_.handle().save(
       onpdf::path_from_utf8(std::string(utf8.constData(), static_cast<std::size_t>(utf8.size()))),
       std::move(options),
@@ -2367,13 +2388,21 @@ bool MainWindow::start_save(const QString& path, std::function<void()> then) {
             return;
           }
           window->session_.set_path(path);
+          if (window
+                  ->output_security_) {  // 디스크 파일의 암호가 바뀌었다 (#181) — 분할·다시 열기용
+            window->session_.set_password(
+                QString::fromStdString(window->output_security_->reopen_password()));
+          }
+          window->security_pending_ = false;
           window->edit_->mark_saved();          // state_changed → 제목·동작 갱신
           window->settings_->add_recent(path);  // (#129)
           window->remember_dir(DirKind::kSave, path);
+          window->update_title();  // 편집 없이 보안만 바꾼 저장 (#181)
           window->show_transient(
               (*shared)->incremental
                   ? MainWindow::tr("Saved (incrementally, to keep the signature)")
-                  : MainWindow::tr("Saved"));
+              : (*shared)->security_changed ? MainWindow::tr("Saved with the new security settings")
+                                            : MainWindow::tr("Saved"));
           then();
         });
       });
@@ -2382,7 +2411,7 @@ bool MainWindow::start_save(const QString& path, std::function<void()> then) {
 
 void MainWindow::maybe_save(std::function<void()> then) {
   settle_form_edits();  // 입력 중인 칸도 "저장하지 않은 변경" 에 들어간다 (#51)
-  if (!session_.has_document() || !edit_->is_modified()) {
+  if (!session_.has_document() || !document_modified()) {
     then();
     return;
   }
@@ -2417,7 +2446,7 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     event->ignore();
     return;
   }
-  if (allow_close_ || !session_.has_document() || !edit_->is_modified()) {
+  if (allow_close_ || !session_.has_document() || !document_modified()) {
     if (saving_) {  // 저장이 끝날 때까지 닫지 않는다 (원본 교체 중)
       event->ignore();
       return;
@@ -2508,7 +2537,7 @@ void MainWindow::offer_print_unlock() {
   maybe_save([this] { prompt_print_unlock_password(QString()); });
 }
 
-void MainWindow::prompt_print_unlock_password(const QString& note) {
+void MainWindow::prompt_print_unlock_password(const QString& note, bool for_security) {
   if (!session_.has_document()) return;
   QInputDialog dialog(this);
   dialog.setObjectName(QStringLiteral("print_unlock_password"));
@@ -2520,8 +2549,67 @@ void MainWindow::prompt_print_unlock_password(const QString& note) {
   if (dialog.exec() != QDialog::Accepted) return;
   // 같은 파일을 그 암호로 다시 연다. 소유자 암호면 PDFium 이 권한 비트를 전부 켠다. 틀리면 세션이
   // 기존 문서를 유지한 채 password_required 를, 사용자 암호면 opened 를 보낸다
-  print_unlock_ = PendingPrintUnlock{std::max(0, view_->current_page())};
+  print_unlock_ = PendingPrintUnlock{std::max(0, view_->current_page()), for_security};
   session_.open(session_.path(), dialog.textValue());
+}
+
+// ---------------------------------------------------------------- 문서 보안 (#181)
+
+void MainWindow::on_security_action() {
+  if (!session_.has_document() || saving_ || edit_->busy()) return;
+  settle_form_edits();
+  const engine::DocumentInfo& info = session_.handle().info();
+  if (info.signature_count > 0) {  // 보안을 바꾸면 서명이 깨진다 — 저장은 증분 저장뿐
+    QMessageBox box(QMessageBox::Information, tr("Document Security"),
+                    tr("This document is signed. Changing its passwords would invalidate the "
+                       "signatures, so security cannot be changed."),
+                    QMessageBox::Ok, this);
+    box.setObjectName(QStringLiteral("security_signed"));
+    box.exec();
+    return;
+  }
+  if (!info.security.owner_access) {  // 사용자 암호로 연 제한 문서: 권한 암호로 다시 연다
+    QMessageBox box(QMessageBox::Question, tr("Document Security"),
+                    tr("Changing this document's security needs its permissions (owner) "
+                       "password."),
+                    QMessageBox::NoButton, this);
+    box.setObjectName(QStringLiteral("security_unlock_question"));
+    QPushButton* enter = box.addButton(tr("Enter Permissions Password…"), QMessageBox::AcceptRole);
+    QPushButton* cancel = box.addButton(tr("Cancel"), QMessageBox::RejectRole);
+    box.setDefaultButton(enter);
+    box.setEscapeButton(cancel);
+    box.exec();
+    if (box.clickedButton() != enter) return;
+    maybe_save([this] { prompt_print_unlock_password(QString(), true); });
+    return;
+  }
+  show_security_dialog();
+}
+
+void MainWindow::show_security_dialog() {
+  if (!session_.has_document()) return;
+  DocumentSecurityDialog::Initial initial;
+  if (output_security_) {  // 이미 정한 (저장 전후) 설정
+    initial.open_required = !output_security_->user_password.empty();
+    initial.restricted = !output_security_->owner_password.empty();
+    initial.permissions = output_security_->permissions;
+  } else {
+    const engine::SecurityInfo& current = session_.handle().info().security;
+    initial.open_required = current.requires_open_password;
+    initial.restricted = current.encrypted && !current.user_permissions.all();
+    initial.permissions = current.user_permissions;
+  }
+  DocumentSecurityDialog dialog(initial, this);
+  if (dialog.exec() != QDialog::Accepted) return;
+  const engine::DocumentSecurity chosen = dialog.security();
+  const bool was_plain = !session_.handle().info().security.encrypted;
+  if (!output_security_ && was_plain && !chosen.encrypted()) return;  // 평문 그대로: 바꿀 것 없음
+  output_security_ = chosen;
+  security_pending_ = true;
+  update_title();
+  update_edit_actions();
+  show_transient(chosen.encrypted() ? tr("Security settings will be applied when you save")
+                                    : tr("Passwords will be removed when you save"));
 }
 
 bool MainWindow::print_with(QPrinter& printer) {
@@ -2846,15 +2934,18 @@ void MainWindow::on_password_required(const QString& path) {
     return;
   }
   if (print_unlock_) {  // 권한 암호가 틀렸다 — 기존 문서는 그대로다 (#23)
+    const bool for_security = print_unlock_->for_security;  // (#181)
     print_unlock_.reset();
-    prompt_print_unlock_password(tr("Wrong password."));
+    prompt_print_unlock_password(tr("Wrong password."), for_security);
     return;
   }
-  bool ok = false;
-  const QString password =
-      QInputDialog::getText(this, tr("Password Required"),
-                            tr("Enter the password for %1:").arg(QFileInfo(path).fileName()),
-                            QLineEdit::Password, QString(), &ok);
+  QInputDialog dialog(this);  // 이름을 붙여 테스트가 찾는다 (#181)
+  dialog.setObjectName(QStringLiteral("password_prompt"));
+  dialog.setWindowTitle(tr("Password Required"));
+  dialog.setLabelText(tr("Enter the password for %1:").arg(QFileInfo(path).fileName()));
+  dialog.setTextEchoMode(QLineEdit::Password);
+  const bool ok = dialog.exec() == QDialog::Accepted;
+  const QString password = dialog.textValue();
   if (!ok) {
     show_transient(tr("Cancel Opening"));
     settings_->clear_session_marker();  // (#131)

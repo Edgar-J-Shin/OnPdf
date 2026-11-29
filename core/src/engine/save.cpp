@@ -74,11 +74,11 @@ Error verify_error(const std::string& what) {
   return Error{ErrorCode::kSaveVerifyFailed, what};
 }
 
-// 저장 결과 검증: 같은 암호로 열림, 쪽 수·크기 같음, 모든 쪽 로드, (증분이면) 원본 바이트가
-// 앞부분과 같음
+// 저장 결과 검증: password(보통 같은 암호, 보안을 바꿨으면 새 권한 암호)로 열림, 쪽 수·크기 같음,
+// 모든 쪽 로드, (증분이면) 원본 바이트가 앞부분과 같음
 Result<void> verify_saved(const PdfiumDocument& source, const std::filesystem::path& saved,
-                          bool incremental) {
-  auto reopened = PdfiumDocument::open(saved, source.password());
+                          bool incremental, std::string_view password) {
+  auto reopened = PdfiumDocument::open(saved, password);
   if (!reopened)
     return std::unexpected(verify_error("cannot reopen saved file: " + reopened.error().message));
   const int count = source.page_count();
@@ -130,6 +130,36 @@ Result<void> verify_saved(const PdfiumDocument& source, const std::filesystem::p
       return std::unexpected(verify_error("incremental save did not preserve original bytes"));
     }
   }
+  return {};
+}
+
+// 출력 보안 검증 (#181): 평문이면 암호 없이 열리고 암호화가 없다. 암호화면 R6, 열기 암호로 열리고
+// (있으면 빈 암호로는 안 열림) 문서의 사용자 권한이 요청과 같다 — 제한이 있으면 열기 암호로는 모든
+// 권한을 얻지 못한다. 권한 암호로는 모든 권한
+Result<void> verify_security(const std::filesystem::path& saved, const DocumentSecurity& security) {
+  if (!security.encrypted()) {
+    auto plain = PdfiumDocument::open(saved, "");
+    if (!plain)
+      return std::unexpected(
+          verify_error("cannot open without a password: " + plain.error().message));
+    if (plain->security_info().encrypted) return std::unexpected(verify_error("still encrypted"));
+    return {};
+  }
+  auto user = PdfiumDocument::open(saved, security.user_password);
+  if (!user)
+    return std::unexpected(
+        verify_error("cannot open with the open password: " + user.error().message));
+  const SecurityInfo info = user->security_info();
+  if (info.revision != 6) return std::unexpected(verify_error("not AES-256 (R6) encrypted"));
+  if (!security.user_password.empty() && !info.requires_open_password)
+    return std::unexpected(verify_error("opens without the open password"));
+  if (info.user_permissions != security.permissions)
+    return std::unexpected(verify_error("permissions differ from the request"));
+  if (!security.permissions.all() && info.owner_access)
+    return std::unexpected(verify_error("open password grants every permission"));
+  auto owner = PdfiumDocument::open(saved, security.effective_owner());
+  if (!owner || !owner->security_info().owner_access)
+    return std::unexpected(verify_error("permissions password does not grant owner access"));
   return {};
 }
 
@@ -240,8 +270,19 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
                                         const std::filesystem::path& target,
                                         const SaveOptions& options) {
   PdfiumLibrary::assert_current_thread();
+  if (options.security) {  // (#181) 쓰기 전에 거절 — 원본·임시 파일 무관
+    if (options.incremental)
+      return make_error(ErrorCode::kUnsupported,
+                        "security cannot change in an incremental save (signatures)");
+    if (!doc.security_info().owner_access)
+      return make_error(ErrorCode::kPermissionDenied,
+                        "changing security needs the permissions password");
+    if (auto problem = security_problem(*options.security))
+      return make_error(ErrorCode::kInvalidArgument, *problem);
+  }
   SafeWriteHooks hooks;
   bool fonts_cleaned = false;
+  bool security_changed = false;
   bool fonts_converted = false;
   int form_appearances = 0;
   hooks.write = [&](const std::vector<std::filesystem::path>& temps) -> Result<void> {
@@ -265,12 +306,14 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
       if (!rewrite_options.form_fields.empty())
         rewrite_options.form_builder = options.form_appearances.get();
     }
+    rewrite_options.security = options.security;  // (#181)
     if (clean || !rewrite_options.convert_cff_keys.empty() ||
-        rewrite_options.form_builder != nullptr) {
+        rewrite_options.form_builder != nullptr || options.security) {
       TempFile rewritten(temp_path_in(temp.parent_path().empty() ? std::filesystem::path(".")
                                                                  : temp.parent_path()));
       int converted = 0;
       int appearances = 0;
+      bool secured = false;
       Result<void> ok =
           options.rewrite_for_testing
               ? options.rewrite_for_testing(temp, rewritten.path(), doc.password(), rewrite_options)
@@ -278,11 +321,16 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
                     .transform([&](const JobReport& r) {
                       converted = r.converted_fonts;
                       appearances = r.form_appearances;
+                      secured = r.security_applied;
                     });
+      // 보안은 최선 노력이 아니다: 재작성이 실패하면 원래 암호화 그대로 저장하지 않고 실패한다
+      if (options.security && !ok) return ok;
+      if (options.security && !options.rewrite_for_testing && !secured)
+        return make_error(ErrorCode::kJobFailed, "security was not applied");
       std::error_code ec;
       // 한 일이 없으면(취소로 사라진 CFF 키만 있을 때) PDFium 산출물을 둔다 — 불필요한 구조 변경
       // 회피 (리뷰 W3). 테스트 훅은 변환 수를 모르므로 한 것으로 본다
-      const bool useful = clean || converted > 0 || appearances > 0 ||
+      const bool useful = clean || converted > 0 || appearances > 0 || secured ||
                           static_cast<bool>(options.rewrite_for_testing);
       if (ok && useful && std::filesystem::is_regular_file(rewritten.path(), ec)) {
         std::filesystem::rename(rewritten.path(), temp,
@@ -292,14 +340,23 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
           fonts_cleaned = clean;
           fonts_converted = converted > 0;
           form_appearances = appearances;
+          security_changed = options.security.has_value();
+        } else if (options.security) {
+          return make_error(ErrorCode::kIoError,
+                            "cannot replace the temporary file: " + ec.message());
         }
       }
     }
     if (options.after_write_for_testing) options.after_write_for_testing(temp);
     return {};
   };
-  hooks.verify = [&](std::size_t, const std::filesystem::path&, const std::filesystem::path& temp) {
-    return verify_saved(doc, temp, options.incremental);
+  hooks.verify = [&](std::size_t, const std::filesystem::path&,
+                     const std::filesystem::path& temp) -> Result<void> {
+    const std::string& password =
+        options.security ? options.security->reopen_password() : doc.password();
+    if (auto ok = verify_saved(doc, temp, options.incremental, password); !ok) return ok;
+    if (options.security) return verify_security(temp, *options.security);
+    return {};
   };
   auto results = write_files_safely({target}, hooks);
   if (!results) return std::unexpected(results.error());
@@ -308,6 +365,7 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
   result.fonts_cleaned = fonts_cleaned;
   result.fonts_converted = fonts_converted;
   result.form_appearances = form_appearances;
+  result.security_changed = security_changed;
   return result;
 }
 

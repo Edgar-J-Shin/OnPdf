@@ -28,6 +28,7 @@ add_library(onpdf_app_lib STATIC
   crash_report.h crash_report.cpp
   settings.h settings.cpp
   settings_dialog.h settings_dialog.cpp
+  document_security_dialog.h document_security_dialog.cpp
   main_window.h main_window.cpp
   file_open_filter.h
   i18n.h i18n.cpp

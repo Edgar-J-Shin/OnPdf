@@ -30,6 +30,8 @@ class DocumentSession : public QObject {
   void close();
   // 다른 이름으로 저장한 뒤: 열린 문서는 그대로, 경로만 바꾼다
   void set_path(const QString& path) { path_ = path; }
+  // 보안을 바꿔 저장한 뒤 (#181): 디스크 파일을 다시 읽을 암호 (메모리 안 문서는 원래 암호 그대로)
+  void set_password(const QString& password) { password_ = password; }
   // 렌더 자식 프로세스 (#137): 있으면 열기 성공 때 핸들에 붙여 타일·썸네일·인쇄 렌더가 그쪽으로
   // 간다. nullptr 이면 워커 렌더. 이벤트는 메인 스레드 신호로
   void set_render_process(std::shared_ptr<engine::RenderProcess> process);

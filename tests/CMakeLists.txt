@@ -60,6 +60,7 @@ onpdf_add_test(onpdf_unit_tests
   unit/qpdf_tools_test.cpp
   unit/render_hazard_test.cpp
   unit/save_test.cpp
+  unit/document_security_test.cpp
   unit/fs_sync_test.cpp
 )
 target_compile_definitions(onpdf_unit_tests PRIVATE ONPDF_TEST_GLOBAL_PDFIUM=1)
@@ -136,6 +137,7 @@ if(ONPDF_BUILD_APP)
     app/edit_test.cpp
     app/annotation_test.cpp
     app/merge_split_test.cpp
+    app/document_security_test.cpp
     app/text_tool_test.cpp
     app/text_line_tool_test.cpp
     app/image_tool_test.cpp

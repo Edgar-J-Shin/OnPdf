@@ -174,13 +174,14 @@ struct RenderProcessImpl {
     // 문서를 다시 지정
     if (source) {
       bool ok = false;
-      if (source->from_memory) {
+      // 바이트를 들고 있으면 디스크를 다시 열지 않는다: 그 사이 저장으로 파일이 바뀌었을 수 있다 —
+      // 보안을 바꿔 같은 경로에 저장하면 디스크 파일은 새 암호라 원래 암호로 열리지 않는다 (#181)
+      if (source->from_memory || source->document.valid()) {
         ok = send_document(source->generation, true);
       } else {
         ok = roundtrip_ok(proto::Open{options.use_system_fonts, onpdf::path_to_utf8(source->path),
                                       source->password},
                           options.control_timeout);
-        if (ok && source->document.valid()) ok = send_document(source->generation, false);
       }
       if (!ok) return spawn_failed("document re-open failed");
     }

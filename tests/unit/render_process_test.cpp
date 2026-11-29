@@ -285,6 +285,32 @@ TEST_F(RenderProcessTest, ReplacedDocumentSurvivesRestart) {
   EXPECT_EQ(rp.stats().restarts, 1);
 }
 
+// 경로로 연 문서에 바이트를 넘긴 뒤 디스크 파일이 다른 암호로 바뀌어도(보안을 바꿔 같은 경로에
+// 저장, #181) 재시작은 디스크를 다시 열지 않고 바이트로 되살린다
+TEST_F(RenderProcessTest, RestartDoesNotReopenChangedDiskFile) {
+  onpdf::test::set_env("ONPDF_RENDER_CHILD_FAULT", "crash:1");
+  onpdf::test::ScopedTempDir dir;
+  const auto path = dir / "doc.pdf";
+  std::filesystem::copy_file(testdata("large-1000.pdf"), path);
+  RenderProcess rp(options_for());
+  rp.open(path, "");
+  RenderOptions opts;
+  opts.scale = 0.5f;
+  auto before = render_sync(rp, 0, opts, std::nullopt);
+  ASSERT_TRUE(before.has_value()) << before.error().message;
+  const std::uint64_t gen = rp.begin_resync();
+  rp.replace(gen, onpdf::test::read_bytes(path));
+  // 디스크 파일을 암호 문서로 바꾼다 (원래 암호 "" 로는 열리지 않는다)
+  std::filesystem::copy_file(testdata("encrypted-aes256.pdf"), path,
+                             std::filesystem::copy_options::overwrite_existing);
+  auto lost = render_sync(rp, 1, opts, std::nullopt);  // 2쪽에서 죽는다 → 재시작
+  ASSERT_FALSE(lost.has_value());
+  auto again = render_sync(rp, 0, opts, std::nullopt);
+  ASSERT_TRUE(again.has_value()) << again.error().message;
+  EXPECT_EQ(again->pixels, before->pixels) << "바이트로 되살렸다";
+  EXPECT_EQ(rp.stats().restarts, 1);
+}
+
 TEST_F(RenderProcessTest, MemoryDocumentSurvivesRestart) {
   onpdf::test::set_env("ONPDF_RENDER_CHILD_FAULT", "crash:1");
   RenderProcess rp(options_for());

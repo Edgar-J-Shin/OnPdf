@@ -42,7 +42,11 @@ int usage() {
       "  onpdf_cli split  <in.pdf> <out-dir> (--every N | --ranges \"1-3,5\" | --each) [--pattern "
       "NAME-%d.pdf] [--password PW]\n"
       "  onpdf_cli check  <in.pdf> [--password PW]                   (qpdf 구조 검사, 경고는 "
-      "출력하고 0)\n",
+      "출력하고 0)\n"
+      "  onpdf_cli protect <in.pdf> <out.pdf> [--user U] [--owner O] [--print full|low|none]\n"
+      "                   [--no-copy] [--no-modify] [--no-annotate] [--no-forms] [--no-assemble]\n"
+      "                   [--password PW]   (AES-256 암호·권한. 입력 암호는 권한 암호)\n"
+      "  onpdf_cli unprotect <in.pdf> <out.pdf> --password PW        (권한 암호로 암호 해제)\n",
       stderr);
   return 2;
 }
@@ -74,6 +78,10 @@ struct Args {
   std::string ranges;
   bool each = false;
   std::string pattern;
+  // protect (#181)
+  std::string user_password;
+  std::string owner_password;
+  onpdf::engine::SecurityPermissions permissions;
 };
 
 bool parse_args(int argc, char** argv, Args& args) {
@@ -102,7 +110,7 @@ bool parse_args(int argc, char** argv, Args& args) {
       args.match_case = true;
     } else if (a == "--word") {
       args.whole_word = true;
-    } else if (a == "--print") {
+    } else if (a == "--print" && args.command != "protect") {
       args.printing = true;
     } else if (a == "--password") {
       if (!next(v)) return false;
@@ -117,6 +125,34 @@ bool parse_args(int argc, char** argv, Args& args) {
     } else if (a == "--pattern") {
       if (!next(v)) return false;
       args.pattern = std::string(v);
+    } else if (a == "--user") {
+      if (!next(v)) return false;
+      args.user_password = std::string(v);
+    } else if (a == "--owner") {
+      if (!next(v)) return false;
+      args.owner_password = std::string(v);
+    } else if (a == "--print" && args.command == "protect") {
+      if (!next(v)) return false;
+      using onpdf::engine::PrintPermission;
+      if (v == "full") {
+        args.permissions.print = PrintPermission::kFull;
+      } else if (v == "low") {
+        args.permissions.print = PrintPermission::kLowResolution;
+      } else if (v == "none") {
+        args.permissions.print = PrintPermission::kNone;
+      } else {
+        return false;
+      }
+    } else if (a == "--no-copy") {
+      args.permissions.copy = false;
+    } else if (a == "--no-modify") {
+      args.permissions.modify = false;
+    } else if (a == "--no-annotate") {
+      args.permissions.annotate = false;
+    } else if (a == "--no-forms") {
+      args.permissions.fill_forms = false;
+    } else if (a == "--no-assemble") {
+      args.permissions.assemble = false;
     } else if (a.starts_with("--")) {
       return false;
     } else {
@@ -456,6 +492,32 @@ int cmd_check(const Args& args) {
   return 0;
 }
 
+// 보안을 걸거나(protect) 풀어(unprotect) 저장한다 (#181). 입력은 권한(소유자) 암호로 연다
+int cmd_security(const Args& args, bool protect) {
+  if (args.positional.size() != 2) return usage();
+  auto doc = PdfiumDocument::open(onpdf::path_from_utf8(args.positional[0]), args.password);
+  if (!doc) return fail(doc.error());
+  onpdf::engine::SaveOptions options;
+  onpdf::engine::DocumentSecurity security;
+  if (protect) {
+    security.user_password = args.user_password;
+    security.owner_password = args.owner_password;
+    security.permissions = args.permissions;
+    if (!security.encrypted()) {
+      std::fputs("error: protect needs --user and/or --owner\n", stderr);
+      return 2;
+    }
+  }
+  options.security = security;
+  auto saved =
+      onpdf::engine::save_document_safely(*doc, onpdf::path_from_utf8(args.positional[1]), options);
+  if (!saved) return fail(saved.error());
+  std::printf("%s  %s (%ju bytes)\n", onpdf::path_to_utf8(saved->path).c_str(),
+              protect ? "protected (AES-256)" : "unprotected",
+              static_cast<std::uintmax_t>(saved->bytes));
+  return 0;
+}
+
 int run(int argc, char** argv) {
   Args args;
   if (!parse_args(argc, argv, args)) return usage();
@@ -470,6 +532,8 @@ int run(int argc, char** argv) {
   if (args.command == "merge") return cmd_merge(args);
   if (args.command == "split") return cmd_split(args);
   if (args.command == "check") return cmd_check(args);
+  if (args.command == "protect") return cmd_security(args, true);
+  if (args.command == "unprotect") return cmd_security(args, false);
   return usage();
 }
 

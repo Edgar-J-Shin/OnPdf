@@ -1720,6 +1720,23 @@ EditPermissions PdfiumDocument::edit_permissions() const {
   return permissions_of(doc_.get());
 }
 
+SecurityInfo PdfiumDocument::security_info() const {
+  PdfiumLibrary::assert_current_thread();
+  SecurityInfo info;
+  info.revision = FPDF_GetSecurityHandlerRevision(doc_.get());  // 암호화되지 않았으면 -1
+  info.encrypted = info.revision >= 0;
+  if (!info.encrypted) return info;
+  // 소유자 암호로 열면 PDFium 은 모든 권한 비트를 켠다(표준 보안 처리기는 0xFFFFFFFC 로 가린다).
+  // 사용자 암호로 열었어도 문서가 모든 권한을 허용하면 같은 값 — 그때는 바꿀 수 있는 권한이 같다
+  const auto granted = SecurityPermissions::from_bits(
+      static_cast<std::uint32_t>(FPDF_GetDocPermissions(doc_.get())));
+  info.owner_access = granted.all();
+  info.user_permissions = SecurityPermissions::from_bits(
+      static_cast<std::uint32_t>(FPDF_GetDocUserPermissions(doc_.get())));
+  info.requires_open_password = !load_document(data_, "");
+  return info;
+}
+
 EditPermissions PdfiumDocument::permissions_of(FPDF_DOCUMENT doc) {
   // 소유자 암호로 열었거나 암호화되지 않았으면 모든 비트가 켜져 있다
   const unsigned long p = FPDF_GetDocPermissions(doc);
