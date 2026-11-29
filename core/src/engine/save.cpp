@@ -243,6 +243,7 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
   SafeWriteHooks hooks;
   bool fonts_cleaned = false;
   bool fonts_converted = false;
+  int form_appearances = 0;
   hooks.write = [&](const std::vector<std::filesystem::path>& temps) -> Result<void> {
     const std::filesystem::path& temp = temps.front();
     if (auto written = doc.save_to(temp, options.incremental); !written) return written;
@@ -257,19 +258,32 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
       rewrite_options.convert_cff_keys = doc.cff_font_keys();
     const bool clean =
         !options.incremental && options.clean_unreferenced_fonts && doc.has_unreferenced_fonts();
-    if (clean || !rewrite_options.convert_cff_keys.empty()) {
+    // 값을 바꾼 폼 칸의 비임베딩 CJK AP 를 임베딩 서브셋으로 (#163) — 같은 재작성 한 번에
+    if (!options.incremental && options.form_appearances != nullptr) {
+      const auto& touched = doc.touched_form_fields();
+      rewrite_options.form_fields.assign(touched.begin(), touched.end());
+      if (!rewrite_options.form_fields.empty())
+        rewrite_options.form_builder = options.form_appearances.get();
+    }
+    if (clean || !rewrite_options.convert_cff_keys.empty() ||
+        rewrite_options.form_builder != nullptr) {
       TempFile rewritten(temp_path_in(temp.parent_path().empty() ? std::filesystem::path(".")
                                                                  : temp.parent_path()));
       int converted = 0;
+      int appearances = 0;
       Result<void> ok =
           options.rewrite_for_testing
               ? options.rewrite_for_testing(temp, rewritten.path(), doc.password(), rewrite_options)
               : QpdfTools::rewrite(temp, rewritten.path(), doc.password(), rewrite_options)
-                    .transform([&](const JobReport& r) { converted = r.converted_fonts; });
+                    .transform([&](const JobReport& r) {
+                      converted = r.converted_fonts;
+                      appearances = r.form_appearances;
+                    });
       std::error_code ec;
       // 한 일이 없으면(취소로 사라진 CFF 키만 있을 때) PDFium 산출물을 둔다 — 불필요한 구조 변경
       // 회피 (리뷰 W3). 테스트 훅은 변환 수를 모르므로 한 것으로 본다
-      const bool useful = clean || converted > 0 || static_cast<bool>(options.rewrite_for_testing);
+      const bool useful = clean || converted > 0 || appearances > 0 ||
+                          static_cast<bool>(options.rewrite_for_testing);
       if (ok && useful && std::filesystem::is_regular_file(rewritten.path(), ec)) {
         std::filesystem::rename(rewritten.path(), temp,
                                 ec);  // 같은 폴더: 임시 파일을 재작성본으로 교체
@@ -277,6 +291,7 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
           rewritten.release();
           fonts_cleaned = clean;
           fonts_converted = converted > 0;
+          form_appearances = appearances;
         }
       }
     }
@@ -292,6 +307,7 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
   result.incremental = options.incremental;
   result.fonts_cleaned = fonts_cleaned;
   result.fonts_converted = fonts_converted;
+  result.form_appearances = form_appearances;
   return result;
 }
 

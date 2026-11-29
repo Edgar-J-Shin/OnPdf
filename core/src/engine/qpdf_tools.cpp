@@ -16,6 +16,9 @@
 #endif
 #include <qpdf/Buffer.hh>
 #include <qpdf/QPDF.hh>
+#include <qpdf/QPDFAcroFormDocumentHelper.hh>
+#include <qpdf/QPDFAnnotationObjectHelper.hh>
+#include <qpdf/QPDFFormFieldObjectHelper.hh>
 #include <qpdf/QPDFObjectHandle.hh>
 #include <qpdf/QPDFPageDocumentHelper.hh>
 #include <qpdf/QPDFPageObjectHelper.hh>
@@ -29,10 +32,13 @@
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <locale>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
 #include <span>
+#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -324,6 +330,335 @@ int convert_cff_fonts(QPDF& q, const std::vector<std::string>& keys) {
   return converted;
 }
 
+// ---- 폼 AP 임베딩 (#163) ----
+
+struct FormTarget {
+  FormAppearanceRequest request;
+  QPDFObjectHandle stream;  // 위젯의 /AP /N
+};
+
+double parse_number(const std::string& token, double fallback) {
+  std::istringstream in(token);
+  in.imbue(std::locale::classic());  // 로캘 무관 (소수점)
+  double value = fallback;
+  if (!(in >> value)) return fallback;
+  return value;
+}
+
+// /DA: `<글꼴> <크기> Tf` 의 크기와 마지막 색 연산자(피연산자 포함)
+void parse_default_appearance(const std::string& da, double& size, std::string& color) {
+  std::vector<std::string> tokens;
+  std::istringstream in(da);
+  for (std::string t; in >> t;) tokens.push_back(t);
+  for (std::size_t i = 0; i < tokens.size(); ++i) {
+    const std::string& op = tokens[i];
+    if (op == "Tf" && i >= 1) size = parse_number(tokens[i - 1], size);
+    const std::size_t operands = op == "g" ? 1 : op == "rg" ? 3 : op == "k" ? 4 : 0;
+    if (operands > 0 && i >= operands) {
+      std::string joined;
+      for (std::size_t k = i - operands; k <= i; ++k)
+        joined += (joined.empty() ? "" : " ") + tokens[k];
+      color = joined;
+    }
+  }
+}
+
+// PDFium GetClientRect 의 테두리 폭: /Border[2] → /BS /W → 1 (정수), /BS /S 가 B·I 면 ×2
+double border_inset(QPDFObjectHandle annot) {
+  int width = 1;
+  QPDFObjectHandle border = annot.getKey("/Border");
+  QPDFObjectHandle bs = annot.getKey("/BS");
+  if (border.isArray()) {
+    QPDFObjectHandle w = border.getArrayNItems() > 2 ? border.getArrayItem(2) : QPDFObjectHandle();
+    width = w.isNumber() ? static_cast<int>(w.getNumericValue()) : 0;
+  } else if (bs.isDictionary() && bs.getKey("/W").isNumber()) {
+    width = static_cast<int>(bs.getKey("/W").getNumericValue());
+  }
+  if (bs.isDictionary() && bs.getKey("/S").isName()) {
+    const std::string style = bs.getKey("/S").getName();
+    if (style == "/B" || style == "/I") width *= 2;
+  }
+  return std::max(width, 0);
+}
+
+bool font_is_embedded(QPDFObjectHandle descriptor) {
+  return descriptor.isDictionary() &&
+         (descriptor.hasKey("/FontFile") || descriptor.hasKey("/FontFile2") ||
+          descriptor.hasKey("/FontFile3"));
+}
+
+// 비임베딩 Type0(복합) 글꼴 — PDFium 이 /DA 글꼴로 표현 못 하는 글자에 쓰는 CJK 대체
+bool is_unembedded_type0(QPDFObjectHandle font) {
+  if (!font.isDictionary() || !font.getKey("/Subtype").isNameAndEquals("/Type0")) return false;
+  QPDFObjectHandle kids = font.getKey("/DescendantFonts");
+  if (!kids.isArray() || kids.getArrayNItems() < 1) return false;
+  QPDFObjectHandle cid = kids.getArrayItem(0);
+  return cid.isDictionary() && !font_is_embedded(cid.getKey("/FontDescriptor"));
+}
+
+// AP 스트림 글꼴 자원 요약: 비임베딩 Type0(PDFium 의 CJK 대체)·Type0 아무거나
+struct ApFonts {
+  bool unembedded_type0 = false;
+  bool any_type0 = false;
+};
+
+ApFonts ap_fonts(QPDFObjectHandle stream) {
+  ApFonts out;
+  QPDFObjectHandle resources = stream.getDict().getKey("/Resources");
+  if (!resources.isDictionary()) return out;
+  QPDFObjectHandle fonts = resources.getKey("/Font");
+  if (!fonts.isDictionary()) return out;
+  for (const auto& [name, font] : fonts.ditems()) {
+    if (!font.isDictionary() || !font.getKey("/Subtype").isNameAndEquals("/Type0")) continue;
+    out.any_type0 = true;
+    if (is_unembedded_type0(font)) out.unembedded_type0 = true;
+  }
+  return out;
+}
+
+// 단순 글꼴(/Helv 등 WinAnsi)로 그릴 수 없는 글자가 있는가 — 라틴-1 밖이면서 WinAnsi 0x80~0x9F
+// 자리(€ ‚ ƒ … ™ 등)에 없는 코드 포인트
+bool needs_composite_font(const std::string& utf8) {
+  static constexpr char32_t kWinAnsiExtras[] = {
+      0x20AC, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030,
+      0x0160, 0x2039, 0x0152, 0x017D, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022,
+      0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x017E, 0x0178};
+  for (std::size_t i = 0; i < utf8.size();) {
+    const auto c = static_cast<unsigned char>(utf8[i]);
+    char32_t cp = c;
+    std::size_t n = 1;
+    if (c >= 0xF0) {
+      n = 4;
+      cp = c & 0x07;
+    } else if (c >= 0xE0) {
+      n = 3;
+      cp = c & 0x0F;
+    } else if (c >= 0xC0) {
+      n = 2;
+      cp = c & 0x1F;
+    }
+    for (std::size_t k = 1; k < n && i + k < utf8.size(); ++k)
+      cp = (cp << 6) | (static_cast<unsigned char>(utf8[i + k]) & 0x3F);
+    i += n;
+    if (cp <= 0xFF) continue;
+    if (std::find(std::begin(kWinAnsiExtras), std::end(kWinAnsiExtras), cp) ==
+        std::end(kWinAnsiExtras))
+      return true;
+  }
+  return false;
+}
+
+// 첫 `/Tx BMC` 부터 그 뒤 첫 `EMC`(토큰) 까지 (뒤 줄바꿈 하나 포함). 없으면 nullopt
+std::optional<std::pair<std::size_t, std::size_t>> tx_body_range(const std::string& data) {
+  const std::size_t begin = data.find("/Tx BMC");
+  if (begin == std::string::npos) return std::nullopt;
+  auto is_space = [](char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; };
+  for (std::size_t at = data.find("EMC", begin + 7); at != std::string::npos;
+       at = data.find("EMC", at + 3)) {
+    const bool before = is_space(data[at - 1]);
+    const bool after = at + 3 == data.size() || is_space(data[at + 3]);
+    if (!before || !after) continue;
+    std::size_t end = at + 3;
+    if (end < data.size() && data[end] == '\r') ++end;
+    if (end < data.size() && data[end] == '\n') ++end;
+    return std::make_pair(begin, end);
+  }
+  return std::nullopt;
+}
+
+std::string utf8_of(QPDFObjectHandle value) {
+  if (!value.isString()) return {};
+  std::string text = value.getUTF8Value();
+  std::string out;  // CRLF·CR → LF (엔진 widget_info 와 같다)
+  for (std::size_t i = 0; i < text.size(); ++i) {
+    if (text[i] == '\r') {
+      out += '\n';
+      if (i + 1 < text.size() && text[i + 1] == '\n') ++i;
+    } else {
+      out += text[i];
+    }
+  }
+  return out;
+}
+
+std::vector<FormTarget> collect_form_targets(QPDF& q, const std::vector<std::string>& fields) {
+  const std::set<std::string> wanted(fields.begin(), fields.end());
+  std::vector<FormTarget> targets;
+  QPDFAcroFormDocumentHelper forms(q);
+  if (!forms.hasAcroForm()) return targets;
+  std::map<QPDFObjGen, std::size_t> seen;  // AP 스트림 → targets index (공유 스트림 감지)
+  std::set<QPDFObjGen> shared;
+  for (QPDFPageObjectHelper& page : QPDFPageDocumentHelper(q).getAllPages()) {
+    for (QPDFAnnotationObjectHelper& annot : forms.getWidgetAnnotationsForPage(page)) {
+      QPDFFormFieldObjectHelper field = forms.getFieldForAnnotation(annot);
+      if (field.isNull()) continue;
+      const std::string name = field.getFullyQualifiedName();
+      if (!wanted.contains(name)) continue;
+      const std::string type = field.getFieldType();
+      const int flags = field.getFlags();
+      const bool text = type == "/Tx";
+      const bool combo = type == "/Ch" && (flags & ff_ch_combo) != 0;
+      if (!text && !combo) continue;
+      if (text && (flags & (ff_tx_password | ff_tx_rich_text)) != 0) continue;  // `*` · 리치 텍스트
+      QPDFObjectHandle stream = annot.getAppearanceStream("/N");
+      if (!stream.isStream()) continue;
+      QPDFObjectHandle bbox = stream.getDict().getKey("/BBox");
+      if (!bbox.isRectangle()) continue;
+      const QPDFObjectHandle::Rectangle box = bbox.getArrayAsRectangle();
+      FormTarget target;
+      FormAppearanceRequest& r = target.request;
+      r.field = name;
+      r.value = utf8_of(field.getValue());
+      if (combo) {  // /Opt [(내보내기) (표시)] 쌍이면 표시 문자열을 그린다
+        QPDFObjectHandle opt = field.getInheritableFieldValue("/Opt");
+        if (opt.isArray()) {
+          for (QPDFObjectHandle item : opt.aitems()) {
+            if (item.isArray() && item.getArrayNItems() >= 2 &&
+                utf8_of(item.getArrayItem(0)) == r.value) {
+              r.value = utf8_of(item.getArrayItem(1));
+              break;
+            }
+          }
+        }
+      }
+      if (r.value.empty()) continue;
+      // 대상: PDFium 이 비임베딩 CJK 대체로 그린 AP, 또는 단순 글꼴로 못 그리는 값인데 AP 에 복합
+      // 글꼴이 없는 것(같은 이름의 다른 쪽 위젯은 PDFium 이 AP 를 다시 만들지 않아 옛 값이 남는다).
+      // 문서가 넣어 둔 임베딩 복합 글꼴 AP 는 건드리지 않는다
+      const ApFonts fonts = ap_fonts(stream);
+      if (!fonts.unembedded_type0 && (fonts.any_type0 || !needs_composite_font(r.value))) continue;
+      r.origin_x = std::min(box.llx, box.urx);
+      r.origin_y = std::min(box.lly, box.ury);
+      r.width = std::abs(box.urx - box.llx);
+      r.height = std::abs(box.ury - box.lly);
+      // /DA·/Q 는 위젯 사전이 먼저, 없으면 필드 상속 → /AcroForm (PDFium CPDF_FormControl 과 같다).
+      // /MaxLen 은 필드 상속이 먼저, 없으면 위젯 (CPDF_FormField::GetMaxLen)
+      QPDFObjectHandle widget = annot.getObjectHandle();
+      r.inset = border_inset(widget);
+      r.color_ops = "0 g";
+      const QPDFObjectHandle widget_da = widget.getKey("/DA");
+      parse_default_appearance(
+          widget_da.isString() ? widget_da.getUTF8Value() : field.getDefaultAppearance(),
+          r.font_size, r.color_ops);
+      const QPDFObjectHandle widget_q = widget.getKey("/Q");
+      r.quadding = std::clamp(
+          widget_q.isInteger() ? static_cast<int>(widget_q.getIntValue()) : field.getQuadding(), 0,
+          2);
+      r.multiline = text && (flags & ff_tx_multiline) != 0;
+      QPDFObjectHandle max_len = field.getInheritableFieldValue("/MaxLen");
+      if (!max_len.isInteger()) max_len = widget.getKey("/MaxLen");
+      r.max_len = max_len.isInteger() ? static_cast<int>(max_len.getIntValue()) : 0;
+      r.comb = text && !r.multiline && (flags & ff_tx_comb) != 0 && r.max_len > 0;
+      target.stream = stream;
+      const QPDFObjGen og = stream.getObjGen();
+      if (og.isIndirect()) {
+        if (seen.contains(og)) {
+          shared.insert(og);
+          continue;
+        }
+        seen.emplace(og, targets.size());
+      }
+      targets.push_back(std::move(target));
+    }
+  }
+  // 두 위젯이 같은 AP 스트림을 쓰면 하나의 본문으로 둘을 그릴 수 없다 — 둘 다 PDFium 것으로 둔다
+  std::erase_if(targets,
+                [&](const FormTarget& t) { return shared.contains(t.stream.getObjGen()); });
+  return targets;
+}
+
+QPDFObjectHandle make_embedded_font(QPDF& q, const FormAppearanceFont& font) {
+  using H = QPDFObjectHandle;
+  H file = q.newStream(std::string(font.font_file.begin(), font.font_file.end()));
+  file.getDict().replaceKey("/Length1",
+                            H::newInteger(static_cast<long long>(font.font_file.size())));
+  H bbox = H::newArray();
+  for (int v : font.bbox) bbox.appendItem(H::newInteger(v));
+  H descriptor = H::newDictionary();
+  descriptor.replaceKey("/Type", H::newName("/FontDescriptor"));
+  descriptor.replaceKey("/FontName", H::newName("/" + font.base_font));
+  descriptor.replaceKey("/Flags", H::newInteger(4));  // Symbolic (Identity 인코딩)
+  descriptor.replaceKey("/FontBBox", bbox);
+  descriptor.replaceKey("/ItalicAngle", H::newInteger(0));
+  descriptor.replaceKey("/Ascent", H::newInteger(font.ascent));
+  descriptor.replaceKey("/Descent", H::newInteger(font.descent));
+  descriptor.replaceKey("/CapHeight", H::newInteger(font.cap_height));
+  descriptor.replaceKey("/StemV", H::newInteger(80));
+  descriptor.replaceKey("/FontFile2", file);
+  H widths = H::newArray();
+  for (const auto& [cid, w] : font.widths) {
+    widths.appendItem(H::newInteger(cid));
+    widths.appendItem(H::newArray({H::newInteger(w)}));
+  }
+  H info = H::newDictionary();
+  info.replaceKey("/Registry", H::newString("Adobe"));
+  info.replaceKey("/Ordering", H::newString("Identity"));
+  info.replaceKey("/Supplement", H::newInteger(0));
+  H cid = H::newDictionary();
+  cid.replaceKey("/Type", H::newName("/Font"));
+  cid.replaceKey("/Subtype", H::newName("/CIDFontType2"));
+  cid.replaceKey("/BaseFont", H::newName("/" + font.base_font));
+  cid.replaceKey("/CIDSystemInfo", info);
+  cid.replaceKey("/FontDescriptor", q.makeIndirectObject(descriptor));
+  cid.replaceKey("/DW", H::newInteger(1000));
+  cid.replaceKey("/W", widths);
+  cid.replaceKey("/CIDToGIDMap", H::newName("/Identity"));
+  H type0 = H::newDictionary();
+  type0.replaceKey("/Type", H::newName("/Font"));
+  type0.replaceKey("/Subtype", H::newName("/Type0"));
+  type0.replaceKey("/BaseFont", H::newName("/" + font.base_font));
+  type0.replaceKey("/Encoding", H::newName("/Identity-H"));
+  type0.replaceKey("/DescendantFonts", H::newArray({q.makeIndirectObject(cid)}));
+  type0.replaceKey("/ToUnicode", q.newStream(font.to_unicode));
+  return q.makeIndirectObject(type0);
+}
+
+// 빌더로 본문을 만들어 AP 를 고친다. 고친 위젯 수
+int embed_form_appearances(QPDF& q, const std::vector<std::string>& fields,
+                           const FormAppearanceBuilder& builder) {
+  std::vector<FormTarget> targets = collect_form_targets(q, fields);
+  if (targets.empty()) return 0;
+  std::vector<FormAppearanceRequest> requests;
+  requests.reserve(targets.size());
+  for (const FormTarget& t : targets) requests.push_back(t.request);
+  Result<FormAppearancePlan> plan = builder.build(requests);
+  if (!plan || plan->bodies.empty()) return 0;
+  const std::string resource = "/" + std::string(kFormAppearanceFont);
+  std::optional<QPDFObjectHandle> font;  // 하나라도 바꿀 때만 만든다
+  int replaced = 0;
+  for (const FormAppearanceBody& body : plan->bodies) {
+    if (body.request >= targets.size()) continue;
+    QPDFObjectHandle stream = targets[body.request].stream;
+    std::string data;
+    try {
+      std::shared_ptr<Buffer> buffer = stream.getStreamData(qpdf_dl_all);
+      if (buffer == nullptr) continue;
+      data.assign(reinterpret_cast<const char*>(buffer->getBuffer()), buffer->getSize());
+    } catch (const std::exception&) {
+      continue;  // 풀 수 없는 스트림은 PDFium AP 그대로
+    }
+    const auto range = tx_body_range(data);
+    if (!range) continue;
+    data.replace(range->first, range->second - range->first, body.content);
+    if (!font) font = make_embedded_font(q, plan->font);
+    QPDFObjectHandle dict = stream.getDict();
+    QPDFObjectHandle resources = dict.getKey("/Resources");
+    resources =
+        resources.isDictionary() ? resources.shallowCopy() : QPDFObjectHandle::newDictionary();
+    QPDFObjectHandle fonts = QPDFObjectHandle::newDictionary();
+    if (QPDFObjectHandle old = resources.getKey("/Font"); old.isDictionary()) {
+      for (const auto& [name, f] : old.ditems())  // 비임베딩 대체와 옛 서브셋은 뺀다
+        if (name != resource && !is_unembedded_type0(f)) fonts.replaceKey(name, f);
+    }
+    fonts.replaceKey(resource, *font);
+    resources.replaceKey("/Font", fonts);
+    dict.replaceKey("/Resources", resources);
+    stream.replaceStreamData(data, QPDFObjectHandle::newNull(), QPDFObjectHandle::newNull());
+    ++replaced;
+  }
+  return replaced;
+}
+
 }  // namespace
 
 Result<JobReport> QpdfTools::rewrite(const std::filesystem::path& input,
@@ -335,7 +670,8 @@ Result<JobReport> QpdfTools::rewrite(const std::filesystem::path& input,
   if (std::filesystem::exists(output, ec) && std::filesystem::equivalent(input, output, ec)) {
     return make_error(ErrorCode::kInvalidArgument, "output must differ from input");
   }
-  if (!options.convert_cff_keys.empty()) {
+  const bool embed_forms = options.form_builder != nullptr && !options.form_fields.empty();
+  if (!options.convert_cff_keys.empty() || embed_forms) {
     // 객체 모델 경로: 글꼴 사전을 고친 뒤 쓴다. QPDFWriter 는 트레일러에서 닿는 객체만 쓰므로
     // 미참조 폐기는 같다
     try {
@@ -345,6 +681,10 @@ Result<JobReport> QpdfTools::rewrite(const std::filesystem::path& input,
       q.processFile(path_to_utf8(input).c_str(), pw.empty() ? nullptr : pw.c_str());
       JobReport report;
       report.converted_fonts = convert_cff_fonts(q, options.convert_cff_keys);
+      // 폼 구조 예외는 아래 catch 로 — 일부만 바꾼 재작성본을 쓰지 않고 PDFium 산출물로 저장한다
+      if (embed_forms)
+        report.form_appearances =
+            embed_form_appearances(q, options.form_fields, *options.form_builder);
       QPDFWriter w(q, path_to_utf8(output).c_str());
       w.setObjectStreamMode(qpdf_o_preserve);
       w.setPreserveEncryption(true);
@@ -796,8 +1136,10 @@ std::optional<RenderHazard> judge_pattern(QPDFObjectHandle dict, int page, doubl
   double ystep = number_or(dict.getKey("/YStep"), 0.0);
   QPDFObjectHandle bbox = dict.getKey("/BBox");
   if (bbox.isArray() && bbox.getArrayNItems() == 4) {
-    const double bw = std::abs(number_or(bbox.getArrayItem(2), 0.0) - number_or(bbox.getArrayItem(0), 0.0));
-    const double bh = std::abs(number_or(bbox.getArrayItem(3), 0.0) - number_or(bbox.getArrayItem(1), 0.0));
+    const double bw =
+        std::abs(number_or(bbox.getArrayItem(2), 0.0) - number_or(bbox.getArrayItem(0), 0.0));
+    const double bh =
+        std::abs(number_or(bbox.getArrayItem(3), 0.0) - number_or(bbox.getArrayItem(1), 0.0));
     if (xstep == 0.0) xstep = bw;
     if (ystep == 0.0) ystep = bh;
   }
@@ -905,8 +1247,10 @@ void walk_annotations(QPDFObjectHandle page_dict, int page, double page_area, Ha
 double media_box_area(QPDFPageObjectHelper& page) {
   QPDFObjectHandle box = page.getAttribute("/MediaBox", false);
   if (box.isArray() && box.getArrayNItems() == 4) {
-    const double w = std::abs(number_or(box.getArrayItem(2), 0.0) - number_or(box.getArrayItem(0), 0.0));
-    const double h = std::abs(number_or(box.getArrayItem(3), 0.0) - number_or(box.getArrayItem(1), 0.0));
+    const double w =
+        std::abs(number_or(box.getArrayItem(2), 0.0) - number_or(box.getArrayItem(0), 0.0));
+    const double h =
+        std::abs(number_or(box.getArrayItem(3), 0.0) - number_or(box.getArrayItem(1), 0.0));
     if (w > 0.0 && h > 0.0 && std::isfinite(w * h)) return w * h;
   }
   return 612.0 * 792.0;  // Letter

@@ -80,6 +80,8 @@ TEST(Form, ListsWidgetsWithTypesFlagsAndOptions) {
   EXPECT_FALSE(is_fillable(FieldType::kSignature));
 }
 
+// 빌더 없는 저장(= SaveOptions 기본값)은 PDFium AP 그대로: 한글은 비임베딩 Adobe-Korea1. 임베딩은
+// form_appearance_test (#163)
 TEST(Form, KoreanTextSyncsSharedWidgetsAndSurvivesSave) {
   auto doc = PdfiumDocument::open(testdata("form-fields.pdf"));
   ASSERT_TRUE(doc);
@@ -95,7 +97,7 @@ TEST(Form, KoreanTextSyncsSharedWidgetsAndSurvivesSave) {
   std::ifstream in(saved, std::ios::binary);
   const std::string bytes{std::istreambuf_iterator<char>(in), {}};
   EXPECT_NE(bytes.find("Korea1"), std::string::npos)
-      << "한글 AP 는 Adobe-Korea1 CID 글꼴 (비임베딩)";
+      << "빌더 없음: 한글 AP 는 Adobe-Korea1 CID 글꼴 (비임베딩)";
   auto reopened = PdfiumDocument::open(saved);
   ASSERT_TRUE(reopened);
   EXPECT_EQ(widget(*reopened, 0, "name").value, "홍길동");

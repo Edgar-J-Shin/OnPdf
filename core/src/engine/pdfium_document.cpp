@@ -147,6 +147,7 @@ PdfiumDocument& PdfiumDocument::operator=(PdfiumDocument&& other) noexcept {
   next_snapshot_ = other.next_snapshot_;
   fonts_ = std::move(other.fonts_);
   cff_keys_ = std::move(other.cff_keys_);
+  form_fields_touched_ = std::move(other.form_fields_touched_);
   detached_ = std::move(other.detached_);
   next_detached_ = other.next_detached_;
   form_type_ = other.form_type_;
@@ -2270,6 +2271,7 @@ Result<std::vector<int>> PdfiumDocument::set_form_text(int page_index, const Fie
   }
   if (!FORM_ForceToKillFocus(form))
     return make_error(ErrorCode::kInvalidState, "FORM_ForceToKillFocus failed");
+  form_fields_touched_.insert(ref.name);  // 저장 후처리의 임베딩 AP 대상 (#163)
   return pages_of_field(ref.name, info->control_count, page_index);
 }
 
@@ -2357,6 +2359,7 @@ Result<std::vector<int>> PdfiumDocument::set_form_selection(int page_index, cons
   }
   if (!FORM_ForceToKillFocus(form))
     return make_error(ErrorCode::kInvalidState, "FORM_ForceToKillFocus failed");
+  form_fields_touched_.insert(ref.name);  // 저장 후처리의 임베딩 AP 대상 (#163)
   return pages_of_field(ref.name, info->control_count, page_index);
 }
 

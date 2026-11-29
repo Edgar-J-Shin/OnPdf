@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <string_view>
 #include <vector>
 
@@ -25,6 +26,9 @@ struct SaveOptions {
   // 비증분 저장에서 OTF(CFF) 서브셋 글꼴을 규격(FontFile3/OpenType + CIDFontType0 + charset
   // 항등)으로 바꾼다 (#73). 증분 저장은 무시
   bool convert_cff_fonts = true;
+  // 비증분 저장에서 값을 바꾼 폼 칸의 비임베딩 CJK AP 를 이 빌더(번들 글꼴)로 다시 그린다 (#163).
+  // null 이면 PDFium AP 그대로. 증분 저장은 무시
+  std::shared_ptr<const FormAppearanceBuilder> form_appearances;
   // 테스트용: 임시 파일을 쓴 뒤·검증 전에 호출된다 (검증 실패 주입)
   std::function<void(const std::filesystem::path& temp)> after_write_for_testing;
   // 테스트용: 재작성 함수 대체 (실패·손상 주입). 비면 QpdfTools::rewrite
@@ -40,6 +44,7 @@ struct SaveResult {
   std::uintmax_t bytes = 0;
   bool fonts_cleaned = false;    // qpdf 재작성으로 미참조 폰트를 떨어뜨렸다 (#61)
   bool fonts_converted = false;  // qpdf 재작성으로 CFF 글꼴을 규격대로 바꿨다 (#73)
+  int form_appearances = 0;      // 임베딩 글꼴로 다시 그린 폼 위젯 수 (#163)
 };
 
 [[nodiscard]] Result<SaveResult> save_document_safely(const PdfiumDocument& doc,

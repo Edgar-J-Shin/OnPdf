@@ -1,6 +1,7 @@
 // 폼 채우기 (#51, offscreen): 텍스트 칸 오버레이(확정·취소·Tab), 체크·라디오, 선택지 메뉴, 읽기
 // 전용, 권한, 저장 전 확정
 #include "onpdf/core/engine/pdfium_worker.h"
+#include "onpdf/core/engine/qpdf_tools.h"
 #include "onpdf/core/platform/path.h"
 
 #include "../test_support.h"
@@ -269,6 +270,28 @@ TEST_F(FormToolTest, SaveCommitsOpenEditor) {
   window_.edit_controller()->clear();
   ASSERT_TRUE(open_path(copy));  // 다시 열어 값 확인
   ASSERT_TRUE(wait_value(0, "name", "Saved Name"));
+}
+
+// 한글 값은 저장 때 번들 글꼴 서브셋을 임베딩한 AP 로 (#163): 받는 쪽에 한국어 글꼴이 없어도
+// 보인다. form-fields.pdf 는 빈 서명 칸 때문에 증분 저장(대상 아님)이라 서명 칸 없는 파일로 본다
+TEST_F(FormToolTest, SaveEmbedsFontForKoreanValue) {
+  ASSERT_TRUE(window_.set_text_font(
+      QString::fromStdString(onpdf::path_to_utf8(testdata("fonts") / "NotoSansKR-subset.ttf"))));
+  const auto copy = open_copy("form-appearance.pdf");
+  ASSERT_TRUE(spin_until([&] { return field(0, "left").has_value(); }));
+  click(center_of(0, "left"));
+  ASSERT_NE(view()->form_editor(), nullptr);
+  view()->form_editor()->set_text(QStringLiteral("서울특별시"));
+  key(editor_input(), Qt::Key_Return);
+  ASSERT_TRUE(wait_value(0, "left", "서울특별시"));
+  ASSERT_TRUE(window_.save_to(QString::fromStdString(onpdf::path_to_utf8(copy))));
+  ASSERT_TRUE(spin_until([&] { return idle() && !window_.isWindowModified(); }));
+  auto census = engine::QpdfTools::font_census(copy);
+  ASSERT_TRUE(census);
+  EXPECT_EQ(census->cid_type2, 1) << "임베딩 서브셋 하나 (비임베딩 Korea1 대체 없음)";
+  window_.edit_controller()->clear();
+  ASSERT_TRUE(open_path(copy));
+  ASSERT_TRUE(wait_value(0, "left", "서울특별시"));
 }
 
 }  // namespace
