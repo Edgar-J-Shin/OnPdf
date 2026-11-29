@@ -94,6 +94,7 @@ jobs:
           QT_QPA_PLATFORM: offscreen
           ONPDF_CORPUS_REQUIRED: 1  # 코퍼스 파일이 빠지면 SKIP 이 아니라 실패 (#119)
           ONPDF_POPPLER_REQUIRED: ${{ runner.os == 'Linux' && '1' || '' }}  # Linux 는 Poppler 가 없으면 실패 (#173)
+          ONPDF_COREGRAPHICS_REQUIRED: ${{ runner.os == 'macOS' && '1' || '' }}  # macOS 는 미리보기 엔진 검사 필수 (#179)
 
   app:
     name: app-linux (Qt)

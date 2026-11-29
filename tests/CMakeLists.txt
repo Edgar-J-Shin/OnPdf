@@ -98,6 +98,18 @@ onpdf_add_test(onpdf_compat_tests
 target_compile_definitions(onpdf_compat_tests PRIVATE ONPDF_TEST_GLOBAL_PDFIUM=1)
 target_link_libraries(onpdf_compat_tests PRIVATE onpdf::edit)
 set_tests_properties(onpdf_compat_tests PROPERTIES TIMEOUT 300 LABELS compat)
+# CoreGraphics 엔진 (#179): macOS 미리보기·Safari 가 쓰는 렌더러(CoreGraphics)·추출기(PDFKit)를 부르는
+# 테스트 보조 도구. macOS 에서만 빌드하고, 다른 플랫폼은 ONPDF_CG_TOOL 이 비어 그 엔진을 SKIP 한다
+if(APPLE)
+  enable_language(OBJCXX)
+  add_executable(onpdf_cg_tool compat/cg_tool.mm)
+  target_compile_options(onpdf_cg_tool PRIVATE -fobjc-arc)
+  target_link_libraries(onpdf_cg_tool PRIVATE
+    "-framework Foundation" "-framework CoreGraphics" "-framework ImageIO" "-framework PDFKit")
+  add_dependencies(onpdf_compat_tests onpdf_cg_tool)
+  target_compile_definitions(onpdf_compat_tests PRIVATE
+    ONPDF_CG_TOOL="$<TARGET_FILE:onpdf_cg_tool>")
+endif()
 
 onpdf_add_test(onpdf_worker_tests
   unit/pdfium_worker_test.cpp
