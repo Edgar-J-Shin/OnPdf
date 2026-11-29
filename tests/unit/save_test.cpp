@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <gtest/gtest.h>
+#include <regex>
 
 namespace onpdf::engine {
 namespace {
@@ -17,6 +18,18 @@ namespace {
 using onpdf::test::read_bytes;
 using onpdf::test::ScopedTempDir;
 using onpdf::test::testdata;
+
+// OnPdf 가 넣은 복합 글꼴의 이름(Type0·CIDFont /BaseFont, /FontName)은 모두 서브셋 태그를 단다
+// (규격 9.6.4, #175). fonts = 넣은 서브셋 글꼴 수 (글꼴마다 이름 3개)
+void expect_tagged_font_names(const std::filesystem::path& file, int fonts,
+                              std::string_view password = {}) {
+  auto census = QpdfTools::font_census(file, password);
+  ASSERT_TRUE(census) << census.error().message;
+  EXPECT_EQ(census->names.size(), static_cast<std::size_t>(fonts) * 3);
+  const std::regex tagged("[A-P]{6}\\+[!-~]+");
+  for (const auto& name : census->names)
+    EXPECT_TRUE(std::regex_match(name, tagged)) << file.filename() << ": " << name;
+}
 
 std::size_t files_in(const std::filesystem::path& dir) {
   std::size_t n = 0;
@@ -419,6 +432,7 @@ TEST(SaveDocument, KeptTextSurvivesCleanup) {
   ASSERT_TRUE(text);
   EXPECT_NE(text->all_text().find("둘째 줄 텍스트"), std::string::npos);
   EXPECT_TRUE(QpdfTools::check(target));
+  expect_tagged_font_names(target, 1);  // 미참조 정리(qpdf 재작성) 뒤에도
 }
 
 // 폰트가 전부 쓰이거나 텍스트를 넣은 적이 없으면 재작성하지 않는다 (PDFium 산출물 그대로)
@@ -615,7 +629,8 @@ TEST(SaveDocument, CffFontIsConvertedOnSave) {
   auto objects = reopened->text_objects(0);
   ASSERT_TRUE(objects);
   ASSERT_EQ(objects->size(), 1u);
-  EXPECT_EQ((*objects)[0].font_name, "NotoSansCJKkr-subset");
+  EXPECT_EQ((*objects)[0].font_name, "NotoSansCJKkr-subset") << "태그를 뗀 이름";
+  expect_tagged_font_names(target, 1);  // FontFile3/OpenType 변환 뒤에도
 }
 
 // 변환된 글꼴을 다시 열어 원본 글꼴(ofont)로 재사용·재저장
@@ -665,6 +680,7 @@ TEST(SaveDocument, EncryptedCffKeepsPasswordAndSignedIncrementalKeepsFontFile2) 
   ASSERT_TRUE(census) << census.error().message;
   EXPECT_EQ(census->fontfile3_opentype, 1);
   EXPECT_EQ(census->fontfile2_otto, 0);
+  expect_tagged_font_names(target, 1, "owner");
 
   auto signed_doc = PdfiumDocument::open(testdata("signed-dummy.pdf"));
   ASSERT_TRUE(signed_doc);
@@ -679,6 +695,7 @@ TEST(SaveDocument, EncryptedCffKeepsPasswordAndSignedIncrementalKeepsFontFile2) 
   auto census2 = QpdfTools::font_census(inc);
   ASSERT_TRUE(census2);
   EXPECT_EQ(census2->fontfile2_otto, 1) << "증분 저장은 후처리하지 않는다 (알려진 제한)";
+  expect_tagged_font_names(inc, 1);  // 태그는 글꼴 파일 이름이라 증분 저장에도 (#175)
   const auto original = read_bytes(testdata("signed-dummy.pdf"));
   const auto bytes = read_bytes(inc);
   ASSERT_GE(bytes.size(), original.size());
@@ -765,6 +782,7 @@ TEST(SaveDocument, GlyfSaveIsNotRewrittenWithoutUnreferencedFonts) {
   ASSERT_TRUE(saved) << saved.error().message;
   EXPECT_FALSE(rewrite_called);
   EXPECT_FALSE(saved->fonts_converted);
+  expect_tagged_font_names(dir / "glyf.pdf", 1);  // PDFium 산출물 그대로
 }
 
 // 비CID CFF(이름 기반 charset): 사전만 FontFile3/CIDFontType0 으로 바꾸고 charset 은 손대지 않는다

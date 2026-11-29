@@ -719,8 +719,17 @@ Result<FontCensus> QpdfTools::font_census(const std::filesystem::path& file,
         if (oh.getKey("/Subtype").isNameAndEquals("/CIDFontType2")) ++census.cid_type2;
         if (oh.getKey("/Subtype").isNameAndEquals("/CIDFontType0")) ++census.cid_type0;
         if (oh.hasKey("/CIDToGIDMap")) ++census.cid_to_gid_maps;
+        const QPDFObjectHandle subtype = oh.getKey("/Subtype");
+        const bool cid_font =
+            subtype.isNameAndEquals("/CIDFontType0") || subtype.isNameAndEquals("/CIDFontType2");
+        if (cid_font || subtype.isNameAndEquals("/Type0")) {
+          if (QPDFObjectHandle base = oh.getKey("/BaseFont"); base.isName())
+            census.names.push_back(base.getName().substr(1));
+        }
         QPDFObjectHandle desc = oh.getKey("/FontDescriptor");
         if (!desc.isDictionary()) continue;
+        if (QPDFObjectHandle name = desc.getKey("/FontName"); cid_font && name.isName())
+          census.names.push_back(name.getName().substr(1));
         if (QPDFObjectHandle f2 = desc.getKey("/FontFile2"); f2.isStream()) {
           auto data = f2.getStreamData(qpdf_dl_all);
           if (data != nullptr && data->getSize() >= 4 &&

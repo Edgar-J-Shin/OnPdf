@@ -53,6 +53,8 @@ struct FontCensus {
   int fontfile3_opentype = 0;
   int cid_to_gid_maps = 0;
   bool charsets_identity = true;  // FontFile3/OpenType 의 CID-keyed CFF charset 이 모두 항등
+  // 복합 글꼴(Type0·CIDFont)의 /BaseFont 와 그 FontDescriptor 의 /FontName (선두 '/' 제외, #175)
+  std::vector<std::string> names;
 };
 
 // 서명 판정 (#165): 빈 서명 칸(/V 없음)은 서명이 아니다. PDFium FPDF_GetSignatureCount 는 최상위
