@@ -1,6 +1,7 @@
-// 폼 값 외형의 임베딩 글꼴 재작성 (#163): 배치(edit) · 빌더(서브셋·본문) · 저장 후처리(qpdf 수집·교체)
-// · 시스템 글꼴 없이 그려지는지(픽셀) · 제외 경로
+// 폼 값 외형의 임베딩 글꼴 재작성 (#163): 배치(edit) · 빌더(서브셋·본문) · 저장 후처리(qpdf
+// 수집·교체) · 시스템 글꼴 없이 그려지는지(픽셀) · 제외 경로
 #include "onpdf/core/engine/form_appearance.h"
+
 #include "onpdf/core/engine/pdfium_document.h"
 #include "onpdf/core/engine/qpdf_tools.h"
 #include "onpdf/core/engine/save.h"
@@ -343,6 +344,25 @@ TEST(FormAppearanceSave, EmbedsSubsetAndRendersWithoutSystemFonts) {
   const int after = name_field_ink(embedded);
   EXPECT_GT(after, 400) << "임베딩 글꼴 글자";
   EXPECT_GT(after, before * 4) << "before " << before << " after " << after;
+}
+
+// 같은 이름 위젯 (#169): PDFium 이 이제 두 쪽 위젯 모두 비임베딩 CJK 로 다시 그리고, 저장 후처리가
+// 둘 다 임베딩으로 바꾼다 (이전에는 2쪽이 옛 영문 AP 라 "단순 글꼴로 못 그리는 값" 분기가 잡았다)
+TEST(FormAppearanceSave, SharedWidgetsOnEveryPageAreEmbedded) {
+  auto doc = PdfiumDocument::open(testdata("form-shared.pdf"));
+  ASSERT_TRUE(doc);
+  ASSERT_TRUE(doc->set_form_text(0, {"title", 0}, "서울특별시"));
+  ScopedTempDir dir;
+  SaveOptions options;
+  options.form_appearances = std::make_shared<edit::FontFormAppearanceBuilder>(test_font());
+  const auto out = dir / "shared.pdf";
+  auto saved = save_document_safely(*doc, out, options);
+  ASSERT_TRUE(saved) << saved.error().message;
+  EXPECT_EQ(saved->form_appearances, 2) << "1쪽·2쪽 title 위젯";
+  auto census = QpdfTools::font_census(out);
+  ASSERT_TRUE(census);
+  EXPECT_EQ(census->cid_type2, 1);
+  EXPECT_EQ(read_file(out).find("Korea1"), std::string::npos);
 }
 
 TEST(FormAppearanceSave, SecondSaveKeepsEmbeddedAppearanceAndOneFont) {

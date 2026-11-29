@@ -31,6 +31,29 @@ FormWidgetInfo widget(PdfiumDocument& doc, int page, const std::string& name, in
   return w ? *w : FormWidgetInfo{};
 }
 
+// 쪽 포인트 사각형(좌상단 기준) 안의 픽셀이 두 비트맵에서 같은가 — 같은 배율·같은 쪽 크기 가정
+bool same_region(const Bitmap& a, const Bitmap& b, const Rect& r, float scale) {
+  if (a.width != b.width || a.height != b.height) return false;
+  const int x0 = static_cast<int>(r.x * scale), y0 = static_cast<int>(r.y * scale);
+  const int x1 = static_cast<int>(r.right() * scale);
+  const int y1 = static_cast<int>(r.bottom() * scale);
+  for (int y = std::max(0, y0); y < std::min(a.height, y1); ++y) {
+    const std::uint8_t* pa = a.row(y) + 4 * std::max(0, x0);
+    const std::uint8_t* pb = b.row(y) + 4 * std::max(0, x0);
+    const int bytes = 4 * (std::min(a.width, x1) - std::max(0, x0));
+    if (bytes > 0 && !std::equal(pa, pa + bytes, pb)) return false;
+  }
+  return true;
+}
+
+Bitmap render(PdfiumDocument& doc, int page, float scale) {
+  RenderOptions o;
+  o.scale = scale;
+  auto bitmap = doc.render_page(page, o);
+  EXPECT_TRUE(bitmap);
+  return bitmap ? std::move(*bitmap) : Bitmap{};
+}
+
 TEST(Form, ListsWidgetsWithTypesFlagsAndOptions) {
   auto doc = PdfiumDocument::open(testdata("form-fields.pdf"));
   ASSERT_TRUE(doc);
@@ -257,6 +280,72 @@ TEST(Form, FieldRefSurvivesPageDeleteAndRestore) {
   EXPECT_TRUE(widget(*doc, 0, "gender", 2).checked);
   RenderOptions o;
   ASSERT_TRUE(doc->render_page(0, o));
+}
+
+// 같은 이름 위젯 (#169): 값을 바꾸면 다른 쪽 위젯 모양도 새 값으로 저장된다. PDFium 은 로드된
+// 페이지 뷰의 위젯만 AP 를 다시 만든다 — 1쪽·2쪽 위젯은 같은 Rect 라 같은 값이면 같은 픽셀이다
+TEST(Form, SharedWidgetsGetNewAppearanceOnEveryPage) {
+  constexpr float kScale = 2.0f;
+  auto original = PdfiumDocument::open(testdata("form-shared.pdf"));
+  ASSERT_TRUE(original);
+  const Bitmap before_p2 = render(*original, 1, kScale);
+  auto doc = PdfiumDocument::open(testdata("form-shared.pdf"));
+  ASSERT_TRUE(doc);
+  std::vector<Rect> rects;
+  for (const char* name : {"title", "ok", "color", "tags"})
+    rects.push_back(widget(*doc, 0, name).rect);
+  auto pages = doc->set_form_text(0, {"title", 0}, "Final");
+  ASSERT_TRUE(pages) << pages.error().message;
+  EXPECT_EQ(*pages, (std::vector<int>{0, 1}));
+  ASSERT_TRUE(doc->set_form_checked(0, {"ok", 0}, true));
+  ASSERT_TRUE(doc->set_form_selection(0, {"color", 0}, {2}));
+  ASSERT_TRUE(doc->set_form_selection(0, {"tags", 0}, {0, 2}));
+  ScopedTempDir dir;
+  ASSERT_TRUE(save_document_safely(*doc, dir / "shared.pdf", {}));
+  auto saved = PdfiumDocument::open(dir / "shared.pdf");
+  ASSERT_TRUE(saved);
+  const Bitmap p1 = render(*saved, 0, kScale);
+  const Bitmap p2 = render(*saved, 1, kScale);
+  const char* names[] = {"title", "ok", "color", "tags"};
+  for (std::size_t i = 0; i < rects.size(); ++i) {
+    EXPECT_TRUE(same_region(p1, p2, rects[i], kScale)) << names[i] << ": 2쪽이 1쪽과 같은 모양";
+    EXPECT_FALSE(same_region(before_p2, p2, rects[i], kScale)) << names[i] << ": 2쪽이 바뀌었다";
+  }
+}
+
+// 2쪽에서 고쳐도 1쪽이 따라온다 (#169)
+TEST(Form, EditingSecondPageUpdatesFirst) {
+  constexpr float kScale = 2.0f;
+  auto doc = PdfiumDocument::open(testdata("form-shared.pdf"));
+  ASSERT_TRUE(doc);
+  const Rect rect = widget(*doc, 1, "title").rect;
+  auto pages = doc->set_form_text(1, {"title", 0}, "From page two");
+  ASSERT_TRUE(pages) << pages.error().message;
+  EXPECT_EQ(*pages, (std::vector<int>{0, 1}));
+  ScopedTempDir dir;
+  ASSERT_TRUE(save_document_safely(*doc, dir / "shared.pdf", {}));
+  auto saved = PdfiumDocument::open(dir / "shared.pdf");
+  ASSERT_TRUE(saved);
+  EXPECT_TRUE(same_region(render(*saved, 0, kScale), render(*saved, 1, kScale), rect, kScale));
+}
+
+// 되돌리면 모든 위젯이 원래 모양 (#169) — undo 도 같은 setter 를 지난다
+TEST(Form, RestoringValueRestoresEveryWidget) {
+  constexpr float kScale = 2.0f;
+  auto doc = PdfiumDocument::open(testdata("form-shared.pdf"));
+  ASSERT_TRUE(doc);
+  const Rect rect = widget(*doc, 0, "title").rect;
+  ASSERT_TRUE(doc->set_form_text(0, {"title", 0}, "Temporary"));
+  ASSERT_TRUE(doc->set_form_text(1, {"title", 0}, "Draft"));  // 다른 쪽에서 원래 값으로
+  ScopedTempDir dir;
+  ASSERT_TRUE(save_document_safely(*doc, dir / "shared.pdf", {}));
+  auto saved = PdfiumDocument::open(dir / "shared.pdf");
+  ASSERT_TRUE(saved);
+  const Bitmap p1 = render(*saved, 0, kScale);
+  EXPECT_TRUE(same_region(p1, render(*saved, 1, kScale), rect, kScale));
+  auto values = saved->form_values();
+  ASSERT_TRUE(values);
+  EXPECT_EQ(values->at("title"), "Draft");
 }
 
 }  // namespace
