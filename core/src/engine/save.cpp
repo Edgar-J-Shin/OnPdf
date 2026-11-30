@@ -157,9 +157,18 @@ Result<void> verify_security(const std::filesystem::path& saved, const DocumentS
     return std::unexpected(verify_error("permissions differ from the request"));
   if (!security.permissions.all() && info.owner_access)
     return std::unexpected(verify_error("open password grants every permission"));
-  auto owner = PdfiumDocument::open(saved, security.effective_owner());
-  if (!owner || !owner->security_info().owner_access)
-    return std::unexpected(verify_error("permissions password does not grant owner access"));
+  // 소유자 키 (#185, qpdf 로 직접): 권한 암호가 따로 있으면 열기 암호는 맞지 않고 권한 암호는
+  // 맞는다. 열기 암호만이면(권한 암호 = 열기 암호) 열기 암호가 소유자 키에 맞는다
+  const auto& bytes = user->original_bytes();
+  const std::string& owner = security.effective_owner();
+  if (owner != security.user_password) {
+    auto by_user = QpdfTools::owner_password_matches(bytes, security.user_password);
+    if (!by_user || *by_user)
+      return std::unexpected(verify_error("open password matches the permissions key"));
+  }
+  auto by_owner = QpdfTools::owner_password_matches(bytes, owner);
+  if (!by_owner || !*by_owner)
+    return std::unexpected(verify_error("permissions password does not match the owner key"));
   return {};
 }
 

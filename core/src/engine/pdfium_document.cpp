@@ -162,6 +162,8 @@ PdfiumDocument& PdfiumDocument::operator=(PdfiumDocument&& other) noexcept {
   dropped_marks_ = std::move(other.dropped_marks_);
   hazards_ = std::move(other.hazards_);
   signature_count_ = other.signature_count_;
+  owner_matched_ = other.owner_matched_;
+  owner_checked_ = other.owner_checked_;
   return *this;
 }
 
@@ -1706,7 +1708,9 @@ int PdfiumDocument::signature_count() const {
       if (both->hazards)
         for (auto& h : *both->hazards) map.emplace(h.page, std::move(h));
       scan = both->signatures;
+      owner_matched_ = both->owner_password_matched;  // (#185) 같은 파싱
     }
+    owner_checked_ = true;  // qpdf 가 못 열었어도 다시 시도하지 않는다
     hazards_ = std::move(map);
   } else if (auto only = QpdfTools::scan_signatures(data_, password_)) {
     scan = *only;
@@ -1726,11 +1730,17 @@ SecurityInfo PdfiumDocument::security_info() const {
   info.revision = FPDF_GetSecurityHandlerRevision(doc_.get());  // 암호화되지 않았으면 -1
   info.encrypted = info.revision >= 0;
   if (!info.encrypted) return info;
-  // 소유자 암호로 열면 PDFium 은 모든 권한 비트를 켠다(표준 보안 처리기는 0xFFFFFFFC 로 가린다).
-  // 사용자 암호로 열었어도 문서가 모든 권한을 허용하면 같은 값 — 그때는 바꿀 수 있는 권한이 같다
+  // 소유자 판정은 qpdf(#185): PDFium 은 소유자로 열면 모든 권한 비트(0xFFFFFFFC)를 주지만, 권한을
+  // 전부 허용한 문서를 사용자 암호로 열어도 같은 값이라 권한 암호가 따로 있어도 구별하지 못한다.
+  // 열 때는 서명 판정의 파싱이 채워 두고, 없으면 한 번 판정한다. qpdf 가 못 열면 PDFium 폴백
+  if (!owner_matched_ && !owner_checked_) {
+    owner_checked_ = true;
+    if (auto matched = QpdfTools::owner_password_matches(data_, password_))
+      owner_matched_ = *matched;
+  }
   const auto granted = SecurityPermissions::from_bits(
       static_cast<std::uint32_t>(FPDF_GetDocPermissions(doc_.get())));
-  info.owner_access = granted.all();
+  info.owner_access = owner_matched_ ? *owner_matched_ : granted.all();
   info.user_permissions = SecurityPermissions::from_bits(
       static_cast<std::uint32_t>(FPDF_GetDocUserPermissions(doc_.get())));
   info.requires_open_password = !load_document(data_, "");
