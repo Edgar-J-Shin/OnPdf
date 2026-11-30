@@ -96,6 +96,29 @@ TEST(QpdfTools, MergeKeepsPrimaryOutlineAndPages) {
 }
 
 // 서명 판정 (#165): 빈 서명 칸은 서명이 아니고, /Kids 아래 서명·/Perms /UR3 는 서명이다
+// 소유자(권한) 암호 판정 (#185): PDFium 이 구별하지 못하는 "소유자로 열었나" 를 qpdf 로
+TEST(QpdfTools, OwnerPasswordMatches) {
+  const auto aes = onpdf::test::read_bytes(testdata("encrypted-aes256.pdf"));
+  auto owner = QpdfTools::owner_password_matches(aes, "owner");
+  ASSERT_TRUE(owner) << owner.error().message;
+  EXPECT_TRUE(*owner);
+  auto user = QpdfTools::owner_password_matches(aes, "user");
+  ASSERT_TRUE(user);
+  EXPECT_FALSE(*user);
+  auto wrong = QpdfTools::owner_password_matches(aes, "nope");
+  ASSERT_FALSE(wrong);
+  EXPECT_EQ(wrong.error().code, ErrorCode::kPasswordRequired);
+  auto restricted = QpdfTools::owner_password_matches(
+      onpdf::test::read_bytes(testdata("encrypted-owner-only.pdf")), "");
+  ASSERT_TRUE(restricted);
+  EXPECT_FALSE(*restricted) << "권한 암호만 있는 문서를 암호 없이";
+  // 열 때의 한 파싱(scan_document)도 같은 값을 준다
+  auto scan = QpdfTools::scan_document(aes, "owner");
+  ASSERT_TRUE(scan);
+  ASSERT_TRUE(scan->owner_password_matched.has_value());
+  EXPECT_TRUE(*scan->owner_password_matched);
+}
+
 TEST(QpdfTools, ScanSignaturesCountsOnlySignedFields) {
   struct Case {
     const char* file;

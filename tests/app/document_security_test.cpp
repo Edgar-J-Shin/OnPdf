@@ -177,6 +177,30 @@ TEST_F(DocumentSecurityTest, RemovePasswordFromOwnerOpenedDocument) {
   EXPECT_FALSE(info().security.encrypted);
 }
 
+// #185: 권한을 전부 허용했어도 권한 암호가 따로 있으면 열기 암호로 연 사용자에게는 권한 암호를
+// 묻는다
+TEST_F(DocumentSecurityTest, SeparateOwnerPasswordIsRequired) {
+  const auto path = copy_of("simple.pdf");
+  ASSERT_TRUE(open_path(path));
+  when_dialog("document_security", [](QWidget* w) {
+    fill_security(w, QStringLiteral("u-pw"), QStringLiteral("o-pw"), true);  // 권한은 전부 허용
+    qobject_cast<QDialog*>(w)->accept();
+  });
+  window_.security_action()->trigger();
+  window_.save_action()->trigger();
+  ASSERT_TRUE(spin_until([&] { return !window_.saving() && !window_.isWindowModified(); }));
+  ASSERT_TRUE(open_path(testdata("bookmarks.pdf")));
+  answer_input_dialog("password_prompt", QStringLiteral("u-pw"));
+  ASSERT_TRUE(open_path(path));
+  EXPECT_TRUE(info().permissions.modify_contents);
+  EXPECT_FALSE(info().security.owner_access);
+  bool asked = false;
+  answer_message_box("security_unlock_question", QMessageBox::RejectRole, &asked);
+  window_.security_action()->trigger();
+  EXPECT_TRUE(asked) << "권한 암호를 묻는다";
+  EXPECT_FALSE(window_.isWindowModified());
+}
+
 TEST_F(DocumentSecurityTest, SignedDocumentCannotChangeSecurity) {
   ASSERT_TRUE(open_path(copy_of("signed-dummy.pdf")));
   bool answered = false;

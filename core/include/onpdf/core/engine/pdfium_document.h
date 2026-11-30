@@ -262,6 +262,10 @@ class PdfiumDocument final : public EditableDocument {
   [[nodiscard]] const RenderHazard* hazard_for(int page_index) const;
   mutable std::optional<std::unordered_map<int, RenderHazard>> hazards_;
   mutable std::optional<int> signature_count_;  // 서명 판정 캐시 (#165)
+  // qpdf 소유자(권한) 암호 판정 캐시 (#185) — 열 때 서명 판정과 같은 파싱으로 채운다. 같은
+  // 암호·같은 보안이라 줄 수술의 replace_bytes 뒤에도 유효
+  mutable std::optional<bool> owner_matched_;
+  mutable bool owner_checked_ = false;  // qpdf 판정을 이미 시도했다 (실패해도 — 같은 바이트면 같다)
 
   // 선언 순서 중요: doc_ 가 data_ 를 참조하므로 doc_ 가 먼저 소멸해야 한다.
   std::vector<std::uint8_t> data_;

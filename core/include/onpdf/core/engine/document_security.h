@@ -61,8 +61,8 @@ inline constexpr std::size_t kMaxPasswordBytes = 127;
 struct SecurityInfo {
   bool encrypted = false;
   int revision = -1;  // 표준 보안 핸들러 R (암호화되지 않았으면 -1)
-  // 암호화되지 않았거나 권한(소유자) 암호로 열었다 — 사용자 암호로 열었어도 문서가 모든 권한을
-  // 허용하면 참 (PDFium 으로는 둘을 구별할 수 없고, 바꿀 수 있는 것도 같다)
+  // 암호화되지 않았거나 권한(소유자) 암호로 열었다 — qpdf 로 판정(#185, 권한 암호가 따로 있으면
+  // 열기 암호로는 거짓). qpdf 가 못 여는 문서만 PDFium 의 "모든 권한 비트" 로 추정
   bool owner_access = true;
   bool requires_open_password = false;   // 빈 암호로는 열리지 않는다
   SecurityPermissions user_permissions;  // 문서에 적힌 사용자 권한 (소유자로 열어도)

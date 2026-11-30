@@ -1371,8 +1371,14 @@ Result<DocumentScan> QpdfTools::scan_document(const std::vector<std::uint8_t>& b
       out.signatures = signatures_of(q);
     } catch (const std::exception&) {  // 호출자가 보수적으로(PDFium 원시 개수)
     }
+    out.owner_password_matched = q.ownerPasswordMatched();  // (#185) 같은 파싱
     return out;
   });
+}
+
+Result<bool> QpdfTools::owner_password_matches(const std::vector<std::uint8_t>& bytes,
+                                               std::string_view password) {
+  return with_memory_document(bytes, password, [](QPDF& q) { return q.ownerPasswordMatched(); });
 }
 
 }  // namespace onpdf::engine
