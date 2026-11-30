@@ -197,6 +197,33 @@ TEST(DocumentSecurity, UnicodePasswords) {
 }
 
 // 6. 열기 암호만(권한 암호 비움): 빈 암호가 소유자 암호가 되면 안 된다
+// #185: 권한 암호가 따로 있으면 권한을 전부 허용했어도 열기 암호로는 보안을 바꿀 수 없다 (PDFium 은
+// 이때 소유자와 같은 권한 비트를 준다)
+TEST(DocumentSecurity, AllPermissionsWithSeparateOwnerNeedsOwnerPassword) {
+  ScopedTempDir dir;
+  auto doc = PdfiumDocument::open(testdata("simple.pdf"));
+  ASSERT_TRUE(doc);
+  const auto target = dir / "all-allowed.pdf";
+  ASSERT_TRUE(save_with(*doc, target, protect("u-pw", "o-pw")));  // 권한 전부 허용
+  auto user = PdfiumDocument::open(target, "u-pw");
+  ASSERT_TRUE(user);
+  EXPECT_TRUE(user->edit_permissions().modify_contents) << "편집은 허용(권한 전부)";
+  EXPECT_FALSE(user->security_info().owner_access) << "그래도 소유자는 아니다";
+  auto refused = save_with(*user, dir / "x.pdf", DocumentSecurity{});
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().code, ErrorCode::kPermissionDenied);
+  auto owner = PdfiumDocument::open(target, "o-pw");
+  ASSERT_TRUE(owner);
+  EXPECT_TRUE(owner->security_info().owner_access);
+  ASSERT_TRUE(save_with(*owner, dir / "plain.pdf", DocumentSecurity{}));
+  EXPECT_FALSE(PdfiumDocument::open(dir / "plain.pdf")->security_info().encrypted);
+  // 한글 암호도 qpdf·PDFium 이 같게 판정한다
+  const auto korean = dir / "korean.pdf";
+  ASSERT_TRUE(save_with(*owner, korean, protect("열기", "권한")));
+  EXPECT_FALSE(PdfiumDocument::open(korean, "열기")->security_info().owner_access);
+  EXPECT_TRUE(PdfiumDocument::open(korean, "권한")->security_info().owner_access);
+}
+
 TEST(DocumentSecurity, EmptyOwnerPasswordDoesNotOpenTheDocument) {
   ScopedTempDir dir;
   auto doc = PdfiumDocument::open(testdata("simple.pdf"));

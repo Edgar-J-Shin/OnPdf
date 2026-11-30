@@ -82,6 +82,9 @@ struct SignatureScan {
 struct DocumentScan {
   std::optional<std::vector<RenderHazard>> hazards;
   std::optional<SignatureScan> signatures;
+  // 입력 암호가 소유자(권한) 키에 맞았다 — 암호화 문서에서만 의미 (#185). PDFium 은 "소유자로
+  // 열었음" 과 "권한을 전부 허용한 문서를 사용자로 열었음" 을 구별하지 못한다
+  std::optional<bool> owner_password_matched;
 };
 
 using ProgressFn = std::function<void(int percent)>;  // 작업 스레드에서 호출된다
@@ -167,6 +170,10 @@ class QpdfTools {
   // kPasswordRequired/kInvalidFormat — 호출자는 보수적으로(서명 있음 쪽) 판단한다
   [[nodiscard]] static Result<SignatureScan> scan_signatures(const std::vector<std::uint8_t>& bytes,
                                                              std::string_view password = {});
+  // 입력 암호가 소유자(권한) 키에 맞는가 (#185, qpdf ownerPasswordMatched). 암호가 틀리면
+  // kPasswordRequired, 평문 문서는 거짓
+  [[nodiscard]] static Result<bool> owner_password_matches(const std::vector<std::uint8_t>& bytes,
+                                                           std::string_view password);
   // scan_render_hazards + scan_signatures 를 한 번 열어서
   [[nodiscard]] static Result<DocumentScan> scan_document(const std::vector<std::uint8_t>& bytes,
                                                           std::string_view password = {});
