@@ -43,6 +43,101 @@
     </message>
 </context>
 <context>
+    <name>onpdf::app::DocumentSecurityDialog</name>
+    <message>
+        <source>Document Security</source>
+        <translation>문서 보안</translation>
+    </message>
+    <message>
+        <source>Passwords and permissions are applied when you save (AES-256 encryption).</source>
+        <translation>암호와 권한은 저장할 때 적용됩니다 (AES-256 암호화).</translation>
+    </message>
+    <message>
+        <source>Require a password to open the document</source>
+        <translation>문서를 열 때 암호 요구</translation>
+    </message>
+    <message>
+        <source>Open password:</source>
+        <translation>열기 암호:</translation>
+    </message>
+    <message>
+        <source>Confirm:</source>
+        <translation>암호 확인:</translation>
+    </message>
+    <message>
+        <source>Restrict printing and editing</source>
+        <translation>인쇄·편집 제한</translation>
+    </message>
+    <message>
+        <source>High resolution</source>
+        <translation>고품질</translation>
+    </message>
+    <message>
+        <source>Low resolution</source>
+        <translation>저품질</translation>
+    </message>
+    <message>
+        <source>Not allowed</source>
+        <translation>허용 안 함</translation>
+    </message>
+    <message>
+        <source>Copy text and images</source>
+        <translation>텍스트·이미지 복사</translation>
+    </message>
+    <message>
+        <source>Edit content</source>
+        <translation>내용 편집</translation>
+    </message>
+    <message>
+        <source>Add comments</source>
+        <translation>주석 추가</translation>
+    </message>
+    <message>
+        <source>Fill in forms</source>
+        <translation>폼 채우기</translation>
+    </message>
+    <message>
+        <source>Insert, delete and rotate pages</source>
+        <translation>쪽 삽입·삭제·회전</translation>
+    </message>
+    <message>
+        <source>Permissions password:</source>
+        <translation>권한 암호:</translation>
+    </message>
+    <message>
+        <source>Printing:</source>
+        <translation>인쇄:</translation>
+    </message>
+    <message>
+        <source>If you forget the open password, the document cannot be opened. OnPdf cannot recover it.</source>
+        <translation>열기 암호를 잊으면 문서를 열 수 없습니다. OnPdf 도 되찾을 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>Enter an open password.</source>
+        <translation>열기 암호를 입력하세요.</translation>
+    </message>
+    <message>
+        <source>The open passwords do not match.</source>
+        <translation>열기 암호가 서로 다릅니다.</translation>
+    </message>
+    <message>
+        <source>Enter a permissions password.</source>
+        <translation>권한 암호를 입력하세요.</translation>
+    </message>
+    <message>
+        <source>The permissions passwords do not match.</source>
+        <translation>권한 암호가 서로 다릅니다.</translation>
+    </message>
+    <message>
+        <source>The permissions password must be different from the open password.</source>
+        <translation>권한 암호는 열기 암호와 달라야 합니다.</translation>
+    </message>
+    <message>
+        <source>The password is too long.</source>
+        <translation>암호가 너무 깁니다.</translation>
+    </message>
+</context>
+<context>
     <name>onpdf::app::DocumentView</name>
     <message>
         <source>This page cannot be displayed</source>
@@ -110,6 +205,14 @@
     <message>
         <source>Split the current document every N pages</source>
         <translation>현재 문서를 N쪽마다 나눠 저장한다</translation>
+    </message>
+    <message>
+        <source>Document Sec&amp;urity...</source>
+        <translation>문서 보안(&amp;U)...</translation>
+    </message>
+    <message>
+        <source>Set, change or remove the document&apos;s passwords</source>
+        <translation>문서의 암호를 설정·변경·해제합니다</translation>
     </message>
     <message>
         <source>&amp;Print...</source>
@@ -992,6 +1095,10 @@ The original file was not changed.</source>
         <translation>저장했습니다 (서명 보존을 위해 증분 저장)</translation>
     </message>
     <message>
+        <source>Saved with the new security settings</source>
+        <translation>새 보안 설정으로 저장했습니다</translation>
+    </message>
+    <message>
         <source>Saved</source>
         <translation>저장했습니다</translation>
     </message>
@@ -1044,6 +1151,26 @@ If you know its permissions (owner) password, you can unlock printing.</source>
     <message>
         <source>Permissions password for %1:</source>
         <translation>%1 의 권한 암호:</translation>
+    </message>
+    <message>
+        <source>Document Security</source>
+        <translation>문서 보안</translation>
+    </message>
+    <message>
+        <source>This document is signed. Changing its passwords would invalidate the signatures, so security cannot be changed.</source>
+        <translation>서명된 문서입니다. 암호를 바꾸면 서명이 무효가 되므로 보안을 바꿀 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>Changing this document&apos;s security needs its permissions (owner) password.</source>
+        <translation>이 문서의 보안을 바꾸려면 권한(소유자) 암호가 필요합니다.</translation>
+    </message>
+    <message>
+        <source>Security settings will be applied when you save</source>
+        <translation>보안 설정은 저장할 때 적용됩니다</translation>
+    </message>
+    <message>
+        <source>Passwords will be removed when you save</source>
+        <translation>저장할 때 암호가 해제됩니다</translation>
     </message>
     <message>
         <source>This document does not allow printing</source>

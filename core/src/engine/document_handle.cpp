@@ -78,6 +78,7 @@ struct DocumentHandleAccess {
     info.signature_count = doc->signature_count();
     info.form_type = doc->form_type();
     info.hazards = doc->render_hazards();  // 열 때 한 번 검사 (#121)
+    info.security = doc->security_info();  // (#181) 문서 보안 대화상자·권한 암호 안내
 
     std::shared_ptr<State> state(new State(), [](State* s) {
       s->request_close();
@@ -429,10 +430,26 @@ std::future<Result<ChangeSet>> DocumentHandle::modify(
 TaskHandle DocumentHandle::save(std::filesystem::path target, SaveOptions options,
                                 std::function<void(Result<SaveResult>)> on_done) const {
   if (info().signature_count > 0) options.incremental = true;  // 서명 보존
+  std::weak_ptr<State> weak = state_;
+  const bool render_child = options.security.has_value() && uses_render_process();
   return DocumentHandleAccess::post_document_task<SaveResult>(
       *this, Priority::kNormal, TaskKind::kSave, -1,
-      [target = std::move(target), options = std::move(options)](PdfiumDocument& doc) {
-        return save_document_safely(doc, target, options);
+      [target = std::move(target), options = std::move(options), weak,
+       render_child](PdfiumDocument& doc) {
+        auto saved = save_document_safely(doc, target, options);
+        // 보안을 바꿔 저장했다 (#181): 디스크 파일은 이제 새 암호다. 렌더 자식이 아직 경로 기반이면
+        // 재시작 때 디스크를 원래 암호로 열다 실패하므로 지금 바이트(원래 암호화, 같은 내용)를
+        // 넘긴다
+        if (saved && saved->security_changed && render_child) {
+          if (auto state = weak.lock(); state && state->render) {
+            const std::uint64_t generation = state->render->begin_resync();
+            auto bytes = doc.save_to_memory();
+            if (!bytes) state->render_fallback.store(true);  // 워커 렌더로
+            state->render->replace(generation,
+                                   bytes ? std::move(*bytes) : std::vector<std::uint8_t>{});
+          }
+        }
+        return saved;
       },
       std::move(on_done));
 }

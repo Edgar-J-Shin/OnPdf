@@ -1,6 +1,7 @@
 #pragma once
 
 #include "onpdf/core/bitmap.h"
+#include "onpdf/core/engine/document_security.h"
 #include "onpdf/core/engine/editable_document.h"
 #include "onpdf/core/engine/form.h"
 #include "onpdf/core/engine/pdfium_handles.h"
@@ -173,6 +174,9 @@ class PdfiumDocument final : public EditableDocument {
   // 편집 권한 (보안 처리기 리비전에 따라 비트 해석). 암호화되지 않았거나 소유자 암호로 열었으면
   // 모두 참
   [[nodiscard]] EditPermissions edit_permissions() const;
+  // 현재 보안 (#181): 암호화·R·소유자 권한으로 열었는지·문서의 사용자 권한·열기 암호 필요 여부
+  // (암호화된 문서면 빈 암호로 한 번 더 열어 본다)
+  [[nodiscard]] SecurityInfo security_info() const;
   // 열 때 쓴 암호 (저장 검증에서 같은 암호로 다시 열기 위해)
   [[nodiscard]] const std::string& password() const noexcept { return password_; }
   // 열 때 읽은 원본 바이트 (증분 저장 검증: 새 파일 앞부분과 같아야 한다)

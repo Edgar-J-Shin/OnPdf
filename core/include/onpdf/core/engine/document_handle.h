@@ -48,6 +48,7 @@ struct DocumentInfo {
   int signature_count = 0;  // 보존할 서명 수(빈 서명 칸 제외, #165). 0 보다 크면 저장은 증분 저장
   FormType form_type = FormType::kNone;  // AcroForm·XFA (#51)
   std::vector<RenderHazard> hazards;  // 열 때 찾은 렌더 위험 쪽 (#121). 구조 편집 뒤에는 갱신 안 함
+  SecurityInfo security;              // 열 때의 보안 (#181). 저장으로 바뀐 디스크 보안은 반영 안 함
 };
 
 class RenderProcess;

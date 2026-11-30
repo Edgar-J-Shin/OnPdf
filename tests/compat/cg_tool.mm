@@ -1,0 +1,113 @@
+// CoreGraphics 호환 검사 도구 (#179, macOS 전용 테스트 보조 — 제품 코드 아님). macOS 미리보기·
+// Safari·Quick Look 이 쓰는 엔진으로 PDF 를 렌더(PDFKit → CoreGraphics, 주석 포함)하거나 텍스트를
+// 추출(PDFKit)한다.
+// compat 테스트가 Poppler 명령줄 도구처럼 std::system 으로 부른다.
+//
+//   onpdf_cg_tool --version
+//   onpdf_cg_tool render <pdf> <page(1부터)> <dpi> <out.png>
+//   onpdf_cg_tool text <pdf> <page(1부터)>          (UTF-8 표준 출력)
+//
+// 종료 코드: 0 성공, 1 사용법, 2 열기 실패(암호 포함), 3 쪽 없음, 4 PNG 쓰기 실패
+
+#import <CoreGraphics/CoreGraphics.h>
+#import <Foundation/Foundation.h>
+#import <ImageIO/ImageIO.h>
+#import <PDFKit/PDFKit.h>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <type_traits>
+#include <utility>
+
+namespace {
+
+struct CFDeleter {
+  void operator()(CFTypeRef ref) const noexcept {
+    if (ref != nullptr) CFRelease(ref);
+  }
+};
+template <class T>
+using CFPtr = std::unique_ptr<std::remove_pointer_t<T>, CFDeleter>;
+
+int usage() {
+  std::fprintf(stderr, "usage: onpdf_cg_tool --version | render <pdf> <page> <dpi> <out.png> | "
+                       "text <pdf> <page>\n");
+  return 1;
+}
+
+NSURL* file_url(const char* utf8) {
+  return [NSURL fileURLWithPath:[NSString stringWithUTF8String:utf8]];
+}
+
+// PDFKit 으로 그린다 — CGContextDrawPDFPage 는 쪽 본문만 그리고 주석·폼 칸은 그리지 않는다.
+// 미리보기는 PDFPage 가 주석(위젯 포함)까지 그린 모양을 보여 준다
+int render(const char* pdf, int page_number, double dpi, const char* out) {
+  PDFDocument* doc = [[PDFDocument alloc] initWithURL:file_url(pdf)];
+  if (doc == nil || doc.isLocked) {  // 빈 사용자 암호는 이미 풀려 있다
+    std::fprintf(stderr, "cannot open %s\n", pdf);
+    return 2;
+  }
+  if (page_number < 1 || static_cast<NSUInteger>(page_number) > doc.pageCount) {
+    std::fprintf(stderr, "no page %d\n", page_number);
+    return 3;
+  }
+  PDFPage* page = [doc pageAtIndex:static_cast<NSUInteger>(page_number - 1)];
+  const NSRect box = [page boundsForBox:kPDFDisplayBoxCropBox];
+  double w = box.size.width, h = box.size.height;
+  if (page.rotation % 180 != 0) std::swap(w, h);
+  const auto width = static_cast<size_t>(std::lround(w * dpi / 72.0));
+  const auto height = static_cast<size_t>(std::lround(h * dpi / 72.0));
+  if (width == 0 || height == 0) return 3;
+  CFPtr<CGColorSpaceRef> space(CGColorSpaceCreateWithName(kCGColorSpaceSRGB));
+  CFPtr<CGContextRef> ctx(CGBitmapContextCreate(nullptr, width, height, 8, width * 4, space.get(),
+                                                kCGImageAlphaPremultipliedLast));
+  if (!ctx) return 4;
+  CGContextSetRGBFillColor(ctx.get(), 1, 1, 1, 1);
+  CGContextFillRect(ctx.get(), CGRectMake(0, 0, width, height));
+  CGContextScaleCTM(ctx.get(), dpi / 72.0, dpi / 72.0);
+  // drawWithBox:toContext: 는 회전·CropBox 원점을 반영해 (0,0)-(w,h) 에 그린다
+  [page drawWithBox:kPDFDisplayBoxCropBox toContext:ctx.get()];
+  CFPtr<CGImageRef> image(CGBitmapContextCreateImage(ctx.get()));
+  CFPtr<CGImageDestinationRef> dest(CGImageDestinationCreateWithURL(
+      (__bridge CFURLRef)file_url(out), CFSTR("public.png"), 1, nullptr));
+  if (!image || !dest) return 4;
+  CGImageDestinationAddImage(dest.get(), image.get(), nullptr);
+  if (!CGImageDestinationFinalize(dest.get())) {
+    std::fprintf(stderr, "cannot write %s\n", out);
+    return 4;
+  }
+  return 0;
+}
+
+int text(const char* pdf, int page_number) {
+  PDFDocument* doc = [[PDFDocument alloc] initWithURL:file_url(pdf)];
+  if (doc == nil || doc.isLocked) {
+    std::fprintf(stderr, "cannot open %s\n", pdf);
+    return 2;
+  }
+  if (page_number < 1 || static_cast<NSUInteger>(page_number) > doc.pageCount) {
+    std::fprintf(stderr, "no page %d\n", page_number);
+    return 3;
+  }
+  NSString* s = [[doc pageAtIndex:static_cast<NSUInteger>(page_number - 1)] string];
+  if (s != nil) std::fputs(s.UTF8String, stdout);
+  return 0;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  @autoreleasepool {
+    if (argc == 2 && std::strcmp(argv[1], "--version") == 0) {
+      std::printf("CoreGraphics (%s)\n",
+                  NSProcessInfo.processInfo.operatingSystemVersionString.UTF8String);
+      return 0;
+    }
+    if (argc == 6 && std::strcmp(argv[1], "render") == 0)
+      return render(argv[2], std::atoi(argv[3]), std::atof(argv[4]), argv[5]);
+    if (argc == 4 && std::strcmp(argv[1], "text") == 0) return text(argv[2], std::atoi(argv[3]));
+    return usage();
+  }
+}

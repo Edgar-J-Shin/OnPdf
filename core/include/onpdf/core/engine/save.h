@@ -4,6 +4,7 @@
 // 어느 단계에서 실패해도 대상(원본) 파일 바이트는 바뀌지 않고 임시 파일은 지워진다. 워커 스레드
 // 전용.
 
+#include "onpdf/core/engine/document_security.h"
 #include "onpdf/core/engine/qpdf_tools.h"
 #include "onpdf/core/error.h"
 
@@ -11,6 +12,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -29,6 +31,11 @@ struct SaveOptions {
   // 비증분 저장에서 값을 바꾼 폼 칸의 비임베딩 CJK AP 를 이 빌더(번들 글꼴)로 다시 그린다 (#163).
   // null 이면 PDFium AP 그대로. 증분 저장은 무시
   std::shared_ptr<const FormAppearanceBuilder> form_appearances;
+  // 출력 보안 (#181): 비면 원래 암호화 유지. 있으면 qpdf 재작성이 원래 암호로 풀고 이 설정(평문
+  // 또는 AES-256 R6)으로 쓰고, 검증은 새 암호로 다시 연다. 증분 저장과 함께면 kUnsupported(서명이
+  // 깨진다), 소유자 권한 없이 연 암호 문서면 kPermissionDenied, 규칙 위반(security_problem)이면
+  // kInvalidArgument. 재작성 실패는 저장 실패다 (보안은 최선 노력이 아니다)
+  std::optional<DocumentSecurity> security;
   // 테스트용: 임시 파일을 쓴 뒤·검증 전에 호출된다 (검증 실패 주입)
   std::function<void(const std::filesystem::path& temp)> after_write_for_testing;
   // 테스트용: 재작성 함수 대체 (실패·손상 주입). 비면 QpdfTools::rewrite
@@ -42,9 +49,10 @@ struct SaveResult {
   std::filesystem::path path;
   bool incremental = false;
   std::uintmax_t bytes = 0;
-  bool fonts_cleaned = false;    // qpdf 재작성으로 미참조 폰트를 떨어뜨렸다 (#61)
-  bool fonts_converted = false;  // qpdf 재작성으로 CFF 글꼴을 규격대로 바꿨다 (#73)
-  int form_appearances = 0;      // 임베딩 글꼴로 다시 그린 폼 위젯 수 (#163)
+  bool fonts_cleaned = false;     // qpdf 재작성으로 미참조 폰트를 떨어뜨렸다 (#61)
+  bool fonts_converted = false;   // qpdf 재작성으로 CFF 글꼴을 규격대로 바꿨다 (#73)
+  int form_appearances = 0;       // 임베딩 글꼴로 다시 그린 폼 위젯 수 (#163)
+  bool security_changed = false;  // 출력 보안을 적용했다 (#181)
 };
 
 [[nodiscard]] Result<SaveResult> save_document_safely(const PdfiumDocument& doc,

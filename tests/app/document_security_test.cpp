@@ -1,0 +1,210 @@
+// 문서 보안 (#181): 대화상자 검증, 적용 → 수정 표시 → 저장 → 다시 열 때 암호, 서명 문서 안내,
+// 소유자 권한 없는 제한 문서의 권한 암호 흐름
+#include "onpdf/core/engine/pdfium_worker.h"
+#include "onpdf/core/platform/path.h"
+
+#include "../test_support.h"
+#include "dialog_helpers.h"
+#include "document_security_dialog.h"
+#include "document_view.h"
+#include "main_window.h"
+#include "ui_dispatcher.h"
+#include <QAction>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <filesystem>
+#include <gtest/gtest.h>
+
+namespace onpdf::app {
+namespace {
+
+using onpdf::test::answer_input_dialog;
+using onpdf::test::answer_message_box;
+using onpdf::test::ScopedTempDir;
+using onpdf::test::spin_until;
+using onpdf::test::testdata;
+using onpdf::test::when_dialog;
+
+QString q(const std::filesystem::path& p) {
+  return QString::fromStdString(onpdf::path_to_utf8(p));
+}
+
+template <class T>
+T* child(QWidget* parent, const char* name) {
+  return parent->findChild<T*>(QString::fromLatin1(name));
+}
+
+void fill(QWidget* dialog, const char* name, const QString& text) {
+  child<QLineEdit>(dialog, name)->setText(text);
+}
+
+// 대화상자 입력: 열기 암호·권한 암호(비면 끔)·복사 허용
+void fill_security(QWidget* dialog, const QString& open, const QString& owner, bool allow_copy) {
+  child<QCheckBox>(dialog, "open_required")->setChecked(!open.isEmpty());
+  fill(dialog, "user_password", open);
+  fill(dialog, "user_confirm", open);
+  child<QCheckBox>(dialog, "restrict")->setChecked(!owner.isEmpty());
+  fill(dialog, "owner_password", owner);
+  fill(dialog, "owner_confirm", owner);
+  child<QCheckBox>(dialog, "allow_copy")->setChecked(allow_copy);
+}
+
+TEST(DocumentSecurityDialog, ValidatesPasswords) {
+  DocumentSecurityDialog dialog({});
+  EXPECT_TRUE(dialog.problem().isEmpty()) << "아무것도 켜지 않음 = 평문";
+  EXPECT_FALSE(dialog.security().encrypted());
+  fill_security(&dialog, QStringLiteral("abc"), QString(), true);
+  fill(&dialog, "user_confirm", QStringLiteral("abd"));
+  EXPECT_FALSE(dialog.problem().isEmpty()) << "확인 불일치";
+  fill(&dialog, "user_confirm", QStringLiteral("abc"));
+  EXPECT_TRUE(dialog.problem().isEmpty());
+  child<QCheckBox>(&dialog, "restrict")->setChecked(true);
+  EXPECT_FALSE(dialog.problem().isEmpty()) << "제한하는데 권한 암호 없음";
+  fill(&dialog, "owner_password", QStringLiteral("abc"));
+  fill(&dialog, "owner_confirm", QStringLiteral("abc"));
+  EXPECT_FALSE(dialog.problem().isEmpty()) << "두 암호가 같음";
+  fill(&dialog, "owner_password", QStringLiteral("own"));
+  fill(&dialog, "owner_confirm", QStringLiteral("own"));
+  child<QCheckBox>(&dialog, "allow_copy")->setChecked(false);
+  auto* print = child<QComboBox>(&dialog, "print_permission");
+  print->setCurrentIndex(print->findData(static_cast<int>(engine::PrintPermission::kNone)));
+  EXPECT_TRUE(dialog.problem().isEmpty());
+  const engine::DocumentSecurity s = dialog.security();
+  EXPECT_EQ(s.user_password, "abc");
+  EXPECT_EQ(s.owner_password, "own");
+  EXPECT_FALSE(s.permissions.copy);
+  EXPECT_EQ(s.permissions.print, engine::PrintPermission::kNone);
+  // 확인을 누르면 오류를 보이고 닫히지 않는다
+  fill(&dialog, "owner_confirm", QStringLiteral("x"));
+  dialog.accept();
+  EXPECT_EQ(dialog.result(), QDialog::Rejected);
+  EXPECT_FALSE(child<QLabel>(&dialog, "security_error")->text().isEmpty());
+}
+
+TEST(DocumentSecurityDialog, NormalizesKoreanPasswordToNfc) {
+  DocumentSecurityDialog dialog({});
+  const QString nfd = QStringLiteral("한글").normalized(QString::NormalizationForm_D);
+  fill_security(&dialog, nfd, QString(), true);
+  EXPECT_EQ(dialog.security().user_password, "한글") << "NFC";
+}
+
+class DocumentSecurityTest : public ::testing::Test {
+ protected:
+  DocumentSecurityTest() : worker_(options()), window_(worker_, dispatcher_) {
+    window_.resize(900, 900);
+    window_.show();
+  }
+  static engine::PdfiumWorker::Options options() {
+    engine::PdfiumWorker::Options o;
+    o.use_system_fonts = false;
+    return o;
+  }
+  bool open_path(const std::filesystem::path& path) {
+    const QString file = q(path.filename());
+    window_.open_file(q(path));
+    return spin_until([&] {
+      return window_.windowTitle().contains(file) && window_.document_view()->has_document();
+    });
+  }
+  std::filesystem::path copy_of(const char* name) {
+    const auto copy = dir_ / name;
+    std::filesystem::copy_file(testdata(name), copy);
+    return copy;
+  }
+  const engine::DocumentInfo& info() const { return window_.session().info(); }
+
+  ScopedTempDir dir_;
+  UiDispatcher dispatcher_;
+  engine::PdfiumWorker worker_;
+  MainWindow window_;
+};
+
+TEST_F(DocumentSecurityTest, ProtectSaveAndReopenAsksForPassword) {
+  const auto path = copy_of("simple.pdf");
+  ASSERT_TRUE(open_path(path));
+  ASSERT_TRUE(window_.security_action()->isEnabled());
+  EXPECT_FALSE(window_.isWindowModified());
+  bool shown = false;
+  when_dialog("document_security", [&](QWidget* w) {
+    shown = true;
+    fill_security(w, QStringLiteral("열기암호"), QStringLiteral("owner-pw"), false);
+    qobject_cast<QDialog*>(w)->accept();
+  });
+  window_.security_action()->trigger();
+  ASSERT_TRUE(shown);
+  EXPECT_TRUE(window_.isWindowModified()) << "보안 변경은 저장 전까지 수정 상태";
+  ASSERT_TRUE(window_.save_action()->isEnabled());
+  window_.save_action()->trigger();
+  ASSERT_TRUE(spin_until([&] { return !window_.saving() && !window_.isWindowModified(); }));
+  EXPECT_EQ(window_.session().password(), QStringLiteral("owner-pw"))
+      << "세션 암호는 디스크 파일의 새 권한 암호";
+
+  // 다른 문서를 연 뒤 다시 열면 열기 암호를 묻는다
+  ASSERT_TRUE(open_path(testdata("bookmarks.pdf")));
+  bool asked = false;
+  answer_input_dialog("password_prompt", QStringLiteral("열기암호"), &asked);
+  ASSERT_TRUE(open_path(path));
+  EXPECT_TRUE(asked);
+  EXPECT_TRUE(info().security.encrypted);
+  EXPECT_EQ(info().security.revision, 6);
+  EXPECT_TRUE(info().security.requires_open_password);
+  EXPECT_FALSE(info().security.owner_access);
+  EXPECT_FALSE(info().permissions.extract) << "복사 금지";
+  EXPECT_FALSE(window_.isWindowModified()) << "새로 열면 보안 보류 상태가 없다";
+}
+
+TEST_F(DocumentSecurityTest, RemovePasswordFromOwnerOpenedDocument) {
+  const auto path = copy_of("encrypted-aes256.pdf");
+  bool asked = false;
+  answer_input_dialog("password_prompt", QStringLiteral("owner"), &asked);
+  ASSERT_TRUE(open_path(path));
+  ASSERT_TRUE(asked);
+  ASSERT_TRUE(info().security.owner_access);
+  when_dialog("document_security", [](QWidget* w) {
+    EXPECT_TRUE(child<QCheckBox>(w, "open_required")->isChecked()) << "지금 상태로 시작";
+    fill_security(w, QString(), QString(), true);  // 둘 다 끔 = 암호 해제
+    qobject_cast<QDialog*>(w)->accept();
+  });
+  window_.security_action()->trigger();
+  ASSERT_TRUE(window_.isWindowModified());
+  window_.save_action()->trigger();
+  ASSERT_TRUE(spin_until([&] { return !window_.saving() && !window_.isWindowModified(); }));
+  ASSERT_TRUE(open_path(testdata("simple.pdf")));
+  ASSERT_TRUE(open_path(path)) << "암호 없이 열린다";
+  EXPECT_FALSE(info().security.encrypted);
+}
+
+TEST_F(DocumentSecurityTest, SignedDocumentCannotChangeSecurity) {
+  ASSERT_TRUE(open_path(copy_of("signed-dummy.pdf")));
+  bool answered = false;
+  answer_message_box("security_signed", QMessageBox::AcceptRole, &answered);
+  window_.security_action()->trigger();
+  EXPECT_TRUE(answered);
+  EXPECT_FALSE(window_.isWindowModified());
+}
+
+TEST_F(DocumentSecurityTest, RestrictedDocumentAsksForPermissionsPassword) {
+  ASSERT_TRUE(open_path(copy_of("encrypted-owner-only.pdf")));
+  ASSERT_FALSE(info().security.owner_access);
+  bool asked = false;
+  bool entered = false;
+  bool shown = false;
+  answer_message_box("security_unlock_question", QMessageBox::AcceptRole, &asked);
+  answer_input_dialog("print_unlock_password", QStringLiteral("owner"), &entered);
+  when_dialog("document_security", [&](QWidget* w) {
+    shown = true;
+    qobject_cast<QDialog*>(w)->reject();
+  });
+  window_.security_action()->trigger();
+  ASSERT_TRUE(spin_until([&] { return shown; }));
+  EXPECT_TRUE(asked);
+  EXPECT_TRUE(entered);
+  EXPECT_TRUE(info().security.owner_access) << "권한 암호로 다시 열었다";
+  EXPECT_FALSE(window_.isWindowModified()) << "취소하면 바뀌는 것 없음";
+}
+
+}  // namespace
+}  // namespace onpdf::app
