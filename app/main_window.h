@@ -376,6 +376,7 @@ class MainWindow : public QMainWindow {
   QMenu* recent_menu_ = nullptr;  // 최근 파일 (#129)
   QAction* preferences_action_ = nullptr;
   bool settings_write_warned_ = false;      // "설정을 저장할 수 없습니다" 는 한 번만
+  AppearanceChoice applied_appearance_ = AppearanceChoice::kSystem;  // 처음엔 Qt 기본(시스템)
   QString last_action_;                     // (#131)
   std::filesystem::path render_child_exe_;  // 비어 있으면 applicationFilePath (#137)
   bool render_child_system_fonts_ = default_render_child_system_fonts();  // 테스트는 false

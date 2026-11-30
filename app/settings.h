@@ -21,6 +21,7 @@ class QSettings;
 namespace onpdf::app {
 
 enum class LanguageChoice { kSystem, kKorean, kEnglish };
+enum class AppearanceChoice { kSystem, kLight, kDark };  // 색 모양 (디자인 시스템 테마)
 enum class StartZoom { kFitWidth, kFitPage, kActualSize, kLast };
 enum class ZoomKind { kFitWidth, kFitPage, kCustom };  // DocumentView::ZoomMode 와 1:1 (Qt 무관)
 enum class SidebarStart { kVisible, kHidden, kLast };
@@ -40,6 +41,8 @@ class Settings : public QObject {
   // ---- 일반 ----
   [[nodiscard]] LanguageChoice language() const;
   void set_language(LanguageChoice choice);
+  [[nodiscard]] AppearanceChoice appearance() const;  // 기본 시스템 (design::apply_preference)
+  void set_appearance(AppearanceChoice choice);
   [[nodiscard]] StartZoom start_zoom() const;
   void set_start_zoom(StartZoom zoom);
   [[nodiscard]] ZoomKind last_zoom_kind() const;

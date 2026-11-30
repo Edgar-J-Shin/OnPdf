@@ -1,5 +1,7 @@
 #include "settings_dialog.h"
 
+#include "design/components.h"
+#include "design/theme.h"
 #include "main_window.h"
 #include "palette.h"
 #include <QCheckBox>
@@ -17,16 +19,6 @@
 #include <QWidget>
 
 namespace onpdf::app {
-
-namespace {
-
-QIcon color_swatch(engine::Color color) {
-  QPixmap pm(16, 16);
-  pm.fill(QColor(color.r, color.g, color.b));
-  return QIcon(pm);
-}
-
-}  // namespace
 
 SettingsDialog::SettingsDialog(Settings& settings, QWidget* parent)
     : QDialog(parent), settings_(settings) {
@@ -46,6 +38,14 @@ SettingsDialog::SettingsDialog(Settings& settings, QWidget* parent)
   language_->addItem(QStringLiteral("한국어"), static_cast<int>(LanguageChoice::kKorean));
   language_->addItem(QStringLiteral("English"), static_cast<int>(LanguageChoice::kEnglish));
   general_form->addRow(tr("Language:"), language_);
+  // 색 모양 (디자인 시스템 테마): 시스템을 따르거나 라이트·다크 고정. Qt 6.8 미만은 시스템만
+  appearance_ = new QComboBox(general);
+  appearance_->setObjectName(QStringLiteral("settings_appearance"));
+  appearance_->addItem(tr("Match system"), static_cast<int>(AppearanceChoice::kSystem));
+  appearance_->addItem(tr("Light"), static_cast<int>(AppearanceChoice::kLight));
+  appearance_->addItem(tr("Dark"), static_cast<int>(AppearanceChoice::kDark));
+  appearance_->setEnabled(design::preference_supported());
+  general_form->addRow(tr("Appearance:"), appearance_);
   start_zoom_ = new QComboBox(general);
   start_zoom_->setObjectName(QStringLiteral("settings_start_zoom"));
   start_zoom_->addItem(tr("Fit width"), static_cast<int>(StartZoom::kFitWidth));
@@ -152,17 +152,18 @@ SettingsDialog::SettingsDialog(Settings& settings, QWidget* parent)
 void SettingsDialog::fill_color_combo(QComboBox* combo, engine::Color current, bool offer_black) {
   combo->clear();
   if (offer_black) {
-    combo->addItem(color_swatch(Settings::kDefaultTextColor), tr("Black"),
+    combo->addItem(design::color_swatch_icon(Settings::kDefaultTextColor), tr("Black"),
                    Settings::color_to_string(Settings::kDefaultTextColor));
   }
   for (int i = 0; i < kPaletteSize; ++i) {
-    combo->addItem(color_swatch(kPalette[i]), MainWindow::tr(kPaletteNames[i]),
+    combo->addItem(design::color_swatch_icon(kPalette[i]), MainWindow::tr(kPaletteNames[i]),
                    Settings::color_to_string(kPalette[i]));
   }
   const QString current_text = Settings::color_to_string(current);
   if (combo->findData(current_text) <
       0) {  // 팔레트 밖 색(이전 판·직접 편집한 설정)은 그대로 보인다
-    combo->addItem(color_swatch(current), tr("Custom (%1)").arg(current_text), current_text);
+    combo->addItem(design::color_swatch_icon(current), tr("Custom (%1)").arg(current_text),
+                   current_text);
   }
   select_data(combo, current_text);
 }
@@ -178,6 +179,7 @@ void SettingsDialog::select_data(QComboBox* combo, const QVariant& data) {
 
 void SettingsDialog::load() {
   select_data(language_, static_cast<int>(settings_.language()));
+  select_data(appearance_, static_cast<int>(settings_.appearance()));
   select_data(start_zoom_, static_cast<int>(settings_.start_zoom()));
   select_data(sidebar_, static_cast<int>(settings_.sidebar_start()));
   select_data(border_width_, settings_.border_width());
@@ -196,6 +198,7 @@ void SettingsDialog::load() {
 
 void SettingsDialog::load_defaults() {
   select_data(language_, static_cast<int>(LanguageChoice::kSystem));
+  select_data(appearance_, static_cast<int>(AppearanceChoice::kSystem));
   select_data(start_zoom_, static_cast<int>(StartZoom::kFitWidth));
   select_data(sidebar_, static_cast<int>(SidebarStart::kLast));
   select_data(border_width_, Settings::kDefaultBorderWidth);
@@ -215,6 +218,7 @@ void SettingsDialog::load_defaults() {
 void SettingsDialog::apply() {
   const LanguageChoice before = settings_.language();
   settings_.set_language(static_cast<LanguageChoice>(language_->currentData().toInt()));
+  settings_.set_appearance(static_cast<AppearanceChoice>(appearance_->currentData().toInt()));
   settings_.set_start_zoom(static_cast<StartZoom>(start_zoom_->currentData().toInt()));
   settings_.set_sidebar_start(static_cast<SidebarStart>(sidebar_->currentData().toInt()));
   settings_.set_border_width(border_width_->currentData().toDouble());

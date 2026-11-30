@@ -1,5 +1,6 @@
 #include "print_preview_dialog.h"
 
+#include "design/components.h"
 #include "qt_image.h"
 #include "ui_dispatcher.h"
 #include <QCheckBox>
@@ -30,8 +31,7 @@ PrintPreviewView::PrintPreviewView(engine::DocumentHandle handle, UiDispatcher& 
   setObjectName(QStringLiteral("print_preview_view"));
   setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-  viewport()->setBackgroundRole(QPalette::Dark);
-  viewport()->setAutoFillBackground(true);
+  viewport()->setAutoFillBackground(false);  // 캔버스는 paintEvent 가 테마 색으로 칠한다
   debounce_.setSingleShot(true);
   debounce_.setInterval(50);
   connect(&debounce_, &QTimer::timeout, this, &PrintPreviewView::request_visible);
@@ -244,19 +244,18 @@ void PrintPreviewView::paintEvent(QPaintEvent* event) {
   QPainter painter(viewport());
   painter.setRenderHint(QPainter::SmoothPixmapTransform);
   painter.setRenderHint(QPainter::Antialiasing, false);
+  const design::Theme& theme = design::current();
+  painter.fillRect(event->rect(), design::to_qcolor(theme.colors.canvas));
   const auto [first, last] = visible_sheets();
   for (int sheet = first; sheet <= last; ++sheet) {
     const QRectF paper = sheet_rect(sheet);
     if (!paper.intersects(QRectF(event->rect()))) continue;
-    // 용지: 그림자 + 흰 면 + 테두리
-    painter.fillRect(paper.translated(2.0, 2.0), QColor(0, 0, 0, 90));
-    painter.fillRect(paper, Qt::white);
-    painter.setPen(QPen(QColor(120, 120, 120), 1.0));
-    painter.drawRect(paper);
+    // 용지: 디자인 시스템의 종이 표면 (그림자 + 흰 면 + 다크 테두리)
+    design::paint_page_surface(painter, paper, theme);
     // 인쇄 가능 영역 (점선)
     const QRectF printable(paper.x() + printable_pt_.x * zoom_, paper.y() + printable_pt_.y * zoom_,
                            printable_pt_.w * zoom_, printable_pt_.h * zoom_);
-    QPen dashed(QColor(170, 170, 170), 1.0, Qt::DashLine);
+    QPen dashed(design::to_qcolor(theme.colors.printable_guide), 1.0, Qt::DashLine);
     painter.setPen(dashed);
     painter.drawRect(printable);
     const auto placement = placement_of(sheet);
@@ -277,16 +276,15 @@ void PrintPreviewView::paintEvent(QPaintEvent* event) {
         painter.drawImage(target, entry->image);
       }
     } else if (refused_.contains(page)) {  // 렌더 거부 쪽 (#121)
-      painter.setPen(QColor(128, 128, 128));
-      painter.drawText(target, Qt::AlignCenter | Qt::TextWordWrap,
-                       tr("This page cannot be displayed"));
+      design::paint_page_notice(painter, target, tr("This page cannot be displayed"), font(),
+                                theme);
     }
     // 인쇄 가능 영역 밖으로 넘치는 부분(실제 크기에서 잘림)은 회색으로 덮는다
     QRegion outside(target.toAlignedRect());
     outside -= QRegion(printable.toAlignedRect());
     if (!outside.isEmpty()) {
       painter.setClipRegion(outside & QRegion(paper.toAlignedRect()));
-      painter.fillRect(target, QColor(0, 0, 0, 70));
+      painter.fillRect(target, design::to_qcolor(theme.colors.clip_overlay));
     }
     painter.restore();
   }

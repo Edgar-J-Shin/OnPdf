@@ -21,6 +21,9 @@
 #include "annotation_dialog.h"
 #include "crash_handler.h"
 #include "crash_report.h"
+#include "design/components.h"
+#include "design/platform.h"
+#include "design/theme.h"
 #include "document_security_dialog.h"
 #include "document_view.h"
 #include "form_field_editor.h"
@@ -92,7 +95,8 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
       worker_(worker),
       session_(worker, dispatcher, this),
       force_exit_([](int code) { std::_Exit(code); }) {
-  setWindowTitle(QStringLiteral("OnPdf"));
+  setWindowTitle(design::window_title(QString()));
+  design::apply_window_chrome(*this);  // macOS: 통합 제목·툴바
   setAcceptDrops(true);
 
   auto* central = new QWidget(this);
@@ -101,7 +105,9 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   column->setSpacing(0);
   search_bar_ = new SearchBar(central);
   view_ = new DocumentView(central);
-  view_->clear_document(tr("Open a file or drop it here (Ctrl+O)"));
+  // 키 표기는 플랫폼 형식 (Windows "Ctrl+O" / macOS "⌘O")
+  view_->clear_document(tr("Open a file or drop it here (%1)")
+                            .arg(design::shortcut_text(QKeySequence(QKeySequence::Open))));
   column->addWidget(search_bar_);
   column->addWidget(view_, 1);
 
@@ -308,10 +314,9 @@ void MainWindow::build_menus() {
       file->addAction(tr("&Print..."), QKeySequence::Print, this, &MainWindow::on_print);
   print_action_->setEnabled(false);
   file->addSeparator();
-  // QKeySequence::Quit 은 Windows 에서 비어 있으므로 Ctrl+Q 를 명시한다
   // 종료는 창 닫기로: closeEvent 에서 저장 확인을 거친다 (마지막 창이 닫히면 앱이 끝난다)
-  QAction* quit =
-      file->addAction(tr("&Quit"), QKeySequence(Qt::CTRL | Qt::Key_Q), this, &QWidget::close);
+  QAction* quit = file->addAction(tr("&Quit"), design::shortcut(design::Shortcut::kQuit), this,
+                                  &QWidget::close);
   quit->setMenuRole(QAction::QuitRole);
 
   QMenu* edit = menuBar()->addMenu(tr("&Edit"));
@@ -346,13 +351,14 @@ void MainWindow::build_menus() {
   preferences_action_->setObjectName(QStringLiteral("preferences"));
   preferences_action_->setMenuRole(QAction::PreferencesRole);  // macOS 는 앱 메뉴 ⌘,
   if (preferences_action_->shortcut().isEmpty())  // Windows·Linux 에는 표준 키가 없다 → Ctrl+,
-    preferences_action_->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Comma));
+    preferences_action_->setShortcut(design::shortcut(design::Shortcut::kPreferences));
 
   QMenu* page = menuBar()->addMenu(tr("&Page"));
-  rotate_cw_action_ = page->addAction(tr("Rotate &Right"), QKeySequence(Qt::CTRL | Qt::Key_R), this,
-                                      [this] { rotate_current_page(1); });
+  rotate_cw_action_ =
+      page->addAction(tr("Rotate &Right"), design::shortcut(design::Shortcut::kRotateRight), this,
+                      [this] { rotate_current_page(1); });
   rotate_ccw_action_ =
-      page->addAction(tr("Rotate &Left"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_R), this,
+      page->addAction(tr("Rotate &Left"), design::shortcut(design::Shortcut::kRotateLeft), this,
                       [this] { rotate_current_page(3); });
   page->addSeparator();
   // Delete 단축키는 썸네일 목록이 직접 처리한다 (목록 밖에서는 현재 쪽). 메뉴에 단축키를 두면
@@ -369,22 +375,23 @@ void MainWindow::build_menus() {
       page->addAction(tr("&Insert Pages from File..."), this, &MainWindow::on_insert_pages_action);
 
   QMenu* view = menuBar()->addMenu(tr("&View"));
-  view->addAction(tr("Fit &Width"), QKeySequence(Qt::CTRL | Qt::Key_1), this,
+  view->addAction(tr("Fit &Width"), design::shortcut(design::Shortcut::kFitWidth), this,
                   [this] { view_->set_zoom_mode(ZoomMode::kFitWidth); });
-  view->addAction(tr("Fit &Page"), QKeySequence(Qt::CTRL | Qt::Key_2), this,
+  view->addAction(tr("Fit &Page"), design::shortcut(design::Shortcut::kFitPage), this,
                   [this] { view_->set_zoom_mode(ZoomMode::kFitPage); });
-  view->addAction(tr("&Actual Size"), QKeySequence(Qt::CTRL | Qt::Key_0), this,
+  view->addAction(tr("&Actual Size"), design::shortcut(design::Shortcut::kActualSize), this,
                   [this] { view_->set_zoom(1.0); });
   view->addSeparator();
   view->addAction(tr("Zoom &In"), QKeySequence::ZoomIn, this, [this] { view_->zoom_in(); });
   view->addAction(tr("Zoom &Out"), QKeySequence::ZoomOut, this, [this] { view_->zoom_out(); });
   view->addSeparator();
   sidebar_action_ =
-      view->addAction(tr("&Sidebar"), QKeySequence(Qt::Key_F4), this, [this](bool checked) {
-        sidebar_->setVisible(checked);
-        settings_->set_sidebar_visible(checked);  // (#129)
-        if (checked) update_outline_highlight();
-      });
+      view->addAction(tr("&Sidebar"), design::shortcut(design::Shortcut::kToggleSidebar), this,
+                      [this](bool checked) {
+                        sidebar_->setVisible(checked);
+                        settings_->set_sidebar_visible(checked);  // (#129)
+                        if (checked) update_outline_highlight();
+                      });
   sidebar_action_->setCheckable(true);
   sidebar_action_->setChecked(true);
 
@@ -583,12 +590,15 @@ QString MainWindow::command_label(std::string_view id) const {
 
 void MainWindow::update_title() {
   if (!session_.has_document()) {
-    setWindowTitle(QStringLiteral("OnPdf"));
+    setWindowTitle(design::window_title(QString()));
+    design::set_window_document(*this, QString());
     setWindowModified(false);
     return;
   }
-  // [*] 자리에 수정 표시가 붙는다 (macOS 는 닫기 버튼의 점)
-  setWindowTitle(QStringLiteral("%1[*] — OnPdf").arg(QFileInfo(session_.path()).fileName()));
+  // [*] 자리에 수정 표시가 붙는다 (macOS 는 닫기 버튼의 점). 형식은 플랫폼 관례
+  // (Windows "a.pdf - OnPdf", macOS "a.pdf" + 프록시 아이콘) — design/platform.h
+  setWindowTitle(design::window_title(QFileInfo(session_.path()).fileName()));
+  design::set_window_document(*this, session_.path());
   setWindowModified(document_modified());
 }
 
@@ -877,13 +887,7 @@ void MainWindow::on_edit_failed(onpdf::ErrorCode code, const QString& message) {
 namespace {
 
 QIcon color_icon(engine::Color c) {
-  QPixmap pm(16, 16);
-  pm.fill(Qt::transparent);
-  QPainter p(&pm);
-  p.setPen(QPen(Qt::darkGray, 1));
-  p.setBrush(QColor(c.r, c.g, c.b));
-  p.drawRect(1, 1, 13, 13);
-  return QIcon(pm);
+  return design::color_swatch_icon(c);
 }
 
 QString kind_name(engine::AnnotationKind kind) {
@@ -3059,6 +3063,14 @@ void MainWindow::apply_settings() {
   if (!settings_->writable() && !settings_write_warned_) {
     settings_write_warned_ = true;
     show_transient(tr("Settings cannot be saved"));
+  }
+  // 색 모양 (디자인 시스템): 바뀔 때만 Qt 에 넘긴다 — 팔레트 교체가 모든 위젯을 다시 그린다
+  if (const AppearanceChoice a = settings_->appearance(); a != applied_appearance_) {
+    applied_appearance_ = a;
+    (void)design::apply_preference(a == AppearanceChoice::kLight ? design::ThemePreference::kLight
+                                   : a == AppearanceChoice::kDark
+                                       ? design::ThemePreference::kDark
+                                       : design::ThemePreference::kSystem);
   }
   // 편집 기본값 — 값이 같으면 건드리지 않는다 (툴바 setter 가 설정에 쓴 뒤 돌아오는 changed)
   bool properties_changed = false;
