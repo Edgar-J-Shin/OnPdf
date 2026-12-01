@@ -26,6 +26,15 @@ struct Limits {
   double max = 0.0;
 };
 
+// 엔진이 본 문서 보안 (#191)
+struct EnginePermissions {
+  bool opened = false;  // 주어진 암호로 열렸다(풀렸다)
+  bool encrypted = false;
+  bool copy = true;
+  bool print = true;
+  std::string detail;  // 엔진이 낸 원문 (실패 메시지용 — Poppler 는 Encrypted 줄)
+};
+
 class Engine {
  public:
   virtual ~Engine() = default;
@@ -34,12 +43,15 @@ class Engine {
   [[nodiscard]] virtual std::string version(const Path& scratch) const = 0;
   [[nodiscard]] virtual const char* required_env() const = 0;
   [[nodiscard]] virtual std::string install_hint() const = 0;
-  // 쪽(1부터)을 dpi 로 렌더 (BGRA). 실패하면 빈 비트맵
+  // 쪽(1부터)을 dpi 로 렌더 (BGRA). 실패하면 빈 비트맵. password 는 열기(사용자) 암호
   [[nodiscard]] virtual Bitmap render(const Path& pdf, int page, int dpi, const Path& scratch,
-                                      pp::Result* result) const = 0;
+                                      pp::Result* result, std::string_view password) const = 0;
   // 쪽(1부터)의 텍스트, UTF-8
   [[nodiscard]] virtual std::string text(const Path& pdf, int page, const Path& scratch,
-                                         pp::Result* result) const = 0;
+                                         pp::Result* result, std::string_view password) const = 0;
+  // password(열기 또는 권한 암호 — 엔진이 맞는 쪽으로)로 연 문서의 암호화·권한 (#191)
+  [[nodiscard]] virtual EnginePermissions permissions(const Path& pdf, std::string_view password,
+                                                      const Path& scratch) const = 0;
   [[nodiscard]] virtual Limits limits() const = 0;
   // 글꼴 목록(pdffonts)·문법 경고를 낼 수 있는가 (Poppler 만)
   [[nodiscard]] virtual bool lists_fonts() const { return false; }
@@ -47,6 +59,9 @@ class Engine {
   // 뽑는다(엔진 고유 동작). 그런 엔진은 공백을 모두 지우고 비교한다 (단어 그대로인지는 Poppler 가
   // 본다, #79)
   [[nodiscard]] virtual bool splits_spaced_letters() const { return false; }
+  // ASCII 가 아닌 열기 암호(한글 등)로 풀 수 있는가 (#191) — 규격(R6 = UTF-8)대로면 참. PDFKit 은
+  // 못 푼다(macOS 26.6 실측, Apple 한계)
+  [[nodiscard]] virtual bool opens_non_ascii_passwords() const { return true; }
 };
 
 class PopplerEngine final : public Engine {
@@ -58,13 +73,30 @@ class PopplerEngine final : public Engine {
   std::string install_hint() const override {
     return "poppler-utils not installed (brew install poppler / apt install poppler-utils)";
   }
-  Bitmap render(const Path& pdf, int page, int dpi, const Path& scratch,
-                pp::Result* result) const override {
-    return pp::render(pdf, page, dpi, scratch, result);
+  Bitmap render(const Path& pdf, int page, int dpi, const Path& scratch, pp::Result* result,
+                std::string_view password) const override {
+    return pp::render(pdf, page, dpi, scratch, result, password);
   }
-  std::string text(const Path& pdf, int page, const Path& scratch,
-                   pp::Result* result) const override {
-    return pp::text(pdf, page, scratch, result);
+  std::string text(const Path& pdf, int page, const Path& scratch, pp::Result* result,
+                   std::string_view password) const override {
+    return pp::text(pdf, page, scratch, result, password);
+  }
+  // "Encrypted:       yes (print:yes copy:no change:yes addNotes:yes algorithm:AES-256)"
+  EnginePermissions permissions(const Path& pdf, std::string_view password,
+                                const Path& scratch) const override {
+    EnginePermissions out;
+    pp::Result result;
+    // PDFKit unlockWithPassword 처럼 어느 암호든: 사용자(-upw)로 안 열리면 권한 암호(-opw)로
+    std::string info = pp::info(pdf, password, scratch, &result);
+    if (!result.ok && !password.empty()) info = pp::info(pdf, password, scratch, &result, true);
+    out.opened = result.ok;
+    const auto at = info.find("Encrypted:");
+    if (at == std::string::npos) return out;
+    out.detail = info.substr(at, info.find('\n', at) - at);
+    out.encrypted = out.detail.find("yes") != std::string::npos;
+    out.copy = out.detail.find("copy:no") == std::string::npos;
+    out.print = out.detail.find("print:no") == std::string::npos;
+    return out;
   }
   // 정상 저장본 측정 최대: 평균 0.96·최대 50.7 (#173 03-qa)
   Limits limits() const override { return {2.0, 80.0}; }
@@ -87,34 +119,55 @@ class CoreGraphicsEngine final : public Engine {
   std::string install_hint() const override {
     return "CoreGraphics tool not built (macOS only — onpdf_cg_tool)";
   }
-  Bitmap render(const Path& pdf, int page, int dpi, const Path& scratch,
-                pp::Result* result) const override {
+  Bitmap render(const Path& pdf, int page, int dpi, const Path& scratch, pp::Result* result,
+                std::string_view password) const override {
     const Path png = scratch / "cg.png";
     std::filesystem::remove(png);
     const bool ok =
         pp::run(pp::quoted(tool()) + " render " + pp::quoted(pdf) + " " + std::to_string(page) +
-                    " " + std::to_string(dpi) + " " + pp::quoted(png),
+                    " " + std::to_string(dpi) + " " + pp::quoted(png) + password_arg(password),
                 scratch / "cg.out", scratch / "cg.err");
     if (result) *result = {ok, pp::read_text(scratch / "cg.err")};
     if (!ok) return {};
     auto bitmap = image::read_png(png);
     return bitmap ? std::move(*bitmap) : Bitmap{};
   }
-  std::string text(const Path& pdf, int page, const Path& scratch,
-                   pp::Result* result) const override {
-    const bool ok =
-        pp::run(pp::quoted(tool()) + " text " + pp::quoted(pdf) + " " + std::to_string(page),
-                scratch / "cg.txt", scratch / "cg.err");
+  std::string text(const Path& pdf, int page, const Path& scratch, pp::Result* result,
+                   std::string_view password) const override {
+    const bool ok = pp::run(pp::quoted(tool()) + " text " + pp::quoted(pdf) + " " +
+                                std::to_string(page) + password_arg(password),
+                            scratch / "cg.txt", scratch / "cg.err");
     if (result) *result = {ok, pp::read_text(scratch / "cg.err")};
     return pp::read_text(scratch / "cg.txt");
+  }
+  // "encrypted=1 locked=0 copy=0 print=1"
+  EnginePermissions permissions(const Path& pdf, std::string_view password,
+                                const Path& scratch) const override {
+    EnginePermissions out;
+    if (!pp::run(pp::quoted(tool()) + " info " + pp::quoted(pdf) + password_arg(password),
+                 scratch / "cg.info", scratch / "cg.err"))
+      return out;
+    out.detail = pp::read_text(scratch / "cg.info");
+    const auto flag = [&](std::string_view key) {
+      return out.detail.find(std::string(key) + "=1") != std::string::npos;
+    };
+    out.opened = !flag("locked");
+    out.encrypted = flag("encrypted");
+    out.copy = flag("copy");
+    out.print = flag("print");
+    return out;
   }
   // 정상 저장본 측정 최대(macOS 26.6): 평균 1.28(이미지)·최대 73.5(메모 아이콘 — NoZoom 아이콘을
   // PDFKit 이 몇 px 옮겨 그린다). 주석을 통째로 빠뜨리면 최대 106 (03-qa)
   Limits limits() const override { return {2.0, 90.0}; }
   bool splits_spaced_letters() const override { return true; }
+  bool opens_non_ascii_passwords() const override { return false; }
 
  private:
   static Path tool() { return Path(ONPDF_CG_TOOL); }
+  static std::string password_arg(std::string_view password) {
+    return password.empty() ? std::string() : " --password " + pp::shell_quoted(password);
+  }
 };
 
 inline const Engine& engine_named(std::string_view name) {

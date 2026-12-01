@@ -113,6 +113,10 @@
         <translation>열기 암호를 잊으면 문서를 열 수 없습니다. OnPdf 도 되찾을 수 없습니다.</translation>
     </message>
     <message>
+        <source>A password with characters outside ASCII (such as Korean) cannot be entered in macOS Preview or Safari, so the document will not open there. Adobe Reader, Chrome and OnPdf can open it.</source>
+        <translation>ASCII 가 아닌 글자(한글 등)가 든 암호는 macOS 미리보기·Safari 에서 입력해도 풀리지 않아 그곳에서는 문서가 열리지 않습니다. Adobe Reader·Chrome·OnPdf 에서는 열립니다.</translation>
+    </message>
+    <message>
         <source>Enter an open password.</source>
         <translation>열기 암호를 입력하세요.</translation>
     </message>

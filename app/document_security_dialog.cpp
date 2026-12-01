@@ -1,5 +1,6 @@
 #include "document_security_dialog.h"
 
+#include "design/components.h"
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -8,6 +9,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QVBoxLayout>
+#include <algorithm>
 
 namespace onpdf::app {
 namespace {
@@ -88,10 +90,21 @@ DocumentSecurityDialog::DocumentSecurityDialog(const Initial& initial, QWidget* 
   warning->setWordWrap(true);
   layout->addWidget(warning);
 
+  ascii_warning_ = new QLabel(
+      tr("A password with characters outside ASCII (such as Korean) cannot be entered in macOS "
+         "Preview or Safari, so the document will not open there. Adobe Reader, Chrome and OnPdf "
+         "can open it."),
+      this);
+  ascii_warning_->setObjectName(QStringLiteral("security_ascii_warning"));
+  ascii_warning_->setWordWrap(true);
+  design::style_notice_banner(*ascii_warning_);
+  ascii_warning_->hide();
+  layout->addWidget(ascii_warning_);
+
   error_ = new QLabel(this);
   error_->setObjectName(QStringLiteral("security_error"));
   error_->setWordWrap(true);
-  error_->setStyleSheet(QStringLiteral("color: #c00;"));
+  design::style_notice_banner(*error_);  // 디자인 시스템 안내 띠 (색 하드코딩 금지)
   error_->hide();
   layout->addWidget(error_);
 
@@ -102,7 +115,12 @@ DocumentSecurityDialog::DocumentSecurityDialog(const Initial& initial, QWidget* 
 
   connect(open_required_, &QCheckBox::toggled, this, &DocumentSecurityDialog::update_enabled);
   connect(restrict_, &QCheckBox::toggled, this, &DocumentSecurityDialog::update_enabled);
+  for (QCheckBox* box : {open_required_, restrict_})
+    connect(box, &QCheckBox::toggled, this, &DocumentSecurityDialog::update_ascii_warning);
+  for (QLineEdit* field : {user_password_, owner_password_})
+    connect(field, &QLineEdit::textChanged, this, &DocumentSecurityDialog::update_ascii_warning);
   update_enabled();
+  update_ascii_warning();
 }
 
 void DocumentSecurityDialog::update_enabled() {
@@ -113,6 +131,15 @@ void DocumentSecurityDialog::update_enabled() {
   for (QWidget* w : std::initializer_list<QWidget*>{owner_password_, owner_confirm_, print_, copy_,
                                                     modify_, annotate_, fill_forms_, assemble_})
     w->setEnabled(restricted);
+}
+
+void DocumentSecurityDialog::update_ascii_warning() {
+  const auto non_ascii = [](const QString& text) {
+    return std::any_of(text.begin(), text.end(), [](QChar c) { return c.unicode() >= 0x80; });
+  };
+  const bool show = (open_required_->isChecked() && non_ascii(user_password_->text())) ||
+                    (restrict_->isChecked() && non_ascii(owner_password_->text()));
+  ascii_warning_->setVisible(show);
 }
 
 QString DocumentSecurityDialog::problem() const {

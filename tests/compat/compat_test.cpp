@@ -83,9 +83,9 @@ class CompatTest : public ::testing::TestWithParam<std::string> {
   std::filesystem::path out(const char* name) const { return dir_ / name; }
 
   // 쪽(1부터)의 엔진 추출 텍스트. 실패면 테스트 실패 + 빈 문자열
-  std::string text_of(const std::filesystem::path& pdf, int page) {
+  std::string text_of(const std::filesystem::path& pdf, int page, std::string_view password = {}) {
     pp::Result result;
-    std::string text = engine().text(pdf, page, scratch_.path(), &result);
+    std::string text = engine().text(pdf, page, scratch_.path(), &result, password);
     EXPECT_TRUE(result.ok) << engine().name() << " text p" << page << ": " << result.stderr_text;
     return text;
   }
@@ -109,17 +109,18 @@ class CompatTest : public ::testing::TestWithParam<std::string> {
     EXPECT_LE(new_lines.size(), old_lines.size()) << saved.filename() << ":\n" << after.stderr_text;
   }
 
-  Bitmap render_of(const std::filesystem::path& pdf, int page) {
+  Bitmap render_of(const std::filesystem::path& pdf, int page, std::string_view password = {}) {
     pp::Result result;
-    Bitmap bitmap = engine().render(pdf, page, 72, scratch_.path(), &result);
+    Bitmap bitmap = engine().render(pdf, page, 72, scratch_.path(), &result, password);
     EXPECT_TRUE(result.ok && !bitmap.empty())
         << engine().name() << " render p" << page << ": " << result.stderr_text;
     return bitmap;
   }
 
   // 쪽마다 PDFium(저장본을 다시 연 것)과 엔진 렌더를 블록 평균으로 비교한다
-  void expect_same_rendering(const std::filesystem::path& saved, const char* label) {
-    auto doc = PdfiumDocument::open(saved);
+  void expect_same_rendering(const std::filesystem::path& saved, const char* label,
+                             std::string_view password = {}) {
+    auto doc = PdfiumDocument::open(saved, password);
     ASSERT_TRUE(doc) << label;
     const cx::Limits limits = engine().limits();
     for (int page = 0; page < doc->page_count(); ++page) {
@@ -127,7 +128,7 @@ class CompatTest : public ::testing::TestWithParam<std::string> {
       o.scale = 1.0f;
       auto ours = doc->render_page(page, o);
       ASSERT_TRUE(ours) << label << " p" << page;
-      const Bitmap theirs = render_of(saved, page + 1);
+      const Bitmap theirs = render_of(saved, page + 1, password);
       ASSERT_FALSE(theirs.empty()) << label << " p" << page;
       const pp::BlockDiff d = pp::block_diff(*ours, theirs);
       std::cout << "[compat:" << engine().name() << "] " << label << " p" << page << " mean "
@@ -143,8 +144,9 @@ class CompatTest : public ::testing::TestWithParam<std::string> {
   // OnPdf 가 넣은 텍스트 객체(상자·교체한 줄) 자리에 엔진도 PDFium 만큼 잉크를 그린다. 쪽 전체 블록
   // 비교는 한 줄이 통째로 빠져도 한도를 겨우 넘는다 — CFF charset 회귀(#73)는 CoreGraphics 에서 그
   // 줄만 사라진다(블록 최대 92.7 vs 한도 90, 이 검사로는 잉크 0)
-  void expect_inserted_text_drawn(const std::filesystem::path& saved, const char* label) {
-    auto doc = PdfiumDocument::open(saved);
+  void expect_inserted_text_drawn(const std::filesystem::path& saved, const char* label,
+                                  std::string_view password = {}) {
+    auto doc = PdfiumDocument::open(saved, password);
     ASSERT_TRUE(doc) << label;
     int checked = 0;
     for (int page = 0; page < doc->page_count(); ++page) {
@@ -155,7 +157,7 @@ class CompatTest : public ::testing::TestWithParam<std::string> {
       o.scale = 1.0f;
       auto ours = doc->render_page(page, o);
       ASSERT_TRUE(ours) << label << " p" << page;
-      const Bitmap theirs = render_of(saved, page + 1);
+      const Bitmap theirs = render_of(saved, page + 1, password);
       ASSERT_FALSE(theirs.empty()) << label << " p" << page;
       for (const auto& object : *objects) {
         const auto x0 = static_cast<int>(object.bbox.x) - 1;
@@ -434,6 +436,81 @@ TEST_P(CompatTest, AddedImages) {
   ASSERT_TRUE(save_document_safely(*doc, saved, {}));
   expect_no_new_syntax_problems(testdata("scanned.pdf"), saved);
   expect_same_rendering(saved, "images");
+}
+
+// ---------------------------------------------------------------- 암호 저장본 (#191)
+
+// 한글 텍스트 상자를 넣은 simple.pdf 를 security 로 저장한다
+std::filesystem::path save_protected(const std::filesystem::path& target,
+                                     const DocumentSecurity& security) {
+  auto doc = PdfiumDocument::open(testdata("simple.pdf"));
+  EXPECT_TRUE(doc);
+  if (!doc) return {};
+  edit::TextBoxSpec spec;
+  spec.page = 0;
+  spec.origin = {60, 120};
+  spec.size = 18;
+  spec.utf8 = "한글 텍스트 추가 검증";
+  spec.face = korean_font();
+  edit::AddTextCommand add(spec);
+  EXPECT_TRUE(add.execute(*doc));
+  SaveOptions options;
+  options.security = security;
+  auto saved = save_document_safely(*doc, target, options);
+  EXPECT_TRUE(saved) << (saved ? "" : saved.error().message);
+  return target;
+}
+
+// E-9: ASCII 열기 암호 + 권한 암호 + 복사 금지·인쇄 저품질 — 엔진이 열기 암호로 같은 내용·같은 권한
+TEST_P(CompatTest, PasswordProtected) {
+  DocumentSecurity security;
+  security.user_password = "open-pw";
+  security.owner_password = "owner-pw";
+  security.permissions.copy = false;
+  security.permissions.print = PrintPermission::kLowResolution;
+  const auto saved = save_protected(out("protected.pdf"), security);
+  ASSERT_FALSE(saved.empty());
+  {
+    pp::Result result;
+    (void)engine().render(saved, 1, 72, scratch_.path(), &result, "");
+    EXPECT_FALSE(result.ok) << engine().name() << ": opened without the password";
+  }
+  EXPECT_TRUE(contains(text_of(saved, 1, "open-pw"), "한글 텍스트 추가 검증"))
+      << "암호화 뒤에도 ToUnicode";
+  expect_same_rendering(saved, "protected", "open-pw");
+  expect_inserted_text_drawn(saved, "protected", "open-pw");
+  const cx::EnginePermissions user = engine().permissions(saved, "open-pw", scratch_.path());
+  EXPECT_TRUE(user.opened) << user.detail;
+  EXPECT_TRUE(user.encrypted) << user.detail;
+  EXPECT_FALSE(user.copy) << "복사 금지: " << user.detail;
+  EXPECT_TRUE(user.print) << "인쇄 저품질은 허용: " << user.detail;
+  if (lists_fonts()) EXPECT_NE(user.detail.find("AES-256"), std::string::npos) << user.detail;
+  const cx::EnginePermissions owner = engine().permissions(saved, "owner-pw", scratch_.path());
+  EXPECT_TRUE(owner.opened) << owner.detail;
+  if (!lists_fonts()) EXPECT_TRUE(owner.copy) << "권한 암호로는 전부 허용: " << owner.detail;
+}
+
+// E-9b: 한글 열기 암호 — 규격(R6 = UTF-8)대로 Poppler 는 연다. PDFKit(macOS 미리보기·Safari)은
+// ASCII 가 아닌 열기 암호를 풀지 못한다(macOS 26.6 실측, Quartz 도 그런 암호로는 만들지 못한다) —
+// 앱은 대화상자에서 경고한다(security_ascii_warning). 이 기대가 깨지면 Apple 이 고친 것이니 경고를
+// 다시 본다
+TEST_P(CompatTest, KoreanPassword) {
+  DocumentSecurity security;
+  security.user_password = "한글암호";
+  security.owner_password = "owner-pw";
+  const auto saved = save_protected(out("korean-password.pdf"), security);
+  ASSERT_FALSE(saved.empty());
+  const cx::EnginePermissions user = engine().permissions(saved, "한글암호", scratch_.path());
+  if (!engine().opens_non_ascii_passwords()) {
+    EXPECT_FALSE(user.opened) << "PDFKit 이 비ASCII 열기 암호를 풀었다 — 경고 문구를 다시 볼 때: "
+                              << user.detail;
+  } else {
+    EXPECT_TRUE(user.opened) << user.detail;
+    EXPECT_TRUE(contains(text_of(saved, 1, "한글암호"), "한글 텍스트 추가 검증"));
+    expect_same_rendering(saved, "korean-password", "한글암호");
+  }
+  const cx::EnginePermissions owner = engine().permissions(saved, "owner-pw", scratch_.path());
+  EXPECT_TRUE(owner.opened) << "ASCII 권한 암호로는 어느 엔진이든 열린다: " << owner.detail;
 }
 
 INSTANTIATE_TEST_SUITE_P(Engines, CompatTest, ::testing::Values("poppler", "coregraphics"),
