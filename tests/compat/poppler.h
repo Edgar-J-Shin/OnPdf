@@ -15,6 +15,7 @@
 #include <iterator>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace onpdf::test::poppler {
@@ -26,6 +27,25 @@ inline std::string read_text(const std::filesystem::path& path) {
 
 inline std::string quoted(const std::filesystem::path& path) {
   return "\"" + path.string() + "\"";
+}
+
+// 임의 문자열(암호 등)을 POSIX 셸 인자로 — 작은따옴표 안에서는 ' 만 특별하다 (#191). 엔진 도구는
+// macOS·Linux 에서만 있다 (Windows 는 compat 엔진이 SKIP)
+inline std::string shell_quoted(std::string_view text) {
+  std::string out = "'";
+  for (char c : text) {
+    if (c == '\'') {
+      out += "'\\''";
+    } else {
+      out += c;
+    }
+  }
+  return out + "'";
+}
+
+// 비어 있지 않으면 " -upw '<암호>'" (Poppler 사용자 암호)
+inline std::string user_password_arg(std::string_view password) {
+  return password.empty() ? std::string() : " -upw " + shell_quoted(password);
 }
 
 // 명령을 실행해 표준 출력·오류를 파일로 받는다. 종료 코드 0 이면 참
@@ -125,30 +145,46 @@ inline std::vector<Font> fonts(const std::filesystem::path& pdf,
 
 // 쪽(1부터)의 텍스트, UTF-8
 inline std::string text(const std::filesystem::path& pdf, int page,
-                        const std::filesystem::path& scratch, Result* result) {
+                        const std::filesystem::path& scratch, Result* result,
+                        std::string_view password = {}) {
   const auto out = scratch / "text.txt";
   std::filesystem::remove(out);
   const std::string p = std::to_string(page);
-  const bool ok =
-      run("pdftotext -enc UTF-8 -f " + p + " -l " + p + " " + quoted(pdf) + " " + quoted(out),
-          scratch / "text.out", scratch / "text.err");
+  const bool ok = run("pdftotext -enc UTF-8" + user_password_arg(password) + " -f " + p + " -l " +
+                          p + " " + quoted(pdf) + " " + quoted(out),
+                      scratch / "text.out", scratch / "text.err");
   if (result) *result = {ok, read_text(scratch / "text.err")};
   return read_text(out);
 }
 
 // 쪽(1부터)을 dpi 로 렌더 (BGRA). 실패하면 빈 비트맵
 inline Bitmap render(const std::filesystem::path& pdf, int page, int dpi,
-                     const std::filesystem::path& scratch, Result* result) {
+                     const std::filesystem::path& scratch, Result* result,
+                     std::string_view password = {}) {
   const auto prefix = scratch / "page";
   std::filesystem::remove(scratch / "page.png");
   const std::string p = std::to_string(page);
-  const bool ok = run("pdftoppm -png -singlefile -r " + std::to_string(dpi) + " -f " + p + " -l " +
-                          p + " " + quoted(pdf) + " " + quoted(prefix),
-                      scratch / "ppm.out", scratch / "ppm.err");
+  const bool ok =
+      run("pdftoppm -png -singlefile" + user_password_arg(password) + " -r " + std::to_string(dpi) +
+              " -f " + p + " -l " + p + " " + quoted(pdf) + " " + quoted(prefix),
+          scratch / "ppm.out", scratch / "ppm.err");
   if (result) *result = {ok, read_text(scratch / "ppm.err")};
   if (!ok) return {};
   auto png = image::read_png(scratch / "page.png");
   return png ? std::move(*png) : Bitmap{};
+}
+
+// pdfinfo 출력. owner 면 password 를 권한(소유자) 암호(-opw)로, 아니면 사용자 암호(-upw)로.
+// 실패하면 빈 문자열
+inline std::string info(const std::filesystem::path& pdf, std::string_view password,
+                        const std::filesystem::path& scratch, Result* result, bool owner = false) {
+  const std::string arg = password.empty() ? std::string()
+                          : owner          ? " -opw " + shell_quoted(password)
+                                           : user_password_arg(password);
+  const bool ok =
+      run("pdfinfo" + arg + " " + quoted(pdf), scratch / "info.out", scratch / "info.err");
+  if (result) *result = {ok, read_text(scratch / "info.err")};
+  return ok ? read_text(scratch / "info.out") : std::string();
 }
 
 // ---------------------------------------------------------------- 비교

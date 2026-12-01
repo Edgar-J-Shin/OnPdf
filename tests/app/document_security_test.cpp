@@ -84,6 +84,25 @@ TEST(DocumentSecurityDialog, ValidatesPasswords) {
   EXPECT_FALSE(child<QLabel>(&dialog, "security_error")->text().isEmpty());
 }
 
+// #191: PDFKit(macOS 미리보기·Safari)은 ASCII 가 아닌 열기 암호를 풀지 못한다 — 경고(막지 않음)
+TEST(DocumentSecurityDialog, WarnsAboutNonAsciiPasswords) {
+  DocumentSecurityDialog dialog({});
+  auto* warning = child<QLabel>(&dialog, "security_ascii_warning");
+  ASSERT_NE(warning, nullptr);
+  EXPECT_TRUE(warning->isHidden());
+  fill_security(&dialog, QStringLiteral("한글암호"), QString(), true);
+  EXPECT_FALSE(warning->isHidden()) << "한글 열기 암호";
+  EXPECT_TRUE(dialog.problem().isEmpty()) << "막지는 않는다";
+  fill_security(&dialog, QStringLiteral("abc123"), QString(), true);
+  EXPECT_TRUE(warning->isHidden()) << "ASCII";
+  fill_security(&dialog, QStringLiteral("abc123"), QStringLiteral("권한"), true);
+  EXPECT_FALSE(warning->isHidden()) << "한글 권한 암호";
+  child<QCheckBox>(&dialog, "restrict")->setChecked(false);
+  EXPECT_TRUE(warning->isHidden()) << "끈 쪽 암호는 보지 않는다";
+  fill_security(&dialog, QStringLiteral("café"), QString(), true);
+  EXPECT_FALSE(warning->isHidden()) << "라틴 확장 문자도";
+}
+
 TEST(DocumentSecurityDialog, NormalizesKoreanPasswordToNfc) {
   DocumentSecurityDialog dialog({});
   const QString nfd = QStringLiteral("한글").normalized(QString::NormalizationForm_D);
