@@ -2,6 +2,7 @@
 #include "onpdf/core/platform/path.h"
 
 #include "../test_support.h"
+#include "design/platform.h"
 #include "dialog_helpers.h"
 #include "document_view.h"
 #include "main_window.h"
@@ -206,11 +207,14 @@ TEST_F(SidebarTest, LargeDocumentRequestsOnlyNearVisibleRows) {
   EXPECT_TRUE(thumbs().thumbnail(500).isNull() || thumbs().requested_total() > initial);
 }
 
-TEST_F(SidebarTest, F4TogglesSidebar) {
+TEST_F(SidebarTest, F4TogglesSidebar) {  // macOS 는 ⌃⌘S (디자인 시스템 단축키 표)
   ASSERT_TRUE(open("simple.pdf", 0));
   QAction* action = window_.sidebar_action();
   ASSERT_NE(action, nullptr);
+  EXPECT_EQ(action->shortcut(), design::shortcut(design::Shortcut::kToggleSidebar));
+#if !defined(Q_OS_MACOS)
   EXPECT_EQ(action->shortcut(), QKeySequence(Qt::Key_F4));
+#endif
   EXPECT_TRUE(action->isChecked());
   action->trigger();
   EXPECT_FALSE(window_.sidebar()->isVisible());

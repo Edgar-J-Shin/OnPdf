@@ -26,6 +26,7 @@ v1.0 게이트 #117 의 두 번째 조건 "실기기·타 뷰어 수동 QA" 를 
 - 렌더 회귀(기준 PNG, 자식 경로 포함), 왕복 코퍼스 260개, 단위·앱 테스트, 번역 누락(`i18n_check`)
 - **독립 엔진(Poppler) 표시**(#173, CI linux-x64 의 `onpdf_compat_tests`): E-1(줄 수정 — 추출에 새 문장이 단어 그대로, 글자 사이 공백 없음)·E-2(한글 텍스트 상자, 회전 쪽 — 추출 한글·글꼴 임베딩·ToUnicode)·E-3(주석)·E-4(CFF 대체 글꼴 — `CID Type 0C` 임베딩·추출)·E-5/5b(폼 한글 — 비임베딩 CID 없음, 칸에 글자)·E-6(쪽 편집)·E-7(이미지)의 저장본을 `pdftoppm` 렌더(PDFium 과 블록 평균 비교)·`pdftotext`·`pdffonts` 와 Poppler 문법 경고로 확인
 - **macOS 미리보기 엔진(CoreGraphics·PDFKit) 표시**(#179, CI macos-arm64 의 같은 `onpdf_compat_tests`): 위 E-1~E-7 저장본을 미리보기·Safari·Quick Look 이 쓰는 PDFKit 으로 렌더(주석·폼 칸 포함, PDFium 과 블록 비교)하고, OnPdf 가 넣은 글자 자리에 잉크가 있는지(CFF charset 회귀 #73 은 그 줄만 사라진다 — Poppler 는 못 잡는다)·PDFKit 추출에 넣은 문장이 있는지 확인. 그래서 E 절은 **Adobe Reader**(그리고 Firefox) 화면과, 미리보기는 **CI 러너와 다른 macOS 판(13 등)에서 한 번 훑기**만 남는다. 수동 확인용 저장본은 `ONPDF_COMPAT_KEEP=<폴더> ./build/dev/bin/onpdf_compat_tests` 로 만들 수 있다
+- **암호 저장본**(#191, 같은 `onpdf_compat_tests`): 문서 보안으로 ASCII 열기 암호·권한 암호·복사 금지·인쇄 저품질을 건 저장본을 Poppler·PDFKit 이 열기 암호로 렌더·한글 추출(암호 없이는 실패), 복사 금지·인쇄 허용·AES-256 을 확인. **한글 열기 암호는 Poppler 는 열고 PDFKit(macOS 미리보기·Safari)은 못 연다** — Apple 의 한계라 기대값으로 고정했고, 앱은 비ASCII 암호에 경고를 띄운다. 그래서 E-9 는 Adobe Reader 만 본다
 - 한글·**이모지·공백** 경로의 열기·저장·병합·분할(단위) + 배포물 self-test(Windows zip·설치본·macOS, #173)
 - 렌더 자식이 부모(앱)를 잃으면 끝나는지(macOS·Linux, `RenderChild.ExitsWhenParentIsKilled`) — Windows 는 Job 개체
 - **직전 공개 릴리스 → 새 판 업그레이드**(release.yml, #173): 설치 버전(DisplayVersion)이 새 판, 사용자 설정 키 유지, 이전 판에만 있던 파일 잔여 없음
@@ -104,6 +105,7 @@ v1.0 게이트 #117 의 두 번째 조건 "실기기·타 뷰어 수동 QA" 를 
 | E-6 `bookmarks.pdf` → `e6.pdf` | 2쪽 회전, 5쪽 삭제, `simple.pdf` 끝에 삽입, 3쪽을 맨 앞으로 이동 | 쪽 순서·회전이 같고 목차가 살아 있다(지운 쪽 항목은 비활성) |
 | E-7 `scanned.pdf` → `e7.pdf` | PNG(투명)·JPEG 이미지 추가, 크기 조절 | 투명 영역이 아래 스캔 이미지를 비친다. JPEG 화질 그대로 |
 | E-8 `signed-dummy.pdf` → `e8.pdf` | 하이라이트 하나 추가 → 저장 | Adobe Reader 서명 패널: "문서가 서명 뒤 수정됨" 이되 **서명이 깨지지 않음**(증분 저장). 원본 바이트가 앞부분에 그대로(`cmp -n <원본 크기>`) |
+| E-9 `simple.pdf` → `e9.pdf`, `e9-ko.pdf` | 문서 보안: 열기 암호 `open-pw`·권한 암호 `owner-pw`·복사 끔·인쇄 저품질 → 저장. 같은 설정에 열기 암호만 `한글암호` 로 → `e9-ko.pdf` | Adobe Reader 가 두 파일 모두 열기 암호로 열리고(한글 암호 포함), 문서 속성 > 보안이 AES-256·복사 안 됨·저해상도 인쇄. 권한 암호로 열면 제한 없음. (macOS 미리보기에서 `e9-ko.pdf` 가 안 열리는 것은 알려진 한계 — 대화상자 경고가 떴는지만 본다) |
 | E-8b `signature-ur3.pdf`·`signature-nested.pdf` → `e8b-*.pdf` | 각각 하이라이트 하나 → 저장 | 원본 바이트가 앞부분에 그대로(증분 저장 — Reader 확장 기능·중첩 서명 보존, #165). 쪽 편집 때 서명 경고가 뜬다 |
 
 각 저장본은 `qpdf --check e*.pdf`(또는 `onpdf_cli check`) 가 오류 0 이어야 한다.

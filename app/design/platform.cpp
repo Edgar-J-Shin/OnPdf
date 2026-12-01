@@ -1,0 +1,67 @@
+#include "design/platform.h"
+
+#include <QMainWindow>
+
+namespace onpdf::app::design {
+
+Platform host_platform() {
+#if defined(Q_OS_MACOS)
+  return Platform::kMacOS;
+#else
+  return Platform::kWindows;
+#endif
+}
+
+QString window_title(const QString& document_name, Platform platform) {
+  const QString app = QString::fromUtf8(kAppName.data(), static_cast<qsizetype>(kAppName.size()));
+  if (document_name.isEmpty()) return app;
+  QString title = document_name + QStringLiteral("[*]");
+  if (title_includes_app_name(platform)) {
+    const std::string_view sep = title_separator(platform);
+    title += QString::fromUtf8(sep.data(), static_cast<qsizetype>(sep.size())) + app;
+  }
+  return title;
+}
+
+void apply_window_chrome(QMainWindow& window) {
+#if defined(Q_OS_MACOS)
+  window.setUnifiedTitleAndToolBarOnMac(true);
+#else
+  (void)window;
+#endif
+}
+
+void set_window_document(QMainWindow& window, const QString& path) {
+  window.setWindowFilePath(path);
+}
+
+QKeySequence shortcut(Shortcut which, Platform platform) {
+  // Qt::CTRL 은 macOS 에서 ⌘, Qt::META 는 macOS 에서 ⌃ 이다
+  const bool mac = platform == Platform::kMacOS;
+  switch (which) {
+    case Shortcut::kQuit:
+      return QKeySequence(Qt::CTRL | Qt::Key_Q);  // QKeySequence::Quit 은 Windows 에서 비어 있다
+    case Shortcut::kPreferences:
+      return QKeySequence(Qt::CTRL | Qt::Key_Comma);
+    case Shortcut::kToggleSidebar:
+      return mac ? QKeySequence(Qt::META | Qt::CTRL | Qt::Key_S) : QKeySequence(Qt::Key_F4);
+    case Shortcut::kRotateRight:
+      return QKeySequence(Qt::CTRL | Qt::Key_R);
+    case Shortcut::kRotateLeft:
+      return mac ? QKeySequence(Qt::CTRL | Qt::Key_L)
+                 : QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_R);
+    case Shortcut::kFitWidth:
+      return QKeySequence(Qt::CTRL | Qt::Key_1);
+    case Shortcut::kFitPage:
+      return QKeySequence(Qt::CTRL | Qt::Key_2);
+    case Shortcut::kActualSize:
+      return QKeySequence(Qt::CTRL | Qt::Key_0);
+  }
+  return {};
+}
+
+QString shortcut_text(const QKeySequence& keys) {
+  return keys.toString(QKeySequence::NativeText);
+}
+
+}  // namespace onpdf::app::design

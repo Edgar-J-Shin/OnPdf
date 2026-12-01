@@ -24,6 +24,10 @@ add_library(onpdf_app_lib STATIC
   structure_job.h structure_job.cpp
   font_catalog_loader.h font_catalog_loader.cpp
   palette.h
+  design/tokens.h
+  design/theme.h design/theme.cpp
+  design/platform.h design/platform.cpp
+  design/components.h design/components.cpp
   crash_handler.h crash_handler.cpp
   crash_report.h crash_report.cpp
   settings.h settings.cpp

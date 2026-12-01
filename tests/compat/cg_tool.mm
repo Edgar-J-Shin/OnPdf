@@ -4,10 +4,12 @@
 // compat 테스트가 Poppler 명령줄 도구처럼 std::system 으로 부른다.
 //
 //   onpdf_cg_tool --version
-//   onpdf_cg_tool render <pdf> <page(1부터)> <dpi> <out.png>
-//   onpdf_cg_tool text <pdf> <page(1부터)>          (UTF-8 표준 출력)
+//   onpdf_cg_tool render <pdf> <page(1부터)> <dpi> <out.png> [--password P]
+//   onpdf_cg_tool text <pdf> <page(1부터)> [--password P]          (UTF-8 표준 출력)
+//   onpdf_cg_tool info <pdf> [--password P]    (encrypted= locked= copy= print= — #191)
 //
-// 종료 코드: 0 성공, 1 사용법, 2 열기 실패(암호 포함), 3 쪽 없음, 4 PNG 쓰기 실패
+// 종료 코드: 0 성공, 1 사용법, 2 열기 실패(풀지 못한 암호 포함), 3 쪽 없음, 4 PNG 쓰기 실패.
+// PDFKit 은 ASCII 가 아닌 열기 암호(한글 등)를 풀지 못한다 (#191, macOS 26.6 실측 — Apple 한계)
 
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
@@ -33,7 +35,7 @@ using CFPtr = std::unique_ptr<std::remove_pointer_t<T>, CFDeleter>;
 
 int usage() {
   std::fprintf(stderr, "usage: onpdf_cg_tool --version | render <pdf> <page> <dpi> <out.png> | "
-                       "text <pdf> <page>\n");
+                       "text <pdf> <page> | info <pdf>  [--password P]\n");
   return 1;
 }
 
@@ -41,14 +43,27 @@ NSURL* file_url(const char* utf8) {
   return [NSURL fileURLWithPath:[NSString stringWithUTF8String:utf8]];
 }
 
+// 문서를 열고, 잠겨 있으면 암호로 푼다 (빈 사용자 암호는 이미 풀려 있다). 못 열거나 못 풀면 nil
+PDFDocument* open_document(const char* pdf, const char* password) {
+  PDFDocument* doc = [[PDFDocument alloc] initWithURL:file_url(pdf)];
+  if (doc == nil) {
+    std::fprintf(stderr, "cannot open %s\n", pdf);
+    return nil;
+  }
+  if (doc.isLocked && password != nullptr)
+    (void)[doc unlockWithPassword:[NSString stringWithUTF8String:password]];
+  if (doc.isLocked) {
+    std::fprintf(stderr, "cannot unlock %s\n", pdf);
+    return nil;
+  }
+  return doc;
+}
+
 // PDFKit 으로 그린다 — CGContextDrawPDFPage 는 쪽 본문만 그리고 주석·폼 칸은 그리지 않는다.
 // 미리보기는 PDFPage 가 주석(위젯 포함)까지 그린 모양을 보여 준다
-int render(const char* pdf, int page_number, double dpi, const char* out) {
-  PDFDocument* doc = [[PDFDocument alloc] initWithURL:file_url(pdf)];
-  if (doc == nil || doc.isLocked) {  // 빈 사용자 암호는 이미 풀려 있다
-    std::fprintf(stderr, "cannot open %s\n", pdf);
-    return 2;
-  }
+int render(const char* pdf, int page_number, double dpi, const char* out, const char* password) {
+  PDFDocument* doc = open_document(pdf, password);
+  if (doc == nil) return 2;
   if (page_number < 1 || static_cast<NSUInteger>(page_number) > doc.pageCount) {
     std::fprintf(stderr, "no page %d\n", page_number);
     return 3;
@@ -81,18 +96,29 @@ int render(const char* pdf, int page_number, double dpi, const char* out) {
   return 0;
 }
 
-int text(const char* pdf, int page_number) {
-  PDFDocument* doc = [[PDFDocument alloc] initWithURL:file_url(pdf)];
-  if (doc == nil || doc.isLocked) {
-    std::fprintf(stderr, "cannot open %s\n", pdf);
-    return 2;
-  }
+int text(const char* pdf, int page_number, const char* password) {
+  PDFDocument* doc = open_document(pdf, password);
+  if (doc == nil) return 2;
   if (page_number < 1 || static_cast<NSUInteger>(page_number) > doc.pageCount) {
     std::fprintf(stderr, "no page %d\n", page_number);
     return 3;
   }
   NSString* s = [[doc pageAtIndex:static_cast<NSUInteger>(page_number - 1)] string];
   if (s != nil) std::fputs(s.UTF8String, stdout);
+  return 0;
+}
+
+// 암호화·잠김·권한 (#191): 암호가 있으면 먼저 풀어 본다 (풀지 못해도 상태를 출력하고 0)
+int info(const char* pdf, const char* password) {
+  PDFDocument* doc = [[PDFDocument alloc] initWithURL:file_url(pdf)];
+  if (doc == nil) {
+    std::fprintf(stderr, "cannot open %s\n", pdf);
+    return 2;
+  }
+  if (doc.isLocked && password != nullptr)
+    (void)[doc unlockWithPassword:[NSString stringWithUTF8String:password]];
+  std::printf("encrypted=%d locked=%d copy=%d print=%d\n", doc.isEncrypted ? 1 : 0,
+              doc.isLocked ? 1 : 0, doc.allowsCopying ? 1 : 0, doc.allowsPrinting ? 1 : 0);
   return 0;
 }
 
@@ -105,9 +131,17 @@ int main(int argc, char** argv) {
                   NSProcessInfo.processInfo.operatingSystemVersionString.UTF8String);
       return 0;
     }
+    // 끝의 "--password P" 를 떼어 낸다
+    const char* password = nullptr;
+    if (argc >= 4 && std::strcmp(argv[argc - 2], "--password") == 0) {
+      password = argv[argc - 1];
+      argc -= 2;
+    }
     if (argc == 6 && std::strcmp(argv[1], "render") == 0)
-      return render(argv[2], std::atoi(argv[3]), std::atof(argv[4]), argv[5]);
-    if (argc == 4 && std::strcmp(argv[1], "text") == 0) return text(argv[2], std::atoi(argv[3]));
+      return render(argv[2], std::atoi(argv[3]), std::atof(argv[4]), argv[5], password);
+    if (argc == 4 && std::strcmp(argv[1], "text") == 0)
+      return text(argv[2], std::atoi(argv[3]), password);
+    if (argc == 3 && std::strcmp(argv[1], "info") == 0) return info(argv[2], password);
     return usage();
   }
 }

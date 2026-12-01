@@ -35,6 +35,9 @@ class DocumentSecurityDialog : public QDialog {
 
  private:
   void update_enabled();
+  // ASCII 가 아닌 글자가 든 암호 경고 (#191): PDFKit(macOS 미리보기·Safari)은 그런 열기 암호를 풀지
+  // 못한다. 막지는 않는다
+  void update_ascii_warning();
 
   QCheckBox* open_required_ = nullptr;
   QLineEdit* user_password_ = nullptr;
@@ -48,6 +51,7 @@ class DocumentSecurityDialog : public QDialog {
   QCheckBox* annotate_ = nullptr;
   QCheckBox* fill_forms_ = nullptr;
   QCheckBox* assemble_ = nullptr;
+  QLabel* ascii_warning_ = nullptr;
   QLabel* error_ = nullptr;
 };
 

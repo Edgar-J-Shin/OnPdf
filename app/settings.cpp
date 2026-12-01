@@ -18,6 +18,7 @@ constexpr int kSchemaVersion = 1;
 
 constexpr const char* kKeySchema = "schema";
 constexpr const char* kKeyLanguage = "general/language";
+constexpr const char* kKeyAppearance = "general/appearance";
 constexpr const char* kKeyStartZoom = "general/start_zoom";
 constexpr const char* kKeyLastZoomKind = "general/last_zoom_mode";
 constexpr const char* kKeyLastZoom = "general/last_zoom";
@@ -154,6 +155,20 @@ void Settings::set_language(LanguageChoice choice) {
                   : choice == LanguageChoice::kEnglish ? "en"
                                                        : "system";
   write(kKeyLanguage, QString::fromLatin1(s));
+}
+
+AppearanceChoice Settings::appearance() const {
+  const QString s = read_string(kKeyAppearance, QStringLiteral("system")).toLower();
+  if (s == QLatin1String("light")) return AppearanceChoice::kLight;
+  if (s == QLatin1String("dark")) return AppearanceChoice::kDark;
+  return AppearanceChoice::kSystem;
+}
+
+void Settings::set_appearance(AppearanceChoice choice) {
+  const char* s = choice == AppearanceChoice::kLight  ? "light"
+                  : choice == AppearanceChoice::kDark ? "dark"
+                                                      : "system";
+  write(kKeyAppearance, QString::fromLatin1(s));
 }
 
 StartZoom Settings::start_zoom() const {
