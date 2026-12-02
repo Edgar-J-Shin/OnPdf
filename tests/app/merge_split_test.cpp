@@ -1,6 +1,7 @@
 // 병합·분할 (#37): 결과 열기, 암호 오류 안내, 입력=출력 거절, 분할 파일 생성·완료 창, 수정 문서
 // 분할 전 저장 확인
 #include "onpdf/core/engine/pdfium_worker.h"
+#include "onpdf/core/engine/qpdf_tools.h"
 #include "onpdf/core/platform/path.h"
 
 #include "../test_support.h"
@@ -8,13 +9,19 @@
 #include "document_view.h"
 #include "main_window.h"
 #include "outline_panel.h"
+#include "structure_options_dialog.h"
 #include "ui_dispatcher.h"
 #include <QAbstractButton>
 #include <QAction>
 #include <QApplication>
+#include <QCheckBox>
+#include <QComboBox>
 #include <QEventLoop>
 #include <QInputDialog>
+#include <QLineEdit>
 #include <QMessageBox>
+#include <QSpinBox>
+#include <QStandardItemModel>
 #include <QStatusBar>
 #include <QTimer>
 #include <filesystem>
@@ -71,7 +78,8 @@ class MergeSplitTest : public ::testing::Test {
 TEST_F(MergeSplitTest, MergeOpensResultWithPrimaryOutline) {
   const auto out = dir_ / "merged.pdf";
   ASSERT_TRUE(window_.merge_files({{testdata("bookmarks.pdf"), ""},
-                                   {testdata("encrypted-aes256.pdf"), "user"},
+                                   // 평문 결과에 암호 문서를 넣으려면 권한 암호 (#195)
+                                   {testdata("encrypted-aes256.pdf"), "owner"},
                                    {testdata("korean-embedded.pdf"), ""}},
                                   q(out)));
   EXPECT_TRUE(window_.structure_job()->active());
@@ -168,11 +176,11 @@ TEST_F(MergeSplitTest, SplitAsksBeforeOverwriting) {
   ASSERT_TRUE(spin_until([&] { return accepted && done2 && !window_.structure_job()->active(); }));
 }
 
-// 암호 문서가 첫 입력이어도 결과가 열린다(평문) (리뷰 C1)
+// 암호 문서가 첫 입력이어도 결과가 열린다(평문) (리뷰 C1). 평문으로 풀려면 권한 암호 (#195)
 TEST_F(MergeSplitTest, MergeWithEncryptedFirstInputOpensPlainResult) {
   const auto out = dir_ / "plain.pdf";
   ASSERT_TRUE(window_.merge_files(
-      {{testdata("encrypted-aes256.pdf"), "user"}, {testdata("simple.pdf"), ""}}, q(out)));
+      {{testdata("encrypted-aes256.pdf"), "owner"}, {testdata("simple.pdf"), ""}}, q(out)));
   ASSERT_TRUE(wait_job());
   ASSERT_TRUE(spin_until([&] {
     return window_.windowTitle().contains(QStringLiteral("plain.pdf")) &&
@@ -195,12 +203,124 @@ TEST_F(MergeSplitTest, SplitUsesSessionPasswordForEncryptedDocument) {
   }));
   const auto out_dir = dir_ / "locked-pieces";
   std::filesystem::create_directory(out_dir);
+  // 열기 암호(user)로 연 암호 문서: 원본과 같은 보안으로만 나눌 수 있다 (#195, UI 기본값)
   bool done = false;
   answer_message_box("split_done", QMessageBox::AcceptRole, &done);
-  ASSERT_TRUE(window_.split_document(1, q(out_dir)));
+  ASSERT_TRUE(window_.split_document(1, q(out_dir), engine::OutputSecurity::copy({}, {})));
   ASSERT_TRUE(spin_until([&] { return done && !window_.structure_job()->active(); }));
-  EXPECT_TRUE(std::filesystem::exists(out_dir / "locked-1.pdf"));
-  EXPECT_TRUE(std::filesystem::exists(out_dir / "locked-2.pdf"));
+  for (const char* name : {"locked-1.pdf", "locked-2.pdf"}) {
+    EXPECT_FALSE(engine::QpdfTools::page_count(out_dir / name)) << name << ": 암호 없이 열림";
+    EXPECT_TRUE(engine::QpdfTools::page_count(out_dir / name, "user")) << name;
+  }
+  // 평문으로 나누면 제한 우회 — 거절하고 파일을 만들지 않는다
+  const auto plain_dir = dir_ / "plain-pieces";
+  std::filesystem::create_directory(plain_dir);
+  bool failed = false;
+  QString text;
+  answer_message_box("structure_failed", QMessageBox::AcceptRole, &failed, &text);
+  ASSERT_TRUE(window_.split_document(1, q(plain_dir)));
+  ASSERT_TRUE(spin_until([&] { return failed && !window_.structure_job()->active(); }));
+  EXPECT_FALSE(std::filesystem::exists(plain_dir / "locked-1.pdf"));
+}
+
+// 분할 옵션 (#195): 평문 원본은 "암호 없음" 이 기본이고 "새 보안 설정…" 으로 모든 조각에 같은 암호
+TEST_F(MergeSplitTest, SplitOptionsSetNewSecurity) {
+  StructureOptionsDialog dialog(StructureOptionsDialog::Mode::kSplit, {11, false, true});
+  auto* every = dialog.findChild<QSpinBox*>(QStringLiteral("split_every"));
+  auto* security = dialog.findChild<QComboBox*>(QStringLiteral("output_security"));
+  ASSERT_NE(every, nullptr);
+  ASSERT_NE(security, nullptr);
+  EXPECT_EQ(security->findData(static_cast<int>(StructureOptionsDialog::Choice::kKeep)), -1)
+      << "평문 원본에는 원본과 같게가 없다";
+  EXPECT_EQ(dialog.choice(), StructureOptionsDialog::Choice::kPlain);
+  every->setValue(5);
+  bool asked = false;
+  when_dialog("document_security", [&](QWidget* d) {
+    asked = true;
+    d->findChild<QCheckBox*>(QStringLiteral("open_required"))->setChecked(true);
+    d->findChild<QLineEdit*>(QStringLiteral("user_password"))->setText(QStringLiteral("pw-1"));
+    d->findChild<QLineEdit*>(QStringLiteral("user_confirm"))->setText(QStringLiteral("pw-1"));
+    qobject_cast<QDialog*>(d)->accept();
+  });
+  const int set = security->findData(static_cast<int>(StructureOptionsDialog::Choice::kSet));
+  security->setCurrentIndex(set);
+  emit security->activated(set);  // 사용자가 고른 것처럼 — 문서 보안 대화상자가 뜬다
+  ASSERT_TRUE(asked);
+  EXPECT_EQ(dialog.choice(), StructureOptionsDialog::Choice::kSet);
+  EXPECT_EQ(dialog.security().user_password, "pw-1");
+
+  const auto copy = open_copy("bookmarks.pdf");
+  (void)copy;
+  const auto out_dir = dir_ / "secured";
+  std::filesystem::create_directory(out_dir);
+  bool done = false;
+  answer_message_box("split_done", QMessageBox::AcceptRole, &done);
+  ASSERT_TRUE(window_.split_document(dialog.every(), q(out_dir),
+                                     engine::OutputSecurity::set(dialog.security())));
+  ASSERT_TRUE(spin_until([&] { return done && !window_.structure_job()->active(); }));
+  const auto first = out_dir / "bookmarks-1.pdf";
+  ASSERT_TRUE(std::filesystem::exists(first));
+  EXPECT_FALSE(engine::QpdfTools::page_count(first)) << "새 열기 암호";
+  auto pages = engine::QpdfTools::page_count(first, "pw-1");
+  ASSERT_TRUE(pages);
+  EXPECT_EQ(*pages, 5);
+}
+
+// 취소하면 이전 항목으로 돌아간다
+TEST_F(MergeSplitTest, SplitOptionsCancelSecurityRestoresChoice) {
+  StructureOptionsDialog dialog(StructureOptionsDialog::Mode::kSplit, {4, true, true});
+  auto* security = dialog.findChild<QComboBox*>(QStringLiteral("output_security"));
+  ASSERT_NE(security, nullptr);
+  EXPECT_EQ(dialog.choice(), StructureOptionsDialog::Choice::kKeep) << "암호 원본은 원본과 같게";
+  when_dialog("document_security", [](QWidget* d) { qobject_cast<QDialog*>(d)->reject(); });
+  const int set = security->findData(static_cast<int>(StructureOptionsDialog::Choice::kSet));
+  security->setCurrentIndex(set);
+  emit security->activated(set);
+  EXPECT_EQ(dialog.choice(), StructureOptionsDialog::Choice::kKeep);
+}
+
+// 소유자 권한 없이 연 암호 원본: 원본과 같게만 고를 수 있다
+TEST_F(MergeSplitTest, SplitOptionsBlockRemovingSecurityWithoutOwner) {
+  StructureOptionsDialog dialog(StructureOptionsDialog::Mode::kSplit, {2, true, false});
+  auto* security = dialog.findChild<QComboBox*>(QStringLiteral("output_security"));
+  ASSERT_NE(security, nullptr);
+  EXPECT_EQ(dialog.choice(), StructureOptionsDialog::Choice::kKeep);
+  auto* model = qobject_cast<QStandardItemModel*>(security->model());
+  ASSERT_NE(model, nullptr);
+  for (int i = 0; i < security->count(); ++i) {
+    const bool keep =
+        security->itemData(i).toInt() == static_cast<int>(StructureOptionsDialog::Choice::kKeep);
+    EXPECT_EQ(model->item(i)->isEnabled(), keep) << i;
+  }
+}
+
+// 열기 암호로 연 암호 문서를 평문으로 합치면 거절 — 안내에 권한 암호
+TEST_F(MergeSplitTest, MergeRefusesRemovingSecurityWithoutOwner) {
+  const auto out = dir_ / "refused.pdf";
+  bool failed = false;
+  QString text;
+  answer_message_box("structure_failed", QMessageBox::AcceptRole, &failed, &text);
+  ASSERT_TRUE(window_.merge_files(
+      {{testdata("simple.pdf"), ""}, {testdata("encrypted-aes256.pdf"), "user"}}, q(out)));
+  ASSERT_TRUE(spin_until([&] { return failed && !window_.structure_job()->active(); }));
+  EXPECT_FALSE(std::filesystem::exists(out));
+  EXPECT_TRUE(text.contains(QStringLiteral("권한"))) << text.toStdString();
+}
+
+// 병합 옵션: 첫 파일과 같게가 기본 — 첫 파일이 암호 문서면 결과도 같은 암호
+TEST_F(MergeSplitTest, MergeKeepsFirstFileSecurity) {
+  StructureOptionsDialog dialog(StructureOptionsDialog::Mode::kMerge, {});
+  EXPECT_EQ(dialog.findChild<QSpinBox*>(QStringLiteral("split_every")), nullptr);
+  EXPECT_EQ(dialog.choice(), StructureOptionsDialog::Choice::kKeep);
+  const auto out = dir_ / "kept.pdf";
+  ASSERT_TRUE(window_.merge_files(
+      {{testdata("encrypted-aes256.pdf"), "user"}, {testdata("simple.pdf"), ""}}, q(out),
+      engine::OutputSecurity::copy({}, {})));
+  ASSERT_TRUE(wait_job());
+  EXPECT_FALSE(engine::QpdfTools::page_count(out)) << "첫 파일의 암호";
+  auto pages = engine::QpdfTools::page_count(out, "user");
+  ASSERT_TRUE(pages);
+  EXPECT_EQ(*pages, 4);
 }
 
 // 암호 없는 입력으로 시작하면 작업 결과(kPasswordRequired)로 돌아와 묻고 다시 시도한다 — 메인
@@ -208,7 +328,7 @@ TEST_F(MergeSplitTest, SplitUsesSessionPasswordForEncryptedDocument) {
 TEST_F(MergeSplitTest, MergeAsksPasswordFromJobResultAndRetries) {
   const auto out = dir_ / "retry.pdf";
   bool asked = false;
-  answer_input_dialog("merge_password", QStringLiteral("user"), &asked);
+  answer_input_dialog("merge_password", QStringLiteral("owner"), &asked);  // 평문 결과 (#195)
   ASSERT_TRUE(window_.merge_files(
       {{testdata("simple.pdf"), ""}, {testdata("encrypted-aes256.pdf"), ""}}, q(out)));
   ASSERT_TRUE(spin_until([&] { return asked; }));

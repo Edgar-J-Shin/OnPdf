@@ -59,7 +59,8 @@ class MainWindow : public QMainWindow {
   MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, QWidget* parent = nullptr);
   ~MainWindow() override;
 
-  void open_file(const QString& path);
+  // password: 알고 있는 열기 암호 (보안을 걸어 병합한 결과 — #195). 비면 필요할 때 묻는다
+  void open_file(const QString& path, const QString& password = {});
   // 검색 바를 연다 (편집 > 찾기). 선택이 한 줄·100자 이하면 검색어로
   void open_find();
   // 테스트용 접근자
@@ -155,9 +156,12 @@ class MainWindow : public QMainWindow {
   void set_text_size(double size);
   [[nodiscard]] QComboBox* text_size_combo() const noexcept { return text_size_combo_; }
   // ---- 병합·분할 (대화상자 없이 같은 경로를 타는 진입점, 테스트용으로도 쓴다). 시작하면 true ----
-  bool merge_files(std::vector<engine::StructureInput> inputs, const QString& output);
-  bool split_document(int every,
-                      const QString& directory);  // 현재 문서(디스크 파일)를 every 쪽마다
+  // security (#195): 결과 보안. kCopy 는 copy_from 을 비워 두면 첫 입력(병합)·현재 문서(분할)
+  bool merge_files(std::vector<engine::StructureInput> inputs, const QString& output,
+                   engine::OutputSecurity security = {});
+  bool split_document(
+      int every, const QString& directory,
+      engine::OutputSecurity security = {});  // 현재 문서(디스크 파일)를 every 쪽마다
   void session_open_for_test(const QString& path, const QString& password) {
     session_.open(path, password);
   }  // 암호 대화상자 우회
@@ -234,7 +238,7 @@ class MainWindow : public QMainWindow {
   bool start_save(const QString& path, std::function<void()> then);
   // 수정된 문서면 [저장][저장 안 함][취소] 를 묻는다. 계속해도 되면 then 을 (저장 성공 뒤에) 부른다
   void maybe_save(std::function<void()> then);
-  void continue_open(const QString& path);
+  void continue_open(const QString& path, const QString& password = {});
   [[nodiscard]] QString command_label(std::string_view id) const;
   void on_edit_failed(onpdf::ErrorCode code, const QString& message);
   void build_annotation_ui();
@@ -301,6 +305,9 @@ class MainWindow : public QMainWindow {
   // 뒤 대화상자. 결과는 다음 저장에 적용(output_security_)
   void on_security_action();
   void show_security_dialog();
+  // 병합·분할 옵션의 결과 보안 → OutputSecurity (#195). keep 은 source 의 암호화
+  static engine::OutputSecurity output_security_for(const class StructureOptionsDialog& options,
+                                                    const engine::StructureInput& source);
   // 저장하지 않은 변경: 편집(실행 취소 스택) 또는 보안 설정
   [[nodiscard]] bool document_modified() const;
 
@@ -375,9 +382,9 @@ class MainWindow : public QMainWindow {
   QAction* sidebar_action_ = nullptr;
   QMenu* recent_menu_ = nullptr;  // 최근 파일 (#129)
   QAction* preferences_action_ = nullptr;
-  bool settings_write_warned_ = false;      // "설정을 저장할 수 없습니다" 는 한 번만
+  bool settings_write_warned_ = false;  // "설정을 저장할 수 없습니다" 는 한 번만
   AppearanceChoice applied_appearance_ = AppearanceChoice::kSystem;  // 처음엔 Qt 기본(시스템)
-  QString last_action_;                     // (#131)
+  QString last_action_;                                              // (#131)
   std::filesystem::path render_child_exe_;  // 비어 있으면 applicationFilePath (#137)
   bool render_child_system_fonts_ = default_render_child_system_fonts();  // 테스트는 false
   static bool default_render_child_system_fonts();
@@ -406,6 +413,7 @@ class MainWindow : public QMainWindow {
   QString structure_folder_;
   std::vector<engine::StructureInput> pending_merge_inputs_;  // 암호를 물어 다시 시도할 병합
   QString pending_merge_output_;
+  engine::OutputSecurity pending_merge_security_;  // (#195) 재시도도 같은 결과 보안
   int merge_password_attempts_ = 0;
   QToolBar* annotation_toolbar_ = nullptr;
   QActionGroup* tool_group_ = nullptr;
