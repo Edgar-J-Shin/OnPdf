@@ -4,6 +4,8 @@
 #include "onpdf/core/platform/path.h"
 
 #include "../test_support.h"
+#include "design/components.h"
+#include "design/theme.h"
 #include "dialog_helpers.h"
 #include "document_security_dialog.h"
 #include "document_view.h"
@@ -101,6 +103,35 @@ TEST(DocumentSecurityDialog, WarnsAboutNonAsciiPasswords) {
   EXPECT_TRUE(warning->isHidden()) << "끈 쪽 암호는 보지 않는다";
   fill_security(&dialog, QStringLiteral("café"), QString(), true);
   EXPECT_FALSE(warning->isHidden()) << "라틴 확장 문자도";
+}
+
+// #197: 확인을 누르면 문제 칸이 디자인 시스템 오류 상태(critical_bg)로 강조되고, 고치면 풀린다
+TEST(DocumentSecurityDialog, HighlightsTheInvalidField) {
+  DocumentSecurityDialog dialog({});
+  const QColor error = design::to_qcolor(design::current().colors.critical_bg);
+  fill_security(&dialog, QStringLiteral("abc"), QString(), true);  // 칸이 켜진 뒤의 원래 색
+  const QColor normal = child<QLineEdit>(&dialog, "user_confirm")->palette().color(QPalette::Base);
+  fill(&dialog, "user_confirm", QStringLiteral("abd"));
+  dialog.accept();
+  auto* confirm = child<QLineEdit>(&dialog, "user_confirm");
+  EXPECT_EQ(dialog.error_field(), confirm) << "확인 불일치 → 확인 칸";
+  EXPECT_EQ(confirm->palette().color(QPalette::Base), error);
+  EXPECT_FALSE(child<QLabel>(&dialog, "security_error")->isHidden());
+  // 사용자가 고치기 시작하면 원래대로
+  confirm->end(false);
+  confirm->backspace();  // 사용자 편집과 같은 경로 (textEdited)
+  EXPECT_EQ(dialog.error_field(), nullptr);
+  EXPECT_EQ(confirm->palette().color(QPalette::Base), normal);
+  EXPECT_TRUE(child<QLabel>(&dialog, "security_error")->isHidden());
+  // 빈 권한 암호 → 권한 암호 칸, 같은 두 암호 → 권한 암호 칸
+  fill_security(&dialog, QStringLiteral("abc"), QString(), true);
+  child<QCheckBox>(&dialog, "restrict")->setChecked(true);
+  dialog.accept();
+  EXPECT_EQ(dialog.error_field(), child<QLineEdit>(&dialog, "owner_password"));
+  fill_security(&dialog, QStringLiteral("same"), QStringLiteral("same"), true);
+  dialog.accept();
+  EXPECT_EQ(dialog.error_field(), child<QLineEdit>(&dialog, "owner_password"));
+  EXPECT_EQ(dialog.result(), QDialog::Rejected) << "닫히지 않는다";
 }
 
 TEST(DocumentSecurityDialog, NormalizesKoreanPasswordToNfc) {
