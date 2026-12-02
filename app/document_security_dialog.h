@@ -30,6 +30,8 @@ class DocumentSecurityDialog : public QDialog {
   [[nodiscard]] engine::DocumentSecurity security() const;
   // 입력 검사: 문제가 있으면 사용자에게 보일 이유 (테스트용으로 공개)
   [[nodiscard]] QString problem() const;
+  // 확인을 눌렀을 때 문제 칸 (#197): 디자인 시스템 오류 상태로 강조된 칸, 없으면 nullptr
+  [[nodiscard]] QLineEdit* error_field() const noexcept { return error_field_; }
 
   void accept() override;
 
@@ -38,6 +40,13 @@ class DocumentSecurityDialog : public QDialog {
   // ASCII 가 아닌 글자가 든 암호 경고 (#191): PDFKit(macOS 미리보기·Safari)은 그런 열기 암호를 풀지
   // 못한다. 막지는 않는다
   void update_ascii_warning();
+  // 문제 이유와 그 칸 (problem·accept 공용)
+  struct Problem {
+    QString reason;
+    QLineEdit* field = nullptr;
+  };
+  [[nodiscard]] Problem find_problem() const;
+  void clear_error();  // 사용자가 고치기 시작하면 강조·안내를 지운다
 
   QCheckBox* open_required_ = nullptr;
   QLineEdit* user_password_ = nullptr;
@@ -53,6 +62,7 @@ class DocumentSecurityDialog : public QDialog {
   QCheckBox* assemble_ = nullptr;
   QLabel* ascii_warning_ = nullptr;
   QLabel* error_ = nullptr;
+  QLineEdit* error_field_ = nullptr;
 };
 
 }  // namespace onpdf::app

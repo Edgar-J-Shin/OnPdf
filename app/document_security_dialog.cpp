@@ -119,6 +119,11 @@ DocumentSecurityDialog::DocumentSecurityDialog(const Initial& initial, QWidget* 
     connect(box, &QCheckBox::toggled, this, &DocumentSecurityDialog::update_ascii_warning);
   for (QLineEdit* field : {user_password_, owner_password_})
     connect(field, &QLineEdit::textChanged, this, &DocumentSecurityDialog::update_ascii_warning);
+  // 고치기 시작하면 강조·안내를 지운다 (#197)
+  for (QLineEdit* field : {user_password_, user_confirm_, owner_password_, owner_confirm_})
+    connect(field, &QLineEdit::textEdited, this, &DocumentSecurityDialog::clear_error);
+  for (QCheckBox* box : {open_required_, restrict_})
+    connect(box, &QCheckBox::toggled, this, &DocumentSecurityDialog::clear_error);
   update_enabled();
   update_ascii_warning();
 }
@@ -142,25 +147,38 @@ void DocumentSecurityDialog::update_ascii_warning() {
   ascii_warning_->setVisible(show);
 }
 
-QString DocumentSecurityDialog::problem() const {
+DocumentSecurityDialog::Problem DocumentSecurityDialog::find_problem() const {
   const bool open = open_required_->isChecked();
   const bool restricted = restrict_->isChecked();
   if (open) {
-    if (user_password_->text().isEmpty()) return tr("Enter an open password.");
+    if (user_password_->text().isEmpty()) return {tr("Enter an open password."), user_password_};
     if (user_password_->text() != user_confirm_->text())
-      return tr("The open passwords do not match.");
+      return {tr("The open passwords do not match."), user_confirm_};
   }
   if (restricted) {
-    if (owner_password_->text().isEmpty()) return tr("Enter a permissions password.");
+    if (owner_password_->text().isEmpty())
+      return {tr("Enter a permissions password."), owner_password_};
     if (owner_password_->text() != owner_confirm_->text())
-      return tr("The permissions passwords do not match.");
+      return {tr("The permissions passwords do not match."), owner_confirm_};
     if (open && owner_password_->text() == user_password_->text())
-      return tr("The permissions password must be different from the open password.");
+      return {tr("The permissions password must be different from the open password."),
+              owner_password_};
   }
-  if ((open && utf8(user_password_).size() > engine::kMaxPasswordBytes) ||
-      (restricted && utf8(owner_password_).size() > engine::kMaxPasswordBytes))
-    return tr("The password is too long.");
+  if (open && utf8(user_password_).size() > engine::kMaxPasswordBytes)
+    return {tr("The password is too long."), user_password_};
+  if (restricted && utf8(owner_password_).size() > engine::kMaxPasswordBytes)
+    return {tr("The password is too long."), owner_password_};
   return {};
+}
+
+QString DocumentSecurityDialog::problem() const {
+  return find_problem().reason;
+}
+
+void DocumentSecurityDialog::clear_error() {
+  if (error_field_ != nullptr) design::set_field_state(*error_field_, design::FieldState::kNormal);
+  error_field_ = nullptr;
+  error_->hide();
 }
 
 engine::DocumentSecurity DocumentSecurityDialog::security() const {
@@ -179,13 +197,20 @@ engine::DocumentSecurity DocumentSecurityDialog::security() const {
 }
 
 void DocumentSecurityDialog::accept() {
-  const QString reason = problem();
-  if (!reason.isEmpty()) {
-    error_->setText(reason);
-    error_->show();
+  const Problem problem = find_problem();
+  if (problem.reason.isEmpty()) {
+    QDialog::accept();
     return;
   }
-  QDialog::accept();
+  clear_error();
+  error_->setText(problem.reason);
+  error_->show();
+  if (problem.field != nullptr) {  // 문제 칸을 디자인 시스템 오류 상태로 강조하고 그리로 (#197)
+    error_field_ = problem.field;
+    design::set_field_state(*error_field_, design::FieldState::kError);
+    error_field_->setFocus();
+    error_field_->selectAll();
+  }
 }
 
 }  // namespace onpdf::app
