@@ -27,6 +27,42 @@ struct StructureInput {
   std::string password;  // UTF-8. 비면 없음
 };
 
+// 병합·분할 결과의 보안 (#195): 평문 / 원본 파일의 암호화 그대로 / 새 보안(AES-256 R6)
+struct OutputSecurity {
+  enum class Kind { kPlain, kCopy, kSet };
+  Kind kind = Kind::kPlain;
+  std::filesystem::path copy_from;  // kCopy: 이 파일의 암호화를 복사 (평문 파일이면 결과도 평문)
+  std::string copy_password;        // kCopy: copy_from 을 여는 암호 — 결과도 이 암호로 열린다
+  DocumentSecurity security;        // kSet (두 암호가 비면 평문과 같다)
+
+  static OutputSecurity plain() { return {}; }
+  static OutputSecurity copy(std::filesystem::path from, std::string password) {
+    OutputSecurity s;
+    s.kind = Kind::kCopy;
+    s.copy_from = std::move(from);
+    s.copy_password = std::move(password);
+    return s;
+  }
+  static OutputSecurity set(DocumentSecurity security) {
+    OutputSecurity s;
+    s.kind = Kind::kSet;
+    s.security = std::move(security);
+    return s;
+  }
+  // 결과 파일을 여는 암호 (검증·다시 열기)
+  [[nodiscard]] std::string reopen_password() const {
+    if (kind == Kind::kCopy) return copy_password;
+    if (kind == Kind::kSet) return security.reopen_password();
+    return {};
+  }
+};
+
+// 암호화 여부와 입력 암호가 소유자(권한) 키에 맞았는지 (#195)
+struct PasswordAccess {
+  bool encrypted = false;
+  bool owner = true;  // 평문이면 참
+};
+
 struct JobReport {
   std::vector<std::string> warnings;  // qpdf 경고 (손상 복구 등). 비어 있지 않아도 성공이다
   int converted_fonts = 0;            // rewrite 가 CFF 규격으로 바꾼 글꼴 수 (#73)
@@ -127,13 +163,16 @@ class QpdfTools {
   // inputs[0] 이 주 입력: 그 문서의 목차·메타데이터·폼을 보존하고 나머지 입력의 쪽을 순서대로
   // 덧붙인다. 결과는 암호 없는 평문. 모든 입력은 추출이 허용돼야 한다(권한 비트 5,
   // kPermissionDenied). 암호가 틀리면 kPasswordRequired(메시지에 파일 이름)
+  // security (#195): 결과 보안 — 기본 평문
   [[nodiscard]] static Result<JobReport> merge(const std::vector<StructureInput>& inputs,
                                                const std::filesystem::path& output,
-                                               const ProgressFn& progress = {});
+                                               const ProgressFn& progress = {},
+                                               const OutputSecurity& security = {});
   // input 의 range 쪽만 output 으로 (분할의 한 조각)
   [[nodiscard]] static Result<JobReport> extract(const StructureInput& input, PageRange range,
                                                  const std::filesystem::path& output,
-                                                 const ProgressFn& progress = {});
+                                                 const ProgressFn& progress = {},
+                                                 const OutputSecurity& security = {});
   // 구조 검사. 경고(손상 복구 등)는 성공으로 보고 report.warnings 에 담는다. 오류는 kJobFailed
   [[nodiscard]] static Result<JobReport> check(const std::filesystem::path& file,
                                                std::string_view password = {});
@@ -155,6 +194,9 @@ class QpdfTools {
                                               std::string_view password = {});
   [[nodiscard]] static Result<bool> allows_extraction(const std::filesystem::path& file,
                                                       std::string_view password = {});
+  // 암호화 여부 + 입력 암호가 소유자 키에 맞았는가 (#195). 암호가 틀리면 kPasswordRequired
+  [[nodiscard]] static Result<PasswordAccess> password_access(const std::filesystem::path& file,
+                                                              std::string_view password = {});
   // 쪽 /Annots 안에 직접(간접 참조가 아닌) 주석 사전이 몇 개인가. PDF 규격 표 30 은 간접 참조를
   // 요구한다 (#53 검증용)
   [[nodiscard]] static Result<int> direct_annotation_count(const std::filesystem::path& file,

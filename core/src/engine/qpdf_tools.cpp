@@ -219,9 +219,39 @@ std::string page_entry(const StructureInput& input, const std::string& range) {
 
 }  // namespace
 
+namespace {
+
+// 작업 JSON 의 결과 보안 부분 (#195): 평문은 decrypt, 원본 복사는 copyEncryption, 새 보안은
+// encrypt(256bit). 앞에 ", " 를 붙여 돌려준다
+std::string security_json(const OutputSecurity& security) {
+  if (security.kind == OutputSecurity::Kind::kCopy) {
+    std::string json = ", \"copyEncryption\": " + json_path(security.copy_from);
+    if (!security.copy_password.empty())
+      json += ", \"encryptionFilePassword\": " + json_string(security.copy_password);
+    return json;
+  }
+  if (security.kind == OutputSecurity::Kind::kSet && security.security.encrypted()) {
+    const DocumentSecurity& s = security.security;
+    const SecurityPermissions& p = s.permissions;
+    const auto yn = [](bool on) { return on ? std::string("\"y\"") : std::string("\"n\""); };
+    const char* print = p.print == PrintPermission::kFull            ? "full"
+                        : p.print == PrintPermission::kLowResolution ? "low"
+                                                                     : "none";
+    return ", \"encrypt\": {\"userPassword\": " + json_string(s.user_password) +
+           ", \"ownerPassword\": " + json_string(s.effective_owner()) +
+           ", \"256bit\": {\"print\": \"" + print + "\", \"extract\": " + yn(p.copy) +
+           ", \"assemble\": " + yn(p.assemble) + ", \"annotate\": " + yn(p.annotate) +
+           ", \"form\": " + yn(p.fill_forms) + ", \"modifyOther\": " + yn(p.modify) +
+           ", \"accessibility\": \"y\"}}";
+  }
+  return ", \"decrypt\": \"\"";  // 평문 (검증이 암호 없이 연다)
+}
+
+}  // namespace
+
 Result<JobReport> QpdfTools::merge(const std::vector<StructureInput>& inputs,
-                                   const std::filesystem::path& output,
-                                   const ProgressFn& progress) {
+                                   const std::filesystem::path& output, const ProgressFn& progress,
+                                   const OutputSecurity& security) {
   if (inputs.empty()) return make_error(ErrorCode::kInvalidArgument, "no input files");
   if (output.empty()) return make_error(ErrorCode::kInvalidArgument, "no output path");
   for (const auto& input : inputs) {
@@ -250,8 +280,7 @@ Result<JobReport> QpdfTools::merge(const std::vector<StructureInput>& inputs,
     if (i > 0) json += ", ";
     json += page_entry(inputs[i], "1-z");
   }
-  json += "], \"decrypt\": \"\"";  // 주 입력이 암호 문서여도 결과는 평문 (리뷰 C1: 그렇지 않으면
-                                   // 검증이 암호 없이 열지 못한다)
+  json += "]" + security_json(security);  // 결과 보안 (#195) — 검증은 reopen_password 로 연다
   if (progress) json += ", \"progress\": \"\"";
   json += "}";
   return run_job(json, progress);
@@ -259,7 +288,7 @@ Result<JobReport> QpdfTools::merge(const std::vector<StructureInput>& inputs,
 
 Result<JobReport> QpdfTools::extract(const StructureInput& input, PageRange range,
                                      const std::filesystem::path& output,
-                                     const ProgressFn& progress) {
+                                     const ProgressFn& progress, const OutputSecurity& security) {
   if (range.first < 1 || range.last < range.first)
     return make_error(ErrorCode::kInvalidArgument, "bad page range");
   std::error_code ec;
@@ -270,7 +299,7 @@ Result<JobReport> QpdfTools::extract(const StructureInput& input, PageRange rang
   std::string json = "{\"inputFile\": " + json_path(input.path);
   if (!input.password.empty()) json += ", \"password\": " + json_string(input.password);
   json += ", \"outputFile\": " + json_path(output) + ", \"pages\": [" +
-          page_entry(input, range_text(range)) + "], \"decrypt\": \"\"";
+          page_entry(input, range_text(range)) + "]" + security_json(security);
   if (progress) json += ", \"progress\": \"\"";
   json += "}";
   return run_job(json, progress);
@@ -806,6 +835,28 @@ Result<bool> QpdfTools::allows_extraction(const std::filesystem::path& file,
   auto q = open_for_query(file, password);
   if (!q) return std::unexpected(q.error());
   return qpdf_allow_extract_all(q->get()) != 0;
+}
+
+Result<PasswordAccess> QpdfTools::password_access(const std::filesystem::path& file,
+                                                  std::string_view password) {
+  std::error_code ec;
+  if (!std::filesystem::exists(file, ec))
+    return make_error(ErrorCode::kFileNotFound, "file not found: " + path_to_utf8(file));
+  try {
+    QPDF q;
+    q.setSuppressWarnings(true);
+    const std::string pw(password);
+    q.processFile(path_to_utf8(file).c_str(), pw.empty() ? nullptr : pw.c_str());
+    PasswordAccess access;
+    access.encrypted = q.isEncrypted();
+    access.owner = !access.encrypted || q.ownerPasswordMatched();
+    return access;
+  } catch (const std::exception& e) {
+    const std::string what = e.what();
+    return make_error(
+        is_password_error(what) ? ErrorCode::kPasswordRequired : ErrorCode::kJobFailed,
+        "qpdf: " + what);
+  }
 }
 
 // ---- 콘텐츠 스트림 수술 (#65) ----

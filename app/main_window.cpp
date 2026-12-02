@@ -3,6 +3,7 @@
 #include "onpdf/core/engine/qpdf_tools.h"
 #include "onpdf/core/engine/render_process.h"
 #include "onpdf/core/engine/save.h"
+#include "onpdf/core/engine/structure.h"
 #include "onpdf/core/page_ranges.h"
 #include "onpdf/core/platform/font_dirs.h"
 #include "onpdf/core/platform/path.h"
@@ -33,6 +34,7 @@
 #include "print_preview_dialog.h"
 #include "search_bar.h"
 #include "settings_dialog.h"
+#include "structure_options_dialog.h"
 #include "thumbnail_panel.h"
 #include <QAbstractButton>
 #include <QAction>
@@ -422,16 +424,16 @@ void MainWindow::fail_screenshot(const QString& reason) {
   QApplication::exit(1);
 }
 
-void MainWindow::open_file(const QString& path) {
+void MainWindow::open_file(const QString& path, const QString& password) {
   if (worker_stalled()) {  // 워커가 멈춰 있으면 저장도 열기도 못 한다 (#121)
     show_stall_warning();
     return;
   }
   // 수정된 문서면 먼저 저장 여부를 묻고, 그다음 인쇄 확인 (순서: 수정 → 인쇄)
-  maybe_save([this, path] { continue_open(path); });
+  maybe_save([this, path, password] { continue_open(path, password); });
 }
 
-void MainWindow::continue_open(const QString& path) {
+void MainWindow::continue_open(const QString& path, const QString& password) {
   // 인쇄 중이면 먼저 묻는다: 그대로 두면 열지 않고, 취소하고 열기를 고르면 인쇄를 취소한 뒤 연다
   if (print_job_ && print_job_->active() && !confirm_cancel_print_for(path)) {
     show_transient(tr("Not opened because a print job is running"));
@@ -450,7 +452,7 @@ void MainWindow::continue_open(const QString& path) {
   last_action_ = marker.last_action;
   crash::set_last_action("open");
   ensure_render_process();  // (#137)
-  session_.open(path);
+  session_.open(path, password);
 }
 
 void MainWindow::on_open_action() {
@@ -1969,6 +1971,12 @@ QString structure_error_text(const onpdf::Error& e) {
     case ErrorCode::kPermissionDenied:
       return MainWindow::tr("A document does not allow page extraction: %1")
           .arg(QString::fromStdString(e.message));
+    case ErrorCode::kSecurityError:  // (#195) 열기 암호로 연 보호 문서의 보안을 풀거나 바꾸려 했다
+      return MainWindow::tr(
+                 "A protected document was opened without its permissions (owner) password, so "
+                 "its security cannot be removed or changed. Keep the original security, or use "
+                 "the permissions password: %1")
+          .arg(QString::fromStdString(e.message));
     case ErrorCode::kNotWritable:
       return MainWindow::tr("Cannot write the file. It is read-only or in use by another program.");
     case ErrorCode::kFolderNotWritable:
@@ -2034,10 +2042,29 @@ void MainWindow::on_merge_action() {
   const QString output = QFileDialog::getSaveFileName(this, tr("Save Merged PDF"), suggested,
                                                       tr("PDF documents (*.pdf)"));
   if (output.isEmpty()) return;
-  merge_files(std::move(inputs), output);
+  // 결과 보안 (#195): 기본 "첫 파일과 같게" — 첫 파일이 평문이면 결과도 평문
+  StructureOptionsDialog options(StructureOptionsDialog::Mode::kMerge, {}, this);
+  if (options.exec() != QDialog::Accepted) return;
+  // 인자 평가 순서는 정해져 있지 않다 — inputs 를 옮기기 전에 보안을 만든다
+  engine::OutputSecurity security = output_security_for(options, inputs.front());
+  merge_files(std::move(inputs), output, std::move(security));
 }
 
-bool MainWindow::merge_files(std::vector<engine::StructureInput> inputs, const QString& output) {
+engine::OutputSecurity MainWindow::output_security_for(const StructureOptionsDialog& options,
+                                                       const engine::StructureInput& source) {
+  switch (options.choice()) {
+    case StructureOptionsDialog::Choice::kKeep:
+      return engine::OutputSecurity::copy(source.path, source.password);
+    case StructureOptionsDialog::Choice::kSet:
+      return engine::OutputSecurity::set(options.security());
+    case StructureOptionsDialog::Choice::kPlain:
+      break;
+  }
+  return engine::OutputSecurity::plain();
+}
+
+bool MainWindow::merge_files(std::vector<engine::StructureInput> inputs, const QString& output,
+                             engine::OutputSecurity security) {
   if (inputs.empty() || output.isEmpty() || structure_job_->active()) return false;
   const auto out = onpdf::path_from_utf8(output.toUtf8().toStdString());
   for (const auto& in : inputs) {
@@ -2050,34 +2077,21 @@ bool MainWindow::merge_files(std::vector<engine::StructureInput> inputs, const Q
   structure_kind_ = StructureKind::kMerge;
   structure_outputs_ = {out};
   structure_folder_ = QFileInfo(output).absolutePath();
+  // 원본 보안 복사는 첫 입력에서 — 암호 재시도로 첫 입력의 암호가 바뀌면 그 암호로
+  if (security.kind == engine::OutputSecurity::Kind::kCopy) {
+    security.copy_from = inputs.front().path;
+    security.copy_password = inputs.front().password;
+  }
   pending_merge_inputs_ = inputs;
   pending_merge_output_ = output;
+  pending_merge_security_ = security;
   show_structure_progress(tr("Merging…"));
   const bool started =
-      structure_job_->start([inputs = std::move(inputs),
-                             out](const engine::ProgressFn& progress) -> StructureJob::Outcome {
-        int expected = 0;
-        for (const auto& in : inputs) {
-          auto n = engine::QpdfTools::page_count(in.path, in.password);
-          if (!n) return std::unexpected(n.error());
-          expected += *n;
-        }
-        engine::SafeWriteHooks hooks;
-        hooks.write = [&](const std::vector<std::filesystem::path>& temps) -> onpdf::Result<void> {
-          auto r = engine::QpdfTools::merge(inputs, temps.front(), progress);
-          if (!r) return std::unexpected(r.error());
-          return {};
-        };
-        hooks.verify = [&](std::size_t, const std::filesystem::path&,
-                           const std::filesystem::path& temp) -> onpdf::Result<void> {
-          if (auto c = engine::QpdfTools::check(temp); !c) return std::unexpected(c.error());
-          auto n = engine::QpdfTools::page_count(temp);
-          if (!n) return std::unexpected(n.error());
-          if (*n != expected)
-            return onpdf::make_error(ErrorCode::kSaveVerifyFailed, "merged page count mismatch");
-          return {};
-        };
-        return engine::write_files_safely({out}, hooks);
+      structure_job_->start([inputs = std::move(inputs), out, security = std::move(security)](
+                                const engine::ProgressFn& progress) -> StructureJob::Outcome {
+        auto saved = engine::merge_files_safely(inputs, out, security, progress);
+        if (!saved) return std::unexpected(saved.error());
+        return std::vector<engine::SaveResult>{*saved};
       });
   update_edit_actions();
   return started;
@@ -2096,24 +2110,25 @@ void MainWindow::on_split_action() {
 
 void MainWindow::prompt_split() {
   if (!session_.has_document()) return;
-  const int count = session_.handle().info().page_count;
-  QInputDialog dialog(this);
-  dialog.setObjectName(QStringLiteral("split_every"));
-  dialog.setWindowTitle(tr("Split"));
-  dialog.setLabelText(tr("Split every how many pages? (%1 pages in total)").arg(count));
-  dialog.setInputMode(QInputDialog::IntInput);
-  dialog.setIntRange(1, std::max(1, count));
-  dialog.setIntValue(1);
+  const engine::DocumentInfo& info = session_.handle().info();
+  // 쪽 수 + 결과 보안 (#195): 암호 문서는 기본 "원본과 같게", 권한 암호 없이 열었으면 풀거나 바꿀
+  // 수 없다
+  StructureOptionsDialog dialog(
+      StructureOptionsDialog::Mode::kSplit,
+      {info.page_count, info.security.encrypted, info.security.owner_access}, this);
   if (dialog.exec() != QDialog::Accepted) return;
   const QString dir = QFileDialog::getExistingDirectory(
       this, tr("Folder for the split files"),
       start_dir(DirKind::kSplit, QFileInfo(session_.path()).absolutePath()));
   if (dir.isEmpty()) return;
   remember_dir(DirKind::kSplit, dir);
-  split_document(dialog.intValue(), dir);
+  split_document(dialog.every(), dir,
+                 output_security_for(dialog, {onpdf::path_from_utf8(session_.path().toStdString()),
+                                              session_.password().toStdString()}));
 }
 
-bool MainWindow::split_document(int every, const QString& directory) {
+bool MainWindow::split_document(int every, const QString& directory,
+                                engine::OutputSecurity security) {
   if (!session_.has_document() || every <= 0 || directory.isEmpty() || structure_job_->active())
     return false;
   const int count = session_.handle().info().page_count;
@@ -2151,26 +2166,14 @@ bool MainWindow::split_document(int every, const QString& directory) {
   structure_outputs_ = outs;
   structure_folder_ = directory;
   show_structure_progress(tr("Splitting…"));
-  const bool started = structure_job_->start(
-      [input, ranges, outs](const engine::ProgressFn& progress) -> StructureJob::Outcome {
-        engine::SafeWriteHooks hooks;
-        hooks.write = [&](const std::vector<std::filesystem::path>& temps) -> onpdf::Result<void> {
-          for (std::size_t i = 0; i < temps.size(); ++i) {
-            if (auto r = engine::QpdfTools::extract(input, ranges[i], temps[i]); !r)
-              return std::unexpected(r.error());
-            progress(static_cast<int>((i + 1) * 100 / temps.size()));
-          }
-          return {};
-        };
-        hooks.verify = [&](std::size_t i, const std::filesystem::path&,
-                           const std::filesystem::path& temp) -> onpdf::Result<void> {
-          auto n = engine::QpdfTools::page_count(temp);
-          if (!n) return std::unexpected(n.error());
-          if (*n != ranges[i].last - ranges[i].first + 1)
-            return onpdf::make_error(ErrorCode::kSaveVerifyFailed, "split page count mismatch");
-          return {};
-        };
-        return engine::write_files_safely(outs, hooks);
+  if (security.kind == engine::OutputSecurity::Kind::kCopy) {  // 원본(디스크 파일)의 암호화
+    security.copy_from = input.path;
+    security.copy_password = input.password;
+  }
+  const bool started =
+      structure_job_->start([input, ranges, outs, security = std::move(security)](
+                                const engine::ProgressFn& progress) -> StructureJob::Outcome {
+        return engine::split_file_safely(input, ranges, outs, security, progress);
       });
   update_edit_actions();
   return started;
@@ -2217,7 +2220,7 @@ void MainWindow::on_structure_finished(bool cancelled) {
       }
       input.password = dialog.textValue().toStdString();
       ++merge_password_attempts_;
-      merge_files(pending_merge_inputs_, pending_merge_output_);
+      merge_files(pending_merge_inputs_, pending_merge_output_, pending_merge_security_);
       return;
     }
   }
@@ -2233,7 +2236,9 @@ void MainWindow::on_structure_finished(bool cancelled) {
   }
   if (kind == StructureKind::kMerge) {
     show_transient(tr("Merged"));
-    open_file(QString::fromStdString(onpdf::path_to_utf8(outputs.front())));
+    // 보안을 걸었으면 그 암호로 바로 연다 — 방금 정한 암호를 다시 묻지 않는다 (#195)
+    open_file(QString::fromStdString(onpdf::path_to_utf8(outputs.front())),
+              QString::fromStdString(pending_merge_security_.reopen_password()));
     return;
   }
   QMessageBox box(QMessageBox::Information, tr("Split"),

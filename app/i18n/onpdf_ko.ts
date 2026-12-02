@@ -927,6 +927,10 @@ Please use other characters.</source>
         <translation>쪽 추출이 허용되지 않은 문서가 있습니다: %1</translation>
     </message>
     <message>
+        <source>A protected document was opened without its permissions (owner) password, so its security cannot be removed or changed. Keep the original security, or use the permissions password: %1</source>
+        <translation>보호된 문서를 권한(소유자) 암호 없이 열어서 보안을 풀거나 바꿀 수 없습니다. 원본과 같은 보안을 유지하거나 권한 암호를 쓰세요: %1</translation>
+    </message>
+    <message>
         <source>Cannot write the file. It is read-only or in use by another program.</source>
         <translation>파일에 쓸 수 없습니다. 읽기 전용이거나 다른 프로그램이 사용 중입니다.</translation>
     </message>
@@ -969,10 +973,6 @@ Please use other characters.</source>
     <message>
         <source>Split</source>
         <translation>분할</translation>
-    </message>
-    <message>
-        <source>Split every how many pages? (%1 pages in total)</source>
-        <translation>몇 쪽마다 나눌까요? (전체 %1쪽)</translation>
     </message>
     <message>
         <source>Folder for the split files</source>
@@ -1804,6 +1804,49 @@ Other pages, search, editing and saving work as usual.</source>
     <message>
         <source>Custom (%1)</source>
         <translation>직접 지정 (%1)</translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::StructureOptionsDialog</name>
+    <message>
+        <source>Split</source>
+        <translation>분할</translation>
+    </message>
+    <message>
+        <source>Merge</source>
+        <translation>병합</translation>
+    </message>
+    <message>
+        <source>Split every how many pages? (%1 pages in total)</source>
+        <translation>몇 쪽마다 나눌까요? (전체 %1쪽)</translation>
+    </message>
+    <message>
+        <source>Same as the original</source>
+        <translation>원본과 같게</translation>
+    </message>
+    <message>
+        <source>Same as the first file</source>
+        <translation>첫 파일과 같게</translation>
+    </message>
+    <message>
+        <source>No password</source>
+        <translation>암호 없음</translation>
+    </message>
+    <message>
+        <source>New security settings…</source>
+        <translation>새 보안 설정…</translation>
+    </message>
+    <message>
+        <source>Needs the permissions (owner) password</source>
+        <translation>권한(소유자) 암호가 필요합니다</translation>
+    </message>
+    <message>
+        <source>Output security:</source>
+        <translation>결과 보안:</translation>
+    </message>
+    <message>
+        <source>New security (set)</source>
+        <translation>새 보안 (설정됨)</translation>
     </message>
 </context>
 <context>
