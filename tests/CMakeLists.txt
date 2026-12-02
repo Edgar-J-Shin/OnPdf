@@ -61,6 +61,7 @@ onpdf_add_test(onpdf_unit_tests
   unit/render_hazard_test.cpp
   unit/save_test.cpp
   unit/document_security_test.cpp
+  unit/structure_test.cpp
   unit/fs_sync_test.cpp
 )
 target_compile_definitions(onpdf_unit_tests PRIVATE ONPDF_TEST_GLOBAL_PDFIUM=1)

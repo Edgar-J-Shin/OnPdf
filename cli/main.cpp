@@ -6,6 +6,7 @@
 #include "onpdf/core/engine/pdfium_library.h"
 #include "onpdf/core/engine/qpdf_tools.h"
 #include "onpdf/core/engine/save.h"
+#include "onpdf/core/engine/structure.h"
 #include "onpdf/core/image/png_io.h"
 #include "onpdf/core/page_ranges.h"
 #include "onpdf/core/platform/path.h"
@@ -46,7 +47,9 @@ int usage() {
       "  onpdf_cli protect <in.pdf> <out.pdf> [--user U] [--owner O] [--print full|low|none]\n"
       "                   [--no-copy] [--no-modify] [--no-annotate] [--no-forms] [--no-assemble]\n"
       "                   [--password PW]   (AES-256 암호·권한. 입력 암호는 권한 암호)\n"
-      "  onpdf_cli unprotect <in.pdf> <out.pdf> --password PW        (권한 암호로 암호 해제)\n",
+      "  onpdf_cli unprotect <in.pdf> <out.pdf> --password PW        (권한 암호로 암호 해제)\n"
+      "  merge·split 결과 보안 (#195): --keep-security (첫/원본 파일의 암호화 그대로) 또는\n"
+      "                   protect 와 같은 --user/--owner/--print/--no-* (없으면 평문)\n",
       stderr);
   return 2;
 }
@@ -82,6 +85,7 @@ struct Args {
   std::string user_password;
   std::string owner_password;
   onpdf::engine::SecurityPermissions permissions;
+  bool keep_security = false;  // merge·split (#195)
 };
 
 bool parse_args(int argc, char** argv, Args& args) {
@@ -110,7 +114,7 @@ bool parse_args(int argc, char** argv, Args& args) {
       args.match_case = true;
     } else if (a == "--word") {
       args.whole_word = true;
-    } else if (a == "--print" && args.command != "protect") {
+    } else if (a == "--print") {
       args.printing = true;
     } else if (a == "--password") {
       if (!next(v)) return false;
@@ -131,7 +135,10 @@ bool parse_args(int argc, char** argv, Args& args) {
     } else if (a == "--owner") {
       if (!next(v)) return false;
       args.owner_password = std::string(v);
-    } else if (a == "--print" && args.command == "protect") {
+    } else if (a == "--keep-security") {
+      args.keep_security = true;
+    } else if (a == "--print" &&
+               (args.command == "protect" || args.command == "merge" || args.command == "split")) {
       if (!next(v)) return false;
       using onpdf::engine::PrintPermission;
       if (v == "full") {
@@ -384,40 +391,35 @@ void print_warnings(const onpdf::engine::JobReport& report) {
 }
 
 // 병합: 첫 파일이 주 입력. 임시 → 검사·쪽 수 → 교체
+// 병합·분할 결과 보안 (#195): --keep-security 는 source 의 암호화를 그대로, 암호를 주면 새 보안
+onpdf::engine::OutputSecurity output_security(const Args& args,
+                                              const onpdf::engine::StructureInput& source) {
+  using onpdf::engine::OutputSecurity;
+  if (args.keep_security) return OutputSecurity::copy(source.path, source.password);
+  if (!args.user_password.empty() || !args.owner_password.empty()) {
+    onpdf::engine::DocumentSecurity security;
+    security.user_password = args.user_password;
+    security.owner_password = args.owner_password;
+    security.permissions = args.permissions;
+    return OutputSecurity::set(std::move(security));
+  }
+  return OutputSecurity::plain();
+}
+
 int cmd_merge(const Args& args) {
   if (args.positional.size() < 2) return usage();
-  using onpdf::engine::QpdfTools;
   const auto out = onpdf::path_from_utf8(args.positional[0]);
   std::vector<onpdf::engine::StructureInput> inputs;
-  int expected = 0;
-  for (std::size_t i = 1; i < args.positional.size(); ++i) {
-    onpdf::engine::StructureInput in{onpdf::path_from_utf8(args.positional[i]), args.password};
-    auto n = QpdfTools::page_count(in.path, in.password);
-    if (!n) return fail(n.error());
-    expected += *n;
-    inputs.push_back(std::move(in));
-  }
-  onpdf::engine::JobReport report;
-  onpdf::engine::SafeWriteHooks hooks;
-  hooks.write = [&](const std::vector<std::filesystem::path>& temps) -> onpdf::Result<void> {
-    auto r = QpdfTools::merge(inputs, temps.front());
-    if (!r) return std::unexpected(r.error());
-    report = std::move(*r);
-    return {};
-  };
-  hooks.verify = [&](std::size_t, const std::filesystem::path&,
-                     const std::filesystem::path& temp) -> onpdf::Result<void> {
-    if (auto c = QpdfTools::check(temp); !c) return std::unexpected(c.error());
-    auto n = QpdfTools::page_count(temp);
-    if (!n) return std::unexpected(n.error());
-    if (*n != expected)
-      return onpdf::make_error(onpdf::ErrorCode::kSaveVerifyFailed, "merged page count mismatch");
-    return {};
-  };
-  auto saved = onpdf::engine::write_files_safely({out}, hooks);
+  for (std::size_t i = 1; i < args.positional.size(); ++i)
+    inputs.push_back({onpdf::path_from_utf8(args.positional[i]), args.password});
+  std::vector<std::string> warnings;
+  auto saved = onpdf::engine::merge_files_safely(inputs, out, output_security(args, inputs.front()),
+                                                 {}, &warnings);
   if (!saved) return fail(saved.error());
-  print_warnings(report);
-  std::printf("merged %zu files, %d pages -> %s\n", inputs.size(), expected,
+  for (const auto& w : warnings) std::fprintf(stderr, "warning: %s\n", w.c_str());
+  auto pages = onpdf::engine::QpdfTools::page_count(
+      out, output_security(args, inputs.front()).reopen_password());
+  std::printf("merged %zu files, %d pages -> %s\n", inputs.size(), pages ? *pages : -1,
               onpdf::path_to_utf8(out).c_str());
   return 0;
 }
@@ -453,25 +455,8 @@ int cmd_split(const Args& args) {
                                                                   ranges[i], *count)));
   }
   std::vector<std::string> warnings;
-  onpdf::engine::SafeWriteHooks hooks;
-  hooks.write = [&](const std::vector<std::filesystem::path>& temps) -> onpdf::Result<void> {
-    for (std::size_t i = 0; i < temps.size(); ++i) {
-      auto r = QpdfTools::extract(in, ranges[i], temps[i]);
-      if (!r) return std::unexpected(r.error());
-      warnings.insert(warnings.end(), r->warnings.begin(), r->warnings.end());
-    }
-    return {};
-  };
-  hooks.verify = [&](std::size_t i, const std::filesystem::path&,
-                     const std::filesystem::path& temp) -> onpdf::Result<void> {
-    auto n = QpdfTools::page_count(temp);
-    if (!n) return std::unexpected(n.error());
-    if (*n != ranges[i].last - ranges[i].first + 1) {
-      return onpdf::make_error(onpdf::ErrorCode::kSaveVerifyFailed, "split page count mismatch");
-    }
-    return {};
-  };
-  auto saved = onpdf::engine::write_files_safely(outs, hooks);
+  auto saved =
+      onpdf::engine::split_file_safely(in, ranges, outs, output_security(args, in), {}, &warnings);
   if (!saved) return fail(saved.error());
   for (const auto& w : warnings) std::fprintf(stderr, "warning: %s\n", w.c_str());
   for (std::size_t i = 0; i < outs.size(); ++i) {
