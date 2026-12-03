@@ -137,6 +137,18 @@
         <translation>권한 암호는 열기 암호와 달라야 합니다.</translation>
     </message>
     <message>
+        <source>A password cannot mix right-to-left and left-to-right characters.</source>
+        <translation>암호에 오른쪽에서 왼쪽으로 쓰는 글자와 왼쪽에서 오른쪽으로 쓰는 글자를 섞을 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>The password contains characters that cannot be used in a password (control, formatting or unassigned characters).</source>
+        <translation>암호에 쓸 수 없는 글자(제어·서식·미할당 문자)가 들어 있습니다.</translation>
+    </message>
+    <message>
+        <source>The password has no usable characters.</source>
+        <translation>암호에 쓸 수 있는 글자가 없습니다.</translation>
+    </message>
+    <message>
         <source>The password is too long.</source>
         <translation>암호가 너무 깁니다.</translation>
     </message>

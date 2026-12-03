@@ -538,6 +538,18 @@ TEST_F(PageOpsTest, InsertingEncryptedSourceAsksPassword) {
   EXPECT_EQ(spin()->value(), 3);
 }
 
+// #204: 삽입 소스 암호도 SASLprep 결과 → 원문 순. 전각으로 입력해도 ASCII 암호 소스가 들어간다
+TEST_F(PageOpsTest, InsertingEncryptedSourceAcceptsFullwidthPassword) {
+  open_copy("simple.pdf");
+  bool asked = false;
+  answer_input_dialog("insert_password", QStringLiteral("ｕｓｅｒ"), &asked);
+  ASSERT_TRUE(window_.insert_pages_from(
+      QString::fromStdString(onpdf::path_to_utf8(testdata("encrypted-aes256.pdf"))), 2));
+  ASSERT_TRUE(
+      spin_until([&] { return asked && idle() && window_.document_view()->page_count() == 4; }));
+  EXPECT_EQ(rows(), 4);
+}
+
 TEST_F(PageOpsTest, SourceForbiddingExtractionIsExplained) {
   open_copy("simple.pdf");
   ASSERT_TRUE(window_.insert_pages_from(

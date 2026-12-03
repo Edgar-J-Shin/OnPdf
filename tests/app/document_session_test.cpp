@@ -2,6 +2,8 @@
 
 #include "onpdf/core/engine/pdfium_worker.h"
 #include "onpdf/core/engine/render_types.h"
+#include "onpdf/core/engine/structure.h"
+#include "onpdf/core/platform/path.h"
 
 #include "../test_support.h"
 #include "dialog_helpers.h"
@@ -20,6 +22,7 @@ namespace {
 
 using onpdf::test::expect_bitmap_matches_png;
 using onpdf::test::pump_events;
+using onpdf::test::ScopedTempDir;
 using onpdf::test::spin_until;
 using onpdf::test::testdata;
 
@@ -135,6 +138,42 @@ TEST_F(DocumentSessionTest, NewRenderCancelsPrevious) {
   ASSERT_EQ(rendered_.size(), 1u);
   EXPECT_EQ(rendered_[0].page, 1);
   EXPECT_TRUE(render_failed_.empty());
+}
+
+// #204: 입력한 암호는 SASLprep 결과(전각 → ASCII)로 먼저 열고, 틀리면 원문으로 한 번 더. 둘 다
+// 틀려야 password_required
+TEST_F(DocumentSessionTest, OpenTriesSaslprepThenRawPassword) {
+  const auto wait = [&] {
+    return spin_until(
+        [&] { return !opened_.empty() || !password_.empty() || !failed_.empty(); });
+  };
+  session_.open(testdata_q("encrypted-aes256.pdf"), QStringLiteral("ｕｓｅｒ"));
+  ASSERT_TRUE(wait());
+  ASSERT_EQ(opened_.size(), 1u) << "전각으로 입력해도 ASCII 암호(user) 문서가 열린다";
+  EXPECT_EQ(session_.password(), QStringLiteral("user")) << "세션 암호는 맞은 후보";
+  EXPECT_TRUE(password_.empty());
+
+  // 전각 그대로(SASLprep 없이) 잠근 문서 — qpdf·PDFium 계열 도구나 CLI 가 만든 파일
+  ScopedTempDir dir;
+  const auto raw = dir / "raw.pdf";
+  engine::DocumentSecurity security;
+  security.user_password = "ｕｓｅｒ";
+  security.owner_password = "owner";
+  ASSERT_TRUE(engine::merge_files_safely({{testdata("simple.pdf"), ""}}, raw,
+                                         engine::OutputSecurity::set(security)));
+  opened_.clear();
+  session_.open(QString::fromStdString(onpdf::path_to_utf8(raw)), QStringLiteral("ｕｓｅｒ"));
+  ASSERT_TRUE(wait());
+  ASSERT_EQ(opened_.size(), 1u) << "SASLprep 결과가 틀리면 원문으로";
+  EXPECT_EQ(session_.password(), QStringLiteral("ｕｓｅｒ"));
+  EXPECT_TRUE(password_.empty()) << "중간 실패는 묻지 않는다";
+
+  opened_.clear();
+  session_.open(testdata_q("encrypted-aes256.pdf"), QStringLiteral("ｘｙｚ"));
+  ASSERT_TRUE(wait());
+  pump_events(200);
+  EXPECT_TRUE(opened_.empty());
+  EXPECT_EQ(password_.size(), 1u) << "둘 다 틀리면 한 번만 묻는다";
 }
 
 TEST_F(DocumentSessionTest, StaleOpenIgnored) {

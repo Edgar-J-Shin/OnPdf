@@ -30,6 +30,7 @@
 #include "form_field_editor.h"
 #include "image_import.h"
 #include "outline_panel.h"
+#include "password_prep.h"
 #include "palette.h"
 #include "print_preview_dialog.h"
 #include "search_bar.h"
@@ -810,11 +811,16 @@ void MainWindow::on_insert_pages_action() {
 }
 
 bool MainWindow::insert_pages_from(const QString& path, int at, const QString& password) {
+  return insert_pages_with(path, at, password_candidates(password));
+}
+
+bool MainWindow::insert_pages_with(const QString& path, int at, QStringList candidates) {
   if (!insert_pages_action_->isEnabled() || !view_->has_document() || path.isEmpty()) return false;
   const int count = session_.handle().info().page_count;
   at = std::clamp(at, 0, count);
   if (!warn_signature_once()) return false;
-  pending_insert_ = PendingInsert{path, at};
+  const QString password = candidates.takeFirst();  // 나머지는 암호가 틀리면 조용히 (#204)
+  pending_insert_ = PendingInsert{path, at, std::move(candidates)};
   const QByteArray utf8 = path.toUtf8();
   return edit_->run(std::make_shared<edit::InsertPagesCommand>(
       onpdf::path_from_utf8(std::string(utf8.constData(), static_cast<std::size_t>(utf8.size()))),
@@ -843,6 +849,10 @@ void MainWindow::on_edit_failed(onpdf::ErrorCode code, const QString& message) {
     // 삽입 소스가 암호 문서: 묻고 같은 삽입을 다시 시도한다 (취소하면 끝)
     const PendingInsert pending = *pending_insert_;
     pending_insert_.reset();
+    if (!pending.alternates.isEmpty()) {  // 같은 입력의 다음 후보(원문)로 먼저 (#204)
+      insert_pages_with(pending.path, pending.at, pending.alternates);
+      return;
+    }
     QInputDialog dialog(this);
     dialog.setObjectName(QStringLiteral("insert_password"));
     dialog.setWindowTitle(tr("Password"));
@@ -2192,6 +2202,7 @@ void MainWindow::on_structure_finished(bool cancelled) {
   update_edit_actions();
   if (cancelled) {
     merge_password_attempts_ = 0;
+    merge_password_alternates_.clear();
     // qpdf 작업은 중단할 수 없어 끝까지 돈다. 결과 파일은 지우지 않는다 — 사용자가 덮어쓰기로 고른
     // 기존 파일이나 이전 분할 결과를 지워 버릴 수 있기 때문 (리뷰 C2). 성공했으면 알리기만,
     // 실패했으면 원래 아무것도 없다
@@ -2208,6 +2219,13 @@ void MainWindow::on_structure_finished(bool cancelled) {
     for (auto& input : pending_merge_inputs_) {
       const std::string path = onpdf::path_to_utf8(input.path);
       if (message.rfind(path, 0) != 0) continue;
+      if (auto alt = merge_password_alternates_.find(path);
+          alt != merge_password_alternates_.end() && !alt->second.isEmpty()) {
+        // 같은 입력의 다음 후보(원문)로 먼저 (#204)
+        input.password = alt->second.takeFirst().toStdString();
+        merge_files(pending_merge_inputs_, pending_merge_output_, pending_merge_security_);
+        return;
+      }
       QInputDialog dialog(this);
       dialog.setObjectName(QStringLiteral("merge_password"));
       dialog.setWindowTitle(tr("Password"));
@@ -2218,13 +2236,16 @@ void MainWindow::on_structure_finished(bool cancelled) {
         show_transient(tr("Merge cancelled"));
         return;
       }
-      input.password = dialog.textValue().toStdString();
+      QStringList candidates = password_candidates(dialog.textValue());
+      input.password = candidates.takeFirst().toStdString();
+      merge_password_alternates_[path] = std::move(candidates);
       ++merge_password_attempts_;
       merge_files(pending_merge_inputs_, pending_merge_output_, pending_merge_security_);
       return;
     }
   }
   merge_password_attempts_ = 0;
+  merge_password_alternates_.clear();
   if (!outcome) {
     QMessageBox box(QMessageBox::Warning,
                     kind == StructureKind::kMerge ? tr("Could not merge") : tr("Could not split"),

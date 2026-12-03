@@ -22,13 +22,16 @@
 #include <QMainWindow>
 #include <QPointer>
 #include <QString>
+#include <QStringList>
 #include <chrono>
 #include <cstdint>
 #include <deque>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -111,7 +114,8 @@ class MainWindow : public QMainWindow {
   bool delete_pages(std::vector<int> pages);
   // pages 를 썸네일 행 drop_row(0..쪽 수) 자리로. 자리가 그대로면 아무것도 하지 않고 false
   bool move_pages(std::vector<int> pages, int drop_row);
-  // path 의 PDF 전체를 at 자리에 삽입. 암호가 필요하면 묻고 다시 시도한다
+  // path 의 PDF 전체를 at 자리에 삽입. 암호가 필요하면 묻고 다시 시도한다(입력한 암호는 SASLprep
+  // 결과 → 원문 순, #204)
   bool insert_pages_from(const QString& path, int at, const QString& password = {});
   // 쪽 메뉴·단축키의 대상: 썸네일 목록에 포커스와 선택이 있으면 선택, 아니면 현재 쪽
   [[nodiscard]] std::vector<int> target_pages() const;
@@ -415,6 +419,8 @@ class MainWindow : public QMainWindow {
   QString pending_merge_output_;
   engine::OutputSecurity pending_merge_security_;  // (#195) 재시도도 같은 결과 보안
   int merge_password_attempts_ = 0;
+  std::map<std::string, QStringList>
+      merge_password_alternates_;  // 입력 경로(UTF-8) → 암호가 틀리면 시도할 다음 후보 (#204)
   QToolBar* annotation_toolbar_ = nullptr;
   QActionGroup* tool_group_ = nullptr;
   QAction* tool_actions_[kAnnotationToolCount] = {};  // AnnotationTool 순서
@@ -481,7 +487,10 @@ class MainWindow : public QMainWindow {
   struct PendingInsert {
     QString path;
     int at = 0;
+    QStringList alternates;  // 암호가 틀리면 묻기 전에 시도할 다음 후보 (#204)
   };
+  // candidates 의 첫 암호로 삽입하고 나머지는 pending_insert_ 에 둔다
+  bool insert_pages_with(const QString& path, int at, QStringList candidates);
   std::optional<PendingInsert>
       pending_insert_;             // 암호가 필요하면 물은 뒤 같은 삽입을 다시 시도한다
   bool signature_warned_ = false;  // 서명 문서 구조 편집 경고는 문서마다 한 번

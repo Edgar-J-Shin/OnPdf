@@ -1,6 +1,7 @@
 #include "document_security_dialog.h"
 
 #include "design/components.h"
+#include "password_prep.h"
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -28,9 +29,12 @@ QCheckBox* check(QWidget* parent, const QString& text, const char* name, bool on
   return box;
 }
 
-std::string utf8(const QLineEdit* field) {
-  // macOS 입력기는 한글을 NFD 로 줄 수 있다 — 다른 기기에서 같은 암호로 열리도록 NFC 로
-  return field->text().normalized(QString::NormalizationForm_C).toStdString();
+// 저장에 쓸 암호 바이트: 규격의 SASLprep (#204 — NFKC 를 포함하므로 macOS 입력기의 NFD 한글도
+// 합쳐진다). find_problem 이 거른 뒤라 실패하지 않지만, 실패하면 NFC 원문
+std::string prepared_utf8(const QLineEdit* field) {
+  return saslprep(field->text())
+      .value_or(field->text().normalized(QString::NormalizationForm_C))
+      .toStdString();
 }
 
 }  // namespace
@@ -164,10 +168,25 @@ DocumentSecurityDialog::Problem DocumentSecurityDialog::find_problem() const {
       return {tr("The permissions password must be different from the open password."),
               owner_password_};
   }
-  if (open && utf8(user_password_).size() > engine::kMaxPasswordBytes)
-    return {tr("The password is too long."), user_password_};
-  if (restricted && utf8(owner_password_).size() > engine::kMaxPasswordBytes)
-    return {tr("The password is too long."), owner_password_};
+  // SASLprep (#204): 금지 문자·양방향 위반은 거절, 매핑으로 비면 거절, 길이는 결과 바이트로
+  const auto prep_problem = [](QLineEdit* field) -> Problem {
+    const auto prepped = saslprep(field->text());
+    if (!prepped) {
+      return {prepped.error() == PasswordPrepError::kBidi
+                  ? tr("A password cannot mix right-to-left and left-to-right characters.")
+                  : tr("The password contains characters that cannot be used in a password "
+                       "(control, formatting or unassigned characters)."),
+              field};
+    }
+    if (prepped->isEmpty()) return {tr("The password has no usable characters."), field};
+    if (prepped->toUtf8().size() > static_cast<qsizetype>(engine::kMaxPasswordBytes))
+      return {tr("The password is too long."), field};
+    return {};
+  };
+  if (open)
+    if (Problem p = prep_problem(user_password_); p.field != nullptr) return p;
+  if (restricted)
+    if (Problem p = prep_problem(owner_password_); p.field != nullptr) return p;
   return {};
 }
 
@@ -183,9 +202,9 @@ void DocumentSecurityDialog::clear_error() {
 
 engine::DocumentSecurity DocumentSecurityDialog::security() const {
   engine::DocumentSecurity s;
-  if (open_required_->isChecked()) s.user_password = utf8(user_password_);
+  if (open_required_->isChecked()) s.user_password = prepared_utf8(user_password_);
   if (restrict_->isChecked()) {
-    s.owner_password = utf8(owner_password_);
+    s.owner_password = prepared_utf8(owner_password_);
     s.permissions.print = static_cast<engine::PrintPermission>(print_->currentData().toInt());
     s.permissions.copy = copy_->isChecked();
     s.permissions.modify = modify_->isChecked();
