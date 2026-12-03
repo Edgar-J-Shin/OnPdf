@@ -49,7 +49,9 @@ int usage() {
       "                   [--password PW]   (AES-256 암호·권한. 입력 암호는 권한 암호)\n"
       "  onpdf_cli unprotect <in.pdf> <out.pdf> --password PW        (권한 암호로 암호 해제)\n"
       "  merge·split 결과 보안 (#195): --keep-security (첫/원본 파일의 암호화 그대로) 또는\n"
-      "                   protect 와 같은 --user/--owner/--print/--no-* (없으면 평문)\n",
+      "                   protect 와 같은 --user/--owner/--print/--no-* (없으면 평문)\n"
+      "  암호는 UTF-8 바이트 그대로 쓴다(qpdf 와 같다). 앱은 규격의 SASLprep(전각 → ASCII 등)을\n"
+      "  거친다 (#204)\n",
       stderr);
   return 2;
 }

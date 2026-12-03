@@ -339,6 +339,27 @@ TEST_F(MergeSplitTest, MergeAsksPasswordFromJobResultAndRetries) {
   EXPECT_EQ(window_.document_view()->page_count(), 4);
 }
 
+// #204: 병합 입력 암호도 SASLprep 결과 → 원문 순. 전각으로 입력해도 한 번만 묻고 병합된다
+TEST_F(MergeSplitTest, MergeAcceptsFullwidthPassword) {
+  const auto out = dir_ / "fullwidth.pdf";
+  int asked = 0;
+  when_dialog("merge_password", [&asked](QWidget* w) {
+    auto* dialog = qobject_cast<QInputDialog*>(w);
+    ASSERT_NE(dialog, nullptr);
+    ++asked;
+    dialog->setTextValue(QStringLiteral("ｏｗｎｅｒ"));
+    dialog->accept();
+  });
+  ASSERT_TRUE(window_.merge_files(
+      {{testdata("simple.pdf"), ""}, {testdata("encrypted-aes256.pdf"), ""}}, q(out)));
+  ASSERT_TRUE(spin_until([&] {
+    return window_.windowTitle().contains(QStringLiteral("fullwidth.pdf")) &&
+           window_.document_view()->has_document();
+  }));
+  EXPECT_EQ(asked, 1);
+  EXPECT_EQ(window_.document_view()->page_count(), 4);
+}
+
 TEST_F(MergeSplitTest, SplitAsksToSaveModifiedDocumentFirst) {
   open_copy("simple.pdf");
   window_.rotate_current_page(1);

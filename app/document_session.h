@@ -11,6 +11,7 @@
 #include <QImage>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <cstdint>
 #include <memory>
 
@@ -24,6 +25,7 @@ class DocumentSession : public QObject {
   ~DocumentSession() override;
 
   // 열기를 워커에 맡긴다. 이전 열기 요청의 결과는 무시된다. 성공하면 기존 문서를 닫고 교체한다.
+  // 입력한 암호는 SASLprep 결과 → NFC 원문 순으로 시도한다 (password_candidates, #204)
   void open(const QString& path, const QString& password = {});
   // page_index 를 scale(포인트당 픽셀) 로 렌더한다. 대기 중인 이전 렌더는 취소된다.
   void render_page(int page_index, float scale, qreal device_pixel_ratio);
@@ -57,6 +59,9 @@ class DocumentSession : public QObject {
   void render_process_unavailable(const QString& reason);  // (#137) 띄울 수 없음 → 워커 폴백
 
  private:
+  // candidates[index] 로 연다. 암호가 틀리고 다음 후보가 있으면 그것으로 다시, 없으면 password_required
+  void try_open(const QString& path, const QStringList& candidates, int index);
+
   engine::PdfiumWorker& worker_;
   UiDispatcher& dispatcher_;
   engine::DocumentHandle handle_;

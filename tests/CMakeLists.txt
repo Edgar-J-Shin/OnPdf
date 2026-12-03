@@ -139,6 +139,7 @@ if(ONPDF_BUILD_APP)
     app/annotation_test.cpp
     app/merge_split_test.cpp
     app/document_security_test.cpp
+    app/password_prep_test.cpp
     app/text_tool_test.cpp
     app/text_line_tool_test.cpp
     app/image_tool_test.cpp

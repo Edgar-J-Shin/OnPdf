@@ -141,6 +141,32 @@ TEST(DocumentSecurityDialog, NormalizesKoreanPasswordToNfc) {
   EXPECT_EQ(dialog.security().user_password, "한글") << "NFC";
 }
 
+// #204: 새 암호는 SASLprep 결과(전각 → ASCII 등). 금지 문자·양방향 위반은 그 칸에 안내
+TEST(DocumentSecurityDialog, AppliesSaslprepAndRejectsProhibitedCharacters) {
+  DocumentSecurityDialog dialog({});
+  fill_security(&dialog, QStringLiteral("ＡＢＣ"), QStringLiteral("ﬁsh 1"), true);
+  EXPECT_TRUE(dialog.problem().isEmpty());
+  EXPECT_EQ(dialog.security().user_password, "ABC") << "전각";
+  EXPECT_EQ(dialog.security().owner_password, "fish 1") << "합자·NBSP";
+  // 제어 문자가 든 열기 암호 → 열기 암호 칸
+  fill_security(&dialog, QStringLiteral("ab\u0001"), QStringLiteral("owner"), true);
+  EXPECT_FALSE(dialog.problem().isEmpty());
+  dialog.accept();
+  EXPECT_EQ(dialog.error_field(), child<QLineEdit>(&dialog, "user_password"));
+  EXPECT_EQ(dialog.result(), QDialog::Rejected);
+  // RTL·LTR 이 섞인 권한 암호 → 권한 암호 칸
+  fill_security(&dialog, QStringLiteral("abc"), QStringLiteral("שלום abc"), true);
+  dialog.accept();
+  EXPECT_EQ(dialog.error_field(), child<QLineEdit>(&dialog, "owner_password"));
+  // 매핑으로 비는 암호(소프트 하이픈만) → 거절
+  fill_security(&dialog, QStringLiteral("­"), QString(), true);
+  EXPECT_FALSE(dialog.problem().isEmpty());
+  // 길이는 SASLprep 결과 바이트로: 전각 64자는 UTF-8 192 바이트지만 ASCII 64 바이트가 된다
+  fill_security(&dialog, QString(64, QChar(0xFF21)), QString(), true);
+  EXPECT_TRUE(dialog.problem().isEmpty());
+  EXPECT_EQ(dialog.security().user_password.size(), 64u);
+}
+
 class DocumentSecurityTest : public ::testing::Test {
  protected:
   DocumentSecurityTest() : worker_(options()), window_(worker_, dispatcher_) {
