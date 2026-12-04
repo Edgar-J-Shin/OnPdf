@@ -444,6 +444,31 @@ TEST(Redaction, PreviewReportsReasons) {
   }
 }
 
+// 한 쪽에서 qpdf 가 거절하는 표시(공유 Form 줄)와 문제없는 표시(빈 영역)가 같이 있으면 거절되는
+// 표시만 건너뛴다 — 예전에는 쪽 단위 거절이 그 쪽의 모든 표시에 붙었다 (#211)
+TEST(Redaction, RefusalOnPageSkipsOnlyTheRefusedMark) {
+  auto doc = PdfiumDocument::open(testdata("text-lines-form.pdf"));
+  ASSERT_TRUE(doc);
+  const std::vector<RedactionMark> marks = {
+      mark_of(*doc, 2, "Shared form line"),
+      RedactionMark{2, Rect{300, 400, 80, 40}},  // 빈 영역 — 덮개만
+      mark_of(*doc, 0, "Inside form first"),     // 다른 쪽 — 영향 없음
+  };
+  auto preview = doc->preview_redaction(marks, {});
+  ASSERT_TRUE(preview) << preview.error().message;
+  ASSERT_EQ(preview->marks.size(), 3u);
+  EXPECT_EQ(preview->marks[0].skip, RedactionSkip::kSharedForm);
+  EXPECT_EQ(preview->marks[1].skip, RedactionSkip::kNone);
+  EXPECT_EQ(preview->marks[2].skip, RedactionSkip::kNone);
+  EXPECT_GT(preview->marks[2].glyphs, 0);
+  // 앱의 "나머지 적용" 과 같이 통과한 표시만 적용하면 된다
+  auto ok = doc->redact({marks[1], marks[2]}, {});
+  ASSERT_TRUE(ok) << ok.error().message;
+  EXPECT_NE(all_text(*doc, 2).find("Shared form line"), std::string::npos);
+  EXPECT_EQ(all_text(*doc, 0).find("Inside form first"), std::string::npos);
+  EXPECT_TRUE(doc->has_redactions());
+}
+
 TEST(Redaction, MultiPageOneToken) {
   auto doc = PdfiumDocument::open(testdata("redact-image.pdf"));
   ASSERT_TRUE(doc);
