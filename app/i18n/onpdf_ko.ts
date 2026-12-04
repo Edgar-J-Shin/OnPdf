@@ -1015,6 +1015,10 @@ Please use other characters.</source>
         <translation>분할 파일을 저장할 폴더</translation>
     </message>
     <message>
+        <source>Move Annotation</source>
+        <translation>주석 이동</translation>
+    </message>
+    <message>
         <source>Redact</source>
         <translation>리댁션</translation>
     </message>

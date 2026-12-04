@@ -175,6 +175,10 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
             update_property_buttons();
           });
   connect(view_, &DocumentView::text_move_requested, this, &MainWindow::on_text_move_requested);
+  connect(view_, &DocumentView::annotation_move_requested, this,
+          &MainWindow::on_annotation_move_requested);
+  connect(view_, &DocumentView::annotation_nudge_requested, this,
+          &MainWindow::on_annotation_nudge_requested);
   connect(view_, &DocumentView::text_delete_requested, this, &MainWindow::on_text_delete_requested);
   connect(view_, &DocumentView::text_edit_requested, this, &MainWindow::on_text_edit_requested);
   connect(view_, &DocumentView::image_requested, this, &MainWindow::on_image_requested);
@@ -209,6 +213,11 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
     update_edit_actions();
     update_title();
     announce_line_edit();
+    if (annotation_move_reselect_ && !edit_->busy()) {  // (#217)
+      const AnnotationMoveReselect r =
+          std::exchange(annotation_move_reselect_, std::nullopt).value();
+      view_->reselect_annotation(r.page, r.command->annotation_id());
+    }
     flush_pending_nudge();
     if (!edit_->busy()) form_in_flight_ = false;
     flush_form_commands();
@@ -602,6 +611,7 @@ QString MainWindow::command_label(std::string_view id) const {
   if (id == "set_annotation_border_width") return tr("Change Line Width");
   if (id == "set_annotation_opacity") return tr("Change Opacity");
   if (id == "remove_annotation") return tr("Delete Annotation");
+  if (id == "move_annotation") return tr("Move Annotation");
   if (id == "set_annotation_color") return tr("Change Annotation Color");
   if (id == "set_annotation_contents") return tr("Edit Note");
   if (id == "redact") return tr("Redact");
@@ -659,6 +669,8 @@ void MainWindow::update_edit_actions() {
   // 도구는 권한으로만 켜고 끈다. 바쁨·저장·인쇄 중에는 요청(annotation_edits_allowed_)만 막아
   // 도구가 유지된다 (리뷰 W1)
   annotation_edits_allowed_ = idle && can_annotate;
+  view_->set_annotation_movable(annotation_edits_allowed_);  // 끌기 (#217)
+  view_->set_annotation_nudge_enabled(can_annotate);         // 화살표: 바쁘면 모은다
   for (QAction* action : tool_actions_) {
     if (action == nullptr) continue;
     const bool select = action == tool_actions_[0];
@@ -1602,11 +1614,40 @@ bool MainWindow::run_add_image(int page, engine::ImageSpec spec) {
   return true;
 }
 
+// ---------------------------------------------------------------- 주석 이동 (#217)
+
+void MainWindow::on_annotation_move_requested(int page, const QString& id, onpdf::Point delta) {
+  if (!annotation_edits_allowed_ || id.isEmpty()) return;
+  run_annotation_move(page, id.toStdString(), delta, false);
+}
+
+void MainWindow::on_annotation_nudge_requested(int page, const QString& id, onpdf::Point delta) {
+  if (!view_->has_document() || !session_.handle().info().permissions.annotate || id.isEmpty())
+    return;
+  const std::vector<std::string> ids{id.toStdString()};
+  if (pending_nudge_ &&
+      (!pending_nudge_->annotation || pending_nudge_->page != page || pending_nudge_->ids != ids))
+    pending_nudge_.reset();
+  if (!pending_nudge_) pending_nudge_ = PendingNudge{page, ids, {0.0, 0.0}, true};
+  pending_nudge_->delta.x += delta.x;
+  pending_nudge_->delta.y += delta.y;
+  flush_pending_nudge();
+}
+
+void MainWindow::run_annotation_move(int page, const std::string& id, onpdf::Point delta,
+                                     bool keyboard) {
+  if (!warn_signature_once()) return;
+  auto command = std::make_shared<edit::MoveAnnotationCommand>(page, id, delta, keyboard);
+  if (edit_->run(command) && id.starts_with('#'))
+    annotation_move_reselect_ = AnnotationMoveReselect{page, std::move(command)};
+}
+
 void MainWindow::on_object_nudge_requested(int page, const std::vector<std::string>& ids,
                                            onpdf::Point delta) {
   if (!view_->has_document() || !session_.handle().info().permissions.modify_contents) return;
   if (has_foreign_object(ids)) return explain_locked_object();
-  if (pending_nudge_ && (pending_nudge_->page != page || pending_nudge_->ids != ids))
+  if (pending_nudge_ &&
+      (pending_nudge_->annotation || pending_nudge_->page != page || pending_nudge_->ids != ids))
     pending_nudge_.reset();
   if (!pending_nudge_) pending_nudge_ = PendingNudge{page, ids, {0.0, 0.0}};
   pending_nudge_->delta.x += delta.x;
@@ -1615,11 +1656,15 @@ void MainWindow::on_object_nudge_requested(int page, const std::vector<std::stri
 }
 
 void MainWindow::flush_pending_nudge() {
-  if (!pending_nudge_ || !content_edits_allowed_ || edit_->busy())
-    return;  // 끝나면 state_changed 에서 다시
+  if (!pending_nudge_ || edit_->busy()) return;  // 끝나면 state_changed 에서 다시
+  if (!(pending_nudge_->annotation ? annotation_edits_allowed_ : content_edits_allowed_)) return;
   const PendingNudge nudge = std::move(*pending_nudge_);
   pending_nudge_.reset();
   if (nudge.delta.x == 0.0 && nudge.delta.y == 0.0) return;
+  if (nudge.annotation) {
+    run_annotation_move(nudge.page, nudge.ids.front(), nudge.delta, true);
+    return;
+  }
   if (!warn_signature_once()) return;
   edit_->run(std::make_shared<edit::MoveObjectsCommand>(nudge.page, nudge.ids, nudge.delta, true));
 }

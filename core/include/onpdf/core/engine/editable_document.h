@@ -120,6 +120,11 @@ class EditableDocument {
   [[nodiscard]] virtual Result<void> set_annotation_border_width(int page_index,
                                                                  std::string_view id,
                                                                  double width) = 0;
+  // 주석을 쪽 포인트 delta 만큼 옮긴다 (#217, annotation_movable 종류만 — 그 밖은 kUnsupported).
+  // /Rect·InkList 를 같은 사용자 좌표 Δ 만큼 옮기고(회전 쪽에서도 화면 방향) AP 는 지운다 — PDFium
+  // 이 다시 그린다. NM 이 없으면 부여한다: 돌려주는 값이 그 뒤의 id
+  [[nodiscard]] virtual Result<std::string> move_annotation(int page_index, std::string_view id,
+                                                            Point delta_pt) = 0;
 
   // ---- 텍스트 객체 (쪽 콘텐츠, #45). 정체성은 마크 콘텐츠 "OnPdf" 의 id 파라미터 ----
   // 줄마다 텍스트 객체를 만들고 쪽 콘텐츠를 다시 생성한다. 폰트는 spec.font.key 로 문서가 캐시해

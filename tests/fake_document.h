@@ -740,6 +740,24 @@ class FakeDocument final : public engine::EditableDocument {
     a->snap.has_border = true;
     return {};
   }
+  [[nodiscard]] Result<std::string> move_annotation(int page, std::string_view id,
+                                                    Point delta) override {
+    FakeAnnot* a = find_mutable(page, id);
+    if (a == nullptr) return make_error(ErrorCode::kInvalidArgument, "annotation not found");
+    if (!engine::annotation_movable(a->snap.kind))
+      return make_error(ErrorCode::kUnsupported, "annotation kind cannot be moved");
+    if (a->snap.id.empty()) a->snap.id = "fake-" + std::to_string(next_nm_++);
+    a->has_ap = false;
+    a->rect.x += delta.x;  // 가짜 문서는 쪽 포인트만 쓴다 (회전 없음)
+    a->rect.y += delta.y;
+    a->snap.rect = {a->rect.x, a->rect.y, a->rect.right(), a->rect.bottom()};
+    for (auto& stroke : a->snap.ink)
+      for (Point& p : stroke) {
+        p.x += delta.x;
+        p.y += delta.y;
+      }
+    return a->snap.id;
+  }
   // 테스트용: 다른 프로그램이 /BS /W 로 만든 주석을 흉내 낸다 (/Border 는 없음)
   void set_bs(int page, std::string_view id) {
     if (FakeAnnot* a = find_mutable(page, id)) {

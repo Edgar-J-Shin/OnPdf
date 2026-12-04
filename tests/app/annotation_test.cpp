@@ -385,6 +385,121 @@ TEST_F(AnnotationTest, SquareDragCreatesShapeAndTinyDragDoesNot) {
   EXPECT_EQ(view()->annotations(0)->size(), 1u);
 }
 
+// 이동 (#217): 그린 펜 선을 선택 도구로 끌어 옮기고, 실행 취소로 돌아온다. 옮긴 뒤에도 선택이
+// 남는다
+TEST_F(AnnotationTest, PenStrokeDragsToNewPlaceAndUndoes) {
+  open_copy("simple.pdf");
+  ASSERT_TRUE(wait_annotations(0, 0));
+  use_tool(AnnotationTool::kPen);
+  drag(view()->page_point_to_viewport(0, {100, 400}),
+       view()->page_point_to_viewport(0, {200, 420}));
+  ASSERT_TRUE(wait_annotations(0, 1));
+  const engine::AnnotationInfo before = (*view()->annotations(0))[0];
+  use_tool(AnnotationTool::kSelect);
+  const onpdf::Point grab{before.rect.x + before.rect.w / 2, before.rect.y + before.rect.h / 2};
+  send_mouse(QEvent::MouseMove, view()->page_point_to_viewport(0, grab), Qt::NoButton,
+             Qt::NoButton);
+  EXPECT_EQ(view()->viewport()->cursor().shape(), Qt::SizeAllCursor);
+  drag(view()->page_point_to_viewport(0, grab),
+       view()->page_point_to_viewport(0, {grab.x + 50, grab.y + 100}));
+  ASSERT_TRUE(wait_idle());
+  ASSERT_TRUE(spin_until([&] {
+    const auto* list = view()->annotations(0);
+    return list != nullptr && list->size() == 1 && (*list)[0].rect.y > before.rect.y + 90;
+  }));
+  const engine::AnnotationInfo after = (*view()->annotations(0))[0];
+  EXPECT_EQ(after.id, before.id);
+  EXPECT_NEAR(after.rect.x, before.rect.x + 50, 4.0);  // 펜 /Rect 는 선 굵기만큼 다시 잡힌다
+  EXPECT_NEAR(after.rect.y, before.rect.y + 100, 4.0);
+  EXPECT_TRUE(window_.undo_action()->text().contains(QStringLiteral("주석 이동")));
+  ASSERT_TRUE(spin_until([&] { return view()->selected_annotation().has_value(); }))
+      << "옮긴 주석이 계속 선택돼 있다";
+  EXPECT_EQ(view()->selected_annotation()->id, before.id);
+  ASSERT_TRUE(window_.edit_controller()->undo());
+  ASSERT_TRUE(wait_idle());
+  ASSERT_TRUE(spin_until([&] {
+    const auto* list = view()->annotations(0);
+    return list != nullptr && list->size() == 1 && (*list)[0].rect.y < before.rect.y + 10;
+  }));
+  EXPECT_NEAR((*view()->annotations(0))[0].rect.x, before.rect.x, 4.0);
+}
+
+// 화살표: 1pt·Shift 10pt, 연타는 실행 취소 한 단계
+TEST_F(AnnotationTest, ArrowKeysNudgeSelectedShapeAsOneUndoStep) {
+  open_copy("simple.pdf");
+  ASSERT_TRUE(wait_annotations(0, 0));
+  use_tool(AnnotationTool::kSquare);
+  drag(view()->page_point_to_viewport(0, {100, 440}),
+       view()->page_point_to_viewport(0, {300, 520}));
+  ASSERT_TRUE(wait_annotations(0, 1));
+  const onpdf::Rect start = (*view()->annotations(0))[0].rect;
+  use_tool(AnnotationTool::kSelect);
+  click(view()->page_point_to_viewport(0, {200, 480}));
+  ASSERT_TRUE(view()->selected_annotation().has_value());
+  for (int i = 0; i < 3; ++i) {
+    QKeyEvent right(QEvent::KeyPress, Qt::Key_Right, Qt::NoModifier);
+    QApplication::sendEvent(view(), &right);
+  }
+  QKeyEvent down(QEvent::KeyPress, Qt::Key_Down, Qt::ShiftModifier);
+  QApplication::sendEvent(view(), &down);
+  ASSERT_TRUE(wait_idle());
+  ASSERT_TRUE(spin_until([&] {
+    const auto* list = view()->annotations(0);
+    return list != nullptr && list->size() == 1 &&
+           std::abs((*list)[0].rect.y - (start.y + 10)) < 0.05 &&
+           std::abs((*list)[0].rect.x - (start.x + 3)) < 0.05;
+  }));
+  EXPECT_TRUE(window_.undo_action()->text().contains(QStringLiteral("주석 이동")));
+  ASSERT_TRUE(window_.edit_controller()->undo());  // 한 번에 처음 자리로
+  ASSERT_TRUE(wait_idle());
+  ASSERT_TRUE(spin_until([&] {
+    const auto* list = view()->annotations(0);
+    return list != nullptr && list->size() == 1 && std::abs((*list)[0].rect.x - start.x) < 0.05 &&
+           std::abs((*list)[0].rect.y - start.y) < 0.05;
+  }));
+  EXPECT_TRUE(window_.undo_action()->text().contains(QStringLiteral("사각형 추가")));
+}
+
+// 형광펜은 글자에 붙은 표시라 끌어도 옮겨지지 않는다 (선택만)
+TEST_F(AnnotationTest, HighlightIsNotMovable) {
+  open_copy("simple.pdf");
+  ASSERT_TRUE(wait_annotations(0, 0));
+  ASSERT_TRUE(wait_text(0));
+  use_tool(AnnotationTool::kHighlight);
+  drag_first_word();
+  ASSERT_TRUE(wait_annotations(0, 1));
+  const onpdf::Rect start = (*view()->annotations(0))[0].rect;
+  use_tool(AnnotationTool::kSelect);
+  const onpdf::Point grab{start.x + start.w / 2, start.y + start.h / 2};
+  drag(view()->page_point_to_viewport(0, grab),
+       view()->page_point_to_viewport(0, {grab.x + 40, grab.y + 80}));
+  ASSERT_TRUE(wait_idle());
+  EXPECT_TRUE(window_.undo_action()->text().contains(QStringLiteral("하이라이트 추가")));
+  EXPECT_NEAR((*view()->annotations(0))[0].rect.y, start.y, 0.05);
+}
+
+// 다른 프로그램의 메모(NM 없음, "#index"): 첫 이동에서 NM 이 붙어도 선택이 이어진다
+TEST_F(AnnotationTest, ForeignNoteMovesAndStaysSelected) {
+  open_copy("annotations.pdf");
+  ASSERT_TRUE(spin_until([&] { return view()->annotations(0) != nullptr; }));
+  const engine::AnnotationInfo* note = nullptr;
+  for (const auto& a : *view()->annotations(0))
+    if (a.kind == engine::AnnotationKind::kText) note = &a;
+  ASSERT_NE(note, nullptr);
+  ASSERT_EQ(note->id.front(), '#');
+  const onpdf::Rect start = note->rect;
+  const onpdf::Point grab{start.x + start.w / 2, start.y + start.h / 2};
+  drag(view()->page_point_to_viewport(0, grab),
+       view()->page_point_to_viewport(0, {grab.x + 30, grab.y + 40}));
+  ASSERT_TRUE(wait_idle());
+  ASSERT_TRUE(spin_until([&] {
+    const auto sel = view()->selected_annotation();
+    return sel.has_value() && sel->id.rfind("onpdf-", 0) == 0;
+  })) << "새 NM 으로 다시 선택";
+  EXPECT_NEAR(view()->selected_annotation()->rect.x, start.x + 30, 0.05);
+  EXPECT_NEAR(view()->selected_annotation()->rect.y, start.y + 40, 0.05);
+}
+
 TEST_F(AnnotationTest, ReselectDoesNotLeakIntoNextDocument) {
   const auto copy = open_copy("simple.pdf");
   ASSERT_TRUE(wait_annotations(0, 0));

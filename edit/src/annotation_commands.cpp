@@ -236,4 +236,34 @@ Result<engine::ChangeSet> SetAnnotationOpacityCommand::undo(engine::EditableDocu
   return page_change({page_});
 }
 
+// ---------------------------------------------------------------- 이동 (#217)
+
+MoveAnnotationCommand::MoveAnnotationCommand(int page, std::string id, Point delta, bool keyboard)
+    : page_(page), annotation_id_(std::move(id)), delta_(delta), keyboard_(keyboard) {}
+
+Result<engine::ChangeSet> MoveAnnotationCommand::execute(engine::EditableDocument& doc) {
+  auto moved = doc.move_annotation(page_, annotation_id_, delta_);
+  if (!moved) return std::unexpected(moved.error());
+  annotation_id_ = std::move(*moved);  // "#index" 였으면 부여된 NM
+  executed_ = true;
+  return page_change({page_});
+}
+
+Result<engine::ChangeSet> MoveAnnotationCommand::undo(engine::EditableDocument& doc) {
+  if (!executed_) return make_error(ErrorCode::kInvalidState, "undo before execute");
+  auto moved = doc.move_annotation(page_, annotation_id_, {-delta_.x, -delta_.y});
+  if (!moved) return std::unexpected(moved.error());
+  return page_change({page_});
+}
+
+bool MoveAnnotationCommand::merge_with(const Command& next) {
+  const auto* other = dynamic_cast<const MoveAnnotationCommand*>(&next);
+  if (other == nullptr || !keyboard_ || !other->keyboard_ || other->page_ != page_ ||
+      other->annotation_id_ != annotation_id_)
+    return false;
+  delta_.x += other->delta_.x;
+  delta_.y += other->delta_.y;
+  return true;
+}
+
 }  // namespace onpdf::edit

@@ -5,6 +5,7 @@
 #include "onpdf/core/engine/pdfium_worker.h"
 #include "onpdf/core/view/search.h"
 #include "onpdf/core/view/text_index.h"
+#include "onpdf/edit/annotation_commands.h"
 #include "onpdf/edit/font_catalog.h"
 #include "onpdf/edit/font_face.h"
 #include "onpdf/edit/form_commands.h"
@@ -262,6 +263,10 @@ class MainWindow : public QMainWindow {
                                   onpdf::Rect after);
   void on_text_width_requested(int page, const QString& box, double left_x, double width);
   void on_object_nudge_requested(int page, const std::vector<std::string>& ids, onpdf::Point delta);
+  // 펜·도형·메모 이동 (#217): 끌기는 바로, 화살표는 바쁘면 모았다가
+  void on_annotation_move_requested(int page, const QString& id, onpdf::Point delta);
+  void on_annotation_nudge_requested(int page, const QString& id, onpdf::Point delta);
+  void run_annotation_move(int page, const std::string& id, onpdf::Point delta, bool keyboard);
   void explain_locked_object();  // 기존 이미지 편집을 막은 이유 (#57)
   void on_form_field_clicked(int page, const onpdf::engine::FormWidgetInfo& widget);
   void on_form_text_committed(int page, const onpdf::engine::FormWidgetInfo& widget,
@@ -503,7 +508,14 @@ class MainWindow : public QMainWindow {
     int page = 0;
     std::vector<std::string> ids;
     onpdf::Point delta;
+    bool annotation = false;  // 주석 이동 (#217) — ids 는 주석 id 하나
   };
+  // "#index" 주석은 첫 이동에서 NM 이 붙어 뷰가 선택을 푼다 → 끝나면 새 id 로 다시 고른다 (#217)
+  struct AnnotationMoveReselect {
+    int page = 0;
+    std::shared_ptr<edit::MoveAnnotationCommand> command;
+  };
+  std::optional<AnnotationMoveReselect> annotation_move_reselect_;
   std::optional<PendingNudge> pending_nudge_;
   // 폼 Command 대기열 (#51): Tab 으로 연달아 입력하면 앞 편집이 끝나기 전에 다음 확정이 온다
   std::deque<std::shared_ptr<edit::Command>> pending_form_commands_;

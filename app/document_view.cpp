@@ -1238,6 +1238,34 @@ std::optional<DocumentView::SelectedTextBox> DocumentView::text_box_at(int page,
   return box.empty() ? std::nullopt : text_box_by_id(page, box);
 }
 
+void DocumentView::set_annotation_movable(bool movable) {
+  if (annotation_movable_ == movable) return;
+  annotation_movable_ = movable;
+  if (!movable && drag_ == Drag::kMoveAnnotation) cancel_annotation_drag();
+  update_hover(viewport()->mapFromGlobal(QCursor::pos()));
+}
+
+void DocumentView::cancel_annotation_drag() {
+  if (drag_ == Drag::kMoveAnnotation) drag_ = Drag::kNone;
+  move_delta_ = {};
+  if (selected_annot_) update_page(selected_annot_->page);
+}
+
+void DocumentView::reselect_annotation(int page, const std::string& id) {
+  if (id.empty() || tool_ != AnnotationTool::kSelect) return;
+  if (const auto it = annot_cache_.find(page); it != annot_cache_.end() && it->second) {
+    for (const engine::AnnotationInfo& a : *it->second) {
+      if (a.id != id || !a.editable) continue;
+      selected_annot_ = SelectedAnnotation{page, a};
+      update_page(page);
+      emit annotation_reselected(a);
+      return;
+    }
+  }
+  reselect_page_ = page;  // 목록이 아직 없으면 도착할 때 고른다
+  reselect_id_ = id;
+}
+
 void DocumentView::set_text_editable(bool editable) {
   if (text_editable_ == editable) return;
   text_editable_ = editable;
@@ -1546,6 +1574,7 @@ void DocumentView::clear_annotation_selection() {
       reselect_page_ >= 0;  // 조용히 재선택을 기다리던 중이면 해제 신호는 지금 낸다
   reselect_page_ = -1;
   reselect_id_.clear();
+  if (drag_ == Drag::kMoveAnnotation) cancel_annotation_drag();
   if (!selected_annot_ && !pending) return;
   const int page = selected_annot_ ? selected_annot_->page : -1;
   selected_annot_.reset();
@@ -1559,9 +1588,14 @@ void DocumentView::paint_annotations(QPainter& painter, int page, const QRectF& 
     const onpdf::Rect& r = selected_annot_->info.rect;
     painter.setBrush(Qt::NoBrush);
     painter.setPen(design::selection_pen());
-    painter.drawRect(
+    const QRectF box =
         QRectF(page_logical.x() + r.x * k, page_logical.y() + r.y * k, r.w * k, r.h * k)
-            .adjusted(-2, -2, 2, 2));
+            .adjusted(-2, -2, 2, 2);
+    painter.drawRect(box);
+    if (drag_ == Drag::kMoveAnnotation) {  // 놓을 자리 (#217)
+      painter.setPen(design::selection_pen(true, 1, Qt::DashLine));
+      painter.drawRect(box.translated(move_delta_.x * k, move_delta_.y * k));
+    }
   }
   // 기존 줄 (#65): hover 는 점선(불가 줄은 회색), 선택은 실선 2px (핸들 없음)
   if (hovered_line_ && hovered_line_->first == page &&
@@ -1936,7 +1970,9 @@ void DocumentView::update_hover(QPointF viewport_pos) {
     }
     if (tool_ == AnnotationTool::kSelect) {
       if (const engine::AnnotationInfo* a = annotation_at(page, pt)) {
-        cursor = Qt::PointingHandCursor;
+        cursor = annotation_movable_ && a->editable && engine::annotation_movable(a->kind)
+                     ? Qt::SizeAllCursor  // 끌어 옮길 수 있다 (#217)
+                     : Qt::PointingHandCursor;
         if (a->kind == engine::AnnotationKind::kText && !a->contents.empty())
           tooltip = QString::fromStdString(a->contents);
       } else if (const engine::FormWidgetInfo* widget = widget_at(page, pt)) {
@@ -2042,6 +2078,33 @@ void DocumentView::wheelEvent(QWheelEvent* event) {
 
 void DocumentView::keyPressEvent(QKeyEvent* event) {
   QScrollBar* v = verticalScrollBar();
+  // 화살표: 선택한 펜·도형·메모를 1pt(Shift 10pt) 옮긴다 (#217)
+  if (selected_annot_ && annotation_nudge_enabled_ && selected_annot_->info.editable &&
+      engine::annotation_movable(selected_annot_->info.kind) &&
+      (event->key() == Qt::Key_Left || event->key() == Qt::Key_Right ||
+       event->key() == Qt::Key_Up || event->key() == Qt::Key_Down)) {
+    const double step = (event->modifiers() & Qt::ShiftModifier) ? 10.0 : 1.0;
+    onpdf::Point delta{event->key() == Qt::Key_Left    ? -step
+                       : event->key() == Qt::Key_Right ? step
+                                                       : 0.0,
+                       event->key() == Qt::Key_Up     ? -step
+                       : event->key() == Qt::Key_Down ? step
+                                                      : 0.0};
+    const engine::PageSize size = layout_->page_size_pt(selected_annot_->page);
+    onpdf::Rect& b = selected_annot_->info.rect;
+    delta.x = std::clamp(delta.x, -b.x, std::max(-b.x, size.width - b.right()));
+    delta.y = std::clamp(delta.y, -b.y, std::max(-b.y, size.height - b.bottom()));
+    if (delta.x != 0.0 || delta.y != 0.0) {
+      // 보이는 선택 테두리를 바로 옮겨 연타가 누적되게 한다 (목록이 새로 오면 실제 값으로 바뀐다)
+      b.x += delta.x;
+      b.y += delta.y;
+      update_page(selected_annot_->page);
+      emit annotation_nudge_requested(selected_annot_->page,
+                                      QString::fromStdString(selected_annot_->info.id), delta);
+    }
+    event->accept();
+    return;
+  }
   // 화살표: 선택한 객체를 1pt(Shift 10pt) 옮긴다 (#49). 선택이 없으면 기존 스크롤
   if (selected_text_ && nudge_enabled_ &&
       (event->key() == Qt::Key_Left || event->key() == Qt::Key_Right ||
@@ -2282,7 +2345,19 @@ void DocumentView::mousePressEvent(QMouseEvent* event) {
         if (previous_page >= 0 && previous_page != page) update_page(previous_page);
         update_page(page);
         emit annotation_selected(true, info);
-        if (same && click_count_ == 2) emit annotation_edit_requested(page, info);
+        if (same && click_count_ == 2) {
+          emit annotation_edit_requested(page, info);
+          drag_ = Drag::kNone;
+          return;
+        }
+        // 펜·도형·메모는 누른 채 끌면 옮긴다 (#217). 문턱 전에 놓으면 선택만
+        if (click_count_ == 1 && annotation_movable_ && info.editable &&
+            engine::annotation_movable(info.kind)) {
+          move_start_pt_ = pt;
+          move_delta_ = {};
+          drag_ = Drag::kMoveAnnotation;
+          return;
+        }
         drag_ = Drag::kNone;
         return;
       }
@@ -2425,6 +2500,21 @@ void DocumentView::mouseMoveEvent(QMouseEvent* event) {
     }
     return;
   }
+  if (drag_ == Drag::kMoveAnnotation) {
+    if (selected_annot_) {
+      const int page = selected_annot_->page;
+      const onpdf::Point now = page_point_on(page, event->position());
+      onpdf::Point delta{now.x - move_start_pt_.x, now.y - move_start_pt_.y};
+      // 주석이 쪽 밖으로 나가지 않게 Δ 를 클램프 (텍스트 상자와 같은 규칙)
+      const engine::PageSize size = layout_->page_size_pt(page);
+      const onpdf::Rect& b = selected_annot_->info.rect;
+      delta.x = std::clamp(delta.x, -b.x, std::max(-b.x, size.width - b.right()));
+      delta.y = std::clamp(delta.y, -b.y, std::max(-b.y, size.height - b.bottom()));
+      move_delta_ = delta;
+      update_page(page);
+    }
+    return;
+  }
   if (drag_ == Drag::kMoveText) {
     if (selected_text_) {
       const int page = selected_text_->page;
@@ -2521,6 +2611,18 @@ void DocumentView::mouseReleaseEvent(QMouseEvent* event) {
         } else {
           emit object_resize_requested(selected_text_->page, key, b, r);
         }
+      }
+    }
+    return;
+  }
+  if (drag_ == Drag::kMoveAnnotation) {
+    drag_ = Drag::kNone;
+    const onpdf::Point delta = std::exchange(move_delta_, {});
+    if (selected_annot_) {
+      update_page(selected_annot_->page);
+      if (std::abs(delta.x) >= kMoveThresholdPt || std::abs(delta.y) >= kMoveThresholdPt) {
+        emit annotation_move_requested(selected_annot_->page,
+                                       QString::fromStdString(selected_annot_->info.id), delta);
       }
     }
     return;
