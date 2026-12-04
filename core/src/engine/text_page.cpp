@@ -16,6 +16,30 @@ namespace onpdf::engine {
 
 namespace {
 
+// 마크업 주석용 상자 (#215): 진행 방향(쪽 좌표에서 가로·세로 중 큰 쪽)의 길이는 글리프 상자 그대로,
+// 직각 방향만 FPDFText_GetLooseCharBox(글꼴 ascent/descent 기준)로. 비스듬한 글·비정상 값은 글리프
+// 상자 — 글꼴 값이 없거나 망가진 문서에서 주석이 엉뚱하게 커지지 않게
+Rect markup_box_of(FPDF_TEXTPAGE tp, int i, const detail::PageSpace& space, const Rect& glyph,
+                   double ox, double oy, double dx, double dy, double size) {
+  FS_RECTF loose{};
+  if (!FPDFText_GetLooseCharBox(tp, i, &loose)) return glyph;
+  const Rect lb = space.to_rect(loose.left, loose.right, loose.bottom, loose.top);
+  if (lb.w <= 0.0 || lb.h <= 0.0) return glyph;
+  const Point p0 = space.to_pt(ox, oy);
+  const Point p1 = space.to_pt(ox + dx, oy + dy);
+  const double px = std::abs(p1.x - p0.x), py = std::abs(p1.y - p0.y);
+  const double cross_glyph = px >= py ? glyph.h : glyph.w;
+  const double cross_loose = px >= py ? lb.h : lb.w;
+  if (std::min(px, py) > 0.2 * std::max(px, py)) return glyph;  // 비스듬한 글 (약 11° 넘게)
+  // 글꼴 높이는 글자 크기의 0.5~3배, 글리프 가운데를 덮어야 한다
+  const double em = size > 0.0 ? size : cross_glyph;
+  if (cross_loose < 0.5 * em || cross_loose > 3.0 * em) return glyph;
+  const double gc = px >= py ? glyph.y + glyph.h / 2 : glyph.x + glyph.w / 2;
+  const double l0 = px >= py ? lb.y : lb.x;
+  if (gc < l0 || gc > l0 + cross_loose) return glyph;
+  return px >= py ? Rect{glyph.x, lb.y, glyph.w, lb.h} : Rect{lb.x, glyph.y, lb.w, glyph.h};
+}
+
 using detail::fill_location;
 using detail::PageSpace;
 using detail::to_wide;
@@ -102,6 +126,9 @@ Result<view::PageTextIndex> TextPage::extract(FPDF_DOCUMENT doc, FPDF_PAGE page,
       }
     }
     if (size <= 0.0 && has_box) size = std::abs(t - b);
+    ch.markup_box = ch.box;
+    if (has_box && has_origin)
+      ch.markup_box = markup_box_of(tp, i, space, ch.box, ox, oy, dx, dy, size);
 
     // 기하 규칙(방향 프레임): 수직 편차가 크거나 진행이 뒤로 가면 새 줄 (PDFium 줄바꿈이 없는 문서
     // 대비)
