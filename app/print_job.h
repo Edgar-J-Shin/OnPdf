@@ -58,6 +58,9 @@ class PrintJob : public QObject {
   [[nodiscard]] qint64 max_handler_ms() const noexcept { return max_handler_ms_; }
   // 이벤트 루프 한 턴에 그리기(새 쪽 + 한 장)로 쓴 최대 시간 (#225 — 한 턴에 한 장만 그린다)
   [[nodiscard]] qint64 max_turn_ms() const noexcept { return max_turn_ms_; }
+  // 이벤트 하나(시작·렌더 결과·다음 턴 타이머)를 처리하는 동안 그린 장 수의 최댓값 (#225 — 1
+  // 이어야)
+  [[nodiscard]] int max_sheets_per_turn() const noexcept { return max_sheets_per_turn_; }
   [[nodiscard]] const Request& request() const noexcept { return request_; }
 
   static constexpr int kMaxInFlight = 2;  // 렌더 중 + 그리기 대기 비트맵 합
@@ -112,6 +115,8 @@ class PrintJob : public QObject {
   qint64 max_new_page_ms_ = 0;
   qint64 max_handler_ms_ = 0;
   qint64 max_turn_ms_ = 0;
+  int sheets_this_turn_ = 0;  // 이벤트 입구(start·on_rendered·타이머)마다 0 으로
+  int max_sheets_per_turn_ = 0;
   std::vector<int> failed_pages_;
 };
 

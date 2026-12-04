@@ -384,9 +384,10 @@ TEST_F(PrintTest, ModifiedDocumentAsksToSaveBeforeUnlock) {
   EXPECT_TRUE(window_.edit_controller()->is_modified()) << "취소하면 문서는 그대로다";
 }
 
-// 한 턴에 한 장 (#225): 장 사이마다 이벤트 루프가 돈다 — 진행 신호 때 걸어 둔 대기 호출이 다음 장
-// 전에 처리된다. 사본을 모으지 않으면 같은 쪽을 연달아 그리는데, 예전 코드는 그 사본들을 한 턴에
-// 모두 그렸다 (기계 속도와 무관한 결정적 검사)
+// 한 턴에 한 장 (#225): 이벤트 하나(시작·렌더 결과·다음 턴 타이머)를 처리하는 동안 한 장만 그린다.
+// 사본을 모으지 않으면 같은 쪽을 연달아 그리는데, 예전 코드는 그 사본들을 한 이벤트 안에서 모두
+// 그렸다 (기계 속도·이벤트 순서와 무관한 결정적 검사 — 대기 호출로 재면 먼저 와 있던 렌더 결과가
+// 새 턴에 그려도 실패로 잡혔다)
 TEST_F(PrintTest, DrawsOneSheetPerEventTurn) {
   ASSERT_TRUE(open("simple.pdf"));
   auto printer = pdf_printer("turns.pdf");
@@ -397,21 +398,11 @@ TEST_F(PrintTest, DrawsOneSheetPerEventTurn) {
   PrintJob* job = window_.print_job();
   ASSERT_NE(job, nullptr);
   EXPECT_EQ(job->total_sheets(), 6);
-  int sheets = 0;
-  int back_to_back = 0;  // 대기 호출이 처리되기 전에 다음 장이 그려진 횟수
-  bool loop_ran = true;
-  QObject::connect(job, &PrintJob::progress, &window_, [&](int printed, int) {
-    if (printed == 0) return;
-    ++sheets;
-    if (!loop_ran) ++back_to_back;
-    loop_ran = false;
-    QMetaObject::invokeMethod(&window_, [&] { loop_ran = true; }, Qt::QueuedConnection);
-  });
   bool done = false;
   QObject::connect(job, &PrintJob::finished, [&](PrintJob::Outcome) { done = true; });
   ASSERT_TRUE(spin_until([&] { return done; }));
-  EXPECT_EQ(sheets, 6);
-  EXPECT_EQ(back_to_back, 0) << "한 턴에 두 장 이상 그렸다";
+  EXPECT_EQ(job->printed_sheets(), 6);
+  EXPECT_EQ(job->max_sheets_per_turn(), 1) << "한 이벤트 안에서 두 장 이상 그렸다";
 }
 
 TEST_F(PrintTest, CancelLargeDocumentKeepsUiResponsive) {
