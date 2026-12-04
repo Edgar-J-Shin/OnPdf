@@ -49,6 +49,9 @@ OnPdf 는 Qt 6 Widgets 앱이다. 버튼·입력칸·메뉴·대화상자 같은
 | `search_hit` / `search_current` | 검색 결과 / 현재 결과 | 노랑 43% / 주황 59% (모양 무관) ||||
 | `critical_bg` | 입력칸 오류 | `#FDE7E9` | `#442726` | `#FDE7E9` | `#442726` |
 | `caution_bg` | 안내 띠 | `#FFF4CE` | `#433519` | `#FFF4CE` | `#433519` |
+| `chrome` | 툴바 바탕 근사값 (앱은 칠하지 않음 — 대비 검사·스페시먼용) | `#F3F3F3` | `#202020` | `#ECECEC` | `#323232` |
+| `glyph` | 툴바·메뉴 아이콘 선 | 검정 89% | `#FFFFFF` | 검정 85% | 흰색 85% |
+| `glyph_disabled` | 비활성 아이콘 | 검정 36% | 흰색 36% | 검정 26% | 흰색 25% |
 | `swatch_border` | 색 견본 테두리 | 검정 35% | 흰색 43% | 검정 35% | 흰색 43% |
 | `divider` | 얇은 구분선·썸네일 테두리 | 검정 15% | 흰색 16% | 검정 15% | 흰색 16% |
 
@@ -124,8 +127,13 @@ OnPdf 는 Qt 6 Widgets 앱이다. 버튼·입력칸·메뉴·대화상자 같은
 | `paint_page_notice` | 렌더 거부 쪽 안내 (뷰·인쇄 미리보기) |
 | `selection_pen` / `paint_handle` | 주석·줄·텍스트 상자·이미지 선택, 크기 조절 핸들 |
 | `color_swatch_icon` | 주석 색 메뉴·설정의 색 콤보 |
+| `glyph_icon` / `paint_glyph` | 주석 툴바 아이콘 (#208) — 도구 10종 + 삭제·두께·불투명도. 24 격자 선 그림(굵기 1.75, 둥근 끝), `QIconEngine` 이 그릴 때 `current()` 의 `glyph`/`glyph_disabled` 로 칠한다 |
 | `set_field_state` | 검색칸 "결과 없음" |
 | `style_notice_banner` | 목차 손상 안내 띠 (시스템 모양이 바뀌면 다시 칠함) |
+
+**주석 툴바**: 도구는 아이콘만(`Qt::ToolButtonIconOnly`, 체크 가능 — 이름은 툴팁·접근성 이름·주석
+메뉴), 아이콘 크기 `metrics.toolbar_icon`. 값이 있는 버튼(두께·불투명도)은 아이콘 + 값
+(`ToolButtonTextBesideIcon`), 색은 견본만. 버튼 바탕(hover·체크)은 네이티브 스타일이 그린다.
 
 썸네일 카드(`ThumbnailDelegate`)는 `page`·`ui_accent`(현재 쪽 3px 링·다중 선택 배경)·`divider`·
 글자 단계(현재 쪽 `kBodyStrong`, 나머지 `kCaption`)를 직접 쓴다.
