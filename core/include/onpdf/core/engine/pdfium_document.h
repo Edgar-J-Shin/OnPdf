@@ -55,6 +55,8 @@ class PdfiumDocument final : public EditableDocument {
   // 저장 전: AP 가 없는 OnPdf 주석이 있는 쪽을 렌더해 PDFium 이 AP 를 만들게 한다. 렌더한 쪽 수
   // (#53)
   [[nodiscard]] Result<int> ensure_annotation_appearances() const;
+  // 테스트용 (#223): 마지막 ensure_annotation_appearances 가 연 쪽 수
+  [[nodiscard]] int appearance_pages_checked() const noexcept { return ap_pages_checked_; }
 
   [[nodiscard]] int page_count() const noexcept override;
   [[nodiscard]] Result<PageSize> page_size(int page_index) const override;
@@ -289,6 +291,13 @@ class PdfiumDocument final : public EditableDocument {
   // qpdf 소유자(권한) 암호 판정 캐시 (#185) — 열 때 서명 판정과 같은 파싱으로 채운다. 같은
   // 암호·같은 보안이라 줄 수술의 replace_bytes 뒤에도 유효
   mutable std::optional<bool> owner_matched_;
+  // 저장 전 AP 확인(#53)이 볼 쪽 (#223): AP 를 지우거나 AP 없이 주석을 만든 쪽. nullopt = 모름 —
+  // 다음 확인이 모든 쪽을 훑는다 (연 직후·쪽 구조 편집·바이트 교체). 다 본 뒤에는 빈 집합
+  mutable std::optional<std::set<int>> ap_pending_;
+  mutable int ap_pages_checked_ = 0;
+  void note_appearance_pending(int page_index) const {
+    if (ap_pending_) ap_pending_->insert(page_index);
+  }
   mutable bool owner_checked_ = false;  // qpdf 판정을 이미 시도했다 (실패해도 — 같은 바이트면 같다)
 
   // 선언 순서 중요: doc_ 가 data_ 를 참조하므로 doc_ 가 먼저 소멸해야 한다.

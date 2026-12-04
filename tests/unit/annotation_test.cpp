@@ -1,6 +1,7 @@
 // PdfiumDocument 주석 API: 좌표 변환·조회·생성·AP 규칙·스냅샷 복원 (#35)
 #include "onpdf/core/engine/pdfium_document.h"
 #include "onpdf/core/engine/qpdf_tools.h"
+#include "onpdf/core/engine/redaction.h"
 #include "onpdf/core/engine/save.h"
 
 #include "../test_support.h"
@@ -545,6 +546,44 @@ TEST(Annotations, RenderSnapshotSkipsSavePreparationAndRendersTheSame) {
   ASSERT_EQ(expected->height, actual->height);
   EXPECT_EQ(expected->pixels, actual->pixels) << "같은 내용으로 그린다";
   EXPECT_GT(fraction_in(*actual, {300, 300, 120, 80}, 1.0, reddish), 0.02) << "새 주석이 그려진다";
+}
+
+// 저장 전 AP 확인은 AP 를 지우거나 AP 없이 주석을 만든 쪽만 연다 (#223). 모르는 때(연 직후·쪽 구조
+// 편집·바이트 교체)는 모든 쪽
+TEST(Annotations, AppearanceCheckOpensOnlyTouchedPages) {
+  auto doc = PdfiumDocument::open(testdata("text-lines-form.pdf"));  // 4쪽
+  ASSERT_TRUE(doc);
+  const int n = doc->page_count();
+  ASSERT_GE(n, 3);
+  ASSERT_TRUE(doc->ensure_annotation_appearances());
+  EXPECT_EQ(doc->appearance_pages_checked(), n) << "연 직후는 모두";
+  ASSERT_TRUE(doc->ensure_annotation_appearances());
+  EXPECT_EQ(doc->appearance_pages_checked(), 0) << "바뀐 것이 없으면 열지 않는다";
+  AnnotationSpec sq;
+  sq.kind = AnnotationKind::kSquare;
+  sq.rect = {100, 100, 60, 40};
+  sq.border_width = 2;
+  auto id = doc->add_annotation(2, sq);
+  ASSERT_TRUE(id);
+  auto rendered = doc->ensure_annotation_appearances();
+  ASSERT_TRUE(rendered);
+  EXPECT_EQ(*rendered, 1);
+  EXPECT_EQ(doc->appearance_pages_checked(), 1) << "새 주석이 있는 쪽만";
+  for (const auto& a : *doc->annotations(2)) EXPECT_TRUE(a.has_appearance) << a.id;
+  // 색 변경(AP 지움) → 그 쪽만 다시
+  ASSERT_TRUE(doc->set_annotation_color(2, *id, {0, 0, 255, 255}));
+  ASSERT_TRUE(doc->ensure_annotation_appearances());
+  EXPECT_EQ(doc->appearance_pages_checked(), 1);
+  for (const auto& a : *doc->annotations(2)) EXPECT_TRUE(a.has_appearance) << a.id;
+  // 쪽 구조 편집 뒤에는 모름 → 모두
+  ASSERT_TRUE(doc->delete_pages({0}));
+  ASSERT_TRUE(doc->ensure_annotation_appearances());
+  EXPECT_EQ(doc->appearance_pages_checked(), n - 1);
+  // 바이트 교체(줄 수정·리댁션·상태 복원) 뒤에도 모두 — 빈 영역 리댁션도 바이트를 교체한다
+  auto redacted = doc->redact({RedactionMark{0, Rect{400, 700, 30, 20}}}, {});
+  ASSERT_TRUE(redacted) << redacted.error().message;
+  ASSERT_TRUE(doc->ensure_annotation_appearances());
+  EXPECT_EQ(doc->appearance_pages_checked(), n - 1);
 }
 
 // 저장 파일의 주석은 간접 객체다 (PDF 규격 표 30). FPDFPage_CreateAnnot 은 직접 사전을 넣지만, 저장
