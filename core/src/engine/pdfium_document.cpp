@@ -28,6 +28,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <numeric>
 #include <optional>
 #include <random>
 #include <set>
@@ -166,6 +167,7 @@ PdfiumDocument& PdfiumDocument::operator=(PdfiumDocument&& other) noexcept {
   signature_count_ = other.signature_count_;
   owner_matched_ = other.owner_matched_;
   owner_checked_ = other.owner_checked_;
+  ap_pending_ = std::move(other.ap_pending_);
   return *this;
 }
 
@@ -785,9 +787,21 @@ Result<int> PdfiumDocument::ensure_annotation_appearances() const {
   // 만들어 사전에 넣는다. 렌더되지 않은 채 저장하면 AP 가 없어 다른 뷰어가 제멋대로
   // 그린다(미리보기: /CA 무시) — 저장 전에 그 쪽만 렌더한다 (#53). OnPdf 가 만든·고친 주석(/NM
   // onpdf-…)만 본다: 다른 프로그램 주석의 AP 를 새로 만들면 서명 문서의 증분 저장에 섞인다
+  // 볼 쪽 (#223): AP 를 지우거나 AP 없이 주석을 만든 쪽만. 모르면(연 직후·구조 편집·바이트 교체)
+  // 모든 쪽 — 쪽마다 여는 비용이 커서(352쪽 75ms) 매번 훑지 않는다
+  std::vector<int> pages;
+  if (ap_pending_) {
+    pages.assign(ap_pending_->begin(), ap_pending_->end());
+  } else {
+    pages.resize(static_cast<std::size_t>(std::max(0, page_count())));
+    std::iota(pages.begin(), pages.end(), 0);
+  }
+  ap_pages_checked_ = 0;
   int rendered = 0;
-  for (int i = 0; i < page_count(); ++i) {
+  for (int i : pages) {
+    if (i < 0 || i >= page_count()) continue;
     if (hazard_for(i) != nullptr) continue;  // 렌더 위험 쪽은 AP 없이 저장한다 (#121)
+    ++ap_pages_checked_;
     auto page = load_page(i);
     if (!page) return std::unexpected(page.error());
     bool needs = false;
@@ -807,6 +821,7 @@ Result<int> PdfiumDocument::ensure_annotation_appearances() const {
     FPDF_RenderPageBitmap(bitmap.get(), page->get(), 0, 0, 1, 1, 0, FPDF_ANNOT);
     ++rendered;
   }
+  ap_pending_.emplace();  // 다 봤다
   return rendered;
 }
 
@@ -824,6 +839,7 @@ Result<std::string> PdfiumDocument::add_annotation(int page_index, const Annotat
     return make_error(ErrorCode::kInvalidArgument, "shape needs rect");
   auto page = load_page(page_index);
   if (!page) return std::unexpected(page.error());
+  note_appearance_pending(page_index);  // AP 를 지우거나 AP 없이 만든다 → 저장 전 확인 (#223)
   const detail::PageSpace space = detail::PageSpace::of(page->get());
   ScopedAnnotation annot(FPDFPage_CreateAnnot(page->get(), subtype_of(spec.kind)));
   if (!annot) return make_error(ErrorCode::kInvalidState, "FPDFPage_CreateAnnot failed");
@@ -901,6 +917,7 @@ Result<AnnotationSnapshot> PdfiumDocument::snapshot_annotation(int page_index,
   PdfiumLibrary::assert_current_thread();
   auto page = load_page(page_index);
   if (!page) return std::unexpected(page.error());
+  note_appearance_pending(page_index);  // AP 를 지우거나 AP 없이 만든다 → 저장 전 확인 (#223)
   auto found = find_annot(page->get(), id);
   if (!found) return std::unexpected(found.error());
   FPDF_ANNOTATION annot = found->annot.get();
@@ -981,6 +998,7 @@ Result<void> PdfiumDocument::restore_annotation(int page_index, const Annotation
   if (snap.id.empty()) return make_error(ErrorCode::kInvalidArgument, "snapshot without id");
   auto page = load_page(page_index);
   if (!page) return std::unexpected(page.error());
+  note_appearance_pending(page_index);  // AP 를 지우거나 AP 없이 만든다 → 저장 전 확인 (#223)
   const int before = FPDFPage_GetAnnotCount(page->get());
   ScopedAnnotation annot(FPDFPage_CreateAnnot(page->get(), subtype_of(snap.kind)));
   if (!annot) return make_error(ErrorCode::kInvalidState, "FPDFPage_CreateAnnot failed");
@@ -1027,6 +1045,7 @@ Result<void> PdfiumDocument::set_annotation_color(int page_index, std::string_vi
   PdfiumLibrary::assert_current_thread();
   auto page = load_page(page_index);
   if (!page) return std::unexpected(page.error());
+  note_appearance_pending(page_index);  // AP 를 지우거나 AP 없이 만든다 → 저장 전 확인 (#223)
   auto found = find_annot(page->get(), id);
   if (!found) return std::unexpected(found.error());
   FPDF_ANNOTATION annot = found->annot.get();
@@ -1049,6 +1068,7 @@ Result<void> PdfiumDocument::set_annotation_border_width(int page_index, std::st
     return make_error(ErrorCode::kInvalidArgument, "border width must be positive");
   auto page = load_page(page_index);
   if (!page) return std::unexpected(page.error());
+  note_appearance_pending(page_index);  // AP 를 지우거나 AP 없이 만든다 → 저장 전 확인 (#223)
   auto found = find_annot(page->get(), id);
   if (!found) return std::unexpected(found.error());
   FPDF_ANNOTATION annot = found->annot.get();
@@ -1074,6 +1094,7 @@ Result<std::string> PdfiumDocument::move_annotation(int page_index, std::string_
     return make_error(ErrorCode::kInvalidArgument, "invalid delta");
   auto page = load_page(page_index);
   if (!page) return std::unexpected(page.error());
+  note_appearance_pending(page_index);  // AP 를 지우거나 AP 없이 만든다 → 저장 전 확인 (#223)
   auto found = find_annot(page->get(), id);
   if (!found) return std::unexpected(found.error());
   FPDF_ANNOTATION annot = found->annot.get();
@@ -1659,6 +1680,7 @@ Result<void> PdfiumDocument::reattach_objects(DetachedId id) {
 }
 
 void PdfiumDocument::remap_detached_pages(const std::vector<int>& new_index_of_old) {
+  ap_pending_.reset();  // 쪽 번호가 바뀌고 삽입한 쪽의 주석은 모른다 → 다음 AP 확인은 전부 (#223)
   spacing_pending_.clear();  // 쪽 번호가 바뀐다 — 구조 편집은 콘텐츠를 재생성하지 않는다 (#87)
   spacing_widths_.clear();
   spacing_failed_pages_.clear();
@@ -4032,6 +4054,7 @@ Result<void> PdfiumDocument::replace_bytes(std::vector<std::uint8_t> bytes) {
   field_pages_.clear();
   spacing_widths_.clear();  // 새 바이트의 폭은 정산이 다시 잰다 (#94)
   spacing_failed_pages_.clear();
+  ap_pending_.reset();  // 새 바이트의 주석 AP 는 모른다 (#223)
   field_pages_ready_ = false;
   for (auto& [id, d] : detached_) d.objects.clear();  // 혹시 남은 것은 옛 문서와 함께 버린다
   // 렌더 위험 캐시(#121): OnPdf 는 패턴을 만들지 않으므로 쪽 수가 같으면 유지, 다르면 다시 검사
