@@ -33,8 +33,9 @@ class ThumbnailPanel : public QWidget {
 
   void set_document(const engine::DocumentHandle& handle, UiDispatcher& dispatcher);
   void clear_document();
-  // 편집으로 쪽 모양이 바뀌었다: 그 쪽 썸네일을 버리고 다시 렌더한다 (행 높이도 새 쪽 크기로)
-  void invalidate_pages(const std::vector<int>& pages);
+  // 편집된 쪽: 옛 그림을 새 그림이 올 때까지 남기고 그 행만 다시 그린다 (#219 — 지우면 깜박인다).
+  // 쪽 크기가 바뀌었으면(회전) 옛 그림을 버리고 행 높이를 다시 잡는다
+  void invalidate_pages(const std::vector<int>& pages, bool sizes_changed = false);
   // 쪽 수·순서가 바뀌었다(삭제·이동·삽입): 세대를 올려 늦은 렌더를 버리고, 캐시를 비우고, 행 수를
   // 문서 정보에 맞춘 뒤 스크롤 위치와 현재 쪽을 되살린다
   void reset_pages(int current_page);
@@ -91,7 +92,8 @@ class ThumbnailPanel : public QWidget {
   struct Entry {
     QImage image;
     int generation = 0;
-    qreal dpr = 1.0;  // 렌더할 때의 화면 배율. 다르면 다시 렌더
+    qreal dpr = 1.0;     // 렌더할 때의 화면 배율. 다르면 다시 렌더
+    bool stale = false;  // 편집 전 그림 (#219): 그리기는 하되 다시 요청한다
   };
   struct Pending {
     engine::TaskHandle task;

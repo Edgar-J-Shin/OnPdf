@@ -9,6 +9,7 @@
 #include "dialog_helpers.h"
 #include "document_view.h"
 #include "main_window.h"
+#include "thumbnail_panel.h"
 #include "ui_dispatcher.h"
 #include <QAbstractButton>
 #include <QAction>
@@ -498,6 +499,48 @@ TEST_F(AnnotationTest, ForeignNoteMovesAndStaysSelected) {
   })) << "새 NM 으로 다시 선택";
   EXPECT_NEAR(view()->selected_annotation()->rect.x, start.x + 30, 0.05);
   EXPECT_NEAR(view()->selected_annotation()->rect.y, start.y + 40, 0.05);
+}
+
+// 편집 결과가 반영되는 순간(새 타일·썸네일은 아직 없다)에도 쪽은 편집 전 그림을 그린다 — 흰 쪽이
+// 깜박이지 않는다 (#219). 새 타일이 오면 편집 뒤 그림으로 바뀐다
+TEST_F(AnnotationTest, EditKeepsOldPictureUntilNewTilesArrive) {
+  open_copy("simple.pdf");
+  ASSERT_TRUE(wait_annotations(0, 0));
+  ThumbnailPanel& thumbs = *window_.thumbnail_panel();
+  // 파란 사각형 가운데 (사용자 72,500,200,120 → 쪽 포인트 172,232)
+  const onpdf::Point blue_pt{172, 232};
+  const auto blue_on_screen = [&] {
+    const QImage shot = view()->viewport()->grab().toImage();
+    const QPointF at = view()->page_point_to_viewport(0, blue_pt) * shot.devicePixelRatio();
+    const QColor c = shot.pixelColor(at.toPoint());
+    return c.blue() > 200 && c.red() < 60 && c.green() < 60;
+  };
+  ASSERT_TRUE(spin_until(blue_on_screen));
+  ASSERT_TRUE(spin_until([&] { return thumbs.pending_requests() == 0; }));
+  const bool had_thumbnail = !thumbs.thumbnail(0).isNull();
+  bool checked = false;
+  bool blue_at_change = false;
+  bool thumbnail_at_change = false;
+  // MainWindow 의 처리(뷰·썸네일 무효화) 뒤에 불린다 — 같은 emit 안이라 새 결과가 끼어들 틈이 없다
+  QObject::connect(window_.edit_controller(), &EditController::document_changed, &window_,
+                   [&](const engine::ChangeSet&) {
+                     if (checked) return;
+                     checked = true;
+                     blue_at_change = blue_on_screen();
+                     thumbnail_at_change = !thumbs.thumbnail(0).isNull();
+                   });
+  ASSERT_TRUE(window_.add_note(0, {400, 650}, QStringLiteral("메모")));
+  ASSERT_TRUE(wait_annotations(0, 1));
+  ASSERT_TRUE(checked);
+  EXPECT_TRUE(blue_at_change) << "편집 직후에도 편집 전 그림이 보인다 (흰 쪽 아님)";
+  if (had_thumbnail) EXPECT_TRUE(thumbnail_at_change) << "썸네일도 옛 그림을 유지한다";
+  // 새 타일이 오면 메모 아이콘이 그려진다 (편집 전 그림은 버려진다)
+  ASSERT_TRUE(spin_until([&] {
+    const QImage shot = view()->viewport()->grab().toImage();
+    const QPointF at = view()->page_point_to_viewport(0, {410, 660}) * shot.devicePixelRatio();
+    return shot.pixelColor(at.toPoint()) != QColor(Qt::white);
+  }));
+  EXPECT_TRUE(blue_on_screen());
 }
 
 TEST_F(AnnotationTest, ReselectDoesNotLeakIntoNextDocument) {

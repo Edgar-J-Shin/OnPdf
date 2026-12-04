@@ -367,6 +367,12 @@ class DocumentView : public QAbstractScrollArea {
 
   std::unique_ptr<view::PageLayout> layout_;
   view::TileCache cache_;
+  // 편집 전 그림 (#219): invalidate_pages 가 지운 쪽의 타일. 새 타일이 올 때까지 빈 곳을 메우는
+  // 대체 그림으로만 그리고(새 타일 위에는 그리지 않는다), 보이는 타일이 다 오거나 쪽이 화면 밖으로
+  // 나가면 버린다 — 지우기만 하면 새 타일이 올 때까지 흰 쪽이 깜박인다
+  std::unordered_map<int,
+                     std::vector<std::pair<view::TileKey, std::shared_ptr<const onpdf::Bitmap>>>>
+      stale_tiles_;
   std::unique_ptr<DocumentTileSource> source_;
   std::unique_ptr<view::TileScheduler> scheduler_;
   ZoomMode mode_ = ZoomMode::kFitWidth;

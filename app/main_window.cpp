@@ -2470,7 +2470,7 @@ void MainWindow::on_document_changed(const onpdf::engine::ChangeSet& change) {
     load_outline(false);           // 목차 항목의 쪽 번호가 밀렸다 (탭은 바꾸지 않는다)
   } else {
     view_->invalidate_pages(change.pages, !change.new_sizes.empty());
-    thumbnail_panel_->invalidate_pages(change.pages);
+    thumbnail_panel_->invalidate_pages(change.pages, !change.new_sizes.empty());
     // 쪽 회전: 표시의 쪽 포인트 좌표가 더는 맞지 않는다 (#207)
     if (!change.new_sizes.empty() && view_->remove_redaction_marks_on(change.pages))
       show_transient(tr("Redaction marks on the rotated pages were cleared"));
