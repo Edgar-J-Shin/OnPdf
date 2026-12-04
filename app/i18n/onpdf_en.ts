@@ -25,6 +25,55 @@
         </translation>
     </message>
     <message numerus="yes">
+        <source>Redacted %n glyph(s)</source>
+        <translation>
+            <numerusform>Redacted %n glyph</numerusform>
+            <numerusform>Redacted %n glyphs</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n image(s)</source>
+        <translation>
+            <numerusform>%n image</numerusform>
+            <numerusform>%n images</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>on %n page(s)</source>
+        <translation>
+            <numerusform>on %n page</numerusform>
+            <numerusform>on %n pages</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n image(s) are also used elsewhere and stay in the file</source>
+        <translation>
+            <numerusform>%n image is also used elsewhere and stays in the file</numerusform>
+            <numerusform>%n images are also used elsewhere and stay in the file</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n mark(s) could not be applied</source>
+        <translation>
+            <numerusform>%n mark could not be applied</numerusform>
+            <numerusform>%n marks could not be applied</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n redaction mark(s). Choose Annotate &gt; Apply Redactions to remove the content</source>
+        <translation>
+            <numerusform>%n redaction mark. Choose Annotate &gt; Apply Redactions to remove the content</numerusform>
+            <numerusform>%n redaction marks. Choose Annotate &gt; Apply Redactions to remove the content</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n redaction mark(s) have not been applied. Choose Annotate &gt; Apply Redactions first to remove the content.</source>
+        <translation>
+            <numerusform>%n redaction mark has not been applied. Choose Annotate &gt; Apply Redactions first to remove the content.</numerusform>
+            <numerusform>%n redaction marks have not been applied. Choose Annotate &gt; Apply Redactions first to remove the content.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
         <source>Printed %n sheet(s)</source>
         <translation>
             <numerusform>Printed %n sheet</numerusform>
@@ -80,6 +129,51 @@ Other pages, search, editing and saving work as usual.</numerusform>
         <translation>
             <numerusform>%n sheet</numerusform>
             <numerusform>%n sheets</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::RedactionDialog</name>
+    <message numerus="yes">
+        <source>%n mark(s)</source>
+        <translation>
+            <numerusform>%n mark</numerusform>
+            <numerusform>%n marks</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>on %n page(s)</source>
+        <translation>
+            <numerusform>on %n page</numerusform>
+            <numerusform>on %n pages</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n glyph(s) will be removed</source>
+        <translation>
+            <numerusform>%n glyph will be removed</numerusform>
+            <numerusform>%n glyphs will be removed</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n image(s) will be removed</source>
+        <translation>
+            <numerusform>%n image will be removed</numerusform>
+            <numerusform>%n images will be removed</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n of the image(s) are also used elsewhere in the document and stay in the file</source>
+        <translation>
+            <numerusform>%n of the images is also used elsewhere in the document and stays in the file</numerusform>
+            <numerusform>%n of the images are also used elsewhere in the document and stay in the file</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n image(s) extend beyond the marks and will be removed entirely</source>
+        <translation>
+            <numerusform>%n image extends beyond the marks and will be removed entirely</numerusform>
+            <numerusform>%n images extend beyond the marks and will be removed entirely</numerusform>
         </translation>
     </message>
 </context>

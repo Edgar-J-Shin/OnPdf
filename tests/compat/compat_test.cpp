@@ -16,6 +16,7 @@
 #include "onpdf/edit/insert_pages.h"
 #include "onpdf/edit/move_pages.h"
 #include "onpdf/edit/object_commands.h"
+#include "onpdf/edit/redaction_commands.h"
 #include "onpdf/edit/text_line_commands.h"
 
 #include "../test_support.h"
@@ -511,6 +512,49 @@ TEST_P(CompatTest, KoreanPassword) {
   }
   const cx::EnginePermissions owner = engine().permissions(saved, "owner-pw", scratch_.path());
   EXPECT_TRUE(owner.opened) << "ASCII 권한 암호로는 어느 엔진이든 열린다: " << owner.detail;
+}
+
+// E-10: 리댁션 저장본(#207) — 지운 글은 엔진 추출에도 없고 남은 글은 있으며, 덮개와 함께 렌더가
+// PDFium 과 같다(글리프 분할 TJ 보정·이미지 제거가 다른 엔진에서도 같은 자리). 문법 경고 없음
+TEST_P(CompatTest, Redacted) {
+  struct Case {
+    const char* file;
+    const char* removed;  // 지울 글 (추출 글자 상자로 표시)
+    const char* kept;     // 같은 줄에 남는 글
+  };
+  for (const Case c : {Case{"redact-quote.pdf", "spaced words", "in this line"},
+                       Case{"redact-image.pdf", "between the", "images"}}) {
+    auto doc = PdfiumDocument::open(testdata(c.file));
+    ASSERT_TRUE(doc) << c.file;
+    auto index = doc->load_text(0);
+    ASSERT_TRUE(index) << c.file;
+    std::u32string want;
+    for (char ch : std::string_view(c.removed)) want.push_back(static_cast<unsigned char>(ch));
+    Rect mark;
+    for (const auto& line : index->lines) {
+      std::u32string text;
+      for (int i = line.chars.start; i < line.chars.end; ++i)
+        text.push_back(index->chars[static_cast<std::size_t>(i)].code);
+      const auto at = text.find(want);
+      if (at == std::u32string::npos) continue;
+      for (std::size_t k = 0; k < want.size(); ++k)
+        mark = mark.united(index->chars[static_cast<std::size_t>(line.chars.start) + at + k].box);
+      break;
+    }
+    ASSERT_FALSE(mark.empty()) << c.file;
+    std::vector<RedactionMark> marks = {{0, mark}};
+    if (std::string_view(c.file) == "redact-image.pdf")
+      marks.push_back({0, Rect{398, 410, 124, 84}});  // /Im2 (이 쪽만 쓰는 XObject)
+    edit::ApplyRedactionsCommand cmd(marks, {});
+    ASSERT_TRUE(cmd.execute(*doc)) << c.file;
+    const auto saved = out(c.file);
+    ASSERT_TRUE(save_document_safely(*doc, saved, {})) << c.file;
+    const std::string text = text_of(saved, 1);
+    EXPECT_FALSE(contains(text, c.removed)) << c.file << ":\n" << text;
+    EXPECT_TRUE(contains(text, c.kept)) << c.file << ":\n" << text;
+    expect_no_new_syntax_problems(testdata(c.file), saved);
+    expect_same_rendering(saved, c.file);
+  }
 }
 
 INSTANTIATE_TEST_SUITE_P(Engines, CompatTest, ::testing::Values("poppler", "coregraphics"),

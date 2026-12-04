@@ -3,6 +3,7 @@
 #include "onpdf/core/engine/render_types.h"
 #include "onpdf/core/platform/path.h"
 
+#include "password_prep.h"
 #include "qt_image.h"
 #include <chrono>
 #include <memory>
@@ -33,6 +34,11 @@ DocumentSession::~DocumentSession() {
 }
 
 void DocumentSession::open(const QString& path, const QString& password) {
+  try_open(path, password_candidates(password), 0);
+}
+
+void DocumentSession::try_open(const QString& path, const QStringList& candidates, int index) {
+  const QString password = candidates.at(index);
   pending_open_.cancel();
   const std::uint64_t gen = ++open_generation_;
   UiDispatcher* dispatcher = &dispatcher_;
@@ -42,9 +48,11 @@ void DocumentSession::open(const QString& path, const QString& password) {
       worker_, onpdf::path_from_utf8(path.toUtf8().toStdString()), password.toStdString(),
       engine::Priority::kHigh,
       // 워커 스레드: 결과를 메인 스레드로 넘기기만 한다.
-      [dispatcher, self, gen, path, password](onpdf::Result<engine::DocumentHandle> result) {
+      [dispatcher, self, gen, path, password, candidates,
+       index](onpdf::Result<engine::DocumentHandle> result) {
         auto shared = std::make_shared<onpdf::Result<engine::DocumentHandle>>(std::move(result));
-        dispatcher->post_to(self, [gen, path, password, shared](DocumentSession* s) {
+        dispatcher->post_to(self, [gen, path, password, candidates, index,
+                                   shared](DocumentSession* s) {
           if (gen != s->open_generation_) return;  // 늦게 도착한 이전 요청
           onpdf::Result<engine::DocumentHandle>& r = *shared;
           if (r) {
@@ -65,6 +73,10 @@ void DocumentSession::open(const QString& path, const QString& password) {
           }
           switch (r.error().code) {
             case onpdf::ErrorCode::kPasswordRequired:
+              if (index + 1 < candidates.size()) {  // 다음 후보(원문)로 한 번 더 (#204)
+                s->try_open(path, candidates, index + 1);
+                break;
+              }
               emit s->password_required(path);
               break;
             case onpdf::ErrorCode::kCancelled:

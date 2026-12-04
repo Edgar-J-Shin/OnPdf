@@ -155,7 +155,45 @@ struct SurgeryReport {
   std::map<int, int> form_show_ops;  // 수술한 Form 별
   int needs_displacement =
       0;  // 지운 연산자 뒤 같은 BT 의 표시 연산자가 위치 연산자 없이 이어진다 (밀림 — 거절)
-  int shared_forms = 0;  // 수술 대상 Form 이 다른 쪽에서도 쓰인다 (거절)
+  int shared_forms = 0;    // 수술 대상 Form 이 다른 쪽에서도 쓰인다 (거절)
+  int shared_content = 0;  // 쪽 콘텐츠 스트림을 다른 쪽과 공유한다 — 쪽 스트림을 고칠 때만 (거절)
+};
+
+// ---- 리댁션 수술 (#207) ----
+// 표시 연산자 하나에서 지울 글리프 구간. 글리프 index 는 그 연산자의 코드 순서(0부터). adjust 는
+// 지운 글리프 자리에 넣을 TJ 수치(천분율 텍스트 공간, 다음 글리프 위치가 그대로이도록 음수)
+struct GlyphRun {
+  int first = 0;
+  int count = 0;
+  double adjust = 0.0;
+};
+struct ShowOpRedaction {
+  int ordinal = 0;
+  int glyph_count = 0;                // 엔진(PDFium)이 센 글리프 수 — 문자열 코드 수와 같아야 한다
+  bool whole = false;                 // 전부 지운다 (글리프 구간 대신 연산자 자체를 공백으로)
+  std::vector<GlyphRun> runs;         // first 오름차순, 겹치지 않음
+  std::optional<double> tail_adjust;  // 마지막 구간이 문자열 끝까지일 때 뒤 연산자용 보정 (없으면
+                                      // 같은 BT 에서 이어지는 표시 연산자가 있을 때 거절)
+};
+struct RedactionSurgery {
+  int page_index = 0;
+  std::map<int, std::vector<ShowOpRedaction>> show_ops;  // container(-1 쪽, n = n번째 Form Do)
+  std::map<int, std::set<int>> image_ordinals;  // container → 지울 이미지 순번 (Do 이미지 + 인라인)
+  std::map<int, int> image_counts;              // container → PDFium 이미지 객체 수 (검증)
+  std::map<int, int> text_counts;               // container → PDFium 텍스트 객체 수 (검증)
+};
+struct RedactionReport {
+  std::vector<std::uint8_t> bytes;  // dry_run 이면 비어 있다
+  std::string refusal;    // 비면 성공. "shared-form" | "shared-content" | "unsupported-encoding" |
+                          // "glyph-mismatch" | "image-mismatch" | "content-mismatch" |
+                          // "displacement" | "dangling" | "alternate-text"
+  int refused_page = -1;  // refusal 이 난 쪽
+  int refused_container = -1;  // 그 컨테이너
+  int refused_ordinal = -1;    // 그 연산자(텍스트) 또는 이미지 순번
+  int glyphs_removed = 0;
+  int images_removed = 0;
+  int shared_images = 0;  // 지웠지만 다른 쪽·Form 이 참조해 파일에 남는 XObject
+  int shared_forms = 0;
 };
 
 class QpdfTools {
@@ -190,6 +228,15 @@ class QpdfTools {
   [[nodiscard]] static Result<SurgeryReport> remove_text_show_ops(
       const std::vector<std::uint8_t>& in, std::string_view password, int page_index,
       const ShowOpSurgery& ops);
+  // 리댁션 수술 (#207): 여러 쪽의 표시 연산자를 글리프 단위로 자르고(TJ 보정) 이미지 연산자를
+  // 지운다. 참조가 사라진 /XObject 항목은 자원에서 뺀다(다시 쓰면 객체도 떨어진다). dry_run 이면
+  // 검사·집계만. 거절은 오류가 아니라 report.refusal (문서 구조 문제는 kJobFailed)
+  [[nodiscard]] static Result<RedactionReport> redact_content(
+      const std::vector<std::uint8_t>& in, std::string_view password,
+      const std::vector<RedactionSurgery>& pages, bool dry_run);
+  // 쪽 콘텐츠(배열이면 이어 붙여, 필터 해제)를 돌려준다 — 진단·테스트용 (Form 안은 포함하지 않는다)
+  [[nodiscard]] static Result<std::string> page_content(const std::vector<std::uint8_t>& in,
+                                                        std::string_view password, int page_index);
   [[nodiscard]] static Result<int> page_count(const std::filesystem::path& file,
                                               std::string_view password = {});
   [[nodiscard]] static Result<bool> allows_extraction(const std::filesystem::path& file,

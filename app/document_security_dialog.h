@@ -26,7 +26,7 @@ class DocumentSecurityDialog : public QDialog {
 
   explicit DocumentSecurityDialog(const Initial& initial, QWidget* parent = nullptr);
 
-  // 확인으로 닫힌 뒤의 결과 (NFC 정규화한 UTF-8 암호)
+  // 확인으로 닫힌 뒤의 결과 (SASLprep 한 UTF-8 암호 — password_prep.h, #204)
   [[nodiscard]] engine::DocumentSecurity security() const;
   // 입력 검사: 문제가 있으면 사용자에게 보일 이유 (테스트용으로 공개)
   [[nodiscard]] QString problem() const;

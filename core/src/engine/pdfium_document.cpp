@@ -27,8 +27,11 @@
 #include <ctime>
 #include <fstream>
 #include <iterator>
+#include <map>
+#include <numeric>
 #include <optional>
 #include <random>
+#include <set>
 #include <string>
 #include <unordered_set>
 #include <variant>
@@ -164,6 +167,7 @@ PdfiumDocument& PdfiumDocument::operator=(PdfiumDocument&& other) noexcept {
   signature_count_ = other.signature_count_;
   owner_matched_ = other.owner_matched_;
   owner_checked_ = other.owner_checked_;
+  ap_pending_ = std::move(other.ap_pending_);
   return *this;
 }
 
@@ -259,10 +263,23 @@ Result<void> PdfiumDocument::set_page_rotation(int page_index, int quarter_turns
   }
   auto page = load_page(page_index);
   if (!page) return std::unexpected(page.error());
+  const int old_turns = FPDFPage_GetRotation(page->get());
   FPDFPage_SetRotation(page->get(),
                        quarter_turns);  // 쪽 사전의 /Rotate 에 기록되어 쪽을 닫아도 유지된다
   if (FPDFPage_GetRotation(page->get()) != quarter_turns) {
     return make_error(ErrorCode::kInvalidState, "FPDFPage_SetRotation did not apply");
+  }
+  // 리댁션 영역은 쪽 포인트(회전 반영)라 같이 돌린다 (#207): 시계 방향 1/4 회전마다
+  // (x, y, w, h) → (H − (y + h), x, h, w), H 는 회전 전 쪽 높이
+  if (auto it = redacted_regions_.find(page_index);
+      it != redacted_regions_.end() && old_turns >= 0 && old_turns <= 3) {
+    double width = FPDF_GetPageWidthF(page->get()), height = FPDF_GetPageHeightF(page->get());
+    // FPDF_GetPageWidthF 는 새 /Rotate 를 반영한다 → 회전 전 크기로 되돌린다
+    if (((quarter_turns - old_turns) % 2 + 2) % 2 == 1) std::swap(width, height);
+    for (int turn = 0; turn < ((quarter_turns - old_turns) % 4 + 4) % 4; ++turn) {
+      for (Rect& r : it->second) r = Rect{height - (r.y + r.h), r.x, r.h, r.w};
+      std::swap(width, height);
+    }
   }
   return {};
 }
@@ -770,9 +787,21 @@ Result<int> PdfiumDocument::ensure_annotation_appearances() const {
   // 만들어 사전에 넣는다. 렌더되지 않은 채 저장하면 AP 가 없어 다른 뷰어가 제멋대로
   // 그린다(미리보기: /CA 무시) — 저장 전에 그 쪽만 렌더한다 (#53). OnPdf 가 만든·고친 주석(/NM
   // onpdf-…)만 본다: 다른 프로그램 주석의 AP 를 새로 만들면 서명 문서의 증분 저장에 섞인다
+  // 볼 쪽 (#223): AP 를 지우거나 AP 없이 주석을 만든 쪽만. 모르면(연 직후·구조 편집·바이트 교체)
+  // 모든 쪽 — 쪽마다 여는 비용이 커서(352쪽 75ms) 매번 훑지 않는다
+  std::vector<int> pages;
+  if (ap_pending_) {
+    pages.assign(ap_pending_->begin(), ap_pending_->end());
+  } else {
+    pages.resize(static_cast<std::size_t>(std::max(0, page_count())));
+    std::iota(pages.begin(), pages.end(), 0);
+  }
+  ap_pages_checked_ = 0;
   int rendered = 0;
-  for (int i = 0; i < page_count(); ++i) {
+  for (int i : pages) {
+    if (i < 0 || i >= page_count()) continue;
     if (hazard_for(i) != nullptr) continue;  // 렌더 위험 쪽은 AP 없이 저장한다 (#121)
+    ++ap_pages_checked_;
     auto page = load_page(i);
     if (!page) return std::unexpected(page.error());
     bool needs = false;
@@ -792,6 +821,7 @@ Result<int> PdfiumDocument::ensure_annotation_appearances() const {
     FPDF_RenderPageBitmap(bitmap.get(), page->get(), 0, 0, 1, 1, 0, FPDF_ANNOT);
     ++rendered;
   }
+  ap_pending_.emplace();  // 다 봤다
   return rendered;
 }
 
@@ -809,6 +839,7 @@ Result<std::string> PdfiumDocument::add_annotation(int page_index, const Annotat
     return make_error(ErrorCode::kInvalidArgument, "shape needs rect");
   auto page = load_page(page_index);
   if (!page) return std::unexpected(page.error());
+  note_appearance_pending(page_index);  // AP 를 지우거나 AP 없이 만든다 → 저장 전 확인 (#223)
   const detail::PageSpace space = detail::PageSpace::of(page->get());
   ScopedAnnotation annot(FPDFPage_CreateAnnot(page->get(), subtype_of(spec.kind)));
   if (!annot) return make_error(ErrorCode::kInvalidState, "FPDFPage_CreateAnnot failed");
@@ -886,6 +917,7 @@ Result<AnnotationSnapshot> PdfiumDocument::snapshot_annotation(int page_index,
   PdfiumLibrary::assert_current_thread();
   auto page = load_page(page_index);
   if (!page) return std::unexpected(page.error());
+  note_appearance_pending(page_index);  // AP 를 지우거나 AP 없이 만든다 → 저장 전 확인 (#223)
   auto found = find_annot(page->get(), id);
   if (!found) return std::unexpected(found.error());
   FPDF_ANNOTATION annot = found->annot.get();
@@ -966,6 +998,7 @@ Result<void> PdfiumDocument::restore_annotation(int page_index, const Annotation
   if (snap.id.empty()) return make_error(ErrorCode::kInvalidArgument, "snapshot without id");
   auto page = load_page(page_index);
   if (!page) return std::unexpected(page.error());
+  note_appearance_pending(page_index);  // AP 를 지우거나 AP 없이 만든다 → 저장 전 확인 (#223)
   const int before = FPDFPage_GetAnnotCount(page->get());
   ScopedAnnotation annot(FPDFPage_CreateAnnot(page->get(), subtype_of(snap.kind)));
   if (!annot) return make_error(ErrorCode::kInvalidState, "FPDFPage_CreateAnnot failed");
@@ -1012,6 +1045,7 @@ Result<void> PdfiumDocument::set_annotation_color(int page_index, std::string_vi
   PdfiumLibrary::assert_current_thread();
   auto page = load_page(page_index);
   if (!page) return std::unexpected(page.error());
+  note_appearance_pending(page_index);  // AP 를 지우거나 AP 없이 만든다 → 저장 전 확인 (#223)
   auto found = find_annot(page->get(), id);
   if (!found) return std::unexpected(found.error());
   FPDF_ANNOTATION annot = found->annot.get();
@@ -1034,6 +1068,7 @@ Result<void> PdfiumDocument::set_annotation_border_width(int page_index, std::st
     return make_error(ErrorCode::kInvalidArgument, "border width must be positive");
   auto page = load_page(page_index);
   if (!page) return std::unexpected(page.error());
+  note_appearance_pending(page_index);  // AP 를 지우거나 AP 없이 만든다 → 저장 전 확인 (#223)
   auto found = find_annot(page->get(), id);
   if (!found) return std::unexpected(found.error());
   FPDF_ANNOTATION annot = found->annot.get();
@@ -1050,6 +1085,86 @@ Result<void> PdfiumDocument::set_annotation_border_width(int page_index, std::st
     return make_error(ErrorCode::kInvalidState, "FPDFAnnot_SetBorder failed");
   (void)set_annot_string(annot, "M", pdf_date_now());
   return {};
+}
+
+Result<std::string> PdfiumDocument::move_annotation(int page_index, std::string_view id,
+                                                    Point delta_pt) {
+  PdfiumLibrary::assert_current_thread();
+  if (!std::isfinite(delta_pt.x) || !std::isfinite(delta_pt.y))
+    return make_error(ErrorCode::kInvalidArgument, "invalid delta");
+  auto page = load_page(page_index);
+  if (!page) return std::unexpected(page.error());
+  note_appearance_pending(page_index);  // AP 를 지우거나 AP 없이 만든다 → 저장 전 확인 (#223)
+  auto found = find_annot(page->get(), id);
+  if (!found) return std::unexpected(found.error());
+  FPDF_ANNOTATION annot = found->annot.get();
+  if (!annotation_movable(kind_of(FPDFAnnot_GetSubtype(annot))))
+    return make_error(ErrorCode::kUnsupported, "annotation kind cannot be moved");
+  // 쪽 포인트 Δ → 사용자 좌표 Δ (변환이 아핀이라 두 점의 차, 회전 쪽 포함)
+  const detail::PageSpace space = detail::PageSpace::of(page->get());
+  const Point u0 = space.to_user({0.0, 0.0});
+  const Point u1 = space.to_user(delta_pt);
+  const auto dx = static_cast<float>(u1.x - u0.x);
+  const auto dy = static_cast<float>(u1.y - u0.y);
+  FS_RECTF rect{};
+  if (!FPDFAnnot_GetRect(annot, &rect))
+    return make_error(ErrorCode::kInvalidState, "FPDFAnnot_GetRect failed");
+  // 펜 획을 먼저 읽는다 (바꾸기 전에 전부 읽어 중간 실패로 반만 옮겨지지 않게)
+  std::vector<std::vector<FS_POINTF>> strokes;
+  const unsigned long count = FPDFAnnot_GetInkListCount(annot);
+  for (unsigned long s = 0; s < count; ++s) {
+    const unsigned long n = FPDFAnnot_GetInkListPath(annot, s, nullptr, 0);
+    std::vector<FS_POINTF> pts(n);
+    if (n > 0 && FPDFAnnot_GetInkListPath(annot, s, pts.data(), n) != n)
+      return make_error(ErrorCode::kInvalidState, "FPDFAnnot_GetInkListPath failed");
+    for (FS_POINTF& p : pts) {
+      p.x += dx;
+      p.y += dy;
+    }
+    strokes.push_back(std::move(pts));
+  }
+  auto nm = ensure_nm(annot);
+  if (!nm) return std::unexpected(nm.error());
+  // AP 를 남기면 FPDFAnnot_SetRect 가 그 BBox 만 새 /Rect 로 바꾸고 안의 그림은 옛 좌표라 잘린다 →
+  // 지우고 PDFium 이 다시 그린다 (색·두께 변경과 같은 규칙)
+  if (!FPDFAnnot_SetAP(annot, FPDF_ANNOT_APPEARANCEMODE_NORMAL, nullptr))
+    return make_error(ErrorCode::kInvalidState, "cannot clear appearance stream");
+  if (!strokes.empty()) {
+    if (!FPDFAnnot_RemoveInkList(annot))
+      return make_error(ErrorCode::kInvalidState, "FPDFAnnot_RemoveInkList failed");
+    for (const auto& pts : strokes) {
+      if (!pts.empty() && FPDFAnnot_AddInkStroke(annot, pts.data(), pts.size()) < 0)
+        return make_error(ErrorCode::kInvalidState, "FPDFAnnot_AddInkStroke failed");
+    }
+  }
+  FS_RECTF moved{rect.left + dx, rect.top + dy, rect.right + dx, rect.bottom + dy};
+  // 펜: PDFium 은 모양을 만들 때 기존 /Rect 를 선 굵기/2 만큼 넓힌다 → 옮길 때마다 커진다. 획
+  // 좌표의 경계 상자로 다시 잡아 몇 번을 옮겨도 /Rect 가 같다 (= 획 + 굵기/2)
+  bool any_point = false;
+  for (const auto& pts : strokes) {
+    for (const FS_POINTF& p : pts) {
+      if (!any_point) {
+        moved = {p.x, p.y, p.x, p.y};
+        any_point = true;
+      }
+      moved.left = std::min(moved.left, p.x);
+      moved.right = std::max(moved.right, p.x);
+      moved.bottom = std::min(moved.bottom, p.y);
+      moved.top = std::max(moved.top, p.y);
+    }
+  }
+  if (!FPDFAnnot_SetRect(annot, &moved))
+    return make_error(ErrorCode::kInvalidState, "FPDFAnnot_SetRect failed");
+  (void)set_annot_string(annot, "M", pdf_date_now());
+  found->annot.reset();
+  // 모양을 바로 만든다: 저장 전 AP 생성(#53)은 /NM onpdf-… 주석만 보므로, 다른 프로그램이 붙인 NM
+  // 이 있는 주석은 렌더되지 않은 채 저장되면 AP 가 빠진다 (렌더 위험 쪽은 건너뛴다, #121)
+  if (hazard_for(page_index) == nullptr) {
+    ScopedBitmap bitmap(FPDFBitmap_Create(1, 1, 1));
+    if (!bitmap) return make_error(ErrorCode::kRenderFailed, "FPDFBitmap_Create failed");
+    FPDF_RenderPageBitmap(bitmap.get(), page->get(), 0, 0, 1, 1, 0, FPDF_ANNOT);
+  }
+  return *nm;
 }
 
 // ---------------------------------------------------------------- 텍스트 객체 (#45)
@@ -1565,6 +1680,7 @@ Result<void> PdfiumDocument::reattach_objects(DetachedId id) {
 }
 
 void PdfiumDocument::remap_detached_pages(const std::vector<int>& new_index_of_old) {
+  ap_pending_.reset();  // 쪽 번호가 바뀌고 삽입한 쪽의 주석은 모른다 → 다음 AP 확인은 전부 (#223)
   spacing_pending_.clear();  // 쪽 번호가 바뀐다 — 구조 편집은 콘텐츠를 재생성하지 않는다 (#87)
   spacing_widths_.clear();
   spacing_failed_pages_.clear();
@@ -1588,6 +1704,13 @@ void PdfiumDocument::remap_detached_pages(const std::vector<int>& new_index_of_o
     if (now >= 0) moved[now].insert(marks.begin(), marks.end());
   }
   dropped_marks_ = std::move(moved);
+  // 리댁션 영역도 쪽을 따라간다 (#207)
+  std::map<int, std::vector<Rect>> moved_regions;
+  for (auto& [page, rects] : redacted_regions_) {
+    const int now = remap(page);
+    if (now >= 0) moved_regions[now] = std::move(rects);
+  }
+  redacted_regions_ = std::move(moved_regions);
   // 렌더 위험 판정도 쪽을 따라간다 (#121). 지워진 쪽의 것은 버린다
   if (hazards_) {
     std::unordered_map<int, RenderHazard> kept;
@@ -2585,6 +2708,16 @@ Result<void> PdfiumDocument::prepare_for_save() const {
   return {};
 }
 
+Result<std::vector<std::uint8_t>> PdfiumDocument::render_snapshot() const {
+  PdfiumLibrary::assert_current_thread();
+  MemoryWriter writer{};
+  writer.version = 1;
+  writer.WriteBlock = &MemoryWriter::write_block;
+  if (!FPDF_SaveAsCopy(doc_.get(), &writer, FPDF_NO_INCREMENTAL))
+    return make_error(ErrorCode::kIoError, "FPDF_SaveAsCopy failed");
+  return std::move(writer.bytes);
+}
+
 Result<std::vector<std::uint8_t>> PdfiumDocument::save_to_memory() const {
   PdfiumLibrary::assert_current_thread();
   if (auto prepared = prepare_for_save(); !prepared) return std::unexpected(prepared.error());
@@ -2693,18 +2826,48 @@ bool widths_match(const std::unordered_map<std::string, double>& cached,
   return true;
 }
 
-// [x0,x1)×[y0,y1) 밖의 픽셀(RGB)이 모두 같은가 — 수술 뒤 줄 밖 보존 검증
-bool same_outside(const Bitmap& A, const Bitmap& B, int x0, int y0, int x1, int y1) {
+// 정수 픽셀 사각형 [x0,x1)×[y0,y1)
+struct PixelRect {
+  int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+  [[nodiscard]] bool contains(int x, int y) const noexcept {
+    return x >= x0 && x < x1 && y >= y0 && y < y1;
+  }
+};
+
+// 마스크 사각형들 밖의 픽셀(RGB)이 모두 같은가 — 수술 뒤 밖 보존 검증 (#65·#207)
+bool same_outside_mask(const Bitmap& A, const Bitmap& B, const std::vector<PixelRect>& mask) {
   if (A.width != B.width || A.height != B.height) return false;
+  if (A.width <= 0 || A.height <= 0) return true;
+  // 마스크를 한 번 래스터화한다 (글리프마다 사각형 하나라 픽셀마다 전부 보면 W·H·|mask|)
+  const std::size_t stride = static_cast<std::size_t>(A.width);
+  std::vector<std::uint8_t> masked_px(stride * static_cast<std::size_t>(A.height), 0);
+  for (const PixelRect& m : mask) {
+    for (int y = std::max(0, m.y0); y < std::min(A.height, m.y1); ++y) {
+      for (int x = std::max(0, m.x0); x < std::min(A.width, m.x1); ++x)
+        masked_px[static_cast<std::size_t>(y) * stride + static_cast<std::size_t>(x)] = 1;
+    }
+  }
   for (int y = 0; y < A.height; ++y) {
     for (int x = 0; x < A.width; ++x) {
-      if (x >= x0 && x < x1 && y >= y0 && y < y1) continue;
+      if (masked_px[static_cast<std::size_t>(y) * stride + static_cast<std::size_t>(x)]) continue;
       const std::uint8_t* pa = A.row(y) + x * 4;
       const std::uint8_t* pb = B.row(y) + x * 4;
       if (pa[0] != pb[0] || pa[1] != pb[1] || pa[2] != pb[2]) return false;
     }
   }
   return true;
+}
+
+// [x0,x1)×[y0,y1) 밖의 픽셀(RGB)이 모두 같은가 — 수술 뒤 줄 밖 보존 검증
+bool same_outside(const Bitmap& A, const Bitmap& B, int x0, int y0, int x1, int y1) {
+  return same_outside_mask(A, B, {PixelRect{x0, y0, x1, y1}});
+}
+
+// 쪽 포인트 사각형 → 여유 pad 를 둔 정수 픽셀 사각형 (배율 1)
+PixelRect pixel_rect_of(const Rect& r, double pad) {
+  return {static_cast<int>(std::floor(r.x - pad)), static_cast<int>(std::floor(r.y - pad)),
+          static_cast<int>(std::ceil(r.right() + pad)),
+          static_cast<int>(std::ceil(r.bottom() + pad))};
 }
 
 }  // namespace
@@ -2963,6 +3126,8 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
     return QpdfTools::remove_text_show_ops(*current_bytes, password_, page_index, ops);
   }();
   if (!report) return fail(std::unexpected(report.error()));
+  if (report->shared_content > 0)  // 순번 비교 전에 — 거절한 보고서는 순번을 세지 않았다 (F2)
+    return fail(make_error(ErrorCode::kUnsupported, "shared-content"));
   result.fitted = report->fitted > 0;
   bool consistent = report->page_show_ops == page_text_objects;
   std::string mismatch;
@@ -3002,7 +3167,8 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
   }
   const auto rollback = [&](Result<LineEditResult> error) -> Result<LineEditResult> {
     // 토큰(되돌린 객체 포함)으로 복원한 뒤 다시 뗀다
-    if (auto restored = replace_bytes(states_[before]); restored) (void)unpark_detached(parked);
+    if (auto restored = replace_bytes(states_[before].bytes); restored)
+      (void)unpark_detached(parked);
     drop_document_state(before);
     return error;
   };
@@ -3030,6 +3196,661 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
     return rollback(std::unexpected(unparked.error()));
   result.before = before;
   return result;
+}
+
+// ---------------------------------------------------------------- 리댁션 (#207)
+
+namespace {
+
+Rect user_box_to_rect(const detail::PageSpace& space, double l, double b, double r, double t) {
+  return space.to_rect(l, r, b, t);
+}
+
+// 사각형의 안쪽(inset 만큼 줄인) 픽셀이 전부 color 인가 (덮개 검증). 줄여서 비면 참
+bool cover_filled(const Bitmap& bmp, const Rect& rect_pt, const Color& color, int inset) {
+  const int x0 = static_cast<int>(std::ceil(rect_pt.x)) + inset;
+  const int y0 = static_cast<int>(std::ceil(rect_pt.y)) + inset;
+  const int x1 = static_cast<int>(std::floor(rect_pt.right())) - inset;
+  const int y1 = static_cast<int>(std::floor(rect_pt.bottom())) - inset;
+  for (int y = std::max(0, y0); y < std::min(bmp.height, y1); ++y) {
+    for (int x = std::max(0, x0); x < std::min(bmp.width, x1); ++x) {
+      const std::uint8_t* p = bmp.row(y) + x * 4;  // BGRA
+      if (p[0] != color.b || p[1] != color.g || p[2] != color.r) return false;
+    }
+  }
+  return true;
+}
+
+// 수술 명세를 만드는 데 필요한 쪽 분석 값. PDFium 핸들이 없어 쪽을 닫은 뒤에도 쓸 수 있다 —
+// 미리보기가 거절된 쪽의 표시를 하나씩 다시 시험할 때 (#211)
+struct SurgeryInputs {
+  struct Object {
+    int container = -1;
+    int ordinal = -1;
+    float size = 0;
+    double ax = 1, ay = 0;  // 텍스트 행렬 a, b (글 방향)
+  };
+  struct Image {
+    int container = -1;
+    int image_ordinal = -1;
+  };
+  int page_index = -1;
+  std::vector<Object> objects;  // PageAnalysis::objects 와 같은 index
+  std::vector<Image> images;    // PageAnalysis::images 와 같은 index
+  std::vector<detail::GlyphInfo> glyphs;
+  std::map<int, int> text_counts;
+  std::map<int, int> image_counts;
+};
+
+SurgeryInputs surgery_inputs_of(int page_index, const detail::PageAnalysis& analysis,
+                                const std::vector<detail::GlyphInfo>& glyphs) {
+  SurgeryInputs in;
+  in.page_index = page_index;
+  in.objects.reserve(analysis.objects.size());
+  for (const auto& o : analysis.objects)
+    in.objects.push_back({o.container, o.ordinal, o.size, o.matrix[0], o.matrix[1]});
+  in.images.reserve(analysis.images.size());
+  for (const auto& im : analysis.images) in.images.push_back({im.container, im.image_ordinal});
+  in.glyphs = glyphs;
+  in.text_counts[-1] = analysis.page_text_objects;
+  in.image_counts[-1] = analysis.page_image_objects;
+  for (std::size_t c = 0; c < analysis.form_text_objects.size(); ++c) {
+    in.text_counts[static_cast<int>(c)] = analysis.form_text_objects[c];
+    in.image_counts[static_cast<int>(c)] = analysis.form_image_objects[c];
+  }
+  return in;
+}
+
+struct RedactPageWork {
+  int page = -1;
+  std::vector<int> marks;  // 입력 index
+  RedactionSurgery surgery;
+  // 미리보기만: 표시별 지울 글리프(객체 index → 코드 순번)·이미지(index) — marks 와 같은 순서
+  // (#211)
+  SurgeryInputs inputs;
+  std::vector<std::map<int, std::set<int>>> mark_glyphs;
+  std::vector<std::set<int>> mark_images;
+  std::vector<Rect> covers;  // 표시 사각형 (쪽 포인트)
+  std::vector<Rect> mask;    // 검증 마스크 (표시 ∪ 지운 글리프 ∪ 지운 이미지)
+  struct KeptGlyph {
+    int container = -1;
+    int new_ordinal = -1;
+    double origin_x = 0, origin_y = 0;
+  };
+  std::vector<KeptGlyph> kept;  // 건드린 객체의 남는 비공백 글리프 원점 (적용 뒤 비교)
+  std::optional<Bitmap> before;
+  int glyphs = 0;
+  int images = 0;
+};
+
+// 지울 글리프(객체 index → 코드 순번)·이미지(index) → 수술 명세. kept 가 있으면 건드린 객체의 남는
+// 비공백 글리프 원점을 적는다. 글꼴 크기를 모르는 객체가 있으면 false (TJ 보정을 계산할 수 없다)
+bool build_redaction_surgery(const SurgeryInputs& in, const std::map<int, std::set<int>>& removed,
+                             const std::set<int>& removed_images, RedactionSurgery& surgery,
+                             std::vector<RedactPageWork::KeptGlyph>* kept) {
+  surgery = RedactionSurgery{};
+  surgery.page_index = in.page_index;
+  surgery.text_counts = in.text_counts;
+  surgery.image_counts = in.image_counts;
+  const std::vector<detail::GlyphInfo>& glyphs = in.glyphs;
+  // 객체의 첫 글리프 원점 (pos 의 기준)
+  std::map<int, std::pair<double, double>> first_origin;
+  std::map<int, int> total;
+  std::map<std::pair<int, int>, double> pos_by_glyph;  // (객체, 코드 순번) → pos
+  for (const detail::GlyphInfo& g : glyphs) {
+    if (g.object < 0) continue;
+    if (g.index == 0) first_origin[g.object] = {g.origin_x, g.origin_y};
+    ++total[g.object];
+    pos_by_glyph.emplace(std::make_pair(g.object, g.index), g.pos);
+  }
+  std::map<int, std::set<int>> whole_by_container;  // 통째로 지운 객체의 ordinal (순번 이동용)
+  for (const auto& [object, indices] : removed) {
+    const auto& o = in.objects[static_cast<std::size_t>(object)];
+    ShowOpRedaction red;
+    red.ordinal = o.ordinal;
+    red.glyph_count = total[object];
+    const double tfs = o.size;
+    if (!(tfs > 0.0)) return false;
+    const auto pos_of = [&](int index) -> std::optional<double> {
+      if (auto it = pos_by_glyph.find({object, index}); it != pos_by_glyph.end()) return it->second;
+      return std::nullopt;
+    };
+    // 다음 객체(같은 컨테이너, 다음 순번)가 같은 줄에서 이어질 때 그 첫 글리프를 이 객체 기준으로
+    // 잰 위치 — 끝 구간 보정. 다른 줄(T*·Td 로 옮긴 객체)이면 보정이 필요 없고 수치도 의미가 없다
+    std::optional<double> end_pos;
+    {
+      const double ax = o.ax, ay = o.ay;
+      const double len2 = ax * ax + ay * ay;
+      double last_pos = 0.0;
+      for (const detail::GlyphInfo& g : glyphs)
+        if (g.object == object) last_pos = std::max(last_pos, g.pos);
+      for (std::size_t k = 0; k < in.objects.size() && len2 > 0; ++k) {
+        const auto& next = in.objects[k];
+        if (next.container != o.container || next.ordinal != o.ordinal + 1) continue;
+        for (const detail::GlyphInfo& g : glyphs) {
+          if (g.object == static_cast<int>(k) && g.index == 0) {
+            const auto& fo = first_origin[object];
+            const double dx = g.origin_x - fo.first, dy = g.origin_y - fo.second;
+            const double along = (dx * ax + dy * ay) / len2;
+            const double across = (dx * -ay + dy * ax) / std::sqrt(len2);
+            if (std::abs(across) <= 0.05 * tfs && along >= last_pos - 0.01) end_pos = along;
+            break;
+          }
+        }
+        break;
+      }
+    }
+    const auto adjust_between = [&](double from, double to) { return -(to - from) * 1000.0 / tfs; };
+    if (static_cast<int>(indices.size()) == red.glyph_count) {
+      red.whole = true;
+      if (end_pos) {
+        if (auto p0 = pos_of(0)) red.tail_adjust = adjust_between(*p0, *end_pos);
+      }
+      whole_by_container[o.container].insert(o.ordinal);
+    } else {
+      // 연속 구간으로
+      std::vector<int> sorted(indices.begin(), indices.end());
+      for (std::size_t s = 0; s < sorted.size();) {
+        std::size_t e = s;
+        while (e + 1 < sorted.size() && sorted[e + 1] == sorted[e] + 1) ++e;
+        GlyphRun run;
+        run.first = sorted[s];
+        run.count = static_cast<int>(e - s + 1);
+        const int next_index = sorted[e] + 1;
+        const auto p_first = pos_of(run.first);
+        if (!p_first) {
+          run.adjust = 0;
+        } else if (next_index < red.glyph_count) {
+          if (auto p_next = pos_of(next_index)) run.adjust = adjust_between(*p_first, *p_next);
+        } else if (end_pos) {
+          red.tail_adjust = adjust_between(*p_first, *end_pos);
+        }
+        red.runs.push_back(run);
+        s = e + 1;
+      }
+    }
+    surgery.show_ops[o.container].push_back(red);
+  }
+  if (kept != nullptr) {
+    // 남는 글리프의 원점 (적용 뒤 같은 자리여야 한다). 통째로 지운 객체는 순번이 당겨진다
+    for (const auto& [object, indices] : removed) {
+      const auto& o = in.objects[static_cast<std::size_t>(object)];
+      if (static_cast<int>(indices.size()) == total[object]) continue;
+      int shift = 0;
+      for (int ord : whole_by_container[o.container])
+        if (ord < o.ordinal) ++shift;
+      for (const detail::GlyphInfo& g : glyphs) {
+        if (g.object != object) continue;
+        if (indices.count(g.index) != 0) continue;
+        if (g.space) continue;  // 공백은 접힐 수 있고 잉크가 없다 — 원점 비교에서 뺀다
+        kept->push_back({o.container, o.ordinal - shift, g.origin_x, g.origin_y});
+      }
+    }
+  }
+  for (int k : removed_images) {
+    const auto& im = in.images[static_cast<std::size_t>(k)];
+    surgery.image_ordinals[im.container].insert(im.image_ordinal);
+  }
+  return true;
+}
+
+}  // namespace
+
+Result<RedactionPreview> PdfiumDocument::preview_redaction(const std::vector<RedactionMark>& marks,
+                                                           const RedactionOptions& options) const {
+  RedactionPreview preview;
+  // 미리보기는 문서를 바꾸지 않지만 쪽·텍스트 페이지를 연다 (text_lines 와 같은 급의 const)
+  auto self = const_cast<PdfiumDocument*>(this);  // NOLINT(cppcoreguidelines-pro-type-const-cast)
+  if (auto r = self->redact_impl(marks, options, true, &preview, nullptr); !r)
+    return std::unexpected(r.error());
+  return preview;
+}
+
+Result<RedactionResult> PdfiumDocument::redact(const std::vector<RedactionMark>& marks,
+                                               const RedactionOptions& options) {
+  RedactionResult result;
+  if (auto r = redact_impl(marks, options, false, nullptr, &result); !r)
+    return std::unexpected(r.error());
+  return result;
+}
+
+Result<void> PdfiumDocument::redact_impl(const std::vector<RedactionMark>& marks,
+                                         const RedactionOptions& options, bool dry_run,
+                                         RedactionPreview* preview, RedactionResult* result) {
+  PdfiumLibrary::assert_current_thread();
+  if (marks.empty()) return make_error(ErrorCode::kInvalidArgument, "redaction: no marks");
+  for (const RedactionMark& m : marks) {
+    if (m.page < 0 || m.page >= page_count() || m.rect.empty())
+      return make_error(ErrorCode::kInvalidArgument, "redaction: invalid mark");
+  }
+  std::vector<MarkPreview> previews(marks.size());
+  for (std::size_t i = 0; i < marks.size(); ++i) previews[i].mark = static_cast<int>(i);
+  const auto skip_all = [&](RedactionSkip why) {
+    for (auto& p : previews) p.skip = why;
+  };
+  const auto finish_preview = [&]() -> Result<void> {
+    if (preview != nullptr) preview->marks = std::move(previews);
+    return {};
+  };
+  // ---- 문서 단위 거절 ----
+  if (signature_count() > 0) {
+    skip_all(RedactionSkip::kSigned);
+    if (dry_run) return finish_preview();
+    return make_error(ErrorCode::kUnsupported, "redaction: signed document");
+  }
+  if (!edit_permissions().modify_contents) {
+    skip_all(RedactionSkip::kPermission);
+    if (dry_run) return finish_preview();
+    return make_error(ErrorCode::kPermissionDenied, "redaction: content changes not allowed");
+  }
+  if (!dry_run) {
+    for (const auto& [id, d] : detached_) {
+      if (d.foreign) return make_error(ErrorCode::kInvalidState, "foreign detached object");
+    }
+  }
+  // ---- 쪽별 묶기 ----
+  std::map<int, RedactPageWork> works;
+  for (std::size_t i = 0; i < marks.size(); ++i) {
+    RedactPageWork& w = works[marks[i].page];
+    w.page = marks[i].page;
+    w.marks.push_back(static_cast<int>(i));
+  }
+  // ---- 1. 수술 전 바이트(떼어 둔 객체 포함) ----
+  std::vector<ParkedDetached> parked;
+  std::vector<std::uint8_t> token_bytes;
+  const auto abort = [&](Result<void> error) -> Result<void> {
+    if (!dry_run) (void)unpark_detached(parked);
+    return error;
+  };
+  if (!dry_run) {
+    auto p = park_detached();
+    if (!p) return std::unexpected(p.error());
+    parked = std::move(*p);
+    auto bytes = save_to_memory();
+    if (!bytes) return abort(std::unexpected(bytes.error()));
+    token_bytes = std::move(*bytes);
+  }
+  // ---- 2. 쪽별 분석: 글리프·이미지 판정 → 수술 명세 ----
+  const auto skip_marks = [&](const RedactPageWork& w, RedactionSkip why) {
+    for (int i : w.marks) previews[static_cast<std::size_t>(i)].skip = why;
+  };
+  std::vector<int> page_order;
+  for (auto& [page_index, w] : works) page_order.push_back(page_index);
+  for (int page_index : page_order) {
+    RedactPageWork& w = works[page_index];
+    if (hazard_for(page_index) != nullptr) {
+      skip_marks(w, RedactionSkip::kHazard);
+      if (!dry_run) return abort(make_error(ErrorCode::kUnsupported, "redaction: hazard page"));
+      continue;
+    }
+    auto page = load_page(page_index);
+    if (!page) return abort(std::unexpected(page.error()));
+    const detail::PageSpace space = detail::PageSpace::of(page->get());
+    ScopedTextPage text_page(FPDFText_LoadPage(page->get()));
+    if (!text_page) return abort(make_error(ErrorCode::kInvalidState, "FPDFText_LoadPage failed"));
+    const detail::PageAnalysis analysis = detail::analyze_page(page->get(), text_page.get());
+    const std::vector<detail::GlyphInfo> glyphs = detail::collect_glyphs(text_page.get(), analysis);
+    w.surgery.page_index = page_index;
+    // 표시와 겹치는 주석·폼 칸은 쪽 내용 위에 그려져 덮개로 가려지지 않는다 → 거절 (먼저 지우게)
+    auto annots = annotations(page_index);
+    if (!annots) return abort(std::unexpected(annots.error()));
+    // 추출 글리프가 하나도 없는 텍스트 객체(PDFium 이 겹쳐 찍은 글자를 버린 경우 등)는 지울 수도
+    // 검증할 수도 없다 → 경계가 표시와 겹치면 거절
+    std::map<int, int> glyphs_per_object;
+    for (const detail::GlyphInfo& g : glyphs)
+      if (g.object >= 0) ++glyphs_per_object[g.object];
+    // 객체별 지울 글리프 (객체 index → 코드 순번 집합)
+    std::map<int, std::set<int>> removed;
+    std::set<int> removed_images;  // analysis.images index
+    for (int mi : w.marks) {
+      MarkPreview& mp = previews[static_cast<std::size_t>(mi)];
+      const Rect rect = marks[static_cast<std::size_t>(mi)].rect;
+      std::map<int, std::set<int>>& mark_glyphs = w.mark_glyphs.emplace_back();
+      std::set<int>& mark_images = w.mark_images.emplace_back();
+      w.covers.push_back(rect);
+      w.mask.push_back(rect);
+      for (const AnnotationInfo& a : *annots) {
+        if (!a.rect.empty() && a.rect.intersects(rect)) {
+          mp.skip = RedactionSkip::kAnnotation;
+          break;
+        }
+      }
+      for (std::size_t oi = 0; oi < analysis.objects.size(); ++oi) {
+        const auto& o = analysis.objects[oi];
+        if (!o.has_bounds || glyphs_per_object.count(static_cast<int>(oi)) != 0) continue;
+        if (user_box_to_rect(space, o.left, o.bottom, o.right, o.top).intersects(rect))
+          mp.skip = RedactionSkip::kGlyphMismatch;
+      }
+      for (const detail::GlyphInfo& g : glyphs) {
+        if (!g.has_box) continue;
+        const Rect box = user_box_to_rect(space, g.left, g.bottom, g.right, g.top);
+        if (!box.intersects(rect)) continue;
+        if (g.object < 0) {
+          mp.skip = RedactionSkip::kNestedForm;
+          continue;
+        }
+        // 회전한 가로 글(Tm 회전)도 지운다 — pos·보정은 글 방향 기준이라 회전과 무관. 세로쓰기
+        // (Identity-V)는 qpdf 가 "vertical" 로 거절한다 (리뷰 F4)
+        mark_glyphs[g.object].insert(g.index);
+        if (removed[g.object].insert(g.index).second) {
+          ++mp.glyphs;
+          w.mask.push_back(box);
+        }
+      }
+      if (options.remove_images) {
+        for (std::size_t k = 0; k < analysis.images.size(); ++k) {
+          const auto& im = analysis.images[k];
+          if (!im.has_bounds) continue;
+          const Rect box = user_box_to_rect(space, im.left, im.bottom, im.right, im.top);
+          if (!box.intersects(rect)) continue;
+          if (im.nested) {  // 2단계 이상 Form 안 — 수술 범위 밖이라 덮개 아래에 남는다
+            mp.skip = RedactionSkip::kNestedForm;
+            continue;
+          }
+          mark_images.insert(static_cast<int>(k));
+          if (removed_images.insert(static_cast<int>(k)).second) {
+            ++mp.images;
+            w.mask.push_back(box);
+            const Rect grown{rect.x - 2, rect.y - 2, rect.w + 4, rect.h + 4};
+            if (box.x < grown.x || box.y < grown.y || box.right() > grown.right() ||
+                box.bottom() > grown.bottom())
+              ++mp.whole_images;
+          }
+        }
+      }
+    }
+    // 적용할 수 없는 표시가 섞여 있으면: 미리보기는 그 표시만 건너뛰고, 적용은 거절
+    if (!dry_run) {
+      for (int mi : w.marks) {
+        const RedactionSkip s = previews[static_cast<std::size_t>(mi)].skip;
+        if (s != RedactionSkip::kNone)
+          return abort(make_error(ErrorCode::kUnsupported,
+                                  std::string("redaction: ") + redaction_skip_name(s)));
+      }
+    }
+    // 수술 명세 (#211: 핸들 없는 입력으로 — 미리보기는 표시별로 다시 만들 수 있게 보관한다)
+    SurgeryInputs inputs = surgery_inputs_of(page_index, analysis, glyphs);
+    if (!build_redaction_surgery(inputs, removed, removed_images, w.surgery,
+                                 dry_run ? nullptr : &w.kept)) {
+      for (int mi : w.marks)
+        previews[static_cast<std::size_t>(mi)].skip = RedactionSkip::kGlyphMismatch;
+      if (!dry_run) return abort(make_error(ErrorCode::kUnsupported, "redaction: glyph-mismatch"));
+    }
+    if (dry_run) w.inputs = std::move(inputs);
+    if (!dry_run) {
+      RenderOptions render;
+      render.scale = 1.0f;
+      render.render_annotations = false;
+      auto before = render_page(page_index, render);
+      if (!before) return abort(std::unexpected(before.error()));
+      w.before = std::move(*before);
+    }
+  }
+  // ---- 3. qpdf 수술 (미리보기는 dry-run 을 거절이 없을 때까지 반복해 표시별 사유를 모은다) ----
+  const auto surgeries_of = [&](bool only_applicable) {
+    std::vector<RedactionSurgery> out;
+    for (int page_index : page_order) {
+      RedactPageWork& w = works[page_index];
+      if (w.surgery.show_ops.empty() && w.surgery.image_ordinals.empty()) continue;
+      if (!only_applicable) {
+        out.push_back(w.surgery);
+        continue;
+      }
+      // 쪽의 표시가 하나라도 남아 있으면 그 쪽 명세를 다시 검사한다. 거절된 쪽의 명세는
+      // isolate_refused 가 통과한 표시만으로 다시 만들어 둔다 (#211)
+      bool any = false;
+      for (int mi : w.marks)
+        if (previews[static_cast<std::size_t>(mi)].skip == RedactionSkip::kNone) any = true;
+      if (any) out.push_back(w.surgery);
+    }
+    return out;
+  };
+  const auto reason_of = [](const std::string& refusal) {
+    if (refusal == "shared-form") return RedactionSkip::kSharedForm;
+    if (refusal == "shared-content") return RedactionSkip::kSharedContent;
+    if (refusal == "alternate-text") return RedactionSkip::kAlternateText;
+    if (refusal == "unsupported-encoding") return RedactionSkip::kEncoding;
+    if (refusal == "vertical") return RedactionSkip::kVertical;
+    if (refusal == "glyph-mismatch" || refusal == "displacement")
+      return RedactionSkip::kGlyphMismatch;
+    if (refusal == "image-mismatch") return RedactionSkip::kImageMismatch;
+    return RedactionSkip::kBroken;
+  };
+  const auto skip_for_refusal = [&](const RedactionReport& rep) {
+    auto it = works.find(rep.refused_page);
+    if (it == works.end()) return;
+    for (int mi : it->second.marks) {
+      MarkPreview& mp = previews[static_cast<std::size_t>(mi)];
+      if (mp.skip == RedactionSkip::kNone) mp.skip = reason_of(rep.refusal);
+    }
+  };
+  // 거절된 쪽에 남은 표시가 둘 이상이면 표시마다 자기 글리프·이미지만으로 dry-run 해 거절되는
+  // 표시만 건너뛰고, 통과한 표시로 쪽 명세를 다시 만든다 (#211 — 빈 영역 표시가 옆 표시의 사유로
+  // 막히지 않게). 하나도 걸러 내지 못하면(개별로는 통과, 합치면 거절) false → 호출자가 쪽 전체를
+  // 건너뛴다
+  const auto isolate_refused = [&](const std::vector<std::uint8_t>& bytes,
+                                   const RedactionReport& rep) -> bool {
+    auto it = works.find(rep.refused_page);
+    if (it == works.end()) return false;
+    RedactPageWork& w = it->second;
+    std::vector<std::size_t> open;  // w.marks 안 위치
+    for (std::size_t j = 0; j < w.marks.size(); ++j)
+      if (previews[static_cast<std::size_t>(w.marks[j])].skip == RedactionSkip::kNone)
+        open.push_back(j);
+    if (open.size() < 2) return false;
+    std::vector<std::size_t> passing;
+    for (std::size_t j : open) {
+      MarkPreview& mp = previews[static_cast<std::size_t>(w.marks[j])];
+      RedactionSurgery solo;
+      if (!build_redaction_surgery(w.inputs, w.mark_glyphs[j], w.mark_images[j], solo, nullptr)) {
+        mp.skip = RedactionSkip::kGlyphMismatch;
+        continue;
+      }
+      if (solo.show_ops.empty() && solo.image_ordinals.empty()) {  // 덮개만 — 수술 없음
+        passing.push_back(j);
+        continue;
+      }
+      auto r = QpdfTools::redact_content(bytes, password_, {solo}, true);
+      if (!r)
+        mp.skip = RedactionSkip::kBroken;
+      else if (!r->refusal.empty())
+        mp.skip = reason_of(r->refusal);
+      else
+        passing.push_back(j);
+    }
+    if (passing.size() == open.size()) return false;
+    std::map<int, std::set<int>> glyph_union;
+    std::set<int> image_union;
+    for (std::size_t j : passing) {
+      for (const auto& [object, indices] : w.mark_glyphs[j])
+        glyph_union[object].insert(indices.begin(), indices.end());
+      image_union.insert(w.mark_images[j].begin(), w.mark_images[j].end());
+    }
+    if (!build_redaction_surgery(w.inputs, glyph_union, image_union, w.surgery, nullptr)) {
+      for (std::size_t j : passing)
+        previews[static_cast<std::size_t>(w.marks[j])].skip = RedactionSkip::kGlyphMismatch;
+    }
+    return true;
+  };
+  if (dry_run) {
+    std::optional<std::vector<std::uint8_t>> bytes;  // 바이트는 회차 사이에 변하지 않는다
+    for (int round = 0; round < static_cast<int>(marks.size()) + 1; ++round) {
+      auto surgeries = surgeries_of(true);
+      if (surgeries.empty()) break;
+      if (!bytes) {
+        auto saved = save_to_memory();
+        if (!saved) return std::unexpected(saved.error());
+        bytes = std::move(*saved);
+      }
+      auto rep = QpdfTools::redact_content(*bytes, password_, surgeries, true);
+      if (!rep) {
+        skip_all(RedactionSkip::kBroken);
+        break;
+      }
+      if (rep->refusal.empty()) {
+        // 공유 이미지 수를 표시에 나눠 적는다 (쪽 단위 정보라 그 쪽 첫 표시에)
+        if (rep->shared_images > 0) {
+          for (int page_index : page_order) {
+            RedactPageWork& w = works[page_index];
+            if (!w.marks.empty()) {
+              previews[static_cast<std::size_t>(w.marks.front())].shared_images +=
+                  rep->shared_images;
+              break;
+            }
+          }
+        }
+        break;
+      }
+      if (!isolate_refused(*bytes, *rep)) skip_for_refusal(*rep);
+    }
+    return finish_preview();
+  }
+  auto surgeries = surgeries_of(false);
+  // 지울 것이 없어도(표시만 있는 빈 영역) 덮개는 그린다 — 수술 없이 바이트는 그대로
+  Result<RedactionReport> report = [&]() -> Result<RedactionReport> {
+    auto current = save_to_memory();
+    if (!current) return std::unexpected(current.error());
+    if (surgeries.empty()) {
+      RedactionReport empty;
+      empty.bytes = std::move(*current);
+      return empty;
+    }
+    return QpdfTools::redact_content(*current, password_, surgeries, false);
+  }();
+  if (!report) return abort(std::unexpected(report.error()));
+  if (!report->refusal.empty())
+    return abort(make_error(ErrorCode::kUnsupported, "redaction: " + report->refusal));
+  // ---- 4. 다시 열기 → 덮개 → 검증 ----
+  const DocumentStateId before = store_state(std::move(token_bytes));
+  if (auto replaced = replace_bytes(std::move(report->bytes)); !replaced) {
+    (void)unpark_detached(parked);
+    drop_document_state(before);
+    return std::unexpected(replaced.error());
+  }
+  // 롤백은 문서를 닫고 다시 연다 → 쪽·텍스트 쪽 핸들이 살아 있는 동안 부르면 안 된다 (닫힌 문서의
+  // 쪽을 닫는 use-after-free). 쪽 작업은 람다 안에서 끝내고(핸들 소멸) 그 결과로 롤백한다. 토큰
+  // 복원 자체가 실패하면 떼어 둔 객체가 바이트에 남은 채 — 호출자(EditController)가 스택을 비운다
+  const auto rollback = [&](Result<void> error) -> Result<void> {
+    if (auto restored = replace_bytes(states_[before].bytes); restored)
+      (void)unpark_detached(parked);
+    drop_document_state(before);
+    return error;
+  };
+  const auto verify_error = [](const std::string& what) {
+    return make_error(ErrorCode::kSaveVerifyFailed, "redaction verify: " + what);
+  };
+  const auto cover_page = [&](int page_index) -> Result<void> {
+    RedactPageWork& w = works[page_index];
+    auto page = load_page(page_index);
+    if (!page) return std::unexpected(page.error());
+    const detail::PageSpace space = detail::PageSpace::of(page->get());
+    for (const Rect& cover : w.covers) {
+      const auto u = space.user_rect_of(cover);  // left, bottom, right, top
+      ScopedFPDFPageObject path(FPDFPageObj_CreateNewRect(
+          static_cast<float>(u[0]), static_cast<float>(u[1]), static_cast<float>(u[2] - u[0]),
+          static_cast<float>(u[3] - u[1])));
+      if (!path) return make_error(ErrorCode::kInvalidState, "cannot create cover");
+      if (!FPDFPageObj_SetFillColor(path.get(), options.cover.r, options.cover.g, options.cover.b,
+                                    255) ||
+          !FPDFPath_SetDrawMode(path.get(), FPDF_FILLMODE_WINDING, false)) {
+        return make_error(ErrorCode::kInvalidState, "cannot style cover");
+      }
+      FPDF_PAGEOBJECTMARK mark = FPDFPageObj_AddMark(path.get(), "OnPdf");
+      const std::string id = make_onpdf_id("onpdf-redact-");
+      if (mark == nullptr ||
+          !FPDFPageObjMark_SetStringParam(doc_.get(), path.get(), mark, "id", id.c_str()) ||
+          !FPDFPageObjMark_SetStringParam(doc_.get(), path.get(), mark, "kind", "redact")) {
+        return make_error(ErrorCode::kInvalidState, "cannot mark cover");
+      }
+      FPDFPage_InsertObject(page->get(), path.release());
+    }
+    if (!FPDFPage_GenerateContent(page->get()))
+      return make_error(ErrorCode::kInvalidState, "FPDFPage_GenerateContent failed");
+    note_regenerated(page_index);
+    return {};
+  };
+  for (int page_index : page_order) {
+    if (auto covered = cover_page(page_index); !covered)
+      return rollback(std::unexpected(covered.error()));
+  }
+  if (redact_verify_hook_for_testing) redact_verify_hook_for_testing(*this);
+  const auto verify_page = [&](int page_index) -> Result<void> {
+    RedactPageWork& w = works[page_index];
+    auto page = load_page(page_index);
+    if (!page) return std::unexpected(page.error());
+    const detail::PageSpace space = detail::PageSpace::of(page->get());
+    ScopedTextPage text_page(FPDFText_LoadPage(page->get()));
+    if (!text_page) return make_error(ErrorCode::kInvalidState, "FPDFText_LoadPage failed");
+    const detail::PageAnalysis analysis = detail::analyze_page(page->get(), text_page.get());
+    const std::vector<detail::GlyphInfo> glyphs = detail::collect_glyphs(text_page.get(), analysis);
+    // ① 글자 잔존
+    for (const detail::GlyphInfo& g : glyphs) {
+      if (!g.has_box) continue;
+      const Rect box = user_box_to_rect(space, g.left, g.bottom, g.right, g.top);
+      for (const Rect& cover : w.covers)
+        if (box.intersects(cover)) return std::unexpected(verify_error("text remains"));
+    }
+    // ② 이미지 잔존
+    if (options.remove_images) {
+      for (const auto& im : analysis.images) {
+        if (!im.has_bounds) continue;
+        const Rect box = user_box_to_rect(space, im.left, im.bottom, im.right, im.top);
+        for (const Rect& cover : w.covers)
+          if (box.intersects(cover)) return std::unexpected(verify_error("image remains"));
+      }
+    }
+    // ③ 남은 글리프 원점: 같은 컨테이너·(당겨진) 순번의 객체에 같은 원점(±0.05pt)의 글리프가 있어야
+    // 한다. 순번이 아니라 원점으로 찾는다 — PDFium 추출은 수술 뒤 이웃하게 된 공백을 접을 수 있다
+    for (const auto& k : w.kept) {
+      bool found = false;
+      for (const detail::GlyphInfo& g : glyphs) {
+        if (g.object < 0) continue;
+        const auto& o = analysis.objects[static_cast<std::size_t>(g.object)];
+        if (o.container != k.container || o.ordinal != k.new_ordinal) continue;
+        if (std::abs(g.origin_x - k.origin_x) <= 0.05 &&
+            std::abs(g.origin_y - k.origin_y) <= 0.05) {
+          found = true;
+          break;
+        }
+      }
+      if (!found) return std::unexpected(verify_error("text moved"));
+    }
+    // ④ 영역 밖 렌더 동일 · ⑤ 덮개 색
+    RenderOptions render;
+    render.scale = 1.0f;
+    render.render_annotations = false;
+    auto after = render_page(page_index, render);
+    if (!after) return std::unexpected(after.error());
+    std::vector<PixelRect> mask;
+    for (const Rect& r : w.mask) mask.push_back(pixel_rect_of(r, 2.0));
+    if (!w.before || !same_outside_mask(*w.before, *after, mask))
+      return std::unexpected(verify_error("content outside the marks changed"));
+    for (const Rect& cover : w.covers) {
+      if (!cover_filled(*after, cover, options.cover, 2))
+        return std::unexpected(verify_error("cover not drawn"));
+    }
+    w.before.reset();  // 검증이 끝난 쪽의 비트맵은 바로 놓는다 (쪽 수만큼 쌓이지 않게)
+    for (int mi : w.marks) {
+      w.glyphs += previews[static_cast<std::size_t>(mi)].glyphs;
+      w.images += previews[static_cast<std::size_t>(mi)].images;
+    }
+    return {};
+  };
+  for (int page_index : page_order) {
+    if (auto verified = verify_page(page_index); !verified)
+      return rollback(std::unexpected(verified.error()));
+  }
+  if (auto unparked = unpark_detached(parked); !unparked)
+    return rollback(std::unexpected(unparked.error()));
+  for (int page_index : page_order) {
+    RedactPageWork& w = works[page_index];
+    auto& regions = redacted_regions_[page_index];
+    regions.insert(regions.end(), w.covers.begin(), w.covers.end());
+    if (result != nullptr)
+      result->pages.push_back({page_index, w.glyphs, w.images, report->shared_images});
+  }
+  if (result != nullptr) result->before = before;
+  return {};
 }
 
 // ---------------------------------------------------------------- 자간 재적용 (#87)
@@ -3176,6 +3997,10 @@ Result<bool> PdfiumDocument::reapply_spacing(int page_index) {
   ops.fits = plan->fits;
   auto report = QpdfTools::remove_text_show_ops(*pre, password_, page_index, ops);
   if (!report) return fail(report.error());
+  if (report->shared_content > 0) {  // 다른 쪽과 공유하는 쪽 스트림에는 Tc 를 넣지 않는다 (F2)
+    return fail(remember_if_permanent(
+        Error{ErrorCode::kUnsupported, "content stream is shared with other pages"}));
+  }
   if (report->page_show_ops != plan->page_text_objects) {
     return fail(remember_if_permanent(
         Error{ErrorCode::kUnsupported, "content stream does not match page objects"}));
@@ -3229,6 +4054,7 @@ Result<void> PdfiumDocument::replace_bytes(std::vector<std::uint8_t> bytes) {
   field_pages_.clear();
   spacing_widths_.clear();  // 새 바이트의 폭은 정산이 다시 잰다 (#94)
   spacing_failed_pages_.clear();
+  ap_pending_.reset();  // 새 바이트의 주석 AP 는 모른다 (#223)
   field_pages_ready_ = false;
   for (auto& [id, d] : detached_) d.objects.clear();  // 혹시 남은 것은 옛 문서와 함께 버린다
   // 렌더 위험 캐시(#121): OnPdf 는 패턴을 만들지 않으므로 쪽 수가 같으면 유지, 다르면 다시 검사
@@ -3328,13 +4154,13 @@ Result<void> PdfiumDocument::unpark_detached(const std::vector<ParkedDetached>& 
 DocumentStateId PdfiumDocument::store_state(std::vector<std::uint8_t> bytes) {
   const DocumentStateId id = next_state_++;
   state_bytes_ += bytes.size();
-  states_.emplace(id, std::move(bytes));
+  states_.emplace(id, StoredState{std::move(bytes), redacted_regions_});
   state_order_.push_back(id);
   while (state_bytes_ > state_byte_limit_ && state_order_.size() > 1) {  // 방금 넣은 것은 남긴다
     const DocumentStateId oldest = state_order_.front();
     state_order_.pop_front();
     if (auto it = states_.find(oldest); it != states_.end()) {
-      state_bytes_ -= it->second.size();
+      state_bytes_ -= it->second.bytes.size();
       states_.erase(it);
     }
   }
@@ -3350,7 +4176,7 @@ Result<void> PdfiumDocument::restore_document_state(DocumentStateId id) {
   // 보고하면 안 된다)
   std::vector<DetachedId> lost_ids;
   {
-    auto scratch = load_document(it->second, password_);
+    auto scratch = load_document(it->second.bytes, password_);
     if (!scratch) return std::unexpected(scratch.error());
     for (auto& [detached_id, d] : detached_) {
       if (d.lost || d.objects.empty()) continue;
@@ -3378,11 +4204,12 @@ Result<void> PdfiumDocument::restore_document_state(DocumentStateId id) {
     revert_lost();
     return std::unexpected(parked.error());
   }
-  if (auto replaced = replace_bytes(it->second); !replaced) {
+  if (auto replaced = replace_bytes(it->second.bytes); !replaced) {
     (void)unpark_detached(*parked);
     revert_lost();
     return std::unexpected(replaced.error());
   }
+  redacted_regions_ = it->second.redactions;  // 리댁션 영역도 그때로 (#207)
   if (auto unparked = unpark_detached(*parked); !unparked) return std::unexpected(unparked.error());
   // 토큰 이후 버린(drop) 객체가 바이트에 살아 있으면 지운다 — 버린 쪽만 연다 (리뷰 I6)
   for (auto& [page_index, marks] : dropped_marks_) {
@@ -3407,7 +4234,7 @@ Result<void> PdfiumDocument::restore_document_state(DocumentStateId id) {
 void PdfiumDocument::drop_document_state(DocumentStateId id) noexcept {
   auto it = states_.find(id);
   if (it == states_.end()) return;
-  state_bytes_ -= it->second.size();
+  state_bytes_ -= it->second.bytes.size();
   states_.erase(it);
   if (auto pos = std::find(state_order_.begin(), state_order_.end(), id); pos != state_order_.end())
     state_order_.erase(pos);

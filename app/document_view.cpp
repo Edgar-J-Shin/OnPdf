@@ -33,7 +33,7 @@ namespace onpdf::app {
 namespace {
 constexpr int kSingleStep = 40;
 constexpr double kMoveThresholdPt = 4.0;  // 이보다 짧은 드래그는 이동이 아니다
-constexpr double kLinkClickSlop = 4.0;  // 이 거리(논리 px) 미만 이동이면 클릭
+constexpr double kLinkClickSlop = 4.0;    // 이 거리(논리 px) 미만 이동이면 클릭
 constexpr int kMultiClickMs = 500;
 constexpr int kAutoscrollMs = 30;
 constexpr int kMaxCopyPages = 200;
@@ -63,6 +63,7 @@ void DocumentView::set_document(const engine::DocumentHandle& handle, UiDispatch
   scheduler_.reset();
   source_.reset();
   cache_.clear();
+  stale_tiles_.clear();
   ++doc_generation_;
   handle_ = handle;
   dispatcher_ = &dispatcher;
@@ -93,6 +94,7 @@ void DocumentView::set_document(const engine::DocumentHandle& handle, UiDispatch
   pending_form_open_.reset();
   ink_points_.clear();
   ink_page_ = -1;
+  clear_redaction_marks();
   clear_selection();
   pressed_link_.reset();
   drag_ = Drag::kNone;
@@ -125,6 +127,18 @@ void DocumentView::invalidate_pages(const std::vector<int>& pages, bool sizes_ch
   text_requested_.clear();
   bool selection_hit = false;
   for (int page : pages) {
+    // 새 타일이 올 때까지 옛 그림을 대체 그림으로 남긴다 (#219). 크기가 바뀐 쪽(회전)은 모양이
+    // 맞지 않아 버린다. 같은 키는 새 것으로 (연달아 편집해도 쌓이지 않는다)
+    if (sizes_changed) {
+      stale_tiles_.erase(page);
+    } else {
+      auto& stale = stale_tiles_[page];
+      for (auto& tile : cache_.tiles_for_page(page)) {
+        std::erase_if(stale, [&](const auto& s) { return s.first == tile.first; });
+        stale.push_back(std::move(tile));
+      }
+      if (stale.empty()) stale_tiles_.erase(page);
+    }
     cache_.remove_page(page);
     text_cache_.erase(page);
     annot_cache_.erase(page);
@@ -222,6 +236,7 @@ void DocumentView::rebuild_pages(int keep_page) {
   text_requested_.clear();
   text_cache_.clear();
   cache_.clear();
+  stale_tiles_.clear();
   annot_cache_.clear();
   for (auto& [page, task] : annot_requested_) task.cancel();
   annot_requested_.clear();
@@ -233,6 +248,7 @@ void DocumentView::rebuild_pages(int keep_page) {
   pending_form_open_.reset();
   ink_points_.clear();
   ink_page_ = -1;
+  clear_redaction_marks();  // 쪽 번호가 바뀐다 — 수신자(MainWindow)가 안내한다 (#207)
   clear_selection();
   pending_anchor_.reset();
   pending_focus_.reset();
@@ -287,8 +303,11 @@ void DocumentView::clear_document(const QString& placeholder) {
   selected_line_.reset();
   ink_points_.clear();
   ink_page_ = -1;
+  cancel_shape_drag();
+  clear_redaction_marks();
   layout_.reset();
   cache_.clear();
+  stale_tiles_.clear();
   ++doc_generation_;
   handle_ = engine::DocumentHandle{};
   text_cache_.clear();
@@ -483,6 +502,12 @@ void DocumentView::update_scrollbars() {
 
 void DocumentView::schedule_update() {
   if (!scheduler_) return;
+  if (!stale_tiles_.empty() && layout_) {  // 화면 밖으로 나간 쪽의 편집 전 그림은 버린다 (#219)
+    const std::vector<int> visible = layout_->pages_in(viewport_doc());
+    std::erase_if(stale_tiles_, [&](const auto& entry) {
+      return std::find(visible.begin(), visible.end(), entry.first) == visible.end();
+    });
+  }
   scheduler_->update(viewport_doc());
   request_text_indexes();
   place_form_editor();  // 스크롤·확대·크기 변경 때 칸을 따라간다
@@ -599,20 +624,33 @@ void DocumentView::paint_page(QPainter& painter, int page, const QRectF& page_lo
 
   // 2. 빠진 타일이 있을 때만 대체 타일(미리보기·이전 배율)을 뷰포트와 교차하는 것만 늘려 그린다.
   //    흐린 것(작은 배율)부터 그려 선명한 것이 위에 오게 한다
+  const auto draw_fallback = [&](const view::TileKey& key,
+                                 const std::shared_ptr<const onpdf::Bitmap>& bitmap) {
+    const double factor = cur / view::dequantize_scale(key.scale_q);
+    const onpdf::Rect src = view::tile_rect_px(key, pt);
+    const onpdf::Rect in_cur{src.x * factor, src.y * factor, src.w * factor, src.h * factor};
+    if (!in_cur.intersects(vis)) return;
+    const QRectF target(page_logical.x() + in_cur.x / d, page_logical.y() + in_cur.y / d,
+                        in_cur.w / d, in_cur.h / d);
+    painter.drawImage(target, to_qimage_shared(bitmap, 1.0));  // 복사 없음
+  };
+  const auto by_scale = [](const auto& a, const auto& b) {
+    return a.first.scale_q < b.first.scale_q;
+  };
+  const auto stale = stale_tiles_.find(page);
   if (missing) {
     auto others = cache_.tiles_for_page(page);
-    std::sort(others.begin(), others.end(),
-              [](const auto& a, const auto& b) { return a.first.scale_q < b.first.scale_q; });
+    std::sort(others.begin(), others.end(), by_scale);
     for (const auto& [key, bitmap] : others) {
-      if (key.scale_q == scale_q) continue;
-      const double factor = cur / view::dequantize_scale(key.scale_q);
-      const onpdf::Rect src = view::tile_rect_px(key, pt);
-      const onpdf::Rect in_cur{src.x * factor, src.y * factor, src.w * factor, src.h * factor};
-      if (!in_cur.intersects(vis)) continue;
-      const QRectF target(page_logical.x() + in_cur.x / d, page_logical.y() + in_cur.y / d,
-                          in_cur.w / d, in_cur.h / d);
-      painter.drawImage(target, to_qimage_shared(bitmap, 1.0));  // 복사 없음
+      if (key.scale_q != scale_q) draw_fallback(key, bitmap);
     }
+    // 편집 전 그림 (#219): 새 미리보기보다 선명해 그 위에, 새 현재 배율 타일(3) 아래에
+    if (stale != stale_tiles_.end()) {
+      std::stable_sort(stale->second.begin(), stale->second.end(), by_scale);
+      for (const auto& [key, bitmap] : stale->second) draw_fallback(key, bitmap);
+    }
+  } else if (stale != stale_tiles_.end()) {
+    stale_tiles_.erase(stale);  // 보이는 타일이 다 왔다
   }
 
   // 3. 현재 배율 타일
@@ -628,6 +666,7 @@ void DocumentView::paint_page(QPainter& painter, int page, const QRectF& page_lo
   // 5. 선택 하이라이트
   paint_selection(painter, page, page_logical);
   paint_annotations(painter, page, page_logical);
+  paint_redaction_marks(painter, page, page_logical);
 }
 
 // ---------------------------------------------------------------- 폼 (#51)
@@ -1233,6 +1272,34 @@ std::optional<DocumentView::SelectedTextBox> DocumentView::text_box_at(int page,
   return box.empty() ? std::nullopt : text_box_by_id(page, box);
 }
 
+void DocumentView::set_annotation_movable(bool movable) {
+  if (annotation_movable_ == movable) return;
+  annotation_movable_ = movable;
+  if (!movable && drag_ == Drag::kMoveAnnotation) cancel_annotation_drag();
+  update_hover(viewport()->mapFromGlobal(QCursor::pos()));
+}
+
+void DocumentView::cancel_annotation_drag() {
+  if (drag_ == Drag::kMoveAnnotation) drag_ = Drag::kNone;
+  move_delta_ = {};
+  if (selected_annot_) update_page(selected_annot_->page);
+}
+
+void DocumentView::reselect_annotation(int page, const std::string& id) {
+  if (id.empty() || tool_ != AnnotationTool::kSelect) return;
+  if (const auto it = annot_cache_.find(page); it != annot_cache_.end() && it->second) {
+    for (const engine::AnnotationInfo& a : *it->second) {
+      if (a.id != id || !a.editable) continue;
+      selected_annot_ = SelectedAnnotation{page, a};
+      update_page(page);
+      emit annotation_reselected(a);
+      return;
+    }
+  }
+  reselect_page_ = page;  // 목록이 아직 없으면 도착할 때 고른다
+  reselect_id_ = id;
+}
+
 void DocumentView::set_text_editable(bool editable) {
   if (text_editable_ == editable) return;
   text_editable_ = editable;
@@ -1387,7 +1454,8 @@ void DocumentView::set_tool(AnnotationTool tool) {
     clear_annotation_selection();
     clear_text_box_selection();
   }
-  clear_line_selection();  // 기존 줄 선택은 텍스트 도구에서만 (#65)
+  clear_line_selection();     // 기존 줄 선택은 텍스트 도구에서만 (#65)
+  select_redaction_mark(-1);  // 표시 선택은 리댁션 도구에서만 (#207)
   if (drag_ == Drag::kInk) {
     drag_ = Drag::kNone;
     ink_points_.clear();
@@ -1411,7 +1479,111 @@ void DocumentView::cancel_shape_drag() {
   shape_page_ = -1;
 }
 
-MarkupItems DocumentView::selection_markup_items() const {
+// ---------------------------------------------------------------- 리댁션 표시 (#207)
+
+void DocumentView::add_redaction_marks(std::vector<engine::RedactionMark> marks) {
+  bool any = false;
+  for (engine::RedactionMark& m : marks) {
+    if (!layout_ || m.page < 0 || m.page >= layout_->page_count() || m.rect.w <= 0.0 ||
+        m.rect.h <= 0.0)
+      continue;
+    redaction_marks_.push_back(m);
+    update_page(m.page);
+    any = true;
+  }
+  if (any) {
+    ++marks_generation_;
+    emit redaction_marks_changed(static_cast<int>(redaction_marks_.size()));
+  }
+}
+
+void DocumentView::set_redaction_marks(std::vector<engine::RedactionMark> marks) {
+  selected_mark_ = -1;
+  if (layout_) {
+    for (const auto& m : redaction_marks_) update_page(m.page);
+  }
+  redaction_marks_.clear();
+  ++marks_generation_;
+  add_redaction_marks(std::move(marks));
+  if (redaction_marks_.empty()) emit redaction_marks_changed(0);
+}
+
+void DocumentView::clear_redaction_marks() {
+  selected_mark_ = -1;
+  if (redaction_marks_.empty()) return;
+  std::vector<engine::RedactionMark> old = std::move(redaction_marks_);
+  redaction_marks_.clear();
+  ++marks_generation_;
+  if (layout_) {
+    for (const auto& m : old) update_page(m.page);
+  }
+  emit redaction_marks_changed(0);
+}
+
+bool DocumentView::remove_redaction_marks_on(const std::vector<int>& pages) {
+  std::vector<engine::RedactionMark> kept;
+  bool removed = false;
+  for (const engine::RedactionMark& m : redaction_marks_) {
+    if (std::find(pages.begin(), pages.end(), m.page) != pages.end()) {
+      removed = true;
+      if (layout_) update_page(m.page);
+    } else {
+      kept.push_back(m);
+    }
+  }
+  if (!removed) return false;
+  selected_mark_ = -1;
+  redaction_marks_ = std::move(kept);
+  ++marks_generation_;
+  emit redaction_marks_changed(static_cast<int>(redaction_marks_.size()));
+  return true;
+}
+
+void DocumentView::remove_selected_redaction_mark() {
+  if (selected_mark_ < 0 || selected_mark_ >= static_cast<int>(redaction_marks_.size())) return;
+  const int page = redaction_marks_[static_cast<std::size_t>(selected_mark_)].page;
+  redaction_marks_.erase(redaction_marks_.begin() + selected_mark_);
+  selected_mark_ = -1;
+  ++marks_generation_;
+  update_page(page);
+  emit redaction_marks_changed(static_cast<int>(redaction_marks_.size()));
+}
+
+int DocumentView::redaction_mark_at(int page, onpdf::Point pt) const {
+  for (int i = static_cast<int>(redaction_marks_.size()) - 1; i >= 0; --i) {
+    const engine::RedactionMark& m = redaction_marks_[static_cast<std::size_t>(i)];
+    if (m.page == page && m.rect.contains(pt)) return i;
+  }
+  return -1;
+}
+
+void DocumentView::select_redaction_mark(int index) {
+  if (index == selected_mark_) return;
+  const int before = selected_mark_;
+  selected_mark_ = index;
+  if (before >= 0 && before < static_cast<int>(redaction_marks_.size()))
+    update_page(redaction_marks_[static_cast<std::size_t>(before)].page);
+  if (index >= 0 && index < static_cast<int>(redaction_marks_.size()))
+    update_page(redaction_marks_[static_cast<std::size_t>(index)].page);
+}
+
+void DocumentView::paint_redaction_marks(QPainter& painter, int page, const QRectF& page_logical) {
+  if (redaction_marks_.empty()) return;
+  const double k = layout_->scale() / dpr();
+  const design::Rgba mark = design::current().colors.redaction_mark;
+  for (std::size_t i = 0; i < redaction_marks_.size(); ++i) {
+    const engine::RedactionMark& m = redaction_marks_[i];
+    if (m.page != page) continue;
+    const onpdf::Rect& r = m.rect;
+    const QRectF box(page_logical.x() + r.x * k, page_logical.y() + r.y * k, r.w * k, r.h * k);
+    const bool selected = static_cast<int>(i) == selected_mark_;
+    painter.setBrush(design::to_qcolor(mark.with_alpha(selected ? 70 : 40)));
+    painter.setPen(QPen(design::to_qcolor(mark), selected ? 3.0 : 1.5));
+    painter.drawRect(box);
+  }
+}
+
+MarkupItems DocumentView::selection_markup_items(bool glyph_boxes) const {
   MarkupItems items;
   if (selection_.empty()) return items;
   for (int page : selection_.pages()) {
@@ -1419,7 +1591,8 @@ MarkupItems DocumentView::selection_markup_items() const {
     if (index == nullptr) continue;
     const view::TextRange range = selection_.range_on(page, index->char_count());
     if (range.empty()) continue;
-    std::vector<onpdf::Rect> rects = index->selection_rects(range);
+    std::vector<onpdf::Rect> rects =
+        glyph_boxes ? index->selection_rects(range) : index->markup_rects(range);
     if (!rects.empty()) items.emplace_back(page, std::move(rects));
   }
   return items;
@@ -1435,6 +1608,7 @@ void DocumentView::clear_annotation_selection() {
       reselect_page_ >= 0;  // 조용히 재선택을 기다리던 중이면 해제 신호는 지금 낸다
   reselect_page_ = -1;
   reselect_id_.clear();
+  if (drag_ == Drag::kMoveAnnotation) cancel_annotation_drag();
   if (!selected_annot_ && !pending) return;
   const int page = selected_annot_ ? selected_annot_->page : -1;
   selected_annot_.reset();
@@ -1448,9 +1622,14 @@ void DocumentView::paint_annotations(QPainter& painter, int page, const QRectF& 
     const onpdf::Rect& r = selected_annot_->info.rect;
     painter.setBrush(Qt::NoBrush);
     painter.setPen(design::selection_pen());
-    painter.drawRect(
+    const QRectF box =
         QRectF(page_logical.x() + r.x * k, page_logical.y() + r.y * k, r.w * k, r.h * k)
-            .adjusted(-2, -2, 2, 2));
+            .adjusted(-2, -2, 2, 2);
+    painter.drawRect(box);
+    if (drag_ == Drag::kMoveAnnotation) {  // 놓을 자리 (#217)
+      painter.setPen(design::selection_pen(true, 1, Qt::DashLine));
+      painter.drawRect(box.translated(move_delta_.x * k, move_delta_.y * k));
+    }
   }
   // 기존 줄 (#65): hover 는 점선(불가 줄은 회색), 선택은 실선 2px (핸들 없음)
   if (hovered_line_ && hovered_line_->first == page &&
@@ -1520,8 +1699,10 @@ void DocumentView::paint_annotations(QPainter& painter, int page, const QRectF& 
   }
   if (drag_ == Drag::kShape && shape_page_ == page) {
     const onpdf::Rect r = shape_rect();
-    QPen pen(design::to_qcolor(design::current().colors.ink_preview), std::max(1.0, 2.0 * k),
-             Qt::DashLine);
+    QPen pen(
+        design::to_qcolor(tool_ == AnnotationTool::kRedact ? design::current().colors.redaction_mark
+                                                           : design::current().colors.ink_preview),
+        std::max(1.0, 2.0 * k), Qt::DashLine);
     painter.setPen(pen);
     painter.setBrush(Qt::NoBrush);
     const QRectF box(page_logical.x() + r.x * k, page_logical.y() + r.y * k, r.w * k, r.h * k);
@@ -1809,12 +1990,23 @@ void DocumentView::update_hover(QPointF viewport_pos) {
     cursor = Qt::CrossCursor;
   }
   if (tool_ == AnnotationTool::kText) cursor = Qt::IBeamCursor;
+  if (tool_ == AnnotationTool::kRedact) cursor = Qt::CrossCursor;
   QString tooltip;
   if (auto hit = page_point_at(viewport_pos)) {
     const auto [page, pt] = *hit;
+    if (tool_ == AnnotationTool::kRedact) {
+      if (redaction_mark_at(page, pt) >= 0) {
+        cursor = Qt::PointingHandCursor;
+      } else if (const view::PageTextIndex* index = text_index(page);
+                 index != nullptr && index->hit_test(pt)) {
+        cursor = Qt::IBeamCursor;  // 글자 위 드래그는 줄별 표시
+      }
+    }
     if (tool_ == AnnotationTool::kSelect) {
       if (const engine::AnnotationInfo* a = annotation_at(page, pt)) {
-        cursor = Qt::PointingHandCursor;
+        cursor = annotation_movable_ && a->editable && engine::annotation_movable(a->kind)
+                     ? Qt::SizeAllCursor  // 끌어 옮길 수 있다 (#217)
+                     : Qt::PointingHandCursor;
         if (a->kind == engine::AnnotationKind::kText && !a->contents.empty())
           tooltip = QString::fromStdString(a->contents);
       } else if (const engine::FormWidgetInfo* widget = widget_at(page, pt)) {
@@ -1920,6 +2112,33 @@ void DocumentView::wheelEvent(QWheelEvent* event) {
 
 void DocumentView::keyPressEvent(QKeyEvent* event) {
   QScrollBar* v = verticalScrollBar();
+  // 화살표: 선택한 펜·도형·메모를 1pt(Shift 10pt) 옮긴다 (#217)
+  if (selected_annot_ && annotation_nudge_enabled_ && selected_annot_->info.editable &&
+      engine::annotation_movable(selected_annot_->info.kind) &&
+      (event->key() == Qt::Key_Left || event->key() == Qt::Key_Right ||
+       event->key() == Qt::Key_Up || event->key() == Qt::Key_Down)) {
+    const double step = (event->modifiers() & Qt::ShiftModifier) ? 10.0 : 1.0;
+    onpdf::Point delta{event->key() == Qt::Key_Left    ? -step
+                       : event->key() == Qt::Key_Right ? step
+                                                       : 0.0,
+                       event->key() == Qt::Key_Up     ? -step
+                       : event->key() == Qt::Key_Down ? step
+                                                      : 0.0};
+    const engine::PageSize size = layout_->page_size_pt(selected_annot_->page);
+    onpdf::Rect& b = selected_annot_->info.rect;
+    delta.x = std::clamp(delta.x, -b.x, std::max(-b.x, size.width - b.right()));
+    delta.y = std::clamp(delta.y, -b.y, std::max(-b.y, size.height - b.bottom()));
+    if (delta.x != 0.0 || delta.y != 0.0) {
+      // 보이는 선택 테두리를 바로 옮겨 연타가 누적되게 한다 (목록이 새로 오면 실제 값으로 바뀐다)
+      b.x += delta.x;
+      b.y += delta.y;
+      update_page(selected_annot_->page);
+      emit annotation_nudge_requested(selected_annot_->page,
+                                      QString::fromStdString(selected_annot_->info.id), delta);
+    }
+    event->accept();
+    return;
+  }
   // 화살표: 선택한 객체를 1pt(Shift 10pt) 옮긴다 (#49). 선택이 없으면 기존 스크롤
   if (selected_text_ && nudge_enabled_ &&
       (event->key() == Qt::Key_Left || event->key() == Qt::Key_Right ||
@@ -1955,6 +2174,7 @@ void DocumentView::keyPressEvent(QKeyEvent* event) {
     clear_annotation_selection();
     clear_text_box_selection();
     clear_line_selection();
+    select_redaction_mark(-1);
     if (drag_ == Drag::kInk) {
       drag_ = Drag::kNone;
       ink_points_.clear();
@@ -1964,6 +2184,12 @@ void DocumentView::keyPressEvent(QKeyEvent* event) {
       cancel_shape_drag();
       viewport()->update();
     }
+    event->accept();
+    return;
+  }
+  if ((event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace) &&
+      selected_mark_ >= 0) {
+    remove_selected_redaction_mark();  // 리댁션 표시 삭제 (#207)
     event->accept();
     return;
   }
@@ -2112,6 +2338,31 @@ void DocumentView::mousePressEvent(QMouseEvent* event) {
     }
     return;
   }
+  if (tool_ == AnnotationTool::kRedact) {  // #207
+    auto hit = page_point_at(event->position());
+    if (!hit) {
+      select_redaction_mark(-1);
+      return;
+    }
+    const auto [page, pt] = *hit;
+    if (const int mark = redaction_mark_at(page, pt); mark >= 0) {
+      select_redaction_mark(mark);  // 표시 클릭 = 선택 (Delete 로 지운다)
+      clear_selection();
+      drag_ = Drag::kNone;
+      return;
+    }
+    select_redaction_mark(-1);
+    const view::PageTextIndex* index = text_index(page);
+    if (index == nullptr || !index->hit_test(pt)) {
+      // 글자 밖: 사각형 드래그 (놓으면 표시)
+      clear_selection();
+      shape_page_ = page;
+      shape_anchor_ = shape_corner_ = clamp_to_page(page, pt);
+      drag_ = Drag::kShape;
+      return;
+    }
+    // 글자 위: 아래 글자 선택 경로로 이어진다 (놓으면 줄별 표시)
+  }
   if (tool_ == AnnotationTool::kSelect) {
     if (auto hit = page_point_at(event->position())) {
       const auto [page, pt] = *hit;
@@ -2128,7 +2379,19 @@ void DocumentView::mousePressEvent(QMouseEvent* event) {
         if (previous_page >= 0 && previous_page != page) update_page(previous_page);
         update_page(page);
         emit annotation_selected(true, info);
-        if (same && click_count_ == 2) emit annotation_edit_requested(page, info);
+        if (same && click_count_ == 2) {
+          emit annotation_edit_requested(page, info);
+          drag_ = Drag::kNone;
+          return;
+        }
+        // 펜·도형·메모는 누른 채 끌면 옮긴다 (#217). 문턱 전에 놓으면 선택만
+        if (click_count_ == 1 && annotation_movable_ && info.editable &&
+            engine::annotation_movable(info.kind)) {
+          move_start_pt_ = pt;
+          move_delta_ = {};
+          drag_ = Drag::kMoveAnnotation;
+          return;
+        }
         drag_ = Drag::kNone;
         return;
       }
@@ -2271,6 +2534,21 @@ void DocumentView::mouseMoveEvent(QMouseEvent* event) {
     }
     return;
   }
+  if (drag_ == Drag::kMoveAnnotation) {
+    if (selected_annot_) {
+      const int page = selected_annot_->page;
+      const onpdf::Point now = page_point_on(page, event->position());
+      onpdf::Point delta{now.x - move_start_pt_.x, now.y - move_start_pt_.y};
+      // 주석이 쪽 밖으로 나가지 않게 Δ 를 클램프 (텍스트 상자와 같은 규칙)
+      const engine::PageSize size = layout_->page_size_pt(page);
+      const onpdf::Rect& b = selected_annot_->info.rect;
+      delta.x = std::clamp(delta.x, -b.x, std::max(-b.x, size.width - b.right()));
+      delta.y = std::clamp(delta.y, -b.y, std::max(-b.y, size.height - b.bottom()));
+      move_delta_ = delta;
+      update_page(page);
+    }
+    return;
+  }
   if (drag_ == Drag::kMoveText) {
     if (selected_text_) {
       const int page = selected_text_->page;
@@ -2371,6 +2649,18 @@ void DocumentView::mouseReleaseEvent(QMouseEvent* event) {
     }
     return;
   }
+  if (drag_ == Drag::kMoveAnnotation) {
+    drag_ = Drag::kNone;
+    const onpdf::Point delta = std::exchange(move_delta_, {});
+    if (selected_annot_) {
+      update_page(selected_annot_->page);
+      if (std::abs(delta.x) >= kMoveThresholdPt || std::abs(delta.y) >= kMoveThresholdPt) {
+        emit annotation_move_requested(selected_annot_->page,
+                                       QString::fromStdString(selected_annot_->info.id), delta);
+      }
+    }
+    return;
+  }
   if (drag_ == Drag::kMoveText) {
     drag_ = Drag::kNone;
     const onpdf::Point delta = move_delta_;
@@ -2390,6 +2680,10 @@ void DocumentView::mouseReleaseEvent(QMouseEvent* event) {
     shape_page_ = -1;
     if (page >= 0) update_page(page);
     // 실수로 누른 클릭(4pt 미만)은 도형을 만들지 않는다
+    if (page >= 0 && rect.w >= 4.0 && rect.h >= 4.0 && tool_ == AnnotationTool::kRedact) {
+      add_redaction_marks({engine::RedactionMark{page, rect}});  // #207
+      return;
+    }
     if (page >= 0 && rect.w >= 4.0 && rect.h >= 4.0) {
       emit shape_requested(page,
                            tool_ == AnnotationTool::kSquare ? engine::AnnotationKind::kSquare
@@ -2410,7 +2704,7 @@ void DocumentView::mouseReleaseEvent(QMouseEvent* event) {
   update_hover(event->position());
   // 마크업 도구: 드래그를 놓으면 선택 범위가 바로 주석이 된다 (인덱스 없는 쪽은 빠진다)
   if (was_text_drag && tool_ != AnnotationTool::kSelect && !selection_.empty()) {
-    MarkupItems items = selection_markup_items();
+    MarkupItems items = selection_markup_items(tool_ == AnnotationTool::kRedact);
     // 거부된 쪽(#121)의 범위는 뺀다
     for (auto it = items.begin(); it != items.end();) {
       if (refused_.contains(it->first)) {
@@ -2419,6 +2713,15 @@ void DocumentView::mouseReleaseEvent(QMouseEvent* event) {
       } else {
         ++it;
       }
+    }
+    if (tool_ == AnnotationTool::kRedact) {  // 글자 드래그 → 줄별 표시 (#207)
+      std::vector<engine::RedactionMark> marks;
+      for (const auto& [page, rects] : items) {
+        for (const onpdf::Rect& r : rects) marks.push_back(engine::RedactionMark{page, r});
+      }
+      clear_selection();
+      add_redaction_marks(std::move(marks));
+      return;
     }
     if (!items.empty()) {
       const engine::AnnotationKind kind =

@@ -5,10 +5,12 @@
 #include "onpdf/core/engine/pdfium_worker.h"
 #include "onpdf/core/view/search.h"
 #include "onpdf/core/view/text_index.h"
+#include "onpdf/edit/annotation_commands.h"
 #include "onpdf/edit/font_catalog.h"
 #include "onpdf/edit/font_face.h"
 #include "onpdf/edit/form_commands.h"
 #include "onpdf/edit/object_commands.h"
+#include "onpdf/edit/redaction_commands.h"
 
 #include "document_session.h"
 #include "document_view.h"
@@ -22,13 +24,16 @@
 #include <QMainWindow>
 #include <QPointer>
 #include <QString>
+#include <QStringList>
 #include <chrono>
 #include <cstdint>
 #include <deque>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -83,6 +88,12 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] QAction* merge_action() const noexcept { return merge_action_; }
   [[nodiscard]] QAction* split_action() const noexcept { return split_action_; }
   [[nodiscard]] QAction* security_action() const noexcept { return security_action_; }
+  [[nodiscard]] QAction* apply_redactions_action() const noexcept {  // (#207)
+    return apply_redactions_action_;
+  }
+  [[nodiscard]] QAction* clear_redaction_marks_action() const noexcept {
+    return clear_redaction_marks_action_;
+  }
   [[nodiscard]] const DocumentSession& session() const noexcept { return session_; }
   [[nodiscard]] StructureJob* structure_job() const noexcept { return structure_job_; }
   [[nodiscard]] QAction* tool_action(AnnotationTool tool) const;
@@ -111,7 +122,8 @@ class MainWindow : public QMainWindow {
   bool delete_pages(std::vector<int> pages);
   // pages 를 썸네일 행 drop_row(0..쪽 수) 자리로. 자리가 그대로면 아무것도 하지 않고 false
   bool move_pages(std::vector<int> pages, int drop_row);
-  // path 의 PDF 전체를 at 자리에 삽입. 암호가 필요하면 묻고 다시 시도한다
+  // path 의 PDF 전체를 at 자리에 삽입. 암호가 필요하면 묻고 다시 시도한다(입력한 암호는 SASLprep
+  // 결과 → 원문 순, #204)
   bool insert_pages_from(const QString& path, int at, const QString& password = {});
   // 쪽 메뉴·단축키의 대상: 썸네일 목록에 포커스와 선택이 있으면 선택, 아니면 현재 쪽
   [[nodiscard]] std::vector<int> target_pages() const;
@@ -251,6 +263,10 @@ class MainWindow : public QMainWindow {
                                   onpdf::Rect after);
   void on_text_width_requested(int page, const QString& box, double left_x, double width);
   void on_object_nudge_requested(int page, const std::vector<std::string>& ids, onpdf::Point delta);
+  // 펜·도형·메모 이동 (#217): 끌기는 바로, 화살표는 바쁘면 모았다가
+  void on_annotation_move_requested(int page, const QString& id, onpdf::Point delta);
+  void on_annotation_nudge_requested(int page, const QString& id, onpdf::Point delta);
+  void run_annotation_move(int page, const std::string& id, onpdf::Point delta, bool keyboard);
   void explain_locked_object();  // 기존 이미지 편집을 막은 이유 (#57)
   void on_form_field_clicked(int page, const onpdf::engine::FormWidgetInfo& widget);
   void on_form_text_committed(int page, const onpdf::engine::FormWidgetInfo& widget,
@@ -310,6 +326,19 @@ class MainWindow : public QMainWindow {
                                                     const engine::StructureInput& source);
   // 저장하지 않은 변경: 편집(실행 취소 스택) 또는 보안 설정
   [[nodiscard]] bool document_modified() const;
+  // 리댁션 (#207): 도구(제한 문서면 권한 암호 해제 뒤) → 표시 → Annotate > Apply Redactions… 가
+  // 워커 미리보기(preview_redaction) → 확인 창(RedactionDialog) → ApplyRedactionsCommand. 표시는
+  // 세션 상태라 닫기·열기·분할 전에 confirm_discard_redaction_marks 가 묻는다
+  void on_redact_tool_triggered();
+  void on_apply_redactions();
+  void on_redaction_preview(int generation, std::vector<engine::RedactionMark> marks,
+                            engine::RedactionOptions options,
+                            onpdf::Result<engine::RedactionPreview> preview);
+  void on_clear_redaction_marks();
+  void on_redaction_marks_changed(int count);
+  // 적용하지 않은 표시가 있으면 묻는다 (버리기로 하면 true, 취소면 false). 지우지는 않는다 —
+  // 호출자가 뒤따르는 흐름(저장 질문 등)이 끝까지 간 뒤에 지운다
+  [[nodiscard]] bool confirm_discard_redaction_marks();
 
  public:
   // 테스트용: 권한 암호 해제 뒤 인쇄 대화상자를 자동으로 열지 않는다 (macOS offscreen 의 네이티브
@@ -317,8 +346,10 @@ class MainWindow : public QMainWindow {
   void set_auto_print_after_unlock(bool on) noexcept { auto_print_after_unlock_ = on; }
 
  private:
-  // for_security: 문서 보안을 바꾸려고 권한 암호를 받는다 (#181) — 다시 연 뒤 보안 대화상자
-  void prompt_print_unlock_password(const QString& note, bool for_security = false);
+  // 권한 암호로 같은 파일을 다시 여는 목적: 인쇄 해제(#23) / 문서 보안 변경(#181) / 리댁션
+  // 도구(#207)
+  enum class UnlockKind { kPrint, kSecurity, kRedaction };
+  void prompt_print_unlock_password(const QString& note, UnlockKind kind = UnlockKind::kPrint);
   void on_print_finished(PrintJob::Outcome outcome);
   void cancel_print();
   // 인쇄 중 새 문서를 열려 할 때 확인. "인쇄 취소하고 열기" 면 인쇄를 취소하고 true
@@ -415,6 +446,8 @@ class MainWindow : public QMainWindow {
   QString pending_merge_output_;
   engine::OutputSecurity pending_merge_security_;  // (#195) 재시도도 같은 결과 보안
   int merge_password_attempts_ = 0;
+  std::map<std::string, QStringList>
+      merge_password_alternates_;  // 입력 경로(UTF-8) → 암호가 틀리면 시도할 다음 후보 (#204)
   QToolBar* annotation_toolbar_ = nullptr;
   QActionGroup* tool_group_ = nullptr;
   QAction* tool_actions_[kAnnotationToolCount] = {};  // AnnotationTool 순서
@@ -444,6 +477,14 @@ class MainWindow : public QMainWindow {
       false;  // 선택한 상자의 크기를 콤보에 비출 때 기본값·Command 를 건드리지 않는다
   QAction* delete_annotation_action_ = nullptr;
   QAction* markup_selection_actions_[3] = {};  // 하이라이트·밑줄·취소선 (선택 영역)
+  // 리댁션 (#207)
+  QAction* apply_redactions_action_ = nullptr;
+  QAction* clear_redaction_marks_action_ = nullptr;
+  bool redaction_preview_pending_ = false;  // 워커 미리보기를 기다리는 중 (중복 요청 방지)
+  int redaction_preview_generation_ = -1;   // 미리보기를 요청한 시점의 표시 목록 세대
+  std::shared_ptr<edit::ApplyRedactionsCommand>
+      last_redaction_command_;  // 실행 중인 적용 — document_changed 에서 결과를 읽는다
+  std::vector<engine::RedactionMark> redaction_remaining_;  // 적용 뒤 남길(건너뛴) 표시
   engine::Color annotation_color_{255, 255, 0, 255};
   bool annotation_edits_allowed_ =
       false;  // idle && 권한. 도구 선택은 권한만 보고, 실제 편집 요청은 이것으로 막는다
@@ -467,7 +508,14 @@ class MainWindow : public QMainWindow {
     int page = 0;
     std::vector<std::string> ids;
     onpdf::Point delta;
+    bool annotation = false;  // 주석 이동 (#217) — ids 는 주석 id 하나
   };
+  // "#index" 주석은 첫 이동에서 NM 이 붙어 뷰가 선택을 푼다 → 끝나면 새 id 로 다시 고른다 (#217)
+  struct AnnotationMoveReselect {
+    int page = 0;
+    std::shared_ptr<edit::MoveAnnotationCommand> command;
+  };
+  std::optional<AnnotationMoveReselect> annotation_move_reselect_;
   std::optional<PendingNudge> pending_nudge_;
   // 폼 Command 대기열 (#51): Tab 으로 연달아 입력하면 앞 편집이 끝나기 전에 다음 확정이 온다
   std::deque<std::shared_ptr<edit::Command>> pending_form_commands_;
@@ -481,7 +529,10 @@ class MainWindow : public QMainWindow {
   struct PendingInsert {
     QString path;
     int at = 0;
+    QStringList alternates;  // 암호가 틀리면 묻기 전에 시도할 다음 후보 (#204)
   };
+  // candidates 의 첫 암호로 삽입하고 나머지는 pending_insert_ 에 둔다
+  bool insert_pages_with(const QString& path, int at, QStringList candidates);
   std::optional<PendingInsert>
       pending_insert_;             // 암호가 필요하면 물은 뒤 같은 삽입을 다시 시도한다
   bool signature_warned_ = false;  // 서명 문서 구조 편집 경고는 문서마다 한 번
@@ -494,8 +545,8 @@ class MainWindow : public QMainWindow {
   bool allow_close_ = false;  // 저장 확인을 거쳐 닫기로 했다
   QProgressDialog* print_progress_ = nullptr;
   struct PendingPrintUnlock {
-    int page = 0;               // 다시 연 뒤 되살릴 현재 쪽
-    bool for_security = false;  // 인쇄가 아니라 문서 보안 변경을 위해 (#181)
+    int page = 0;                          // 다시 연 뒤 되살릴 현재 쪽
+    UnlockKind kind = UnlockKind::kPrint;  // 다시 연 뒤 이어 갈 동작
   };
   std::optional<PendingPrintUnlock> print_unlock_;  // 권한 암호로 다시 여는 중 (#23)
   bool auto_print_after_unlock_ = true;

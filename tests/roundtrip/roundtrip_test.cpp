@@ -13,6 +13,7 @@
 #include "onpdf/edit/insert_pages.h"
 #include "onpdf/edit/move_pages.h"
 #include "onpdf/edit/object_commands.h"
+#include "onpdf/edit/redaction_commands.h"
 #include "onpdf/edit/text_box_commands.h"
 #include "onpdf/edit/text_line_commands.h"
 
@@ -853,5 +854,59 @@ TEST(Roundtrip, UndoneTextDoesNotBloatFile) {
     EXPECT_TRUE(check->warnings.empty()) << c.file;
   }
 }
+
+// 리댁션(#207): 글리프·이미지를 지우고 저장하면 다시 연 파일의 영역에 글자·이미지가 없고, 덮개가
+// 그려지며, 되돌린 문서를 저장하면 원본 글이 그대로다. 증분 저장은 거절
+TEST(Roundtrip, RedactionsSurviveSave) {
+  auto doc = PdfiumDocument::open(testdata("redact-quote.pdf"));
+  ASSERT_TRUE(doc);
+  const std::string original = page_text(*doc, 0);
+  auto index = doc->load_text(0);
+  ASSERT_TRUE(index);
+  Rect mark;
+  for (const auto& ch : index->chars) {
+    if (ch.code == U'한' || ch.code == U'글') mark = mark.united(ch.box);
+  }
+  ASSERT_FALSE(mark.empty());
+  edit::ApplyRedactionsCommand cmd({{0, mark}}, {});
+  ASSERT_TRUE(cmd.execute(*doc)) << "redact";
+  EXPECT_EQ(cmd.result().glyphs(), 2);
+  ScopedTempDir dir;
+  const auto target = dir / "redacted.pdf";
+  SaveOptions incremental;
+  incremental.incremental = true;
+  EXPECT_FALSE(save_document_safely(*doc, dir / "incremental.pdf", incremental));
+  auto saved = save_document_safely(*doc, target, {});
+  ASSERT_TRUE(saved) << saved.error().message;
+  auto reopened = PdfiumDocument::open(target);
+  ASSERT_TRUE(reopened);
+  const std::string text = page_text(*reopened, 0);
+  EXPECT_EQ(text.find("한글"), std::string::npos) << text;
+  EXPECT_NE(text.find("텍스트 줄"), std::string::npos) << text;
+  EXPECT_NE(text.find("Plain line that stays"), std::string::npos) << text;
+  auto after = reopened->load_text(0);
+  ASSERT_TRUE(after);
+  for (const auto& ch : after->chars)
+    if (!ch.box.empty()) EXPECT_FALSE(ch.box.intersects(mark)) << "글자가 영역에 남았다";
+  RenderOptions render;
+  render.scale = 1.0f;
+  auto bitmap = reopened->render_page(0, render);
+  ASSERT_TRUE(bitmap);
+  const auto* px = bitmap->row(static_cast<int>(mark.y + mark.h / 2)) +
+                   static_cast<int>(mark.x + mark.w / 2) * 4;
+  EXPECT_EQ(px[0], 0);
+  EXPECT_EQ(px[1], 0);
+  EXPECT_EQ(px[2], 0);
+  expect_qpdf_ok(dir, target);
+  onpdf::test::expect_roundtrip(target, "", "redacted.pdf");
+  // 되돌리기 → 저장 → 원본 글 그대로
+  ASSERT_TRUE(cmd.undo(*doc));
+  const auto restored = dir / "restored.pdf";
+  ASSERT_TRUE(save_document_safely(*doc, restored, {}));
+  auto reopened2 = PdfiumDocument::open(restored);
+  ASSERT_TRUE(reopened2);
+  EXPECT_EQ(page_text(*reopened2, 0), original);
+}
+
 }  // namespace
 }  // namespace onpdf::engine

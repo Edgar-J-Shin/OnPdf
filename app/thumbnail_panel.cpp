@@ -295,16 +295,24 @@ void ThumbnailPanel::clear_document() {
   model_->reset_rows(0);
 }
 
-void ThumbnailPanel::invalidate_pages(const std::vector<int>& pages) {
+void ThumbnailPanel::invalidate_pages(const std::vector<int>& pages, bool sizes_changed) {
   for (int page : pages) {
-    cache_.remove(page);
+    if (Entry* entry = sizes_changed ? nullptr : cache_.object(page); entry != nullptr) {
+      entry->stale = true;  // 새 그림이 올 때까지 옛 그림을 그린다 (#219)
+    } else {
+      cache_.remove(page);
+    }
     failed_.erase(page);
     if (auto it = pending_.find(page); it != pending_.end()) {
       it->second.task.cancel();  // 늦은 결과는 serial 이 맞지 않아 버려진다
       pending_.erase(it);
     }
   }
-  model_->relayout();
+  if (sizes_changed) {
+    model_->relayout();  // 행 높이(쪽 비율)가 바뀌었다
+  } else {
+    for (int page : pages) model_->page_changed(page);
+  }
   schedule_request();
 }
 
@@ -516,7 +524,8 @@ void ThumbnailPanel::request_visible() {
     if (static_cast<int>(pending_.size()) >= kMaxConcurrent) break;
     if (pending_.contains(page) || failed_.contains(page)) continue;
     const Entry* entry = cache_.object(page);
-    if (entry != nullptr && entry->generation == generation_ && entry->dpr == dpr) continue;
+    if (entry != nullptr && !entry->stale && entry->generation == generation_ && entry->dpr == dpr)
+      continue;
     if (static_cast<std::size_t>(page) >= sizes.size()) continue;
     const auto& size = sizes[static_cast<std::size_t>(page)];
     if (size.width <= 0 || size.height <= 0) continue;

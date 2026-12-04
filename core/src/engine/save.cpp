@@ -110,6 +110,49 @@ Result<void> verify_saved(const PdfiumDocument& source, const std::filesystem::p
     if (before_ids != after_ids)
       return std::unexpected(verify_error("page objects changed on page " + std::to_string(i + 1)));
   }
+  // 리댁션 영역(#207)에 글자·이미지가 되살아나지 않았어야 한다 — 저장본을 다시 열어 확인
+  for (const auto& [page_index, regions] : source.redacted_regions()) {
+    if (regions.empty()) continue;
+    if (page_index < 0 || page_index >= count)
+      return std::unexpected(verify_error("redaction region on a missing page"));
+    auto text = reopened->load_text(page_index);
+    if (!text) return std::unexpected(verify_error("cannot read redacted page text"));
+    auto before_objects = source.page_objects(page_index);
+    auto after_objects = reopened->page_objects(page_index);
+    if (!before_objects || !after_objects)
+      return std::unexpected(verify_error("cannot list redacted page objects"));
+    // 리댁션 뒤 사용자가 덮개 위에 넣은 OnPdf 텍스트 상자("[삭제됨]" 등)는 되살아난 글이 아니다
+    const auto in_onpdf_text = [&](const Rect& box) {
+      for (const auto& o : *after_objects) {
+        if (o.kind != ObjectKind::kText || !o.marked || o.bbox.empty()) continue;
+        if (o.bbox.intersects(box)) return true;
+      }
+      return false;
+    };
+    for (const auto& ch : text->chars) {
+      if (ch.generated || ch.box.empty()) continue;
+      for (const Rect& r : regions)
+        if (ch.box.intersects(r) && !in_onpdf_text(ch.box))
+          return std::unexpected(verify_error("text remains in a redacted region on page " +
+                                              std::to_string(page_index + 1)));
+    }
+    // 이미지는 "이미지 남기기" 옵션으로 둔 것이 있을 수 있으므로 원본보다 늘지 않았는지만 본다
+    const auto images_in_regions = [&](const std::vector<PageObjectInfo>& objects) {
+      int n = 0;
+      for (const auto& o : objects) {
+        if (o.kind != ObjectKind::kImage || o.bbox.empty()) continue;
+        for (const Rect& r : regions)
+          if (o.bbox.intersects(r)) {
+            ++n;
+            break;
+          }
+      }
+      return n;
+    };
+    if (images_in_regions(*after_objects) > images_in_regions(*before_objects))
+      return std::unexpected(verify_error("image remains in a redacted region on page " +
+                                          std::to_string(page_index + 1)));
+  }
   // 폼 필드 값이 저장 뒤에도 같아야 한다 (#51)
   {
     auto before_values = source.form_values();
@@ -289,6 +332,8 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
     if (auto problem = security_problem(*options.security))
       return make_error(ErrorCode::kInvalidArgument, *problem);
   }
+  if (options.incremental && doc.has_redactions())  // (#207) 증분 저장은 지운 내용을 남긴다
+    return make_error(ErrorCode::kUnsupported, "redacted content cannot be saved incrementally");
   SafeWriteHooks hooks;
   bool fonts_cleaned = false;
   bool security_changed = false;

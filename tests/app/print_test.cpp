@@ -384,6 +384,27 @@ TEST_F(PrintTest, ModifiedDocumentAsksToSaveBeforeUnlock) {
   EXPECT_TRUE(window_.edit_controller()->is_modified()) << "취소하면 문서는 그대로다";
 }
 
+// 한 턴에 한 장 (#225): 이벤트 하나(시작·렌더 결과·다음 턴 타이머)를 처리하는 동안 한 장만 그린다.
+// 사본을 모으지 않으면 같은 쪽을 연달아 그리는데, 예전 코드는 그 사본들을 한 이벤트 안에서 모두
+// 그렸다 (기계 속도·이벤트 순서와 무관한 결정적 검사 — 대기 호출로 재면 먼저 와 있던 렌더 결과가
+// 새 턴에 그려도 실패로 잡혔다)
+TEST_F(PrintTest, DrawsOneSheetPerEventTurn) {
+  ASSERT_TRUE(open("simple.pdf"));
+  auto printer = pdf_printer("turns.pdf");
+  printer->setCopyCount(3);
+  printer->setCollateCopies(false);
+  if (printer->supportsMultipleCopies()) GTEST_SKIP() << "인쇄 장치가 매수를 처리한다";
+  ASSERT_TRUE(window_.print_with(*printer));
+  PrintJob* job = window_.print_job();
+  ASSERT_NE(job, nullptr);
+  EXPECT_EQ(job->total_sheets(), 6);
+  bool done = false;
+  QObject::connect(job, &PrintJob::finished, [&](PrintJob::Outcome) { done = true; });
+  ASSERT_TRUE(spin_until([&] { return done; }));
+  EXPECT_EQ(job->printed_sheets(), 6);
+  EXPECT_EQ(job->max_sheets_per_turn(), 1) << "한 이벤트 안에서 두 장 이상 그렸다";
+}
+
 TEST_F(PrintTest, CancelLargeDocumentKeepsUiResponsive) {
   ASSERT_TRUE(open("large-1000.pdf"));
   auto printer = pdf_printer("large.pdf");
@@ -420,22 +441,30 @@ TEST_F(PrintTest, CancelLargeDocumentKeepsUiResponsive) {
   ASSERT_TRUE(spin_until([&] { return cancelled; }, 3000));
   EXPECT_LT(job->printed_sheets(), 1000);
   EXPECT_LE(job->max_in_flight(), PrintJob::kMaxInFlight);
-  // 최적화 빌드 실측: 장당 메인 스레드 ≤ 30ms, 인쇄 시작·진행 창 표시 때 한 번 ≤ 200ms.
-  // Debug(-O0) 는 32MB 쪽 비트맵 해제가 원소 단위 루프로 돌아 장당 수십 ms 가 더 든다
+  // 한 턴에 한 장만 그린다 (#225): 이벤트 루프 간격은 가장 긴 한 턴(새 쪽 + 한 장 그리기)에 여유를
+  // 더한 것을 넘지 않는다 — 기계 속도와 무관한 구조 검사. 예전 코드는 준비된 장을 한 턴에 모두
+  // 그려 간격이 한 턴의 두 배가 됐다(Windows 디버그: 한 턴 627ms, 간격 1180ms). 여유는 인쇄
+  // 시작·진행 창 표시와 러너 잡음 몫
 #ifdef NDEBUG
-  constexpr qint64 kMaxGapMs = 250;
+  constexpr qint64 kSlackMs = 250;
 #else
-  constexpr qint64 kMaxGapMs = 600;
+  constexpr qint64 kSlackMs = 400;
 #endif
-  // 느린 CI 러너의 단발 이상치(626ms 등)로 플레이크하지 않게: 둘째로 나쁜 간격은 한도 안, 최악은
-  // 한도의 2배 안
-  EXPECT_LT(second_gap, kMaxGapMs) << "event loop stalled while printing";
-  EXPECT_LT(worst_gap, kMaxGapMs * 2) << "event loop stalled while printing (outlier)";
+  const qint64 turn = job->max_turn_ms();
+  EXPECT_GT(turn, 0);
+  EXPECT_LT(second_gap, turn + kSlackMs) << "event loop stalled for more than one sheet";
+  EXPECT_LT(worst_gap, turn * 2 + kSlackMs) << "event loop stalled (outlier)";
+#ifdef NDEBUG
+  // 최적화 빌드 실측: 장당 메인 스레드 ≤ 30ms (성능 회귀). 디버그(-O0)는 32MB 쪽 비트맵 처리가
+  // 원소 단위 루프라 장당 수백 ms 가 들어 상한을 두지 않는다
+  EXPECT_LT(turn, 250) << "drawing one sheet got slow";
+#endif
   std::printf(
-      "[print] sheets before cancel=%d worst event-loop gap=%lldms max draw=%lldms max "
-      "handler=%lldms\n",
-      job->printed_sheets(), static_cast<long long>(worst_gap),
-      static_cast<long long>(job->max_draw_ms()), static_cast<long long>(job->max_handler_ms()));
+      "[print] sheets before cancel=%d worst event-loop gap=%lldms second=%lldms max turn=%lldms "
+      "max draw=%lldms max handler=%lldms\n",
+      job->printed_sheets(), static_cast<long long>(worst_gap), static_cast<long long>(second_gap),
+      static_cast<long long>(turn), static_cast<long long>(job->max_draw_ms()),
+      static_cast<long long>(job->max_handler_ms()));
   ASSERT_TRUE(spin_until([&] { return window_.print_action()->isEnabled(); }, 3000));
   // 워커가 계속 쓸 수 있다
   ASSERT_TRUE(open("simple.pdf"));

@@ -66,6 +66,19 @@ std::u32string object_text(FPDF_PAGEOBJECT obj, FPDF_TEXTPAGE tp) {
   return utf16_to_u32(buf);
 }
 
+// 마크 콘텐츠 속성에 대체 문자열(/ActualText·/Alt)이 있는 객체인가
+bool has_alternate_text_mark(FPDF_PAGEOBJECT obj) {
+  const int marks = FPDFPageObj_CountMarks(obj);
+  for (int m = 0; m < marks; ++m) {
+    FPDF_PAGEOBJECTMARK mark = FPDFPageObj_GetMark(obj, static_cast<unsigned long>(m));
+    if (mark == nullptr) continue;
+    if (FPDFPageObjMark_GetParamValueType(mark, "ActualText") != FPDF_OBJECT_UNKNOWN ||
+        FPDFPageObjMark_GetParamValueType(mark, "Alt") != FPDF_OBJECT_UNKNOWN)
+      return true;
+  }
+  return false;
+}
+
 // OnPdf 마크가 있는 객체인가 (이름 "OnPdf", UTF-16LE)
 bool has_onpdf_mark(FPDF_PAGEOBJECT obj) {
   const int marks = FPDFPageObj_CountMarks(obj);
@@ -94,8 +107,10 @@ struct Collector {
     if (type == FPDF_PAGEOBJ_FORM) {
       const int my_container = depth == 0 ? form_counter++ : container;
       if (depth >= 1) {
-        // 2단계 이상: 텍스트가 있는지만 본다 (편집 불가)
+        // 2단계 이상: 텍스트가 있는지만 보고(편집 불가), 이미지는 경계만 모은다 (리댁션이 표시와
+        // 겹치는 것을 거절하도록 — 수술 범위 밖이라 덮개 아래에 남는다, #207)
         if (has_text(obj, depth + 1)) out.has_deep_forms = true;
+        collect_nested_images(obj, mul(matrix_of(obj), container_matrix), depth + 1);
         return;
       }
       const Mat inner = mul(matrix_of(obj), container_matrix);
@@ -105,6 +120,10 @@ struct Collector {
           visit(child, i, obj, my_container, inner, depth + 1);
         }
       }
+      return;
+    }
+    if (type == FPDF_PAGEOBJ_IMAGE) {
+      out.images.push_back(image_of(obj, container, index, container_matrix, false));
       return;
     }
     if (type != FPDF_PAGEOBJ_TEXT) return;
@@ -146,7 +165,50 @@ struct Collector {
     FPDFPageObj_GetFillColor(obj, &t.r, &t.g, &t.b, &t.a);
     t.render_mode = FPDFTextObj_GetTextRenderMode(obj);
     t.onpdf = has_onpdf_mark(obj);
+    t.actual_text = has_alternate_text_mark(obj);
     out.objects.push_back(std::move(t));
+  }
+
+  static AnalyzedImage image_of(FPDF_PAGEOBJECT obj, int container, int index,
+                                const Mat& container_matrix, bool nested) {
+    AnalyzedImage im;
+    im.handle = obj;
+    im.container = container;
+    im.index = index;
+    im.nested = nested;
+    float l = 0, b = 0, r = 0, tp_ = 0;
+    if (FPDFPageObj_GetBounds(obj, &l, &b, &r, &tp_)) {
+      im.has_bounds = true;
+      im.left = im.bottom = 1e18;
+      im.right = im.top = -1e18;
+      const double xs[2] = {l, r}, ys[2] = {b, tp_};
+      for (double x : xs) {
+        for (double y : ys) {
+          double px = 0, py = 0;
+          apply(container_matrix, x, y, px, py);
+          im.left = std::min(im.left, px);
+          im.right = std::max(im.right, px);
+          im.bottom = std::min(im.bottom, py);
+          im.top = std::max(im.top, py);
+        }
+      }
+    }
+    return im;
+  }
+
+  void collect_nested_images(FPDF_PAGEOBJECT form, const Mat& matrix, int depth) {
+    if (depth > 8) return;
+    const int n = FPDFFormObj_CountObjects(form);
+    for (int i = 0; i < n; ++i) {
+      FPDF_PAGEOBJECT child = FPDFFormObj_GetObject(form, static_cast<unsigned long>(i));
+      if (child == nullptr) continue;
+      const int type = FPDFPageObj_GetType(child);
+      if (type == FPDF_PAGEOBJ_IMAGE) {
+        out.images.push_back(image_of(child, -2, i, matrix, true));
+      } else if (type == FPDF_PAGEOBJ_FORM) {
+        collect_nested_images(child, mul(matrix_of(child), matrix), depth + 1);
+      }
+    }
   }
 
   static bool has_text(FPDF_PAGEOBJECT form, int depth) {
@@ -295,6 +357,15 @@ PageAnalysis analyze_page(FPDF_PAGE page, FPDF_TEXTPAGE text_page) {
       o.ordinal = out.form_text_objects[static_cast<std::size_t>(o.container)]++;
     }
   }
+  out.form_image_objects.assign(static_cast<std::size_t>(col.form_counter), 0);
+  for (auto& im : out.images) {
+    if (im.nested) continue;  // 순번 없음 (수술 대상이 아니다)
+    if (im.container < 0) {
+      im.image_ordinal = out.page_image_objects++;
+    } else {
+      im.image_ordinal = out.form_image_objects[static_cast<std::size_t>(im.container)]++;
+    }
+  }
   const Extraction ex = extract(text_page);
   for (auto& o : out.objects) {
     if (auto it = ex.obj_lines.find(o.handle); it != ex.obj_lines.end())
@@ -394,6 +465,79 @@ PageAnalysis analyze_page(FPDF_PAGE page, FPDF_TEXTPAGE text_page) {
     flush();
   }
   return out;
+}
+
+std::vector<GlyphInfo> collect_glyphs(FPDF_TEXTPAGE tp, const PageAnalysis& analysis) {
+  std::vector<GlyphInfo> out;
+  std::map<FPDF_PAGEOBJECT, int> object_of;
+  for (int i = 0; i < static_cast<int>(analysis.objects.size()); ++i)
+    object_of[analysis.objects[static_cast<std::size_t>(i)].handle] = i;
+  std::map<int, int> next_index;  // 객체 → 다음 코드 순번
+  std::map<int, std::pair<double, double>> first_origin;
+  const int n = FPDFText_CountChars(tp);
+  for (int i = 0; i < n; ++i) {
+    const char32_t c = static_cast<char32_t>(FPDFText_GetUnicode(tp, i));
+    if (c == U'\r' || c == U'\n') continue;
+    if (FPDFText_IsGenerated(tp, i)) continue;
+    FPDF_PAGEOBJECT handle = FPDFText_GetTextObject(tp, i);
+    if (handle == nullptr) continue;
+    GlyphInfo g;
+    const auto it = object_of.find(handle);
+    g.object = it == object_of.end() ? -1 : it->second;
+    double ox = 0, oy = 0;
+    if (!FPDFText_GetCharOrigin(tp, i, &ox, &oy)) continue;
+    g.origin_x = ox;
+    g.origin_y = oy;
+    g.space = c == U' ';
+    double l = 0, r = 0, b = 0, t = 0;
+    if (FPDFText_GetCharBox(tp, i, &l, &r, &b, &t) && r > l && t > b) {
+      g.has_box = true;
+      g.left = l;
+      g.right = r;
+      g.bottom = b;
+      g.top = t;
+    }
+    // 조각 글자(한 코드 → 여러 유니코드): 같은 객체에서 원점이 직전 글리프와 같으면 합친다.
+    // /ActualText 객체는 글자 전부를 한 조각으로(객체 사각형 전체가 상자) — 코드와 대응이 없다
+    const bool actual_text =
+        g.object >= 0 && analysis.objects[static_cast<std::size_t>(g.object)].actual_text;
+    if (!out.empty() && out.back().object == g.object && g.object >= 0 &&
+        (actual_text || (std::abs(out.back().origin_x - ox) < 1e-6 &&
+                         std::abs(out.back().origin_y - oy) < 1e-6))) {
+      if (g.has_box && !out.back().has_box) {
+        out.back().has_box = true;
+        out.back().left = g.left;
+        out.back().right = g.right;
+        out.back().bottom = g.bottom;
+        out.back().top = g.top;
+      } else if (g.has_box && actual_text) {
+        out.back().left = std::min(out.back().left, g.left);
+        out.back().right = std::max(out.back().right, g.right);
+        out.back().bottom = std::min(out.back().bottom, g.bottom);
+        out.back().top = std::max(out.back().top, g.top);
+      }
+      out.back().space = out.back().space && g.space;
+      continue;
+    }
+    if (g.object >= 0) {
+      g.index = next_index[g.object]++;
+      const auto& o = analysis.objects[static_cast<std::size_t>(g.object)];
+      auto f = first_origin.find(g.object);
+      if (f == first_origin.end()) f = first_origin.emplace(g.object, std::make_pair(ox, oy)).first;
+      const double ax = o.matrix[0], ay = o.matrix[1];
+      const double len2 = ax * ax + ay * ay;
+      g.pos = len2 > 0 ? ((ox - f->second.first) * ax + (oy - f->second.second) * ay) / len2 : 0.0;
+    }
+    out.push_back(g);
+  }
+  return out;
+}
+
+int glyph_count_of(const std::vector<GlyphInfo>& glyphs, int object) {
+  int n = 0;
+  for (const GlyphInfo& g : glyphs)
+    if (g.object == object) ++n;
+  return n;
 }
 
 std::string line_id_of(const PageAnalysis& analysis, const AnalyzedLine& line) {

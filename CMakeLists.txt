@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(OnPdf
-  VERSION 0.12.1
+  VERSION 0.13.0
   DESCRIPTION "PDFium 기반 PDF 뷰어·편집기"
   LANGUAGES CXX)
 

@@ -1,6 +1,6 @@
 #pragma once
 
-// 주석 Command 6종. 모두 비구조 변경(ChangeSet.pages 만). 문서 안 정체성은 /NM 이라 Command 는 id
+// 주석 Command 7종. 모두 비구조 변경(ChangeSet.pages 만). 문서 안 정체성은 /NM 이라 Command 는 id
 // 와 값만 쥔다
 
 #include "onpdf/core/engine/annotation.h"
@@ -118,6 +118,27 @@ class SetAnnotationOpacityCommand final : public Command {
   std::string annotation_id_;
   std::uint8_t alpha_;
   engine::AnnotationSnapshot before_;
+  bool executed_ = false;
+};
+
+// 이동 (#217): 펜·사각형·원·메모 (engine::annotation_movable). 쪽 포인트 Δ, 취소는 반대 Δ.
+// 첫 실행에서 NM 없는 주석("#index")에 NM 이 붙고 그 뒤로는 그 id 를 쓴다. 화살표 연타(keyboard)는
+// 같은 주석이면 한 단계로 합친다 (MoveObjectsCommand 와 같은 규칙)
+class MoveAnnotationCommand final : public Command {
+ public:
+  MoveAnnotationCommand(int page, std::string id, Point delta, bool keyboard = false);
+  [[nodiscard]] std::string_view id() const noexcept override { return "move_annotation"; }
+  Result<engine::ChangeSet> execute(engine::EditableDocument& doc) override;
+  Result<engine::ChangeSet> undo(engine::EditableDocument& doc) override;
+  bool merge_with(const Command& next) override;
+  [[nodiscard]] const std::string& annotation_id() const noexcept { return annotation_id_; }
+  [[nodiscard]] Point delta() const noexcept { return delta_; }
+
+ private:
+  int page_;
+  std::string annotation_id_;
+  Point delta_;
+  bool keyboard_;
   bool executed_ = false;
 };
 

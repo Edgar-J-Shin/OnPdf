@@ -9,6 +9,7 @@
 //   선택·조작   selection_pen           선택 테두리 (accent / 편집 불가는 disabled_stroke)
 //               paint_handle            크기 조절 핸들 (accent 채움 + on_accent 테두리)
 //   컨트롤     color_swatch_icon       색 견본 아이콘 (둥근 모서리 + 테두리)
+//               glyph_icon / paint_glyph 툴바 아이콘 (24 격자 선 그림, 칠할 때 현재 테마 색)
 //               set_field_state         입력칸 상태 (오류 = critical_bg) — 네이티브 테두리 유지
 //               style_notice_banner     안내 띠 (caution_bg, 4px 격자 여백)
 
@@ -40,6 +41,34 @@ void paint_handle(QPainter& painter, const QPointF& center, const Theme& theme =
 
 // ---- 컨트롤 ----
 [[nodiscard]] QIcon color_swatch_icon(engine::Color color, const Theme& theme = current());
+
+// 툴바·메뉴 아이콘 (#208). 앞의 11개는 주석 도구(AnnotationTool)와 같은 순서다.
+// 24×24 격자의 선 그림(둥근 끝·이음)이라 어떤 크기·화면 배율에서도 또렷하다
+enum class Glyph {
+  kSelect,
+  kHighlight,
+  kUnderline,
+  kStrikeOut,
+  kNote,
+  kPen,
+  kRectangle,
+  kEllipse,
+  kText,
+  kImage,
+  kRedact,          // 리댁션 표시 (#207): 글줄 위의 검은 띠
+  kDelete,          // 주석 삭제 (휴지통)
+  kLineWidth,       // 선 두께
+  kOpacity,         // 불투명도
+  kApplyRedaction,  // 리댁션 적용: 띠 + 확인 표시
+};
+inline constexpr int kGlyphCount = static_cast<int>(Glyph::kApplyRedaction) + 1;
+
+// rect 가운데 정사각형에 color 로 그린다 (스페시먼·테스트는 테마를 골라 직접 부른다)
+void paint_glyph(QPainter& painter, const QRectF& rect, Glyph glyph, const QColor& color);
+
+// 아이콘으로 쓸 때: 그릴 때마다 current() 의 glyph(비활성 = glyph_disabled, 메뉴 강조 = 강조
+// 글자색)로 칠하므로 라이트·다크가 바뀌어도 다시 만들 필요가 없다
+[[nodiscard]] QIcon glyph_icon(Glyph glyph);
 
 enum class FieldState { kNormal, kError };
 void set_field_state(QLineEdit& edit, FieldState state);

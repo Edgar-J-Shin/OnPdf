@@ -6,6 +6,7 @@
 #include "onpdf/core/engine/annotation.h"
 #include "onpdf/core/engine/form.h"
 #include "onpdf/core/engine/page_object.h"
+#include "onpdf/core/engine/redaction.h"
 #include "onpdf/core/engine/render_types.h"
 #include "onpdf/core/engine/text_line.h"
 #include "onpdf/core/engine/text_object.h"
@@ -119,6 +120,11 @@ class EditableDocument {
   [[nodiscard]] virtual Result<void> set_annotation_border_width(int page_index,
                                                                  std::string_view id,
                                                                  double width) = 0;
+  // 주석을 쪽 포인트 delta 만큼 옮긴다 (#217, annotation_movable 종류만 — 그 밖은 kUnsupported).
+  // /Rect·InkList 를 같은 사용자 좌표 Δ 만큼 옮기고(회전 쪽에서도 화면 방향) AP 는 지운다 — PDFium
+  // 이 다시 그린다. NM 이 없으면 부여한다: 돌려주는 값이 그 뒤의 id
+  [[nodiscard]] virtual Result<std::string> move_annotation(int page_index, std::string_view id,
+                                                            Point delta_pt) = 0;
 
   // ---- 텍스트 객체 (쪽 콘텐츠, #45). 정체성은 마크 콘텐츠 "OnPdf" 의 id 파라미터 ----
   // 줄마다 텍스트 객체를 만들고 쪽 콘텐츠를 다시 생성한다. 폰트는 spec.font.key 로 문서가 캐시해
@@ -170,6 +176,16 @@ class EditableDocument {
   // OnPdf 상자 id 면 수술 없음
   [[nodiscard]] virtual Result<LineEditResult> replace_text_line(
       int page_index, std::string_view line_id, const LineReplacement& replacement) = 0;
+  // ---- 리댁션 (#207) ----
+  // 표시별로 적용할 수 있는지(없으면 이유)·지울 글리프·이미지 수. 문서를 바꾸지 않는다
+  [[nodiscard]] virtual Result<RedactionPreview> preview_redaction(
+      const std::vector<RedactionMark>& marks, const RedactionOptions& options) const = 0;
+  // 표시 아래 글리프·이미지를 콘텐츠에서 지우고 덮개를 그린다 (qpdf 수술 → 다시 열기 → 검증). 여러
+  // 쪽도 토큰 하나. 적용할 수 없는 표시가 섞여 있으면 kUnsupported (미리보기로 거른다)
+  [[nodiscard]] virtual Result<RedactionResult> redact(const std::vector<RedactionMark>& marks,
+                                                       const RedactionOptions& options) = 0;
+  // 현재 바이트에 리댁션 영역이 있다 (취소해 되돌리면 거짓) — 저장이 증분을 거절할 근거
+  [[nodiscard]] virtual bool has_redactions() const noexcept = 0;
   // 상태 토큰의 바이트로 문서를 되돌린다 (토큰은 유지 — 호출자가 drop)
   [[nodiscard]] virtual Result<void> restore_document_state(DocumentStateId id) = 0;
   virtual void drop_document_state(DocumentStateId id) noexcept = 0;

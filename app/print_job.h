@@ -56,6 +56,11 @@ class PrintJob : public QObject {
   [[nodiscard]] qint64 max_new_page_ms() const noexcept { return max_new_page_ms_; }
   // 렌더 결과 하나를 처리(그리기·진행 신호 포함)하는 데 메인 스레드가 쓴 최대 시간
   [[nodiscard]] qint64 max_handler_ms() const noexcept { return max_handler_ms_; }
+  // 이벤트 루프 한 턴에 그리기(새 쪽 + 한 장)로 쓴 최대 시간 (#225 — 한 턴에 한 장만 그린다)
+  [[nodiscard]] qint64 max_turn_ms() const noexcept { return max_turn_ms_; }
+  // 이벤트 하나(시작·렌더 결과·다음 턴 타이머)를 처리하는 동안 그린 장 수의 최댓값 (#225 — 1
+  // 이어야)
+  [[nodiscard]] int max_sheets_per_turn() const noexcept { return max_sheets_per_turn_; }
   [[nodiscard]] const Request& request() const noexcept { return request_; }
 
   static constexpr int kMaxInFlight = 2;  // 렌더 중 + 그리기 대기 비트맵 합
@@ -74,10 +79,13 @@ class PrintJob : public QObject {
     view::Placement placement;
   };
 
-  void pump();                          // request_more + drain 반복
+  void pump();                          // request_more → drain(한 장) → request_more
   void request_more();                  // 자리(kMaxInFlight)만큼 렌더 요청
   void request_step(std::size_t step);  // 한 장 렌더 요청 (placements_[step] 이 있어야 한다)
-  void drain();                         // 다음 순번부터 준비된 장을 그린다
+  // 다음 순번의 장을 한 장(사본 하나)만 그린다. 더 그릴 것이 준비돼 있으면 다음 턴에 이어 간다
+  // (#225 — 한 턴에 여러 장을 그리면 그동안 입력·타이머가 처리되지 않는다)
+  void drain();
+  void schedule_drain();
   void on_rendered(std::size_t step, std::uint64_t serial, onpdf::Result<onpdf::Bitmap> result);
   void finish(Outcome outcome);
   void emit_finished_later(Outcome outcome);
@@ -91,6 +99,8 @@ class PrintJob : public QObject {
   double device_per_pt_ = 1.0;
   bool active_ = false;
   bool draining_ = false;
+  bool drain_scheduled_ = false;
+  int copies_drawn_ = 0;  // 지금 순번에서 그린 사본 수
   std::size_t next_request_ = 0;
   std::size_t next_draw_ = 0;
   std::uint64_t next_serial_ = 0;
@@ -104,6 +114,9 @@ class PrintJob : public QObject {
   qint64 max_draw_ms_ = 0;
   qint64 max_new_page_ms_ = 0;
   qint64 max_handler_ms_ = 0;
+  qint64 max_turn_ms_ = 0;
+  int sheets_this_turn_ = 0;  // 이벤트 입구(start·on_rendered·타이머)마다 0 으로
+  int max_sheets_per_turn_ = 0;
   std::vector<int> failed_pages_;
 };
 

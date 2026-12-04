@@ -1,4 +1,4 @@
-// 주석 Command 6종: 실행 → 취소 → 재실행 (가짜 + PDFium), 다중 쪽 보상, "#index" id (#35)
+// 주석 Command 7종: 실행 → 취소 → 재실행 (가짜 + PDFium), 다중 쪽 보상, "#index" id (#35)
 #include "onpdf/edit/annotation_commands.h"
 
 #include "onpdf/core/engine/pdfium_document.h"
@@ -379,6 +379,101 @@ TEST(AnnotationCommands, ExecuteUndoRedoOnPdfium) {
   bool found = false;
   for (const auto& a : *doc->annotations(0)) found = found || a.contents == "새 내용";
   EXPECT_TRUE(found);
+}
+
+// 이동 (#217): 실행 → 취소 → 재실행, "#index" 는 첫 실행에서 NM 으로 바뀐다
+TEST(MoveAnnotationCommand, ExecuteUndoRedoOnFake) {
+  FakeDocument doc({{612, 792}});
+  AnnotationSpec sq;
+  sq.kind = AnnotationKind::kSquare;
+  sq.rect = {100, 100, 50, 40};
+  ASSERT_TRUE(doc.add_annotation(0, sq));
+  MoveAnnotationCommand cmd(0, "#0", {20, -10});
+  EXPECT_EQ(cmd.id(), "move_annotation");
+  auto change = cmd.execute(doc);
+  ASSERT_TRUE(change) << change.error().message;
+  EXPECT_EQ(change->pages, std::vector<int>{0});
+  EXPECT_FALSE(change->structural);
+  const std::string id = cmd.annotation_id();
+  ASSERT_NE(id, "#0");
+  EXPECT_DOUBLE_EQ(doc.annotation(0, id)->rect.x, 120);
+  EXPECT_DOUBLE_EQ(doc.annotation(0, id)->rect.y, 90);
+  ASSERT_TRUE(cmd.undo(doc));
+  EXPECT_DOUBLE_EQ(doc.annotation(0, id)->rect.x, 100);
+  EXPECT_DOUBLE_EQ(doc.annotation(0, id)->rect.y, 100);
+  ASSERT_TRUE(cmd.execute(doc));
+  EXPECT_DOUBLE_EQ(doc.annotation(0, id)->rect.x, 120);
+  EXPECT_EQ(cmd.annotation_id(), id);
+  // 마크업은 옮기지 않는다
+  ASSERT_TRUE(doc.add_annotation(0, highlight({10, 10, 100, 12})));
+  MoveAnnotationCommand markup(0, "#1", {5, 5});
+  auto refused = markup.execute(doc);
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().code, ErrorCode::kUnsupported);
+}
+
+// 화살표 연타는 같은 주석이면 한 단계, 끌기·다른 주석은 합치지 않는다
+TEST(MoveAnnotationCommand, KeyboardNudgesMerge) {
+  MoveAnnotationCommand a(0, "onpdf-1", {1, 0}, true);
+  MoveAnnotationCommand b(0, "onpdf-1", {0, 10}, true);
+  MoveAnnotationCommand other(0, "onpdf-2", {1, 0}, true);
+  MoveAnnotationCommand drag(0, "onpdf-1", {5, 5});
+  EXPECT_TRUE(a.merge_with(b));
+  EXPECT_DOUBLE_EQ(a.delta().x, 1);
+  EXPECT_DOUBLE_EQ(a.delta().y, 10);
+  EXPECT_FALSE(a.merge_with(other));
+  EXPECT_FALSE(a.merge_with(drag));
+  EXPECT_FALSE(drag.merge_with(a));
+}
+
+// 실제 PDFium: 펜 획 좌표가 정확히 돌아오고, 여러 번 옮겨도 /Rect 가 흐르지 않는다
+TEST(MoveAnnotationCommand, ExecuteUndoRedoOnPdfium) {
+  auto doc = engine::PdfiumDocument::open(testdata("simple.pdf"));
+  ASSERT_TRUE(doc);
+  AnnotationSpec ink;
+  ink.kind = AnnotationKind::kInk;
+  ink.ink = {{{100, 400}, {150, 380}, {200, 400}}, {{120, 420}, {180, 420}}};
+  ink.rect = {98, 378, 104, 44};
+  ink.border_width = 3;
+  auto id = doc->add_annotation(0, ink);
+  ASSERT_TRUE(id);
+  const auto ink_points = [&] {
+    auto snap = doc->snapshot_annotation(0, *id);
+    EXPECT_TRUE(snap);
+    return snap ? snap->ink : std::vector<std::vector<Point>>{};
+  };
+  const auto rect_of = [&] {
+    for (const auto& a : *doc->annotations(0))
+      if (a.id == *id) return a.rect;
+    return Rect{};
+  };
+  ASSERT_TRUE(doc->move_annotation(0, *id, {0, 0}));  // 모양을 한 번 만들어 /Rect 를 고정
+  const auto ink0 = ink_points();
+  const Rect rect0 = rect_of();
+  MoveAnnotationCommand cmd(0, *id, {40, -60});
+  ASSERT_TRUE(cmd.execute(*doc));
+  const auto ink1 = ink_points();
+  ASSERT_EQ(ink1.size(), 2u);
+  EXPECT_NEAR(ink1[0][0].x, ink0[0][0].x + 40, 0.01);
+  EXPECT_NEAR(ink1[0][0].y, ink0[0][0].y + 60, 0.01) << "쪽 포인트 -60 = 사용자 +60";
+  EXPECT_NEAR(rect_of().x, rect0.x + 40, 0.01);
+  for (int round = 0; round < 3; ++round) {
+    ASSERT_TRUE(cmd.undo(*doc));
+    ASSERT_TRUE(cmd.execute(*doc));
+  }
+  ASSERT_TRUE(cmd.undo(*doc));
+  const auto back = ink_points();
+  ASSERT_EQ(back.size(), ink0.size());
+  for (std::size_t s = 0; s < back.size(); ++s)
+    for (std::size_t k = 0; k < back[s].size(); ++k) {
+      EXPECT_NEAR(back[s][k].x, ink0[s][k].x, 0.01);
+      EXPECT_NEAR(back[s][k].y, ink0[s][k].y, 0.01);
+    }
+  const Rect r = rect_of();
+  EXPECT_NEAR(r.x, rect0.x, 0.01);
+  EXPECT_NEAR(r.y, rect0.y, 0.01);
+  EXPECT_NEAR(r.w, rect0.w, 0.01);
+  EXPECT_NEAR(r.h, rect0.h, 0.01);
 }
 
 }  // namespace

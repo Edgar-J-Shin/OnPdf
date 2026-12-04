@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <deque>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -54,6 +55,8 @@ class PdfiumDocument final : public EditableDocument {
   // 저장 전: AP 가 없는 OnPdf 주석이 있는 쪽을 렌더해 PDFium 이 AP 를 만들게 한다. 렌더한 쪽 수
   // (#53)
   [[nodiscard]] Result<int> ensure_annotation_appearances() const;
+  // 테스트용 (#223): 마지막 ensure_annotation_appearances 가 연 쪽 수
+  [[nodiscard]] int appearance_pages_checked() const noexcept { return ap_pages_checked_; }
 
   [[nodiscard]] int page_count() const noexcept override;
   [[nodiscard]] Result<PageSize> page_size(int page_index) const override;
@@ -86,6 +89,8 @@ class PdfiumDocument final : public EditableDocument {
                                                      std::string_view utf8) override;
   [[nodiscard]] Result<void> set_annotation_border_width(int page_index, std::string_view id,
                                                          double width) override;
+  [[nodiscard]] Result<std::string> move_annotation(int page_index, std::string_view id,
+                                                    Point delta_pt) override;
   [[nodiscard]] Result<TextObjectsResult> add_text_objects(int page_index,
                                                            const TextObjectsSpec& spec) override;
   [[nodiscard]] Result<void> remove_text_objects(int page_index,
@@ -144,6 +149,19 @@ class PdfiumDocument final : public EditableDocument {
                                                         std::string_view line_id) override;
   [[nodiscard]] Result<LineEditResult> replace_text_line(
       int page_index, std::string_view line_id, const LineReplacement& replacement) override;
+  // ---- 리댁션 (#207) ----
+  [[nodiscard]] Result<RedactionPreview> preview_redaction(
+      const std::vector<RedactionMark>& marks, const RedactionOptions& options) const override;
+  [[nodiscard]] Result<RedactionResult> redact(const std::vector<RedactionMark>& marks,
+                                               const RedactionOptions& options) override;
+  [[nodiscard]] bool has_redactions() const noexcept override { return !redacted_regions_.empty(); }
+  // 현재 바이트에 적용돼 있는 리댁션 영역 (쪽 → 쪽 포인트 사각형). 저장 검증이 다시 확인한다.
+  // 취소하면 토큰의 것으로 돌아가고 구조 편집은 쪽 번호를 따라간다
+  [[nodiscard]] const std::map<int, std::vector<Rect>>& redacted_regions() const noexcept {
+    return redacted_regions_;
+  }
+  // 테스트용: 적용 검증 직전에 불린다 (검증 실패 → 롤백 경로 확인)
+  std::function<void(PdfiumDocument&)> redact_verify_hook_for_testing;
   [[nodiscard]] Result<void> restore_document_state(DocumentStateId id) override;
   void drop_document_state(DocumentStateId id) noexcept override;
   [[nodiscard]] int document_state_count() const noexcept {
@@ -161,6 +179,10 @@ class PdfiumDocument final : public EditableDocument {
   }  // 테스트용: 저장 + qpdf 미리 보기를 한 횟수 (#94 — 폭 캐시가 맞으면 하지 않는다)
   // 현재 문서를 메모리에 저장 (FPDF_SaveAsCopy, 비증분). 수술·상태 토큰용
   [[nodiscard]] Result<std::vector<std::uint8_t>> save_to_memory() const;
+  // 렌더 자식 재동기화용 (#221): 저장 전처리(폼 포커스 해제, AP 없는 주석을 찾으려고 모든 쪽을 여는
+  // ensure_annotation_appearances — 큰 문서에서 비용의 대부분) 없이 지금 상태를 직렬화한다. 문서를
+  // 바꾸지 않는다. 자식은 그리기만 하고 AP 없는 주석은 그릴 때 PDFium 이 만든다 (워커 렌더와 같다)
+  [[nodiscard]] Result<std::vector<std::uint8_t>> render_snapshot() const;
 
   // ---- 저장 ----
   // 파일에 스트림으로 저장한다 (FPDF_SaveAsCopy). incremental 이면 원본 바이트 뒤에 변경만
@@ -242,8 +264,12 @@ class PdfiumDocument final : public EditableDocument {
   // 쪽 구조 편집(삭제·이동·삽입) 뒤 떼어 둔 객체·버린 마크의 쪽 번호를 새 번호로 옮긴다 (#66).
   // 지워진 쪽의 것은 lost
   void remap_detached_pages(const std::vector<int>& new_index_of_old);
-  // 상태 토큰 저장 (상한을 넘으면 오래된 것부터 폐기)
+  // 상태 토큰 저장 (상한을 넘으면 오래된 것부터 폐기). 리댁션 영역도 함께 (복원 때 되돌린다)
   DocumentStateId store_state(std::vector<std::uint8_t> bytes);
+  // 리댁션 미리보기·적용 공용 (#207). dry_run 이면 문서를 바꾸지 않고 preview 만 채운다
+  [[nodiscard]] Result<void> redact_impl(const std::vector<RedactionMark>& marks,
+                                         const RedactionOptions& options, bool dry_run,
+                                         RedactionPreview* preview, RedactionResult* result);
   // 쪽 콘텐츠를 재생성할 수 있는 편집이 이 쪽을 건드렸다 (#87, settle 대상)
   void note_regenerated(int page_index) { spacing_pending_.insert(page_index); }
   // 한 쪽의 자간 재적용. true = 수술·다시 열기를 했다, false = 할 일 없음. 오류면 문서는 그대로
@@ -265,6 +291,13 @@ class PdfiumDocument final : public EditableDocument {
   // qpdf 소유자(권한) 암호 판정 캐시 (#185) — 열 때 서명 판정과 같은 파싱으로 채운다. 같은
   // 암호·같은 보안이라 줄 수술의 replace_bytes 뒤에도 유효
   mutable std::optional<bool> owner_matched_;
+  // 저장 전 AP 확인(#53)이 볼 쪽 (#223): AP 를 지우거나 AP 없이 주석을 만든 쪽. nullopt = 모름 —
+  // 다음 확인이 모든 쪽을 훑는다 (연 직후·쪽 구조 편집·바이트 교체). 다 본 뒤에는 빈 집합
+  mutable std::optional<std::set<int>> ap_pending_;
+  mutable int ap_pages_checked_ = 0;
+  void note_appearance_pending(int page_index) const {
+    if (ap_pending_) ap_pending_->insert(page_index);
+  }
   mutable bool owner_checked_ = false;  // qpdf 판정을 이미 시도했다 (실패해도 — 같은 바이트면 같다)
 
   // 선언 순서 중요: doc_ 가 data_ 를 참조하므로 doc_ 가 먼저 소멸해야 한다.
@@ -296,8 +329,14 @@ class PdfiumDocument final : public EditableDocument {
   };
   std::unordered_map<DetachedId, Detached> detached_;
   DetachedId next_detached_ = 1;
-  // 줄 수정의 상태 토큰 (#65): 수술 전 문서 바이트. 합계 상한을 넘으면 오래된 것부터 폐기한다
-  std::unordered_map<DocumentStateId, std::vector<std::uint8_t>> states_;
+  // 줄 수정·리댁션의 상태 토큰 (#65·#207): 수술 전 문서 바이트 + 그때의 리댁션 영역. 합계 상한을
+  // 넘으면 오래된 것부터 폐기한다
+  struct StoredState {
+    std::vector<std::uint8_t> bytes;
+    std::map<int, std::vector<Rect>> redactions;
+  };
+  std::unordered_map<DocumentStateId, StoredState> states_;
+  std::map<int, std::vector<Rect>> redacted_regions_;  // 현재 바이트의 리댁션 영역 (#207)
   std::deque<DocumentStateId> state_order_;
   std::size_t state_bytes_ = 0;
   std::size_t state_byte_limit_ = static_cast<std::size_t>(256) << 20;

@@ -29,6 +29,8 @@ constexpr const char* kKeyAnnotationColor = "edit/annotation_color";
 constexpr const char* kKeyTextSize = "edit/text_size";
 constexpr const char* kKeyTextColor = "edit/text_color";
 constexpr const char* kKeyAuthor = "edit/author";
+constexpr const char* kKeyRedactionColor = "edit/redaction_color";
+constexpr const char* kKeyRedactionRemoveImages = "edit/redaction_remove_images";
 constexpr const char* kKeyCacheMb = "advanced/cache_mb";
 constexpr const char* kKeyHazardNotice = "advanced/hazard_notice";
 constexpr const char* kKeyStallSeconds = "advanced/stall_seconds";
@@ -326,6 +328,25 @@ int Settings::render_timeout_seconds() const {
 
 void Settings::set_render_timeout_seconds(int seconds) {
   write(kKeyRenderTimeout, std::clamp(seconds, kMinRenderTimeoutSeconds, kMaxRenderTimeoutSeconds));
+}
+
+engine::Color Settings::redaction_color() const {
+  auto c = color_from_string(read_string(kKeyRedactionColor, QString()), kDefaultRedactionColor);
+  c.a = 255;  // 덮개는 불투명
+  return c;
+}
+
+void Settings::set_redaction_color(engine::Color color) {
+  color.a = 255;
+  write(kKeyRedactionColor, color_to_string(color));
+}
+
+bool Settings::redaction_remove_images() const {
+  return read_bool(kKeyRedactionRemoveImages, true);
+}
+
+void Settings::set_redaction_remove_images(bool on) {
+  write(kKeyRedactionRemoveImages, on);
 }
 
 bool Settings::crash_notice() const {

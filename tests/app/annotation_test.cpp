@@ -9,6 +9,7 @@
 #include "dialog_helpers.h"
 #include "document_view.h"
 #include "main_window.h"
+#include "thumbnail_panel.h"
 #include "ui_dispatcher.h"
 #include <QAbstractButton>
 #include <QAction>
@@ -20,6 +21,7 @@
 #include <QPrinter>
 #include <QStatusBar>
 #include <QTimer>
+#include <QToolBar>
 #include <QToolButton>
 #include <algorithm>
 #include <cmath>
@@ -115,6 +117,36 @@ TEST_F(AnnotationTest, ToolSwitchChangesCursor) {
   use_tool(AnnotationTool::kSelect);
   send_mouse(QEvent::MouseMove, QPointF(300, 300), Qt::NoButton, Qt::NoButton);
   EXPECT_NE(view()->viewport()->cursor().shape(), Qt::CrossCursor);
+}
+
+TEST_F(AnnotationTest, ToolbarShowsToolsAsIcons) {
+  // 도구는 아이콘 버튼(이름은 툴팁·접근성 이름·메뉴), 두께·불투명도는 아이콘 + 값 (#208)
+  QToolBar* bar = window_.annotation_toolbar();
+  ASSERT_NE(bar, nullptr);
+  EXPECT_EQ(bar->toolButtonStyle(), Qt::ToolButtonIconOnly);
+  const auto has_ink = [](const QIcon& icon) {
+    const QImage img = icon.pixmap(QSize(20, 20)).toImage();
+    int ink = 0;
+    for (int y = 0; y < img.height(); ++y)
+      for (int x = 0; x < img.width(); ++x) ink += qAlpha(img.pixel(x, y)) > 0 ? 1 : 0;
+    return ink > 15;
+  };
+  for (int i = 0; i < kAnnotationToolCount; ++i) {
+    QAction* action = window_.tool_action(static_cast<AnnotationTool>(i));
+    SCOPED_TRACE(action->text().toStdString());
+    EXPECT_TRUE(has_ink(action->icon()));
+    EXPECT_FALSE(action->toolTip().isEmpty());
+    auto* button = qobject_cast<QToolButton*>(bar->widgetForAction(action));
+    ASSERT_NE(button, nullptr);
+    EXPECT_EQ(button->toolButtonStyle(), Qt::ToolButtonIconOnly);
+    EXPECT_TRUE(button->isCheckable());
+  }
+  for (QToolButton* b : {window_.width_button(), window_.opacity_button()}) {
+    EXPECT_EQ(b->toolButtonStyle(), Qt::ToolButtonTextBesideIcon);
+    EXPECT_TRUE(has_ink(b->icon()));
+    EXPECT_FALSE(b->text().isEmpty());
+  }
+  EXPECT_TRUE(has_ink(window_.delete_annotation_action()->icon()));
 }
 
 TEST_F(AnnotationTest, HighlightDragCreatesAnnotationAndUndoRemovesIt) {
@@ -352,6 +384,163 @@ TEST_F(AnnotationTest, SquareDragCreatesShapeAndTinyDragDoesNot) {
              Qt::LeftButton, Qt::NoButton);
   ASSERT_TRUE(wait_idle());
   EXPECT_EQ(view()->annotations(0)->size(), 1u);
+}
+
+// 이동 (#217): 그린 펜 선을 선택 도구로 끌어 옮기고, 실행 취소로 돌아온다. 옮긴 뒤에도 선택이
+// 남는다
+TEST_F(AnnotationTest, PenStrokeDragsToNewPlaceAndUndoes) {
+  open_copy("simple.pdf");
+  ASSERT_TRUE(wait_annotations(0, 0));
+  use_tool(AnnotationTool::kPen);
+  drag(view()->page_point_to_viewport(0, {100, 400}),
+       view()->page_point_to_viewport(0, {200, 420}));
+  ASSERT_TRUE(wait_annotations(0, 1));
+  const engine::AnnotationInfo before = (*view()->annotations(0))[0];
+  use_tool(AnnotationTool::kSelect);
+  const onpdf::Point grab{before.rect.x + before.rect.w / 2, before.rect.y + before.rect.h / 2};
+  send_mouse(QEvent::MouseMove, view()->page_point_to_viewport(0, grab), Qt::NoButton,
+             Qt::NoButton);
+  EXPECT_EQ(view()->viewport()->cursor().shape(), Qt::SizeAllCursor);
+  drag(view()->page_point_to_viewport(0, grab),
+       view()->page_point_to_viewport(0, {grab.x + 50, grab.y + 100}));
+  ASSERT_TRUE(wait_idle());
+  ASSERT_TRUE(spin_until([&] {
+    const auto* list = view()->annotations(0);
+    return list != nullptr && list->size() == 1 && (*list)[0].rect.y > before.rect.y + 90;
+  }));
+  const engine::AnnotationInfo after = (*view()->annotations(0))[0];
+  EXPECT_EQ(after.id, before.id);
+  EXPECT_NEAR(after.rect.x, before.rect.x + 50, 4.0);  // 펜 /Rect 는 선 굵기만큼 다시 잡힌다
+  EXPECT_NEAR(after.rect.y, before.rect.y + 100, 4.0);
+  EXPECT_TRUE(window_.undo_action()->text().contains(QStringLiteral("주석 이동")));
+  ASSERT_TRUE(spin_until([&] { return view()->selected_annotation().has_value(); }))
+      << "옮긴 주석이 계속 선택돼 있다";
+  EXPECT_EQ(view()->selected_annotation()->id, before.id);
+  ASSERT_TRUE(window_.edit_controller()->undo());
+  ASSERT_TRUE(wait_idle());
+  ASSERT_TRUE(spin_until([&] {
+    const auto* list = view()->annotations(0);
+    return list != nullptr && list->size() == 1 && (*list)[0].rect.y < before.rect.y + 10;
+  }));
+  EXPECT_NEAR((*view()->annotations(0))[0].rect.x, before.rect.x, 4.0);
+}
+
+// 화살표: 1pt·Shift 10pt, 연타는 실행 취소 한 단계
+TEST_F(AnnotationTest, ArrowKeysNudgeSelectedShapeAsOneUndoStep) {
+  open_copy("simple.pdf");
+  ASSERT_TRUE(wait_annotations(0, 0));
+  use_tool(AnnotationTool::kSquare);
+  drag(view()->page_point_to_viewport(0, {100, 440}),
+       view()->page_point_to_viewport(0, {300, 520}));
+  ASSERT_TRUE(wait_annotations(0, 1));
+  const onpdf::Rect start = (*view()->annotations(0))[0].rect;
+  use_tool(AnnotationTool::kSelect);
+  click(view()->page_point_to_viewport(0, {200, 480}));
+  ASSERT_TRUE(view()->selected_annotation().has_value());
+  for (int i = 0; i < 3; ++i) {
+    QKeyEvent right(QEvent::KeyPress, Qt::Key_Right, Qt::NoModifier);
+    QApplication::sendEvent(view(), &right);
+  }
+  QKeyEvent down(QEvent::KeyPress, Qt::Key_Down, Qt::ShiftModifier);
+  QApplication::sendEvent(view(), &down);
+  ASSERT_TRUE(wait_idle());
+  ASSERT_TRUE(spin_until([&] {
+    const auto* list = view()->annotations(0);
+    return list != nullptr && list->size() == 1 &&
+           std::abs((*list)[0].rect.y - (start.y + 10)) < 0.05 &&
+           std::abs((*list)[0].rect.x - (start.x + 3)) < 0.05;
+  }));
+  EXPECT_TRUE(window_.undo_action()->text().contains(QStringLiteral("주석 이동")));
+  ASSERT_TRUE(window_.edit_controller()->undo());  // 한 번에 처음 자리로
+  ASSERT_TRUE(wait_idle());
+  ASSERT_TRUE(spin_until([&] {
+    const auto* list = view()->annotations(0);
+    return list != nullptr && list->size() == 1 && std::abs((*list)[0].rect.x - start.x) < 0.05 &&
+           std::abs((*list)[0].rect.y - start.y) < 0.05;
+  }));
+  EXPECT_TRUE(window_.undo_action()->text().contains(QStringLiteral("사각형 추가")));
+}
+
+// 형광펜은 글자에 붙은 표시라 끌어도 옮겨지지 않는다 (선택만)
+TEST_F(AnnotationTest, HighlightIsNotMovable) {
+  open_copy("simple.pdf");
+  ASSERT_TRUE(wait_annotations(0, 0));
+  ASSERT_TRUE(wait_text(0));
+  use_tool(AnnotationTool::kHighlight);
+  drag_first_word();
+  ASSERT_TRUE(wait_annotations(0, 1));
+  const onpdf::Rect start = (*view()->annotations(0))[0].rect;
+  use_tool(AnnotationTool::kSelect);
+  const onpdf::Point grab{start.x + start.w / 2, start.y + start.h / 2};
+  drag(view()->page_point_to_viewport(0, grab),
+       view()->page_point_to_viewport(0, {grab.x + 40, grab.y + 80}));
+  ASSERT_TRUE(wait_idle());
+  EXPECT_TRUE(window_.undo_action()->text().contains(QStringLiteral("하이라이트 추가")));
+  EXPECT_NEAR((*view()->annotations(0))[0].rect.y, start.y, 0.05);
+}
+
+// 다른 프로그램의 메모(NM 없음, "#index"): 첫 이동에서 NM 이 붙어도 선택이 이어진다
+TEST_F(AnnotationTest, ForeignNoteMovesAndStaysSelected) {
+  open_copy("annotations.pdf");
+  ASSERT_TRUE(spin_until([&] { return view()->annotations(0) != nullptr; }));
+  const engine::AnnotationInfo* note = nullptr;
+  for (const auto& a : *view()->annotations(0))
+    if (a.kind == engine::AnnotationKind::kText) note = &a;
+  ASSERT_NE(note, nullptr);
+  ASSERT_EQ(note->id.front(), '#');
+  const onpdf::Rect start = note->rect;
+  const onpdf::Point grab{start.x + start.w / 2, start.y + start.h / 2};
+  drag(view()->page_point_to_viewport(0, grab),
+       view()->page_point_to_viewport(0, {grab.x + 30, grab.y + 40}));
+  ASSERT_TRUE(wait_idle());
+  ASSERT_TRUE(spin_until([&] {
+    const auto sel = view()->selected_annotation();
+    return sel.has_value() && sel->id.rfind("onpdf-", 0) == 0;
+  })) << "새 NM 으로 다시 선택";
+  EXPECT_NEAR(view()->selected_annotation()->rect.x, start.x + 30, 0.05);
+  EXPECT_NEAR(view()->selected_annotation()->rect.y, start.y + 40, 0.05);
+}
+
+// 편집 결과가 반영되는 순간(새 타일·썸네일은 아직 없다)에도 쪽은 편집 전 그림을 그린다 — 흰 쪽이
+// 깜박이지 않는다 (#219). 새 타일이 오면 편집 뒤 그림으로 바뀐다
+TEST_F(AnnotationTest, EditKeepsOldPictureUntilNewTilesArrive) {
+  open_copy("simple.pdf");
+  ASSERT_TRUE(wait_annotations(0, 0));
+  ThumbnailPanel& thumbs = *window_.thumbnail_panel();
+  // 파란 사각형 가운데 (사용자 72,500,200,120 → 쪽 포인트 172,232)
+  const onpdf::Point blue_pt{172, 232};
+  const auto blue_on_screen = [&] {
+    const QImage shot = view()->viewport()->grab().toImage();
+    const QPointF at = view()->page_point_to_viewport(0, blue_pt) * shot.devicePixelRatio();
+    const QColor c = shot.pixelColor(at.toPoint());
+    return c.blue() > 200 && c.red() < 60 && c.green() < 60;
+  };
+  ASSERT_TRUE(spin_until(blue_on_screen));
+  ASSERT_TRUE(spin_until([&] { return thumbs.pending_requests() == 0; }));
+  const bool had_thumbnail = !thumbs.thumbnail(0).isNull();
+  bool checked = false;
+  bool blue_at_change = false;
+  bool thumbnail_at_change = false;
+  // MainWindow 의 처리(뷰·썸네일 무효화) 뒤에 불린다 — 같은 emit 안이라 새 결과가 끼어들 틈이 없다
+  QObject::connect(window_.edit_controller(), &EditController::document_changed, &window_,
+                   [&](const engine::ChangeSet&) {
+                     if (checked) return;
+                     checked = true;
+                     blue_at_change = blue_on_screen();
+                     thumbnail_at_change = !thumbs.thumbnail(0).isNull();
+                   });
+  ASSERT_TRUE(window_.add_note(0, {400, 650}, QStringLiteral("메모")));
+  ASSERT_TRUE(wait_annotations(0, 1));
+  ASSERT_TRUE(checked);
+  EXPECT_TRUE(blue_at_change) << "편집 직후에도 편집 전 그림이 보인다 (흰 쪽 아님)";
+  if (had_thumbnail) EXPECT_TRUE(thumbnail_at_change) << "썸네일도 옛 그림을 유지한다";
+  // 새 타일이 오면 메모 아이콘이 그려진다 (편집 전 그림은 버려진다)
+  ASSERT_TRUE(spin_until([&] {
+    const QImage shot = view()->viewport()->grab().toImage();
+    const QPointF at = view()->page_point_to_viewport(0, {410, 660}) * shot.devicePixelRatio();
+    return shot.pixelColor(at.toPoint()) != QColor(Qt::white);
+  }));
+  EXPECT_TRUE(blue_on_screen());
 }
 
 TEST_F(AnnotationTest, ReselectDoesNotLeakIntoNextDocument) {
