@@ -8,6 +8,7 @@
 #include <QPointer>
 #include <QPrinter>
 #include <QScopedValueRollback>
+#include <QTimer>
 #include <algorithm>
 #include <memory>
 #include <utility>
@@ -56,14 +57,21 @@ void PrintJob::cancel() {
 }
 
 void PrintJob::pump() {
-  // 요청 → 그리기를 반복한다. 렌더 없이 준비되는 장(배치 불가)을 그려 자리가 나면 다시 요청해야
-  // 멈추지 않는다
-  while (active_) {
-    request_more();
-    const std::size_t drawn_before = next_draw_;
-    drain();
-    if (next_draw_ == drawn_before) break;
-  }
+  // 요청 → 한 장 그리기 → (자리가 났으니) 다시 요청. 더 그릴 장은 drain 이 다음 턴으로 미룬다
+  if (!active_) return;
+  request_more();
+  drain();
+  if (active_) request_more();
+}
+
+void PrintJob::schedule_drain() {
+  if (drain_scheduled_ || !active_) return;
+  drain_scheduled_ = true;
+  // 0ms 타이머: 그동안 쌓인 입력·다른 타이머가 먼저 돈다 (게시 이벤트는 타이머를 굶길 수 있다)
+  QTimer::singleShot(0, this, [this] {
+    drain_scheduled_ = false;
+    pump();
+  });
 }
 
 void PrintJob::request_more() {
@@ -149,42 +157,49 @@ void PrintJob::on_rendered(std::size_t step, std::uint64_t serial,
 void PrintJob::drain() {
   // 재진입 방지: 그리는 도중 진행 신호 수신자가 이벤트를 처리해 다른 결과가 끼어들어도 순서를
   // 지킨다
-  if (draining_) return;
+  if (draining_ || !active_) return;
   const QScopedValueRollback guard(draining_, true);
-  while (active_) {
-    auto it = ready_.find(next_draw_);
-    if (it == ready_.end()) break;
-    Slot slot = std::move(it->second);
-    ready_.erase(it);
-    const auto& step = request_.steps[next_draw_];
-    if (slot.image.isNull()) failed_pages_.push_back(step.page);
-    for (int r = 0; r < std::max(step.repeat, 1); ++r) {
-      if (printed_sheets_ > 0) {
-        QElapsedTimer page_timer;
-        page_timer.start();
-        const bool ok =
-            printer_.newPage();  // 인쇄 장치가 이전 장을 마무리(압축·전송)하는 비용 포함
-        max_new_page_ms_ = std::max(max_new_page_ms_, page_timer.elapsed());
-        if (!ok) {
-          finish(Outcome::kFailed);
-          return;
-        }
-      }
-      if (!slot.image.isNull()) {
-        QElapsedTimer timer;
-        timer.start();
-        const Rect& t = slot.placement.target;
-        painter_.drawImage(QRectF(t.x * device_per_pt_, t.y * device_per_pt_, t.w * device_per_pt_,
-                                  t.h * device_per_pt_),
-                           slot.image);
-        max_draw_ms_ = std::max(max_draw_ms_, timer.elapsed());
-      }
-      ++printed_sheets_;
-      emit progress(printed_sheets_, total_sheets_);
+  auto it = ready_.find(next_draw_);
+  if (it == ready_.end()) return;
+  QElapsedTimer turn;
+  turn.start();
+  const auto& step = request_.steps[next_draw_];
+  Slot& slot = it->second;
+  if (copies_drawn_ == 0 && slot.image.isNull()) failed_pages_.push_back(step.page);
+  // 한 턴에 한 장 (#225): 새 쪽 + 그리기. 사본도 한 장씩
+  if (printed_sheets_ > 0) {
+    QElapsedTimer page_timer;
+    page_timer.start();
+    const bool ok = printer_.newPage();  // 인쇄 장치가 이전 장을 마무리(압축·전송)하는 비용 포함
+    max_new_page_ms_ = std::max(max_new_page_ms_, page_timer.elapsed());
+    if (!ok) {
+      finish(Outcome::kFailed);
+      return;
     }
+  }
+  if (!slot.image.isNull()) {
+    QElapsedTimer timer;
+    timer.start();
+    const Rect& t = slot.placement.target;
+    painter_.drawImage(QRectF(t.x * device_per_pt_, t.y * device_per_pt_, t.w * device_per_pt_,
+                              t.h * device_per_pt_),
+                       slot.image);
+    max_draw_ms_ = std::max(max_draw_ms_, timer.elapsed());
+  }
+  ++printed_sheets_;
+  if (++copies_drawn_ >= std::max(step.repeat, 1)) {
+    ready_.erase(it);  // 이 순번 끝 — 비트맵을 놓아 렌더 자리를 연다
+    copies_drawn_ = 0;
     ++next_draw_;
   }
-  if (active_ && next_draw_ >= request_.steps.size()) finish(Outcome::kCompleted);
+  max_turn_ms_ = std::max(max_turn_ms_, turn.elapsed());
+  emit progress(printed_sheets_, total_sheets_);
+  if (!active_) return;  // 진행 신호 수신자가 취소했다
+  if (next_draw_ >= request_.steps.size()) {
+    finish(Outcome::kCompleted);
+    return;
+  }
+  if (ready_.contains(next_draw_)) schedule_drain();  // 준비된 다음 장(또는 남은 사본)은 다음 턴에
 }
 
 void PrintJob::finish(Outcome outcome) {
