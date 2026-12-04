@@ -516,6 +516,37 @@ TEST(Annotations, MovedAnnotationSurvivesSave) {
   EXPECT_TRUE(a->has_appearance);
 }
 
+// 렌더 자식 재동기화용 직렬화 (#221): 저장 전처리를 하지 않아 문서를 바꾸지 않고(AP 없는 새 주석은
+// 그대로), 그 바이트로 그린 쪽은 워커가 그린 쪽과 같다 (AP 는 그릴 때 PDFium 이 만든다)
+TEST(Annotations, RenderSnapshotSkipsSavePreparationAndRendersTheSame) {
+  auto doc = PdfiumDocument::open(testdata("simple.pdf"));
+  ASSERT_TRUE(doc);
+  AnnotationSpec sq;
+  sq.kind = AnnotationKind::kSquare;
+  sq.rect = {300, 300, 120, 80};
+  sq.border_width = 4;
+  sq.color = {255, 0, 0, 255};
+  auto id = doc->add_annotation(1, sq);  // 2쪽 — 렌더하지 않는다
+  ASSERT_TRUE(id);
+  auto bytes = doc->render_snapshot();
+  ASSERT_TRUE(bytes) << bytes.error().message;
+  for (const auto& a : *doc->annotations(1))
+    EXPECT_FALSE(a.has_appearance) << "전처리(AP 생성)를 하지 않는다";
+  auto child = PdfiumDocument::open_from_memory(std::move(*bytes), "");
+  ASSERT_TRUE(child) << child.error().message;
+  ASSERT_EQ(child->page_count(), doc->page_count());
+  RenderOptions opt;
+  opt.scale = 1.0f;
+  auto expected = doc->render_page(1, opt);
+  auto actual = child->render_page(1, opt);
+  ASSERT_TRUE(expected);
+  ASSERT_TRUE(actual);
+  ASSERT_EQ(expected->width, actual->width);
+  ASSERT_EQ(expected->height, actual->height);
+  EXPECT_EQ(expected->pixels, actual->pixels) << "같은 내용으로 그린다";
+  EXPECT_GT(fraction_in(*actual, {300, 300, 120, 80}, 1.0, reddish), 0.02) << "새 주석이 그려진다";
+}
+
 // 저장 파일의 주석은 간접 객체다 (PDF 규격 표 30). FPDFPage_CreateAnnot 은 직접 사전을 넣지만, 저장
 // 전 AP 생성 렌더가 간접 객체로 바꾼다 (#53). 렌더하지 않은 쪽·암호 문서도
 TEST(Annotations, SavedAnnotationsAreIndirectObjects) {

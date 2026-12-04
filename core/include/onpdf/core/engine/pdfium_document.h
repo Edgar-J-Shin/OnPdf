@@ -177,6 +177,10 @@ class PdfiumDocument final : public EditableDocument {
   }  // 테스트용: 저장 + qpdf 미리 보기를 한 횟수 (#94 — 폭 캐시가 맞으면 하지 않는다)
   // 현재 문서를 메모리에 저장 (FPDF_SaveAsCopy, 비증분). 수술·상태 토큰용
   [[nodiscard]] Result<std::vector<std::uint8_t>> save_to_memory() const;
+  // 렌더 자식 재동기화용 (#221): 저장 전처리(폼 포커스 해제, AP 없는 주석을 찾으려고 모든 쪽을 여는
+  // ensure_annotation_appearances — 큰 문서에서 비용의 대부분) 없이 지금 상태를 직렬화한다. 문서를
+  // 바꾸지 않는다. 자식은 그리기만 하고 AP 없는 주석은 그릴 때 PDFium 이 만든다 (워커 렌더와 같다)
+  [[nodiscard]] Result<std::vector<std::uint8_t>> render_snapshot() const;
 
   // ---- 저장 ----
   // 파일에 스트림으로 저장한다 (FPDF_SaveAsCopy). incremental 이면 원본 바이트 뒤에 변경만

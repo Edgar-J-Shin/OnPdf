@@ -2686,6 +2686,16 @@ Result<void> PdfiumDocument::prepare_for_save() const {
   return {};
 }
 
+Result<std::vector<std::uint8_t>> PdfiumDocument::render_snapshot() const {
+  PdfiumLibrary::assert_current_thread();
+  MemoryWriter writer{};
+  writer.version = 1;
+  writer.WriteBlock = &MemoryWriter::write_block;
+  if (!FPDF_SaveAsCopy(doc_.get(), &writer, FPDF_NO_INCREMENTAL))
+    return make_error(ErrorCode::kIoError, "FPDF_SaveAsCopy failed");
+  return std::move(writer.bytes);
+}
+
 Result<std::vector<std::uint8_t>> PdfiumDocument::save_to_memory() const {
   PdfiumLibrary::assert_current_thread();
   if (auto prepared = prepare_for_save(); !prepared) return std::unexpected(prepared.error());

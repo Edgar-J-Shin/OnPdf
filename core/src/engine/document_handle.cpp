@@ -463,7 +463,7 @@ TaskHandle DocumentHandle::save(std::filesystem::path target, SaveOptions option
         if (saved && saved->security_changed && render_child) {
           if (auto state = weak.lock(); state && state->render) {
             const std::uint64_t generation = state->render->begin_resync();
-            auto bytes = doc.save_to_memory();
+            auto bytes = doc.render_snapshot();              // 그리기용 — 저장 전처리 없음 (#221)
             if (!bytes) state->render_fallback.store(true);  // 워커 렌더로
             state->render->replace(generation,
                                    bytes ? std::move(*bytes) : std::vector<std::uint8_t>{});
@@ -503,7 +503,8 @@ void DocumentHandle::apply_change(const ChangeSet& change) {
   std::weak_ptr<State> weak = state_;
   DocumentHandleAccess::post_document_task<std::vector<std::uint8_t>>(
       *this, Priority::kHigh, TaskKind::kQuery, -1,
-      [](PdfiumDocument& doc) { return doc.save_to_memory(); },
+      // 그리기용 직렬화: 저장 전처리(모든 쪽을 여는 AP 확인)를 하지 않는다 (#221)
+      [](PdfiumDocument& doc) { return doc.render_snapshot(); },
       std::function<void(Result<std::vector<std::uint8_t>>)>(
           [weak, generation](Result<std::vector<std::uint8_t>> bytes) {
             auto state = weak.lock();
