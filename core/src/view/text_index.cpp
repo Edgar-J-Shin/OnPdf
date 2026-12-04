@@ -190,6 +190,38 @@ TextRange PageTextIndex::word_at(int ch) const {
   return {s, e};
 }
 
+namespace {
+
+// 줄마다 글자 상자(box_of)의 합집합. 상자 없는 글자는 건너뛴다
+template <typename BoxOf>
+std::vector<Rect> line_rects(const PageTextIndex& index, TextRange range, BoxOf box_of) {
+  std::vector<Rect> out;
+  if (range.empty()) return out;
+  for (const auto& line : index.lines) {
+    const int s = std::max(range.start, line.chars.start);
+    const int e = std::min(range.end, line.chars.end);
+    if (e <= s) continue;
+    Rect acc;
+    bool any = false;
+    for (int i = s; i < e; ++i) {
+      const Rect& b = box_of(index.chars[static_cast<std::size_t>(i)]);
+      if (b.empty()) continue;
+      acc = any ? acc.united(b) : b;
+      any = true;
+    }
+    if (any) out.push_back(acc);
+  }
+  return out;
+}
+
+}  // namespace
+
+std::vector<Rect> PageTextIndex::markup_rects(TextRange range) const {
+  return line_rects(*this, range, [](const TextChar& c) -> const Rect& {
+    return c.markup_box.empty() ? c.box : c.markup_box;
+  });
+}
+
 std::vector<Rect> PageTextIndex::selection_rects(TextRange range) const {
   std::vector<Rect> out;
   if (range.empty()) return out;

@@ -1549,7 +1549,7 @@ void DocumentView::paint_redaction_marks(QPainter& painter, int page, const QRec
   }
 }
 
-MarkupItems DocumentView::selection_markup_items() const {
+MarkupItems DocumentView::selection_markup_items(bool glyph_boxes) const {
   MarkupItems items;
   if (selection_.empty()) return items;
   for (int page : selection_.pages()) {
@@ -1557,7 +1557,8 @@ MarkupItems DocumentView::selection_markup_items() const {
     if (index == nullptr) continue;
     const view::TextRange range = selection_.range_on(page, index->char_count());
     if (range.empty()) continue;
-    std::vector<onpdf::Rect> rects = index->selection_rects(range);
+    std::vector<onpdf::Rect> rects =
+        glyph_boxes ? index->selection_rects(range) : index->markup_rects(range);
     if (!rects.empty()) items.emplace_back(page, std::move(rects));
   }
   return items;
@@ -2669,7 +2670,7 @@ void DocumentView::mouseReleaseEvent(QMouseEvent* event) {
   update_hover(event->position());
   // 마크업 도구: 드래그를 놓으면 선택 범위가 바로 주석이 된다 (인덱스 없는 쪽은 빠진다)
   if (was_text_drag && tool_ != AnnotationTool::kSelect && !selection_.empty()) {
-    MarkupItems items = selection_markup_items();
+    MarkupItems items = selection_markup_items(tool_ == AnnotationTool::kRedact);
     // 거부된 쪽(#121)의 범위는 뺀다
     for (auto it = items.begin(); it != items.end();) {
       if (refused_.contains(it->first)) {

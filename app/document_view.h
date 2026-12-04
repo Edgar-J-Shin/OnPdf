@@ -88,7 +88,9 @@ class DocumentView : public QAbstractScrollArea {
   void set_tool(AnnotationTool tool);
   [[nodiscard]] AnnotationTool tool() const noexcept { return tool_; }
   // 현재 텍스트 선택을 마크업 항목으로 (인덱스가 없는 쪽은 빠진다). 비면 선택 없음
-  [[nodiscard]] MarkupItems selection_markup_items() const;
+  // 선택 범위의 줄별 사각형. 마크업 주석은 글꼴 높이 상자(취소선·밑줄 높이가 고른 글자와 무관,
+  // #215), 리댁션 표시는 글리프 상자(glyph_boxes = true — 이웃 줄을 건드리지 않게)
+  [[nodiscard]] MarkupItems selection_markup_items(bool glyph_boxes = false) const;
   [[nodiscard]] const std::vector<engine::AnnotationInfo>* annotations(
       int page) const;  // 캐시에 있을 때만
   [[nodiscard]] std::optional<engine::AnnotationInfo> selected_annotation() const;

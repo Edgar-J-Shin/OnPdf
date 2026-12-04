@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <gtest/gtest.h>
 #include <string>
+#include <string_view>
 
 namespace onpdf::engine {
 namespace {
@@ -106,6 +107,93 @@ TEST(TextPage, RotatedPageBoxesMatchRenderAndFormOneLine) {
   const auto& b = index->chars[1].box;
   EXPECT_NEAR(a.x, b.x, a.w + 1.0);
   EXPECT_GT(std::abs(b.y - a.y), 1.0);
+}
+
+// 글자 범위 (첫 일치). ASCII needle
+view::TextRange range_of(const view::PageTextIndex& index, std::string_view needle) {
+  for (int i = 0; i + static_cast<int>(needle.size()) <= index.char_count(); ++i) {
+    bool same = true;
+    for (std::size_t k = 0; k < needle.size() && same; ++k)
+      same = index.chars[static_cast<std::size_t>(i) + k].code ==
+             static_cast<char32_t>(static_cast<unsigned char>(needle[k]));
+    if (same) return {i, i + static_cast<int>(needle.size())};
+  }
+  return {};
+}
+
+// 마크업 사각형(#215)은 고른 글자와 무관하게 줄 높이가 같다 — 글리프 상자는 낮은 글자(er)·높은
+// 글자(Le)·내려가는 글자(po)마다 다르다. 진행 방향 길이는 글리프 상자와 같다
+TEST(TextPage, MarkupRectsHaveFontHeightRegardlessOfLetters) {
+  auto doc = PdfiumDocument::open(testdata("simple.pdf"));
+  ASSERT_TRUE(doc);
+  auto index = doc->load_text(0);
+  ASSERT_TRUE(index) << index.error().message;
+  std::vector<Rect> glyph, markup;
+  for (std::string_view word : {"er", "Le", "po"}) {
+    const view::TextRange r = range_of(*index, word);
+    ASSERT_FALSE(r.empty()) << word;
+    const auto g = index->selection_rects(r);
+    const auto m = index->markup_rects(r);
+    ASSERT_EQ(g.size(), 1u) << word;
+    ASSERT_EQ(m.size(), 1u) << word;
+    EXPECT_NEAR(m[0].x, g[0].x, 1e-9) << word;
+    EXPECT_NEAR(m[0].w, g[0].w, 1e-9) << word;
+    EXPECT_LE(m[0].y, g[0].y + 1e-6) << word << ": 글리프를 덮는다";
+    EXPECT_GE(m[0].bottom(), g[0].bottom() - 1e-6) << word;
+    glyph.push_back(g[0]);
+    markup.push_back(m[0]);
+  }
+  EXPECT_GT(std::abs(glyph[0].h - glyph[1].h), 1.0) << "글리프 상자는 글자마다 높이가 다르다";
+  EXPECT_GT(std::abs(glyph[0].bottom() - glyph[2].bottom()), 1.0);
+  for (std::size_t k = 1; k < markup.size(); ++k) {
+    EXPECT_NEAR(markup[k].y, markup[0].y, 0.01);
+    EXPECT_NEAR(markup[k].h, markup[0].h, 0.01);
+  }
+}
+
+// 한글 CID 글꼴 줄 (#215): 받침 없는 글자(가나)·받침 있는 글자(한글)·숫자(0123)가 같은 줄에서 같은
+// 마크업 높이
+TEST(TextPage, MarkupRectsKoreanCidFont) {
+  auto doc = PdfiumDocument::open(testdata("korean-embedded.pdf"));
+  ASSERT_TRUE(doc);
+  auto index = doc->load_text(0);
+  ASSERT_TRUE(index) << index.error().message;
+  const std::u32string line = U"가나다라마바사아자차카타파하 0123456789";
+  int start = -1;
+  for (int i = 0; i + static_cast<int>(line.size()) <= index->char_count() && start < 0; ++i) {
+    bool same = true;
+    for (std::size_t k = 0; k < line.size() && same; ++k)
+      same = index->chars[static_cast<std::size_t>(i) + k].code == line[k];
+    if (same) start = i;
+  }
+  ASSERT_GE(start, 0);
+  const auto ga = index->markup_rects({start, start + 2});            // 가나
+  const auto digits = index->markup_rects({start + 15, start + 19});  // 0123
+  ASSERT_EQ(ga.size(), 1u);
+  ASSERT_EQ(digits.size(), 1u);
+  EXPECT_NEAR(ga[0].y, digits[0].y, 0.01);
+  EXPECT_NEAR(ga[0].h, digits[0].h, 0.01);
+}
+
+// 90° 회전 쪽: 글이 세로로 진행하므로 직각 방향은 가로 — 마크업 사각형의 x·폭이 같다
+TEST(TextPage, MarkupRectsOnRotatedPage) {
+  auto doc = PdfiumDocument::open(testdata("mixed-sizes.pdf"));
+  ASSERT_TRUE(doc);
+  auto index = doc->load_text(5);
+  ASSERT_TRUE(index) << index.error().message;
+  const view::TextRange a = range_of(*index, "ot");
+  const view::TextRange b = range_of(*index, "Ro");
+  ASSERT_FALSE(a.empty());
+  ASSERT_FALSE(b.empty());
+  const auto ma = index->markup_rects(a);
+  const auto mb = index->markup_rects(b);
+  const auto ga = index->selection_rects(a);
+  ASSERT_EQ(ma.size(), 1u);
+  ASSERT_EQ(mb.size(), 1u);
+  EXPECT_NEAR(ma[0].x, mb[0].x, 0.01);
+  EXPECT_NEAR(ma[0].w, mb[0].w, 0.01);
+  EXPECT_NEAR(ma[0].y, ga[0].y, 1e-9) << "진행 방향(세로) 길이는 글리프 상자 그대로";
+  EXPECT_NEAR(ma[0].h, ga[0].h, 1e-9);
 }
 
 TEST(TextPage, LinksFromAnnotationsPdf) {
