@@ -48,6 +48,7 @@ bool PrintJob::start() {
   }
   active_ = true;
   emit progress(0, total_sheets_);
+  sheets_this_turn_ = 0;
   pump();
   return true;
 }
@@ -70,6 +71,7 @@ void PrintJob::schedule_drain() {
   // 0ms 타이머: 그동안 쌓인 입력·다른 타이머가 먼저 돈다 (게시 이벤트는 타이머를 굶길 수 있다)
   QTimer::singleShot(0, this, [this] {
     drain_scheduled_ = false;
+    sheets_this_turn_ = 0;
     pump();
   });
 }
@@ -151,6 +153,7 @@ void PrintJob::on_rendered(std::size_t step, std::uint64_t serial,
     return;
   }
   ready_[step] = std::move(slot);
+  sheets_this_turn_ = 0;
   pump();
 }
 
@@ -187,6 +190,7 @@ void PrintJob::drain() {
     max_draw_ms_ = std::max(max_draw_ms_, timer.elapsed());
   }
   ++printed_sheets_;
+  max_sheets_per_turn_ = std::max(max_sheets_per_turn_, ++sheets_this_turn_);
   if (++copies_drawn_ >= std::max(step.repeat, 1)) {
     ready_.erase(it);  // 이 순번 끝 — 비트맵을 놓아 렌더 자리를 연다
     copies_drawn_ = 0;
