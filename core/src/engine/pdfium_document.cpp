@@ -2705,6 +2705,13 @@ TextLineInfo line_info_of(FPDF_DOCUMENT doc, const detail::PageAnalysis& analysi
   info.font_embedded = first.font != nullptr && FPDFFont_GetIsEmbedded(first.font) == 1;
   info.font_type3 = is_type3(first.font);
   info.mixed_fonts = line.mixed_fonts;
+  for (int k : line.members) {  // 채움 색 (알파 제외). 글꼴·크기와 달리 자간 계산과 무관하다
+    const auto& o = analysis.objects[static_cast<std::size_t>(k)];
+    if (o.r != first.r || o.g != first.g || o.b != first.b) {
+      info.mixed_colors = true;
+      break;
+    }
+  }
   info.object_count = static_cast<int>(line.members.size());
   if (line.invisible) {
     info.editable = false;

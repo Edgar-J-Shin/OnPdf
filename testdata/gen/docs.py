@@ -1076,6 +1076,27 @@ def make_text_lines_kern() -> bytes:
     return w.write(root=root, info=info, file_id=g.file_id_for("text-lines-kern.pdf"))
 
 
+def make_text_lines_color() -> bytes:
+    """색이 섞인 줄(#238): 같은 Helvetica 12pt 로 이어진 세 객체 가운데 `red` 만 빨강(채움 색).
+    줄 수정은 줄 전체를 첫 객체 서식으로 다시 넣으므로 앱이 먼저 묻는다. 둘째 줄은 한 색(파랑)이라 섞이지 않았다.
+    x 는 Helvetica 폭으로 이어 붙였다: "Plain " = 2501/1000*12 = 30.012, "red" = 1445/1000*12 = 17.34."""
+    w = PdfWriter()
+    pages = w.reserve()
+    helv = g.simple_font(w)
+    s = w.stream(b"", content(
+        "BT /F1 12 Tf 72 700 Td (Plain ) Tj ET",
+        "1 0 0 rg BT /F1 12 Tf 102.012 700 Td (red) Tj ET",
+        "0 g BT /F1 12 Tf 119.352 700 Td ( word end) Tj ET",
+        "0 0 1 rg BT /F1 12 Tf 72 660 Td (All blue line) Tj ET"))
+    p = w.add(b"<< /Type /Page /Parent %d 0 R /MediaBox [0 0 612 792] /Contents %d 0 R "
+              b"/Resources << /Font << /F1 %d 0 R >> >> >>" % (pages, s, helv))
+    g.pages_tree(w, pages, [p])
+    root = g.catalog(w, pages)
+    info = w.reserve()
+    g.info_dict(w, "Text line with a mixed fill color", num=info)
+    return w.write(root=root, info=info, file_id=g.file_id_for("text-lines-color.pdf"))
+
+
 def make_text_lines_split() -> bytes:
     """줄 폭·수술(#81): /Contents 배열이 피연산자와 연산자 사이에서 나뉜다 (Word·LiveCycle 식). 1쪽 3 스트림:
     A 는 `(Split operands line)` 로 끝나고 B 가 `Tj ET` 로 시작, B 는 `[(Arr) -200 (ay split)]` 로 끝나고 C 가 `TJ ET` 로 시작."""
