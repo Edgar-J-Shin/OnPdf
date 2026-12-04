@@ -20,6 +20,7 @@
 #include <QPrinter>
 #include <QStatusBar>
 #include <QTimer>
+#include <QToolBar>
 #include <QToolButton>
 #include <algorithm>
 #include <cmath>
@@ -115,6 +116,36 @@ TEST_F(AnnotationTest, ToolSwitchChangesCursor) {
   use_tool(AnnotationTool::kSelect);
   send_mouse(QEvent::MouseMove, QPointF(300, 300), Qt::NoButton, Qt::NoButton);
   EXPECT_NE(view()->viewport()->cursor().shape(), Qt::CrossCursor);
+}
+
+TEST_F(AnnotationTest, ToolbarShowsToolsAsIcons) {
+  // 도구는 아이콘 버튼(이름은 툴팁·접근성 이름·메뉴), 두께·불투명도는 아이콘 + 값 (#208)
+  QToolBar* bar = window_.annotation_toolbar();
+  ASSERT_NE(bar, nullptr);
+  EXPECT_EQ(bar->toolButtonStyle(), Qt::ToolButtonIconOnly);
+  const auto has_ink = [](const QIcon& icon) {
+    const QImage img = icon.pixmap(QSize(20, 20)).toImage();
+    int ink = 0;
+    for (int y = 0; y < img.height(); ++y)
+      for (int x = 0; x < img.width(); ++x) ink += qAlpha(img.pixel(x, y)) > 0 ? 1 : 0;
+    return ink > 15;
+  };
+  for (int i = 0; i < kAnnotationToolCount; ++i) {
+    QAction* action = window_.tool_action(static_cast<AnnotationTool>(i));
+    SCOPED_TRACE(action->text().toStdString());
+    EXPECT_TRUE(has_ink(action->icon()));
+    EXPECT_FALSE(action->toolTip().isEmpty());
+    auto* button = qobject_cast<QToolButton*>(bar->widgetForAction(action));
+    ASSERT_NE(button, nullptr);
+    EXPECT_EQ(button->toolButtonStyle(), Qt::ToolButtonIconOnly);
+    EXPECT_TRUE(button->isCheckable());
+  }
+  for (QToolButton* b : {window_.width_button(), window_.opacity_button()}) {
+    EXPECT_EQ(b->toolButtonStyle(), Qt::ToolButtonTextBesideIcon);
+    EXPECT_TRUE(has_ink(b->icon()));
+    EXPECT_FALSE(b->text().isEmpty());
+  }
+  EXPECT_TRUE(has_ink(window_.delete_annotation_action()->icon()));
 }
 
 TEST_F(AnnotationTest, HighlightDragCreatesAnnotationAndUndoRemovesIt) {

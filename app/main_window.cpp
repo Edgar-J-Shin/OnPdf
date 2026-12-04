@@ -996,7 +996,17 @@ void MainWindow::build_annotation_ui() {
   annotation_toolbar_ = addToolBar(tr("Annotation"));
   annotation_toolbar_->setObjectName(QStringLiteral("annotation_toolbar"));
   annotation_toolbar_->setMovable(false);
-  annotation_toolbar_->setToolButtonStyle(Qt::ToolButtonTextOnly);
+  // 도구 팔레트 (#208): 메뉴 막대처럼 보이던 글자 버튼 대신 아이콘 버튼. 이름은 툴팁·접근성
+  // 이름·주석 메뉴에 그대로 남는다. 아이콘 크기는 플랫폼 관례(Windows 20 / macOS 18)
+  annotation_toolbar_->setToolButtonStyle(Qt::ToolButtonIconOnly);
+  {
+    const int icon = design::current().metrics.toolbar_icon;
+    annotation_toolbar_->setIconSize(QSize(icon, icon));
+  }
+  static_assert(
+      static_cast<int>(design::Glyph::kRedact) == static_cast<int>(AnnotationTool::kRedact) &&
+          static_cast<int>(design::Glyph::kRedact) + 1 == kAnnotationToolCount,
+      "도구 글리프는 AnnotationTool 순서를 따른다");
   QMenu* menu = menuBar()->addMenu(tr("A&nnotate"));
   tool_group_ = new QActionGroup(this);
   tool_group_->setExclusive(true);
@@ -1017,7 +1027,8 @@ void MainWindow::build_annotation_ui() {
       tr("Choose a file and place the image at the clicked spot"),
       tr("Mark text or an area to remove from the document (Apply Redactions removes it)")};
   for (int i = 0; i < kAnnotationToolCount; ++i) {
-    QAction* action = tool_group_->addAction(names[i]);
+    QAction* action =
+        tool_group_->addAction(design::glyph_icon(static_cast<design::Glyph>(i)), names[i]);
     action->setCheckable(true);
     action->setStatusTip(tips[i]);
     action->setChecked(i == 0);
@@ -1042,6 +1053,7 @@ void MainWindow::build_annotation_ui() {
   color_button_->setObjectName(QStringLiteral("annotation_color"));
   color_button_->setToolTip(tr("Annotation color"));
   color_button_->setPopupMode(QToolButton::InstantPopup);
+  color_button_->setToolButtonStyle(Qt::ToolButtonIconOnly);  // 색 견본이 곧 값
   auto* palette = new QMenu(color_button_);
   QMenu* color_menu = menu->addMenu(tr("&Color"));
   for (int i = 0; i < kPaletteSize; ++i) {
@@ -1060,6 +1072,8 @@ void MainWindow::build_annotation_ui() {
   width_button_->setObjectName(QStringLiteral("annotation_width"));
   width_button_->setToolTip(tr("Line width (shapes and pen)"));
   width_button_->setPopupMode(QToolButton::InstantPopup);
+  width_button_->setIcon(design::glyph_icon(design::Glyph::kLineWidth));
+  width_button_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);  // 아이콘 + 현재 값
   auto* width_popup = new QMenu(width_button_);
   QMenu* width_menu = width_menu_ = menu->addMenu(tr("&Width"));
   for (double w : {1.0, 2.0, 4.0, 8.0}) {
@@ -1075,6 +1089,8 @@ void MainWindow::build_annotation_ui() {
   opacity_button_->setObjectName(QStringLiteral("annotation_opacity"));
   opacity_button_->setToolTip(tr("Opacity"));
   opacity_button_->setPopupMode(QToolButton::InstantPopup);
+  opacity_button_->setIcon(design::glyph_icon(design::Glyph::kOpacity));
+  opacity_button_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
   auto* opacity_popup = new QMenu(opacity_button_);
   QMenu* opacity_menu = opacity_menu_ = menu->addMenu(tr("&Opacity"));
   for (int percent : {25, 50, 75, 100}) {
@@ -1118,15 +1134,17 @@ void MainWindow::build_annotation_ui() {
   update_property_buttons();
   annotation_toolbar_->addSeparator();
   delete_annotation_action_ = annotation_toolbar_->addAction(
-      tr("Delete Annotation"), this, [this] { delete_selected_annotation(); });
+      design::glyph_icon(design::Glyph::kDelete), tr("Delete Annotation"), this,
+      [this] { delete_selected_annotation(); });
   delete_annotation_action_->setStatusTip(tr("Delete the selected annotation (Delete)"));
   delete_annotation_action_->setEnabled(false);
   menu->addAction(delete_annotation_action_);
   menu->addSeparator();
   // 리댁션 (#207): 표시 → 적용
   annotation_toolbar_->addSeparator();
-  apply_redactions_action_ = annotation_toolbar_->addAction(tr("Apply Redactions…"), this,
-                                                            [this] { on_apply_redactions(); });
+  apply_redactions_action_ = annotation_toolbar_->addAction(
+      design::glyph_icon(design::Glyph::kApplyRedaction), tr("Apply Redactions…"), this,
+      [this] { on_apply_redactions(); });
   apply_redactions_action_->setObjectName(QStringLiteral("apply_redactions"));
   apply_redactions_action_->setStatusTip(
       tr("Remove the text and images under the redaction marks from the document"));

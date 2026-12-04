@@ -97,6 +97,11 @@ struct ColorRoles {
   Rgba critical_text;
   Rgba caution_bg;  // 안내 띠 (목차 손상 등)
   Rgba caution_text;
+  // 창 크롬(툴바)과 그 위 아이콘 글리프 (#208). chrome 은 네이티브 스타일이 칠하는 툴바 바탕의
+  // 근사값 — 앱은 칠하지 않고 글리프 대비 검사·스페시먼에만 쓴다
+  Rgba chrome;
+  Rgba glyph;  // 툴바·메뉴 아이콘 선 (Fluent TextFillColorPrimary / macOS labelColor)
+  Rgba glyph_disabled;  // 비활성 아이콘 (Fluent TextFillColorDisabled / macOS tertiaryLabelColor)
   // 컨트롤 장식
   Rgba swatch_border;  // 색 견본 테두리
   Rgba divider;        // 얇은 구분선·썸네일 테두리
@@ -205,6 +210,14 @@ inline constexpr int kXxl = 32;
   c.critical_text = light ? kBlack : kWhite;
   c.caution_bg = light ? kCautionBgLight : kCautionBgDark;
   c.caution_text = light ? kBlack : kWhite;
+  // Windows: Mica 바탕 F3/20, 글자 채움 검정 89%·흰색, 비활성 36%
+  // macOS: windowBackgroundColor EC/32, labelColor 85%, tertiaryLabelColor 26%
+  c.chrome = light ? (win ? Rgba{243, 243, 243} : Rgba{236, 236, 236})
+                   : (win ? Rgba{32, 32, 32} : Rgba{50, 50, 50});
+  c.glyph = light ? (win ? Rgba{0, 0, 0, 228} : Rgba{0, 0, 0, 217})
+                  : (win ? Rgba{255, 255, 255, 255} : Rgba{255, 255, 255, 217});
+  c.glyph_disabled = light ? (win ? Rgba{0, 0, 0, 92} : Rgba{0, 0, 0, 66})
+                           : (win ? Rgba{255, 255, 255, 93} : Rgba{255, 255, 255, 64});
   c.swatch_border = light ? Rgba{0, 0, 0, 90} : Rgba{255, 255, 255, 110};
   c.divider = light ? Rgba{0, 0, 0, 38} : Rgba{255, 255, 255, 40};
   c.printable_guide = light ? Rgba{170, 170, 170} : Rgba{150, 150, 150};
