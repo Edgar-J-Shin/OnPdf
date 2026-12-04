@@ -395,6 +395,127 @@ TEST(Annotations, SaveGeneratesAppearanceForUnrenderedAnnotations) {
   EXPECT_EQ(*doc->ensure_annotation_appearances(), 0) << "이미 AP 가 있으면 렌더하지 않는다";
 }
 
+bool reddish(int r, int g, int b) {
+  return r > 180 && g < 90 && b < 90;
+}
+
+// 이동 (#217): 펜 획이 새 자리에 다시 그려지고 옛 자리는 빈다. InkList·Rect 가 같이 옮겨진다
+TEST(Annotations, MoveInkRedrawsAtNewPlace) {
+  auto doc = PdfiumDocument::open(testdata("simple.pdf"));
+  ASSERT_TRUE(doc);
+  AnnotationSpec ink;
+  ink.kind = AnnotationKind::kInk;
+  ink.ink = {{{100, 400}, {150, 380}, {200, 400}}};
+  ink.rect = {98, 378, 104, 24};
+  ink.border_width = 4.0;
+  ink.color = {255, 0, 0, 255};
+  auto id = doc->add_annotation(0, ink);
+  ASSERT_TRUE(id) << id.error().message;
+  RenderOptions opt;
+  opt.scale = 1.0f;
+  auto before = doc->render_page(0, opt);  // AP 생성
+  ASSERT_TRUE(before);
+  const Rect old_rect = find_id(*doc->annotations(0), *id)->rect;
+  EXPECT_GT(fraction_in(*before, old_rect, 1.0, reddish), 0.02);
+  auto moved = doc->move_annotation(0, *id, {30, 200});
+  ASSERT_TRUE(moved) << moved.error().message;
+  EXPECT_EQ(*moved, *id) << "NM 이 있으면 그대로";
+  const auto list = *doc->annotations(0);
+  const AnnotationInfo* a = find_id(list, *id);
+  ASSERT_NE(a, nullptr);
+  // PDFium 은 펜 모양을 만들 때 /Rect 를 획 좌표 ± 선 굵기로 다시 잡는다 → 굵기만큼 허용. 정확히
+  // 옮겨져야 하는 것은 아래 획 좌표다
+  EXPECT_NEAR(a->rect.x, old_rect.x + 30, 4.0);
+  EXPECT_NEAR(a->rect.y, old_rect.y + 200, 4.0);
+  EXPECT_NEAR(a->rect.w, old_rect.w, 4.0);
+  EXPECT_NEAR(a->rect.h, old_rect.h, 4.0);
+  EXPECT_TRUE(a->has_appearance) << "이동이 모양을 바로 다시 만든다";
+  auto after = doc->render_page(0, opt);
+  ASSERT_TRUE(after);
+  EXPECT_LT(fraction_in(*after, old_rect, 1.0, reddish), 0.001) << "옛 자리는 빈다";
+  EXPECT_GT(fraction_in(*after, a->rect, 1.0, reddish), 0.02) << "새 자리에 그려진다";
+  auto snap = doc->snapshot_annotation(0, *id);
+  ASSERT_TRUE(snap);
+  ASSERT_EQ(snap->ink.size(), 1u);
+  // 쪽 포인트 (+30, +200) = 사용자 좌표 (+30, -200) (회전 0)
+  EXPECT_NEAR(snap->ink[0][0].x, 130, 0.05);
+  EXPECT_NEAR(snap->ink[0][0].y, 792 - 400 - 200, 0.05);
+}
+
+// 회전한 쪽에서도 쪽 포인트 Δ 는 화면 방향이다
+TEST(Annotations, MoveFollowsScreenDirectionOnRotatedPages) {
+  for (int rotation = 0; rotation < 4; ++rotation) {
+    auto doc = PdfiumDocument::open(testdata("simple.pdf"));
+    ASSERT_TRUE(doc);
+    ASSERT_TRUE(doc->set_page_rotation(0, rotation));
+    AnnotationSpec sq;
+    sq.kind = AnnotationKind::kSquare;
+    sq.rect = {100, 150, 40, 30};
+    sq.border_width = 2;
+    auto id = doc->add_annotation(0, sq);
+    ASSERT_TRUE(id);
+    ASSERT_TRUE(doc->move_annotation(0, *id, {25, 10}));
+    const auto list = *doc->annotations(0);
+    const AnnotationInfo* a = find_id(list, *id);
+    ASSERT_NE(a, nullptr);
+    EXPECT_NEAR(a->rect.x, 125, 0.05) << rotation;
+    EXPECT_NEAR(a->rect.y, 160, 0.05) << rotation;
+    EXPECT_NEAR(a->rect.w, 40, 0.05) << rotation;
+    EXPECT_NEAR(a->rect.h, 30, 0.05) << rotation;
+  }
+}
+
+// 다른 프로그램의 주석: NM 이 없으면 부여하고 AP 를 다시 만든다. 마크업·링크는 옮기지 않는다
+TEST(Annotations, MoveExistingAnnotationsAndRefuseMarkup) {
+  auto doc = PdfiumDocument::open(testdata("annotations.pdf"));
+  ASSERT_TRUE(doc);
+  const auto list = *doc->annotations(0);
+  ASSERT_EQ(list[2].kind, AnnotationKind::kText);
+  const Rect note = list[2].rect;
+  auto moved = doc->move_annotation(0, "#2", {-10, 15});
+  ASSERT_TRUE(moved) << moved.error().message;
+  EXPECT_EQ(moved->rfind("onpdf-", 0), 0u) << *moved;
+  const auto after = *doc->annotations(0);
+  const AnnotationInfo* a = find_id(after, *moved);
+  ASSERT_NE(a, nullptr);
+  EXPECT_NEAR(a->rect.x, note.x - 10, 0.05);
+  EXPECT_NEAR(a->rect.y, note.y + 15, 0.05);
+  EXPECT_TRUE(a->has_appearance);
+  EXPECT_EQ(a->author, "작성자") << "다른 값은 그대로";
+  auto highlight = doc->move_annotation(0, "#0", {5, 5});
+  ASSERT_FALSE(highlight);
+  EXPECT_EQ(highlight.error().code, ErrorCode::kUnsupported);
+  auto link = doc->move_annotation(0, "#3", {5, 5});
+  ASSERT_FALSE(link);
+  EXPECT_EQ(link.error().code, ErrorCode::kUnsupported);
+  EXPECT_FALSE(doc->move_annotation(0, "#99", {5, 5}));
+  EXPECT_FALSE(doc->move_annotation(0, *moved, {std::nan(""), 0}));
+}
+
+// 저장 뒤 다시 열어도 옮긴 자리에 모양과 함께 있다
+TEST(Annotations, MovedAnnotationSurvivesSave) {
+  auto doc = PdfiumDocument::open(testdata("simple.pdf"));
+  ASSERT_TRUE(doc);
+  AnnotationSpec c;
+  c.kind = AnnotationKind::kCircle;
+  c.rect = {300, 300, 60, 40};
+  c.border_width = 3;
+  c.color = {0, 120, 0, 255};
+  auto id = doc->add_annotation(1, c);
+  ASSERT_TRUE(id);
+  ASSERT_TRUE(doc->move_annotation(1, *id, {-100, 50}));
+  ScopedTempDir dir;
+  ASSERT_TRUE(save_document_safely(*doc, dir / "moved.pdf", {}));
+  auto reopened = PdfiumDocument::open(dir / "moved.pdf");
+  ASSERT_TRUE(reopened);
+  const auto list = *reopened->annotations(1);
+  const AnnotationInfo* a = find_id(list, *id);
+  ASSERT_NE(a, nullptr);
+  EXPECT_NEAR(a->rect.x, 200, 0.05);
+  EXPECT_NEAR(a->rect.y, 350, 0.05);
+  EXPECT_TRUE(a->has_appearance);
+}
+
 // 저장 파일의 주석은 간접 객체다 (PDF 규격 표 30). FPDFPage_CreateAnnot 은 직접 사전을 넣지만, 저장
 // 전 AP 생성 렌더가 간접 객체로 바꾼다 (#53). 렌더하지 않은 쪽·암호 문서도
 TEST(Annotations, SavedAnnotationsAreIndirectObjects) {

@@ -1067,6 +1067,85 @@ Result<void> PdfiumDocument::set_annotation_border_width(int page_index, std::st
   return {};
 }
 
+Result<std::string> PdfiumDocument::move_annotation(int page_index, std::string_view id,
+                                                    Point delta_pt) {
+  PdfiumLibrary::assert_current_thread();
+  if (!std::isfinite(delta_pt.x) || !std::isfinite(delta_pt.y))
+    return make_error(ErrorCode::kInvalidArgument, "invalid delta");
+  auto page = load_page(page_index);
+  if (!page) return std::unexpected(page.error());
+  auto found = find_annot(page->get(), id);
+  if (!found) return std::unexpected(found.error());
+  FPDF_ANNOTATION annot = found->annot.get();
+  if (!annotation_movable(kind_of(FPDFAnnot_GetSubtype(annot))))
+    return make_error(ErrorCode::kUnsupported, "annotation kind cannot be moved");
+  // 쪽 포인트 Δ → 사용자 좌표 Δ (변환이 아핀이라 두 점의 차, 회전 쪽 포함)
+  const detail::PageSpace space = detail::PageSpace::of(page->get());
+  const Point u0 = space.to_user({0.0, 0.0});
+  const Point u1 = space.to_user(delta_pt);
+  const auto dx = static_cast<float>(u1.x - u0.x);
+  const auto dy = static_cast<float>(u1.y - u0.y);
+  FS_RECTF rect{};
+  if (!FPDFAnnot_GetRect(annot, &rect))
+    return make_error(ErrorCode::kInvalidState, "FPDFAnnot_GetRect failed");
+  // 펜 획을 먼저 읽는다 (바꾸기 전에 전부 읽어 중간 실패로 반만 옮겨지지 않게)
+  std::vector<std::vector<FS_POINTF>> strokes;
+  const unsigned long count = FPDFAnnot_GetInkListCount(annot);
+  for (unsigned long s = 0; s < count; ++s) {
+    const unsigned long n = FPDFAnnot_GetInkListPath(annot, s, nullptr, 0);
+    std::vector<FS_POINTF> pts(n);
+    if (n > 0 && FPDFAnnot_GetInkListPath(annot, s, pts.data(), n) != n)
+      return make_error(ErrorCode::kInvalidState, "FPDFAnnot_GetInkListPath failed");
+    for (FS_POINTF& p : pts) {
+      p.x += dx;
+      p.y += dy;
+    }
+    strokes.push_back(std::move(pts));
+  }
+  auto nm = ensure_nm(annot);
+  if (!nm) return std::unexpected(nm.error());
+  // AP 를 남기면 FPDFAnnot_SetRect 가 그 BBox 만 새 /Rect 로 바꾸고 안의 그림은 옛 좌표라 잘린다 →
+  // 지우고 PDFium 이 다시 그린다 (색·두께 변경과 같은 규칙)
+  if (!FPDFAnnot_SetAP(annot, FPDF_ANNOT_APPEARANCEMODE_NORMAL, nullptr))
+    return make_error(ErrorCode::kInvalidState, "cannot clear appearance stream");
+  if (!strokes.empty()) {
+    if (!FPDFAnnot_RemoveInkList(annot))
+      return make_error(ErrorCode::kInvalidState, "FPDFAnnot_RemoveInkList failed");
+    for (const auto& pts : strokes) {
+      if (!pts.empty() && FPDFAnnot_AddInkStroke(annot, pts.data(), pts.size()) < 0)
+        return make_error(ErrorCode::kInvalidState, "FPDFAnnot_AddInkStroke failed");
+    }
+  }
+  FS_RECTF moved{rect.left + dx, rect.top + dy, rect.right + dx, rect.bottom + dy};
+  // 펜: PDFium 은 모양을 만들 때 기존 /Rect 를 선 굵기/2 만큼 넓힌다 → 옮길 때마다 커진다. 획
+  // 좌표의 경계 상자로 다시 잡아 몇 번을 옮겨도 /Rect 가 같다 (= 획 + 굵기/2)
+  bool any_point = false;
+  for (const auto& pts : strokes) {
+    for (const FS_POINTF& p : pts) {
+      if (!any_point) {
+        moved = {p.x, p.y, p.x, p.y};
+        any_point = true;
+      }
+      moved.left = std::min(moved.left, p.x);
+      moved.right = std::max(moved.right, p.x);
+      moved.bottom = std::min(moved.bottom, p.y);
+      moved.top = std::max(moved.top, p.y);
+    }
+  }
+  if (!FPDFAnnot_SetRect(annot, &moved))
+    return make_error(ErrorCode::kInvalidState, "FPDFAnnot_SetRect failed");
+  (void)set_annot_string(annot, "M", pdf_date_now());
+  found->annot.reset();
+  // 모양을 바로 만든다: 저장 전 AP 생성(#53)은 /NM onpdf-… 주석만 보므로, 다른 프로그램이 붙인 NM
+  // 이 있는 주석은 렌더되지 않은 채 저장되면 AP 가 빠진다 (렌더 위험 쪽은 건너뛴다, #121)
+  if (hazard_for(page_index) == nullptr) {
+    ScopedBitmap bitmap(FPDFBitmap_Create(1, 1, 1));
+    if (!bitmap) return make_error(ErrorCode::kRenderFailed, "FPDFBitmap_Create failed");
+    FPDF_RenderPageBitmap(bitmap.get(), page->get(), 0, 0, 1, 1, 0, FPDF_ANNOT);
+  }
+  return *nm;
+}
+
 // ---------------------------------------------------------------- 텍스트 객체 (#45)
 
 Result<TextObjectsResult> PdfiumDocument::add_text_objects(int page_index,

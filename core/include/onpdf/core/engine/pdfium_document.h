@@ -87,6 +87,8 @@ class PdfiumDocument final : public EditableDocument {
                                                      std::string_view utf8) override;
   [[nodiscard]] Result<void> set_annotation_border_width(int page_index, std::string_view id,
                                                          double width) override;
+  [[nodiscard]] Result<std::string> move_annotation(int page_index, std::string_view id,
+                                                    Point delta_pt) override;
   [[nodiscard]] Result<TextObjectsResult> add_text_objects(int page_index,
                                                            const TextObjectsSpec& spec) override;
   [[nodiscard]] Result<void> remove_text_objects(int page_index,

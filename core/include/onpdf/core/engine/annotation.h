@@ -39,6 +39,13 @@ constexpr int kAnnotFlagNoZoom = 1 << 3;
 constexpr int kAnnotFlagNoRotate = 1 << 4;
 constexpr int kAnnotFlagNoView = 1 << 5;
 
+// 끌어서 옮길 수 있는 주석 (#217): 펜·사각형·원·메모. 형광펜·밑줄·취소선은 글자에 붙은 표시라
+// 옮기지 않는다 (Acrobat 과 같다). 넷 다 PDFium 이 모양(AP)을 다시 만들 수 있는 종류다
+[[nodiscard]] constexpr bool annotation_movable(AnnotationKind kind) noexcept {
+  return kind == AnnotationKind::kInk || kind == AnnotationKind::kSquare ||
+         kind == AnnotationKind::kCircle || kind == AnnotationKind::kText;
+}
+
 // 조회용 스냅샷 한 항목 (뷰 hit-test·상태 표시). 워커에서 만들고 메인에서 읽는다
 struct AnnotationInfo {
   std::string id;  // /NM. 없으면 "#<index>" (편집하면 NM 이 부여된다)

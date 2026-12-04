@@ -181,6 +181,12 @@ class DocumentView : public QAbstractScrollArea {
   // 화살표 이동은 권한만 본다: 바쁜 동안 누른 키는 MainWindow 가 모아 두었다가 실행한다 (#49)
   void set_nudge_enabled(bool enabled) { nudge_enabled_ = enabled; }
   [[nodiscard]] bool text_editable() const noexcept { return text_editable_; }
+  // 주석 이동 (#217): 주석 권한·바쁨으로 끌기를 막는다 (선택은 그대로). 화살표는 권한만 — 바쁜 동안
+  // 누른 키는 MainWindow 가 모았다가 실행한다
+  void set_annotation_movable(bool movable);
+  void set_annotation_nudge_enabled(bool enabled) { annotation_nudge_enabled_ = enabled; }
+  // 편집 뒤 그 주석을 다시 고른다 (첫 편집에서 NM 이 붙은 "#index" 주석 — 새 목록이 오면 고른다)
+  void reselect_annotation(int page, const std::string& id);
 
   void set_zoom_mode(ZoomMode mode);
   [[nodiscard]] ZoomMode zoom_mode() const noexcept { return mode_; }
@@ -256,6 +262,9 @@ class DocumentView : public QAbstractScrollArea {
   // 편집 뒤 같은 NM 을 다시 골랐다 (사용자 조작이 아니므로 상태 표시줄 안내를 덮지 않는다)
   void annotation_reselected(const onpdf::engine::AnnotationInfo& info);
   void annotation_delete_requested(int page, const QString& id);
+  // 펜·도형·메모 이동 (#217, 쪽 포인트 Δ): 끌기 / 화살표 키
+  void annotation_move_requested(int page, const QString& id, onpdf::Point delta);
+  void annotation_nudge_requested(int page, const QString& id, onpdf::Point delta);
   // ---- 텍스트 상자 (#47) ----
   void text_box_selected(bool has, const SelectedTextBox& box);
   void text_box_reselected(const SelectedTextBox& box);  // 편집 뒤 같은 상자를 조용히 다시 골랐다
@@ -391,8 +400,13 @@ class DocumentView : public QAbstractScrollArea {
     kInk,
     kShape,
     kMoveText,
-    kResize
+    kResize,
+    kMoveAnnotation  // 선택한 주석 끌기 (#217) — move_start_pt_·move_delta_ 를 텍스트 상자와 같이
+                     // 쓴다
   } drag_ = Drag::kNone;
+  bool annotation_movable_ = false;
+  bool annotation_nudge_enabled_ = false;
+  void cancel_annotation_drag();
   // 주석 (메인 스레드 전용)
   AnnotationTool tool_ = AnnotationTool::kSelect;
   std::unordered_map<int, std::shared_ptr<const std::vector<engine::AnnotationInfo>>> annot_cache_;
