@@ -382,9 +382,82 @@ class FakeDocument final : public engine::EditableDocument {
     texts_ = it->second.texts;
     lines_ = it->second.lines;
     images_ = it->second.images;
+    redactions_ = it->second.redactions;
     return {};
   }
   void drop_document_state(engine::DocumentStateId id) noexcept override { states_.erase(id); }
+
+  // ---- 리댁션 (#207): 표시와 겹치는 가짜 줄(bbox 는 text_lines 와 같은 규칙)·이미지를 지운다 ----
+  bool fail_next_redact = false;
+  bool redact_unsupported = false;  // 모든 표시를 kUnsupported 로 거절 (미리보기는 kGlyphMismatch)
+  [[nodiscard]] Result<engine::RedactionPreview> preview_redaction(
+      const std::vector<engine::RedactionMark>& marks,
+      const engine::RedactionOptions& options) const override {
+    engine::RedactionPreview preview;
+    for (std::size_t i = 0; i < marks.size(); ++i) {
+      engine::MarkPreview mp;
+      mp.mark = static_cast<int>(i);
+      if (!valid(marks[i].page)) return make_error(ErrorCode::kPageNotFound, "page");
+      if (redact_unsupported) {
+        mp.skip = engine::RedactionSkip::kGlyphMismatch;
+      } else {
+        for (const auto& l : fake_line_boxes(marks[i].page))
+          if (l.second.intersects(marks[i].rect)) mp.glyphs += static_cast<int>(l.first.size());
+        if (options.remove_images)
+          for (const auto& im : images_on(marks[i].page))
+            if (im.rect.intersects(marks[i].rect)) ++mp.images;
+      }
+      preview.marks.push_back(mp);
+    }
+    return preview;
+  }
+  [[nodiscard]] Result<engine::RedactionResult> redact(
+      const std::vector<engine::RedactionMark>& marks,
+      const engine::RedactionOptions& options) override {
+    if (marks.empty()) return make_error(ErrorCode::kInvalidArgument, "no marks");
+    for (const auto& m : marks)
+      if (!valid(m.page)) return make_error(ErrorCode::kPageNotFound, "page");
+    if (fail_next_redact) {
+      fail_next_redact = false;
+      return make_error(ErrorCode::kSaveVerifyFailed, "injected");
+    }
+    if (redact_unsupported) return make_error(ErrorCode::kUnsupported, "fake");
+    engine::RedactionResult result;
+    result.before = next_state_++;
+    states_[result.before] = FakeState{texts_, lines_, images_, redactions_};
+    std::map<int, engine::PageRedactionReport> reports;
+    for (const auto& m : marks) {
+      auto& rep = reports[m.page];
+      rep.page = m.page;
+      auto boxes = fake_line_boxes(m.page);
+      auto& lines = lines_[m.page];
+      for (std::size_t k = 0; k < boxes.size(); ++k) {
+        if (!boxes[k].second.intersects(m.rect)) continue;
+        rep.glyphs += static_cast<int>(boxes[k].first.size());
+        lines.erase(std::find_if(lines.begin(), lines.end(),
+                                 [&](const FakeLine& l) { return l.text == boxes[k].first; }));
+        boxes[k].second = {};
+      }
+      if (options.remove_images) {
+        auto& images = images_[m.page];
+        for (auto it = images.begin(); it != images.end();) {
+          if (it->rect.intersects(m.rect)) {
+            ++rep.images;
+            it = images.erase(it);
+          } else {
+            ++it;
+          }
+        }
+      }
+      redactions_[m.page].push_back(m.rect);
+    }
+    for (auto& [page, rep] : reports) result.pages.push_back(rep);
+    return result;
+  }
+  [[nodiscard]] bool has_redactions() const noexcept override { return !redactions_.empty(); }
+  [[nodiscard]] const std::map<int, std::vector<onpdf::Rect>>& redacted_regions() const noexcept {
+    return redactions_;
+  }
 
   // ---- 폼 (#51): 쪽별 위젯. 같은 이름의 위젯은 값을 공유한다 ----
   void add_widget(int page, engine::FormWidgetInfo info) {
@@ -754,7 +827,19 @@ class FakeDocument final : public engine::EditableDocument {
     std::map<int, std::vector<FakeTextObject>> texts;
     std::map<int, std::vector<FakeLine>> lines;
     std::map<int, std::vector<FakeImage>> images;
+    std::map<int, std::vector<onpdf::Rect>> redactions;
   };
+  std::map<int, std::vector<onpdf::Rect>> redactions_;
+  // text_lines 와 같은 규칙의 줄 bbox (원문, 상자)
+  [[nodiscard]] std::vector<std::pair<std::string, onpdf::Rect>> fake_line_boxes(int page) const {
+    std::vector<std::pair<std::string, onpdf::Rect>> out;
+    double y = 100.0;
+    for (const auto& l : lines_on(page)) {
+      out.emplace_back(l.text, onpdf::Rect{72.0, y, 200.0, l.size * 1.2});
+      y += l.size * 1.5;
+    }
+    return out;
+  }
   std::map<engine::DocumentStateId, FakeState> states_;
   engine::DocumentStateId next_state_ = 1;
   Result<engine::LineEditResult> edit_fake_line(int page, std::string_view line_id,
@@ -777,7 +862,7 @@ class FakeDocument final : public engine::EditableDocument {
       if (r != nullptr && !*covers && !r->fallback)
         return make_error(ErrorCode::kInvalidArgument, "original font cannot draw the text");
       result.before = next_state_++;
-      states_[result.before] = FakeState{texts_, lines_, images_};
+      states_[result.before] = FakeState{texts_, lines_, images_, redactions_};
       lines.erase(it);
     } else {
       auto& texts = texts_[page];

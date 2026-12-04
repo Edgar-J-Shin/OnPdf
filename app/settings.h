@@ -67,6 +67,10 @@ class Settings : public QObject {
   void set_text_color(engine::Color color);
   [[nodiscard]] QString author() const;  // 앞뒤 공백 제거, 256자
   void set_author(const QString& author);
+  [[nodiscard]] engine::Color redaction_color() const;  // 리댁션 덮개 색 (#207)
+  void set_redaction_color(engine::Color color);
+  [[nodiscard]] bool redaction_remove_images() const;  // 표시와 겹치는 이미지 제거
+  void set_redaction_remove_images(bool on);
 
   // ---- 고급 ----
   [[nodiscard]] int cache_mb() const;  // 64~2048
@@ -125,6 +129,7 @@ class Settings : public QObject {
   static constexpr int kMaxRenderTimeoutSeconds = 120;
   static constexpr engine::Color kDefaultAnnotationColor{255, 255, 0, 255};
   static constexpr engine::Color kDefaultTextColor{0, 0, 0, 255};
+  static constexpr engine::Color kDefaultRedactionColor{0, 0, 0, 255};
 
   // "#RRGGBB" ↔ Color (알파 255). 대화상자·테스트도 쓴다
   [[nodiscard]] static QString color_to_string(engine::Color color);

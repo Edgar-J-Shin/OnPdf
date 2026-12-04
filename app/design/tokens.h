@@ -64,16 +64,18 @@ inline constexpr Rgba kCautionBgDark{67, 53, 25};
 inline constexpr Rgba kSearchHit{255, 220, 0, 110};
 inline constexpr Rgba kSearchCurrent{255, 140, 0, 150};
 inline constexpr Rgba kInkPreview{200, 0, 120, 200};
+inline constexpr Rgba kRedactionMark{220, 30, 30, 255};  // 리댁션 표시 테두리 (#207)
+inline constexpr Rgba kRedactionCover{0, 0, 0, 255};     // 덮개 기본 색
 }  // namespace primitive
 
 // ---------------------------------------------------------------- ② 의미 토큰
 
 struct ColorRoles {
   // 문서 영역
-  Rgba canvas;       // 쪽 뒤 바탕 (DocumentView·인쇄 미리보기)
-  Rgba canvas_text;  // 캔버스 위 안내 글 ("파일을 여세요")
-  Rgba page;         // 종이 — 늘 흰색 (PDF 내용 기준)
-  Rgba page_border;  // 다크 캔버스에서 종이 가장자리 (그림자가 안 보이므로)
+  Rgba canvas;           // 쪽 뒤 바탕 (DocumentView·인쇄 미리보기)
+  Rgba canvas_text;      // 캔버스 위 안내 글 ("파일을 여세요")
+  Rgba page;             // 종이 — 늘 흰색 (PDF 내용 기준)
+  Rgba page_border;      // 다크 캔버스에서 종이 가장자리 (그림자가 안 보이므로)
   Rgba page_muted_text;  // 종이 위 보조 글 ("이 쪽은 표시할 수 없습니다")
   // 강조. 문서 위 표시(선택 테두리·핸들·선택 채움)는 늘 흰 종이 위에 그려지므로 모양과 무관하게
   // 흰색 대비 3:1 이상인 accent 를, 창 크롬(썸네일 현재 쪽·다중 선택)은 창 바탕에 맞춘 ui_accent 를
@@ -88,6 +90,8 @@ struct ColorRoles {
   Rgba search_hit;
   Rgba search_current;
   Rgba ink_preview;
+  Rgba redaction_mark;   // 리댁션 표시 테두리·선택 (#207)
+  Rgba redaction_cover;  // 리댁션 덮개 기본 색 (설정의 기본값)
   // 상태
   Rgba critical_bg;  // 입력칸 오류 (검색 결과 없음)
   Rgba critical_text;
@@ -195,6 +199,8 @@ inline constexpr int kXxl = 32;
   c.search_hit = kSearchHit;
   c.search_current = kSearchCurrent;
   c.ink_preview = kInkPreview;
+  c.redaction_mark = kRedactionMark;
+  c.redaction_cover = kRedactionCover;
   c.critical_bg = light ? kCriticalBgLight : kCriticalBgDark;
   c.critical_text = light ? kBlack : kWhite;
   c.caution_bg = light ? kCautionBgLight : kCautionBgDark;

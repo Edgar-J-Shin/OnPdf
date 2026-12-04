@@ -62,6 +62,8 @@ onpdf_add_test(onpdf_unit_tests
   unit/save_test.cpp
   unit/document_security_test.cpp
   unit/structure_test.cpp
+  unit/redaction_test.cpp
+  unit/redaction_commands_test.cpp
   unit/fs_sync_test.cpp
 )
 target_compile_definitions(onpdf_unit_tests PRIVATE ONPDF_TEST_GLOBAL_PDFIUM=1)
@@ -149,6 +151,7 @@ if(ONPDF_BUILD_APP)
     app/crash_report_test.cpp
     app/render_process_test.cpp
     app/design_test.cpp
+    app/redaction_tool_test.cpp
   )
   target_link_libraries(onpdf_app_tests PRIVATE onpdf_app_lib)
   # 느린 Windows 러너에서 70~120초 걸린다(0.7.1 에서 120초 초과로 실패) → 상한 300초

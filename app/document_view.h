@@ -12,6 +12,7 @@
 #include "onpdf/core/engine/annotation.h"
 #include "onpdf/core/engine/document_handle.h"
 #include "onpdf/core/engine/form.h"
+#include "onpdf/core/engine/redaction.h"
 #include "onpdf/core/engine/text_line.h"
 #include "onpdf/core/view/page_layout.h"
 #include "onpdf/core/view/search.h"
@@ -56,10 +57,11 @@ enum class AnnotationTool {
   kSquare,
   kCircle,
   kText,
-  kImage
+  kImage,
+  kRedact  // 리댁션 표시 (#207): 사각형 드래그 또는 글자 드래그 → 줄별 사각형
 };
-constexpr int kAnnotationToolCount = 10;
-static_assert(kAnnotationToolCount == static_cast<int>(AnnotationTool::kImage) + 1,
+constexpr int kAnnotationToolCount = 11;
+static_assert(kAnnotationToolCount == static_cast<int>(AnnotationTool::kRedact) + 1,
               "도구를 추가하면 수를 맞춘다");
 // 마크업 요청: (쪽, 줄별 사각형(쪽 포인트))
 using MarkupItems = std::vector<std::pair<int, std::vector<onpdf::Rect>>>;
@@ -146,6 +148,21 @@ class DocumentView : public QAbstractScrollArea {
   [[nodiscard]] const std::vector<engine::TextLineInfo>* text_lines(
       int page) const;  // 캐시에 있을 때만
   void clear_line_selection();
+
+  // ---- 리댁션 표시 (#207): 세션 상태 — 문서를 바꾸지 않는다. 적용은 MainWindow 가 Command 로 ----
+  [[nodiscard]] const std::vector<engine::RedactionMark>& redaction_marks() const noexcept {
+    return redaction_marks_;
+  }
+  void add_redaction_marks(std::vector<engine::RedactionMark> marks);  // 빈 사각형은 버린다
+  void set_redaction_marks(
+      std::vector<engine::RedactionMark> marks);  // 전부 교체 (적용 뒤 남은 것)
+  void clear_redaction_marks();
+  [[nodiscard]] int selected_redaction_mark() const noexcept { return selected_mark_; }
+  // 그 쪽들의 표시만 지운다 (쪽 회전 — 좌표가 더는 맞지 않는다). 지운 것이 있으면 true
+  bool remove_redaction_marks_on(const std::vector<int>& pages);
+  // 표시 목록이 바뀔 때마다 증가 — 워커 미리보기·모달 대화상자를 거친 뒤 같은 목록인지 확인용
+  [[nodiscard]] int redaction_marks_generation() const noexcept { return marks_generation_; }
+  void remove_selected_redaction_mark();
 
   // ---- 폼 채우기 (#51) ----
   [[nodiscard]] const std::vector<engine::FormWidgetInfo>* form_widgets(int page) const;
@@ -264,6 +281,8 @@ class DocumentView : public QAbstractScrollArea {
       int page, const onpdf::engine::FormWidgetInfo& widget);  // 선택 도구로 칸 클릭 (#51)
   void form_text_committed(int page, const onpdf::engine::FormWidgetInfo& widget,
                            const QString& text);  // 오버레이 확정
+  // ---- 리댁션 (#207) ----
+  void redaction_marks_changed(int count);  // 표시 추가·삭제·전부 지움 (문서 교체 포함)
 
  protected:
   void paintEvent(QPaintEvent* event) override;
@@ -418,10 +437,17 @@ class DocumentView : public QAbstractScrollArea {
       false;  // select_after_refresh: 조용한 재선택이 아니라 새 선택으로 알린다 (상태 표시줄)
   onpdf::Point move_start_pt_{};  // 이동 드래그 시작점 (쪽 포인트)
   onpdf::Point move_delta_{};
-  int shape_page_ = -1;  // 그리는 중인 도형 (쪽 포인트)
+  int shape_page_ = -1;  // 그리는 중인 도형·리댁션 사각형 (쪽 포인트)
   onpdf::Point shape_anchor_{}, shape_corner_{};
   [[nodiscard]] onpdf::Rect shape_rect() const noexcept;
   void cancel_shape_drag();
+  // 리댁션 표시 (#207)
+  std::vector<engine::RedactionMark> redaction_marks_;
+  int selected_mark_ = -1;  // redaction_marks_ index (리댁션 도구에서만)
+  int marks_generation_ = 0;
+  [[nodiscard]] int redaction_mark_at(int page, onpdf::Point pt) const;  // 위(뒤)에 있는 것 먼저
+  void select_redaction_mark(int index);
+  void paint_redaction_marks(QPainter& painter, int page, const QRectF& page_logical);
   QPointF press_pos_;
   std::optional<view::Link> pressed_link_;
   QString hovered_target_;

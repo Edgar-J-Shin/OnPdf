@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <deque>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -144,6 +145,19 @@ class PdfiumDocument final : public EditableDocument {
                                                         std::string_view line_id) override;
   [[nodiscard]] Result<LineEditResult> replace_text_line(
       int page_index, std::string_view line_id, const LineReplacement& replacement) override;
+  // ---- 리댁션 (#207) ----
+  [[nodiscard]] Result<RedactionPreview> preview_redaction(
+      const std::vector<RedactionMark>& marks, const RedactionOptions& options) const override;
+  [[nodiscard]] Result<RedactionResult> redact(const std::vector<RedactionMark>& marks,
+                                               const RedactionOptions& options) override;
+  [[nodiscard]] bool has_redactions() const noexcept override { return !redacted_regions_.empty(); }
+  // 현재 바이트에 적용돼 있는 리댁션 영역 (쪽 → 쪽 포인트 사각형). 저장 검증이 다시 확인한다.
+  // 취소하면 토큰의 것으로 돌아가고 구조 편집은 쪽 번호를 따라간다
+  [[nodiscard]] const std::map<int, std::vector<Rect>>& redacted_regions() const noexcept {
+    return redacted_regions_;
+  }
+  // 테스트용: 적용 검증 직전에 불린다 (검증 실패 → 롤백 경로 확인)
+  std::function<void(PdfiumDocument&)> redact_verify_hook_for_testing;
   [[nodiscard]] Result<void> restore_document_state(DocumentStateId id) override;
   void drop_document_state(DocumentStateId id) noexcept override;
   [[nodiscard]] int document_state_count() const noexcept {
@@ -242,8 +256,12 @@ class PdfiumDocument final : public EditableDocument {
   // 쪽 구조 편집(삭제·이동·삽입) 뒤 떼어 둔 객체·버린 마크의 쪽 번호를 새 번호로 옮긴다 (#66).
   // 지워진 쪽의 것은 lost
   void remap_detached_pages(const std::vector<int>& new_index_of_old);
-  // 상태 토큰 저장 (상한을 넘으면 오래된 것부터 폐기)
+  // 상태 토큰 저장 (상한을 넘으면 오래된 것부터 폐기). 리댁션 영역도 함께 (복원 때 되돌린다)
   DocumentStateId store_state(std::vector<std::uint8_t> bytes);
+  // 리댁션 미리보기·적용 공용 (#207). dry_run 이면 문서를 바꾸지 않고 preview 만 채운다
+  [[nodiscard]] Result<void> redact_impl(const std::vector<RedactionMark>& marks,
+                                         const RedactionOptions& options, bool dry_run,
+                                         RedactionPreview* preview, RedactionResult* result);
   // 쪽 콘텐츠를 재생성할 수 있는 편집이 이 쪽을 건드렸다 (#87, settle 대상)
   void note_regenerated(int page_index) { spacing_pending_.insert(page_index); }
   // 한 쪽의 자간 재적용. true = 수술·다시 열기를 했다, false = 할 일 없음. 오류면 문서는 그대로
@@ -296,8 +314,14 @@ class PdfiumDocument final : public EditableDocument {
   };
   std::unordered_map<DetachedId, Detached> detached_;
   DetachedId next_detached_ = 1;
-  // 줄 수정의 상태 토큰 (#65): 수술 전 문서 바이트. 합계 상한을 넘으면 오래된 것부터 폐기한다
-  std::unordered_map<DocumentStateId, std::vector<std::uint8_t>> states_;
+  // 줄 수정·리댁션의 상태 토큰 (#65·#207): 수술 전 문서 바이트 + 그때의 리댁션 영역. 합계 상한을
+  // 넘으면 오래된 것부터 폐기한다
+  struct StoredState {
+    std::vector<std::uint8_t> bytes;
+    std::map<int, std::vector<Rect>> redactions;
+  };
+  std::unordered_map<DocumentStateId, StoredState> states_;
+  std::map<int, std::vector<Rect>> redacted_regions_;  // 현재 바이트의 리댁션 영역 (#207)
   std::deque<DocumentStateId> state_order_;
   std::size_t state_bytes_ = 0;
   std::size_t state_byte_limit_ = static_cast<std::size_t>(256) << 20;

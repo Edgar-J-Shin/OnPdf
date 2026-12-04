@@ -1,0 +1,60 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Pages /Kids [2 0 R] /Count 1 >>
+endobj
+2 0 obj
+<< /Type /Page /Parent 1 0 R /MediaBox [0 0 612 792] /Contents 7 0 R /Resources << /Font << /F1 3 0 R >> /Properties << /P1 << /ActualText (Secret named text) /Alt (Alt named) /MCID 7 >> >> >> /StructParents 0 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /StructTreeRoot /K [5 0 R] /ParentTree << /Nums [0 [6 0 R]] >> >>
+endobj
+5 0 obj
+<< /Type /StructElem /S /P /P 4 0 R /Pg 2 0 R /K [6 0 R] /ActualText (Parent secret) >>
+endobj
+6 0 obj
+<< /Type /StructElem /S /Span /P 5 0 R /Pg 2 0 R /K 0 /ActualText (Secret struct text) /Alt (Alt struct) >>
+endobj
+7 0 obj
+<< /Length 346 >>
+stream
+/Span << /ActualText (Secret inline text) >> BDC
+BT /F1 14 Tf 72 700 Td (Inline alt line) Tj ET
+EMC
+/Span /P1 BDC
+BT /F1 14 Tf 72 660 Td (Named alt line) Tj ET
+EMC
+/P << /MCID 0 >> BDC
+BT /F1 14 Tf 72 620 Td (Tagged struct line) Tj ET
+EMC
+BT /F1 14 Tf 0 1 -1 0 500 300 Tm (Rotated line text) Tj ET
+BT /F1 14 Tf 72 580 Td (Plain line stays) Tj ET
+
+endstream
+endobj
+8 0 obj
+<< /Type /Catalog /Pages 1 0 R/StructTreeRoot 4 0 R /MarkInfo << /Marked true >> >>
+endobj
+9 0 obj
+<< /Title (Redaction: alternate text and rotated text) /Author (OnPdf testdata) /Producer (onpdf pdfgen) /CreationDate (D:20260101000000Z) >>
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000015 00000 n 
+0000000072 00000 n 
+0000000300 00000 n 
+0000000397 00000 n 
+0000000487 00000 n 
+0000000590 00000 n 
+0000000713 00000 n 
+0000001110 00000 n 
+0000001209 00000 n 
+trailer
+<< /Size 10 /Root 8 0 R /Info 9 0 R /ID [<772D695323151C68E85385DB02C8BCC2> <772D695323151C68E85385DB02C8BCC2>] >>
+startxref
+1366
+%%EOF

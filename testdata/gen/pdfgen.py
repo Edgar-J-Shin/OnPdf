@@ -337,7 +337,7 @@ def simple_font(w: PdfWriter, base: str = "Helvetica") -> int:
 
 def page(w: PdfWriter, parent: int, size: tuple[float, float], contents: int | None,
          resources: bytes = b"<< >>", *, rotate: int = 0, annots: list[int] | None = None,
-         num: int | None = None) -> int:
+         num: int | None = None, extra: bytes = b"") -> int:
     body = b"<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %s %s]" % (
         parent, fmt(size[0]).encode(), fmt(size[1]).encode())
     if contents is not None:
@@ -347,6 +347,8 @@ def page(w: PdfWriter, parent: int, size: tuple[float, float], contents: int | N
         body += b" /Rotate %d" % rotate
     if annots:
         body += b" /Annots [" + b" ".join(b"%d 0 R" % a for a in annots) + b"]"
+    if extra:
+        body += b" " + extra
     body += b" >>"
     if num is None:
         return w.add(body)

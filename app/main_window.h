@@ -9,6 +9,7 @@
 #include "onpdf/edit/font_face.h"
 #include "onpdf/edit/form_commands.h"
 #include "onpdf/edit/object_commands.h"
+#include "onpdf/edit/redaction_commands.h"
 
 #include "document_session.h"
 #include "document_view.h"
@@ -86,6 +87,12 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] QAction* merge_action() const noexcept { return merge_action_; }
   [[nodiscard]] QAction* split_action() const noexcept { return split_action_; }
   [[nodiscard]] QAction* security_action() const noexcept { return security_action_; }
+  [[nodiscard]] QAction* apply_redactions_action() const noexcept {  // (#207)
+    return apply_redactions_action_;
+  }
+  [[nodiscard]] QAction* clear_redaction_marks_action() const noexcept {
+    return clear_redaction_marks_action_;
+  }
   [[nodiscard]] const DocumentSession& session() const noexcept { return session_; }
   [[nodiscard]] StructureJob* structure_job() const noexcept { return structure_job_; }
   [[nodiscard]] QAction* tool_action(AnnotationTool tool) const;
@@ -314,6 +321,19 @@ class MainWindow : public QMainWindow {
                                                     const engine::StructureInput& source);
   // 저장하지 않은 변경: 편집(실행 취소 스택) 또는 보안 설정
   [[nodiscard]] bool document_modified() const;
+  // 리댁션 (#207): 도구(제한 문서면 권한 암호 해제 뒤) → 표시 → Annotate > Apply Redactions… 가
+  // 워커 미리보기(preview_redaction) → 확인 창(RedactionDialog) → ApplyRedactionsCommand. 표시는
+  // 세션 상태라 닫기·열기·분할 전에 confirm_discard_redaction_marks 가 묻는다
+  void on_redact_tool_triggered();
+  void on_apply_redactions();
+  void on_redaction_preview(int generation, std::vector<engine::RedactionMark> marks,
+                            engine::RedactionOptions options,
+                            onpdf::Result<engine::RedactionPreview> preview);
+  void on_clear_redaction_marks();
+  void on_redaction_marks_changed(int count);
+  // 적용하지 않은 표시가 있으면 묻는다 (버리기로 하면 true, 취소면 false). 지우지는 않는다 —
+  // 호출자가 뒤따르는 흐름(저장 질문 등)이 끝까지 간 뒤에 지운다
+  [[nodiscard]] bool confirm_discard_redaction_marks();
 
  public:
   // 테스트용: 권한 암호 해제 뒤 인쇄 대화상자를 자동으로 열지 않는다 (macOS offscreen 의 네이티브
@@ -321,8 +341,10 @@ class MainWindow : public QMainWindow {
   void set_auto_print_after_unlock(bool on) noexcept { auto_print_after_unlock_ = on; }
 
  private:
-  // for_security: 문서 보안을 바꾸려고 권한 암호를 받는다 (#181) — 다시 연 뒤 보안 대화상자
-  void prompt_print_unlock_password(const QString& note, bool for_security = false);
+  // 권한 암호로 같은 파일을 다시 여는 목적: 인쇄 해제(#23) / 문서 보안 변경(#181) / 리댁션
+  // 도구(#207)
+  enum class UnlockKind { kPrint, kSecurity, kRedaction };
+  void prompt_print_unlock_password(const QString& note, UnlockKind kind = UnlockKind::kPrint);
   void on_print_finished(PrintJob::Outcome outcome);
   void cancel_print();
   // 인쇄 중 새 문서를 열려 할 때 확인. "인쇄 취소하고 열기" 면 인쇄를 취소하고 true
@@ -450,6 +472,14 @@ class MainWindow : public QMainWindow {
       false;  // 선택한 상자의 크기를 콤보에 비출 때 기본값·Command 를 건드리지 않는다
   QAction* delete_annotation_action_ = nullptr;
   QAction* markup_selection_actions_[3] = {};  // 하이라이트·밑줄·취소선 (선택 영역)
+  // 리댁션 (#207)
+  QAction* apply_redactions_action_ = nullptr;
+  QAction* clear_redaction_marks_action_ = nullptr;
+  bool redaction_preview_pending_ = false;  // 워커 미리보기를 기다리는 중 (중복 요청 방지)
+  int redaction_preview_generation_ = -1;   // 미리보기를 요청한 시점의 표시 목록 세대
+  std::shared_ptr<edit::ApplyRedactionsCommand>
+      last_redaction_command_;  // 실행 중인 적용 — document_changed 에서 결과를 읽는다
+  std::vector<engine::RedactionMark> redaction_remaining_;  // 적용 뒤 남길(건너뛴) 표시
   engine::Color annotation_color_{255, 255, 0, 255};
   bool annotation_edits_allowed_ =
       false;  // idle && 권한. 도구 선택은 권한만 보고, 실제 편집 요청은 이것으로 막는다
@@ -503,8 +533,8 @@ class MainWindow : public QMainWindow {
   bool allow_close_ = false;  // 저장 확인을 거쳐 닫기로 했다
   QProgressDialog* print_progress_ = nullptr;
   struct PendingPrintUnlock {
-    int page = 0;               // 다시 연 뒤 되살릴 현재 쪽
-    bool for_security = false;  // 인쇄가 아니라 문서 보안 변경을 위해 (#181)
+    int page = 0;                          // 다시 연 뒤 되살릴 현재 쪽
+    UnlockKind kind = UnlockKind::kPrint;  // 다시 연 뒤 이어 갈 동작
   };
   std::optional<PendingPrintUnlock> print_unlock_;  // 권한 암호로 다시 여는 중 (#23)
   bool auto_print_after_unlock_ = true;

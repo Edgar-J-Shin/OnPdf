@@ -112,6 +112,26 @@ TEST(TextLines, GroupsLinesAndFlagsFontsAndEditability) {
   EXPECT_FALSE(missing);
 }
 
+// 리뷰 F2 (#207): 두 쪽이 같은 콘텐츠 스트림을 가리키면 줄 수술도 거절 — 다른 쪽의 줄도 사라진다
+TEST(TextLines, RemoveLineRefusesSharedContentStream) {
+  auto doc = PdfiumDocument::open(testdata("redact-shared.pdf"));
+  ASSERT_TRUE(doc);
+  auto lines = doc->text_lines(0);
+  ASSERT_TRUE(lines);
+  const TextLineInfo* target = find_line(*lines, "Second shared line");
+  ASSERT_NE(target, nullptr);
+  auto removed = doc->remove_text_line(0, target->id);
+  ASSERT_FALSE(removed);
+  EXPECT_EQ(removed.error().code, ErrorCode::kUnsupported);
+  EXPECT_NE(removed.error().message.find("shared-content"), std::string::npos)
+      << removed.error().message;
+  EXPECT_EQ(doc->document_state_count(), 0) << "거절은 토큰을 남기지 않는다";
+  EXPECT_NE(page_text(*doc).find("Second shared line"), std::string::npos);
+  auto other = doc->load_text(1);
+  ASSERT_TRUE(other);
+  EXPECT_NE(other->all_text().find("Second shared line"), std::string::npos);
+}
+
 TEST(TextLines, RemoveLinePreservesEverythingElse) {
   auto doc = PdfiumDocument::open(testdata("text-lines-basic.pdf"));
   ASSERT_TRUE(doc);

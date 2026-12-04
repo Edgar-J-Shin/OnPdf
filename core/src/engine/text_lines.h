@@ -32,6 +32,9 @@ struct AnalyzedObject {
   float size = 0;
   double eff_size = 0;  // 쪽 좌표에서의 글자 높이
   double dir_x = 1, dir_y = 0;
+  // 마크 콘텐츠 속성에 /ActualText·/Alt 가 있다: PDFium 추출은 그 문자열을 객체 사각형에 고르게
+  // 펼친 가짜 글자로 돌려주므로 글리프 단위 대응이 없다 — 리댁션은 객체 통째로 (#207 리뷰 F1)
+  bool actual_text = false;
   std::u32string text;
   unsigned r = 0, g = 0, b = 0, a = 255;
   int render_mode = 0;
@@ -55,16 +58,49 @@ struct AnalyzedLine {
   int ink_chars = 0;         // 비공백 글자 수
 };
 
+// 이미지 객체 (리댁션 #207): 쪽 직속 + Form 1단계. image_ordinal 은 컨테이너 안 이미지 순서 — qpdf
+// 의 "이미지 Do + 인라인 이미지" 순번과 같다
+struct AnalyzedImage {
+  FPDF_PAGEOBJECT handle = nullptr;
+  int container = -1;
+  int index = -1;
+  int image_ordinal = -1;
+  double left = 0, bottom = 0, right = 0, top = 0;  // 경계 (쪽 사용자 좌표)
+  bool has_bounds = false;
+  bool nested = false;  // 2단계 이상 Form 안 (수술 범위 밖 — 순번 없음, container = -2)
+};
+
 struct PageAnalysis {
   std::vector<AnalyzedObject> objects;
   std::vector<AnalyzedLine> lines;
   int page_text_objects = 0;           // 쪽 직속 비어 있지 않은 텍스트 객체 수
   std::vector<int> form_text_objects;  // Form Do 순번별 (1단계)
   bool has_deep_forms = false;         // 2단계 이상 Form 안에 텍스트가 있다
+  std::vector<AnalyzedImage> images;   // 리댁션용 (#207)
+  int page_image_objects = 0;
+  std::vector<int> form_image_objects;
 };
 
 // 쪽 전체 분석. text_page 는 호출자가 연 FPDFText 페이지
 PageAnalysis analyze_page(FPDF_PAGE page, FPDF_TEXTPAGE text_page);
+
+// 리댁션용 글리프 (#207): 추출 글자를 텍스트 객체의 코드 순서로 묶은 것. 생성
+// 글자(FPDFText_IsGenerated) 는 빼고, 한 코드가 여러 유니코드로 풀린 조각 글자(원점·상자가 직전과
+// 같다)는 하나로 합친다. object 가 -1 이면 분석 객체에 없는 글자(2단계 이상 Form) — 상자만 믿는다
+struct GlyphInfo {
+  int object = -1;                                  // PageAnalysis::objects index
+  int index = -1;                                   // 객체 안 코드 순번
+  double left = 0, bottom = 0, right = 0, top = 0;  // 글자 상자 (쪽 사용자 좌표). 공백은 전진 폭
+  bool has_box = false;
+  bool space = false;  // 유니코드 U+0020 — PDFium 추출은 연속 공백을 하나로 접는다 (CloseTempLine)
+  double origin_x = 0, origin_y = 0;  // 글자 원점 (쪽 사용자 좌표)
+  // PDFium m_CharPos 와 같은 값: 객체 첫 글리프 원점에서 텍스트 x 축을 따라 잰 거리(Th 없는 Tfs
+  // 배율 텍스트 공간). TJ 보정 수치 = −Δpos × 1000 / Tfs
+  double pos = 0;
+};
+std::vector<GlyphInfo> collect_glyphs(FPDF_TEXTPAGE text_page, const PageAnalysis& analysis);
+// 객체의 글리프 수 (collect_glyphs 결과에서)
+int glyph_count_of(const std::vector<GlyphInfo>& glyphs, int object);
 
 // 줄 id ("<p|fN>/<첫 객체 index>/<fnv1a(text)>")
 std::string line_id_of(const PageAnalysis& analysis, const AnalyzedLine& line);
