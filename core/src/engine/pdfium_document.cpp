@@ -3110,10 +3110,55 @@ bool cover_filled(const Bitmap& bmp, const Rect& rect_pt, const Color& color, in
   return true;
 }
 
+// 수술 명세를 만드는 데 필요한 쪽 분석 값. PDFium 핸들이 없어 쪽을 닫은 뒤에도 쓸 수 있다 —
+// 미리보기가 거절된 쪽의 표시를 하나씩 다시 시험할 때 (#211)
+struct SurgeryInputs {
+  struct Object {
+    int container = -1;
+    int ordinal = -1;
+    float size = 0;
+    double ax = 1, ay = 0;  // 텍스트 행렬 a, b (글 방향)
+  };
+  struct Image {
+    int container = -1;
+    int image_ordinal = -1;
+  };
+  int page_index = -1;
+  std::vector<Object> objects;  // PageAnalysis::objects 와 같은 index
+  std::vector<Image> images;    // PageAnalysis::images 와 같은 index
+  std::vector<detail::GlyphInfo> glyphs;
+  std::map<int, int> text_counts;
+  std::map<int, int> image_counts;
+};
+
+SurgeryInputs surgery_inputs_of(int page_index, const detail::PageAnalysis& analysis,
+                                const std::vector<detail::GlyphInfo>& glyphs) {
+  SurgeryInputs in;
+  in.page_index = page_index;
+  in.objects.reserve(analysis.objects.size());
+  for (const auto& o : analysis.objects)
+    in.objects.push_back({o.container, o.ordinal, o.size, o.matrix[0], o.matrix[1]});
+  in.images.reserve(analysis.images.size());
+  for (const auto& im : analysis.images) in.images.push_back({im.container, im.image_ordinal});
+  in.glyphs = glyphs;
+  in.text_counts[-1] = analysis.page_text_objects;
+  in.image_counts[-1] = analysis.page_image_objects;
+  for (std::size_t c = 0; c < analysis.form_text_objects.size(); ++c) {
+    in.text_counts[static_cast<int>(c)] = analysis.form_text_objects[c];
+    in.image_counts[static_cast<int>(c)] = analysis.form_image_objects[c];
+  }
+  return in;
+}
+
 struct RedactPageWork {
   int page = -1;
   std::vector<int> marks;  // 입력 index
   RedactionSurgery surgery;
+  // 미리보기만: 표시별 지울 글리프(객체 index → 코드 순번)·이미지(index) — marks 와 같은 순서
+  // (#211)
+  SurgeryInputs inputs;
+  std::vector<std::map<int, std::set<int>>> mark_glyphs;
+  std::vector<std::set<int>> mark_images;
   std::vector<Rect> covers;  // 표시 사각형 (쪽 포인트)
   std::vector<Rect> mask;    // 검증 마스크 (표시 ∪ 지운 글리프 ∪ 지운 이미지)
   struct KeptGlyph {
@@ -3126,6 +3171,117 @@ struct RedactPageWork {
   int glyphs = 0;
   int images = 0;
 };
+
+// 지울 글리프(객체 index → 코드 순번)·이미지(index) → 수술 명세. kept 가 있으면 건드린 객체의 남는
+// 비공백 글리프 원점을 적는다. 글꼴 크기를 모르는 객체가 있으면 false (TJ 보정을 계산할 수 없다)
+bool build_redaction_surgery(const SurgeryInputs& in, const std::map<int, std::set<int>>& removed,
+                             const std::set<int>& removed_images, RedactionSurgery& surgery,
+                             std::vector<RedactPageWork::KeptGlyph>* kept) {
+  surgery = RedactionSurgery{};
+  surgery.page_index = in.page_index;
+  surgery.text_counts = in.text_counts;
+  surgery.image_counts = in.image_counts;
+  const std::vector<detail::GlyphInfo>& glyphs = in.glyphs;
+  // 객체의 첫 글리프 원점 (pos 의 기준)
+  std::map<int, std::pair<double, double>> first_origin;
+  std::map<int, int> total;
+  std::map<std::pair<int, int>, double> pos_by_glyph;  // (객체, 코드 순번) → pos
+  for (const detail::GlyphInfo& g : glyphs) {
+    if (g.object < 0) continue;
+    if (g.index == 0) first_origin[g.object] = {g.origin_x, g.origin_y};
+    ++total[g.object];
+    pos_by_glyph.emplace(std::make_pair(g.object, g.index), g.pos);
+  }
+  std::map<int, std::set<int>> whole_by_container;  // 통째로 지운 객체의 ordinal (순번 이동용)
+  for (const auto& [object, indices] : removed) {
+    const auto& o = in.objects[static_cast<std::size_t>(object)];
+    ShowOpRedaction red;
+    red.ordinal = o.ordinal;
+    red.glyph_count = total[object];
+    const double tfs = o.size;
+    if (!(tfs > 0.0)) return false;
+    const auto pos_of = [&](int index) -> std::optional<double> {
+      if (auto it = pos_by_glyph.find({object, index}); it != pos_by_glyph.end()) return it->second;
+      return std::nullopt;
+    };
+    // 다음 객체(같은 컨테이너, 다음 순번)가 같은 줄에서 이어질 때 그 첫 글리프를 이 객체 기준으로
+    // 잰 위치 — 끝 구간 보정. 다른 줄(T*·Td 로 옮긴 객체)이면 보정이 필요 없고 수치도 의미가 없다
+    std::optional<double> end_pos;
+    {
+      const double ax = o.ax, ay = o.ay;
+      const double len2 = ax * ax + ay * ay;
+      double last_pos = 0.0;
+      for (const detail::GlyphInfo& g : glyphs)
+        if (g.object == object) last_pos = std::max(last_pos, g.pos);
+      for (std::size_t k = 0; k < in.objects.size() && len2 > 0; ++k) {
+        const auto& next = in.objects[k];
+        if (next.container != o.container || next.ordinal != o.ordinal + 1) continue;
+        for (const detail::GlyphInfo& g : glyphs) {
+          if (g.object == static_cast<int>(k) && g.index == 0) {
+            const auto& fo = first_origin[object];
+            const double dx = g.origin_x - fo.first, dy = g.origin_y - fo.second;
+            const double along = (dx * ax + dy * ay) / len2;
+            const double across = (dx * -ay + dy * ax) / std::sqrt(len2);
+            if (std::abs(across) <= 0.05 * tfs && along >= last_pos - 0.01) end_pos = along;
+            break;
+          }
+        }
+        break;
+      }
+    }
+    const auto adjust_between = [&](double from, double to) { return -(to - from) * 1000.0 / tfs; };
+    if (static_cast<int>(indices.size()) == red.glyph_count) {
+      red.whole = true;
+      if (end_pos) {
+        if (auto p0 = pos_of(0)) red.tail_adjust = adjust_between(*p0, *end_pos);
+      }
+      whole_by_container[o.container].insert(o.ordinal);
+    } else {
+      // 연속 구간으로
+      std::vector<int> sorted(indices.begin(), indices.end());
+      for (std::size_t s = 0; s < sorted.size();) {
+        std::size_t e = s;
+        while (e + 1 < sorted.size() && sorted[e + 1] == sorted[e] + 1) ++e;
+        GlyphRun run;
+        run.first = sorted[s];
+        run.count = static_cast<int>(e - s + 1);
+        const int next_index = sorted[e] + 1;
+        const auto p_first = pos_of(run.first);
+        if (!p_first) {
+          run.adjust = 0;
+        } else if (next_index < red.glyph_count) {
+          if (auto p_next = pos_of(next_index)) run.adjust = adjust_between(*p_first, *p_next);
+        } else if (end_pos) {
+          red.tail_adjust = adjust_between(*p_first, *end_pos);
+        }
+        red.runs.push_back(run);
+        s = e + 1;
+      }
+    }
+    surgery.show_ops[o.container].push_back(red);
+  }
+  if (kept != nullptr) {
+    // 남는 글리프의 원점 (적용 뒤 같은 자리여야 한다). 통째로 지운 객체는 순번이 당겨진다
+    for (const auto& [object, indices] : removed) {
+      const auto& o = in.objects[static_cast<std::size_t>(object)];
+      if (static_cast<int>(indices.size()) == total[object]) continue;
+      int shift = 0;
+      for (int ord : whole_by_container[o.container])
+        if (ord < o.ordinal) ++shift;
+      for (const detail::GlyphInfo& g : glyphs) {
+        if (g.object != object) continue;
+        if (indices.count(g.index) != 0) continue;
+        if (g.space) continue;  // 공백은 접힐 수 있고 잉크가 없다 — 원점 비교에서 뺀다
+        kept->push_back({o.container, o.ordinal - shift, g.origin_x, g.origin_y});
+      }
+    }
+  }
+  for (int k : removed_images) {
+    const auto& im = in.images[static_cast<std::size_t>(k)];
+    surgery.image_ordinals[im.container].insert(im.image_ordinal);
+  }
+  return true;
+}
 
 }  // namespace
 
@@ -3238,6 +3394,8 @@ Result<void> PdfiumDocument::redact_impl(const std::vector<RedactionMark>& marks
     for (int mi : w.marks) {
       MarkPreview& mp = previews[static_cast<std::size_t>(mi)];
       const Rect rect = marks[static_cast<std::size_t>(mi)].rect;
+      std::map<int, std::set<int>>& mark_glyphs = w.mark_glyphs.emplace_back();
+      std::set<int>& mark_images = w.mark_images.emplace_back();
       w.covers.push_back(rect);
       w.mask.push_back(rect);
       for (const AnnotationInfo& a : *annots) {
@@ -3262,6 +3420,7 @@ Result<void> PdfiumDocument::redact_impl(const std::vector<RedactionMark>& marks
         }
         // 회전한 가로 글(Tm 회전)도 지운다 — pos·보정은 글 방향 기준이라 회전과 무관. 세로쓰기
         // (Identity-V)는 qpdf 가 "vertical" 로 거절한다 (리뷰 F4)
+        mark_glyphs[g.object].insert(g.index);
         if (removed[g.object].insert(g.index).second) {
           ++mp.glyphs;
           w.mask.push_back(box);
@@ -3277,6 +3436,7 @@ Result<void> PdfiumDocument::redact_impl(const std::vector<RedactionMark>& marks
             mp.skip = RedactionSkip::kNestedForm;
             continue;
           }
+          mark_images.insert(static_cast<int>(k));
           if (removed_images.insert(static_cast<int>(k)).second) {
             ++mp.images;
             w.mask.push_back(box);
@@ -3297,120 +3457,15 @@ Result<void> PdfiumDocument::redact_impl(const std::vector<RedactionMark>& marks
                                   std::string("redaction: ") + redaction_skip_name(s)));
       }
     }
-    // 수술 명세
-    w.surgery.text_counts[-1] = analysis.page_text_objects;
-    w.surgery.image_counts[-1] = analysis.page_image_objects;
-    for (std::size_t c = 0; c < analysis.form_text_objects.size(); ++c) {
-      w.surgery.text_counts[static_cast<int>(c)] = analysis.form_text_objects[c];
-      w.surgery.image_counts[static_cast<int>(c)] = analysis.form_image_objects[c];
+    // 수술 명세 (#211: 핸들 없는 입력으로 — 미리보기는 표시별로 다시 만들 수 있게 보관한다)
+    SurgeryInputs inputs = surgery_inputs_of(page_index, analysis, glyphs);
+    if (!build_redaction_surgery(inputs, removed, removed_images, w.surgery,
+                                 dry_run ? nullptr : &w.kept)) {
+      for (int mi : w.marks)
+        previews[static_cast<std::size_t>(mi)].skip = RedactionSkip::kGlyphMismatch;
+      if (!dry_run) return abort(make_error(ErrorCode::kUnsupported, "redaction: glyph-mismatch"));
     }
-    // 객체의 첫 글리프 원점 (pos 의 기준)
-    std::map<int, std::pair<double, double>> first_origin;
-    std::map<int, int> total;
-    std::map<std::pair<int, int>, double> pos_by_glyph;  // (객체, 코드 순번) → pos
-    for (const detail::GlyphInfo& g : glyphs) {
-      if (g.object < 0) continue;
-      if (g.index == 0) first_origin[g.object] = {g.origin_x, g.origin_y};
-      ++total[g.object];
-      pos_by_glyph.emplace(std::make_pair(g.object, g.index), g.pos);
-    }
-    std::map<int, std::set<int>> whole_by_container;  // 통째로 지운 객체의 ordinal (순번 이동용)
-    for (const auto& [object, indices] : removed) {
-      const auto& o = analysis.objects[static_cast<std::size_t>(object)];
-      ShowOpRedaction red;
-      red.ordinal = o.ordinal;
-      red.glyph_count = total[object];
-      const double tfs = o.size;
-      if (!(tfs > 0.0)) {
-        for (int mi : w.marks)
-          previews[static_cast<std::size_t>(mi)].skip = RedactionSkip::kGlyphMismatch;
-        if (!dry_run)
-          return abort(make_error(ErrorCode::kUnsupported, "redaction: glyph-mismatch"));
-        break;
-      }
-      const auto pos_of = [&](int index) -> std::optional<double> {
-        if (auto it = pos_by_glyph.find({object, index}); it != pos_by_glyph.end())
-          return it->second;
-        return std::nullopt;
-      };
-      // 다음 객체(같은 컨테이너, 다음 순번)가 같은 줄에서 이어질 때 그 첫 글리프를 이 객체 기준으로
-      // 잰 위치 — 끝 구간 보정. 다른 줄(T*·Td 로 옮긴 객체)이면 보정이 필요 없고 수치도 의미가 없다
-      std::optional<double> end_pos;
-      {
-        const double ax = o.matrix[0], ay = o.matrix[1];
-        const double len2 = ax * ax + ay * ay;
-        double last_pos = 0.0;
-        for (const detail::GlyphInfo& g : glyphs)
-          if (g.object == object) last_pos = std::max(last_pos, g.pos);
-        for (std::size_t k = 0; k < analysis.objects.size() && len2 > 0; ++k) {
-          const auto& next = analysis.objects[k];
-          if (next.container != o.container || next.ordinal != o.ordinal + 1) continue;
-          for (const detail::GlyphInfo& g : glyphs) {
-            if (g.object == static_cast<int>(k) && g.index == 0) {
-              const auto& fo = first_origin[object];
-              const double dx = g.origin_x - fo.first, dy = g.origin_y - fo.second;
-              const double along = (dx * ax + dy * ay) / len2;
-              const double across = (dx * -ay + dy * ax) / std::sqrt(len2);
-              if (std::abs(across) <= 0.05 * tfs && along >= last_pos - 0.01) end_pos = along;
-              break;
-            }
-          }
-          break;
-        }
-      }
-      const auto adjust_between = [&](double from, double to) {
-        return -(to - from) * 1000.0 / tfs;
-      };
-      if (static_cast<int>(indices.size()) == red.glyph_count) {
-        red.whole = true;
-        if (end_pos) {
-          if (auto p0 = pos_of(0)) red.tail_adjust = adjust_between(*p0, *end_pos);
-        }
-        whole_by_container[o.container].insert(o.ordinal);
-      } else {
-        // 연속 구간으로
-        std::vector<int> sorted(indices.begin(), indices.end());
-        for (std::size_t s = 0; s < sorted.size();) {
-          std::size_t e = s;
-          while (e + 1 < sorted.size() && sorted[e + 1] == sorted[e] + 1) ++e;
-          GlyphRun run;
-          run.first = sorted[s];
-          run.count = static_cast<int>(e - s + 1);
-          const int next_index = sorted[e] + 1;
-          const auto p_first = pos_of(run.first);
-          if (!p_first) {
-            run.adjust = 0;
-          } else if (next_index < red.glyph_count) {
-            if (auto p_next = pos_of(next_index)) run.adjust = adjust_between(*p_first, *p_next);
-          } else if (end_pos) {
-            red.tail_adjust = adjust_between(*p_first, *end_pos);
-          }
-          red.runs.push_back(run);
-          s = e + 1;
-        }
-      }
-      w.surgery.show_ops[o.container].push_back(red);
-    }
-    if (!dry_run) {
-      // 남는 글리프의 원점 (적용 뒤 같은 자리여야 한다). 통째로 지운 객체는 순번이 당겨진다
-      for (const auto& [object, indices] : removed) {
-        const auto& o = analysis.objects[static_cast<std::size_t>(object)];
-        if (static_cast<int>(indices.size()) == total[object]) continue;
-        int shift = 0;
-        for (int ord : whole_by_container[o.container])
-          if (ord < o.ordinal) ++shift;
-        for (const detail::GlyphInfo& g : glyphs) {
-          if (g.object != object) continue;
-          if (indices.count(g.index) != 0) continue;
-          if (g.space) continue;  // 공백은 접힐 수 있고 잉크가 없다 — 원점 비교에서 뺀다
-          w.kept.push_back({o.container, o.ordinal - shift, g.origin_x, g.origin_y});
-        }
-      }
-    }
-    for (int k : removed_images) {
-      const auto& im = analysis.images[static_cast<std::size_t>(k)];
-      w.surgery.image_ordinals[im.container].insert(im.image_ordinal);
-    }
+    if (dry_run) w.inputs = std::move(inputs);
     if (!dry_run) {
       RenderOptions render;
       render.scale = 1.0f;
@@ -3430,8 +3485,8 @@ Result<void> PdfiumDocument::redact_impl(const std::vector<RedactionMark>& marks
         out.push_back(w.surgery);
         continue;
       }
-      // 건너뛴 표시의 객체는 뺀다 (dry-run 반복용): 단순화를 위해 쪽의 표시가 하나라도 남아 있으면
-      // 그 쪽 수술 전체를 다시 검사한다
+      // 쪽의 표시가 하나라도 남아 있으면 그 쪽 명세를 다시 검사한다. 거절된 쪽의 명세는
+      // isolate_refused 가 통과한 표시만으로 다시 만들어 둔다 (#211)
       bool any = false;
       for (int mi : w.marks)
         if (previews[static_cast<std::size_t>(mi)].skip == RedactionSkip::kNone) any = true;
@@ -3439,30 +3494,72 @@ Result<void> PdfiumDocument::redact_impl(const std::vector<RedactionMark>& marks
     }
     return out;
   };
+  const auto reason_of = [](const std::string& refusal) {
+    if (refusal == "shared-form") return RedactionSkip::kSharedForm;
+    if (refusal == "shared-content") return RedactionSkip::kSharedContent;
+    if (refusal == "alternate-text") return RedactionSkip::kAlternateText;
+    if (refusal == "unsupported-encoding") return RedactionSkip::kEncoding;
+    if (refusal == "vertical") return RedactionSkip::kVertical;
+    if (refusal == "glyph-mismatch" || refusal == "displacement")
+      return RedactionSkip::kGlyphMismatch;
+    if (refusal == "image-mismatch") return RedactionSkip::kImageMismatch;
+    return RedactionSkip::kBroken;
+  };
   const auto skip_for_refusal = [&](const RedactionReport& rep) {
-    RedactionSkip why = RedactionSkip::kBroken;
-    if (rep.refusal == "shared-form")
-      why = RedactionSkip::kSharedForm;
-    else if (rep.refusal == "shared-content")
-      why = RedactionSkip::kSharedContent;
-    else if (rep.refusal == "alternate-text")
-      why = RedactionSkip::kAlternateText;
-    else if (rep.refusal == "unsupported-encoding")
-      why = RedactionSkip::kEncoding;
-    else if (rep.refusal == "vertical")
-      why = RedactionSkip::kVertical;
-    else if (rep.refusal == "glyph-mismatch")
-      why = RedactionSkip::kGlyphMismatch;
-    else if (rep.refusal == "image-mismatch")
-      why = RedactionSkip::kImageMismatch;
-    else if (rep.refusal == "displacement")
-      why = RedactionSkip::kGlyphMismatch;
     auto it = works.find(rep.refused_page);
     if (it == works.end()) return;
     for (int mi : it->second.marks) {
       MarkPreview& mp = previews[static_cast<std::size_t>(mi)];
-      if (mp.skip == RedactionSkip::kNone) mp.skip = why;
+      if (mp.skip == RedactionSkip::kNone) mp.skip = reason_of(rep.refusal);
     }
+  };
+  // 거절된 쪽에 남은 표시가 둘 이상이면 표시마다 자기 글리프·이미지만으로 dry-run 해 거절되는
+  // 표시만 건너뛰고, 통과한 표시로 쪽 명세를 다시 만든다 (#211 — 빈 영역 표시가 옆 표시의 사유로
+  // 막히지 않게). 하나도 걸러 내지 못하면(개별로는 통과, 합치면 거절) false → 호출자가 쪽 전체를
+  // 건너뛴다
+  const auto isolate_refused = [&](const std::vector<std::uint8_t>& bytes,
+                                   const RedactionReport& rep) -> bool {
+    auto it = works.find(rep.refused_page);
+    if (it == works.end()) return false;
+    RedactPageWork& w = it->second;
+    std::vector<std::size_t> open;  // w.marks 안 위치
+    for (std::size_t j = 0; j < w.marks.size(); ++j)
+      if (previews[static_cast<std::size_t>(w.marks[j])].skip == RedactionSkip::kNone)
+        open.push_back(j);
+    if (open.size() < 2) return false;
+    std::vector<std::size_t> passing;
+    for (std::size_t j : open) {
+      MarkPreview& mp = previews[static_cast<std::size_t>(w.marks[j])];
+      RedactionSurgery solo;
+      if (!build_redaction_surgery(w.inputs, w.mark_glyphs[j], w.mark_images[j], solo, nullptr)) {
+        mp.skip = RedactionSkip::kGlyphMismatch;
+        continue;
+      }
+      if (solo.show_ops.empty() && solo.image_ordinals.empty()) {  // 덮개만 — 수술 없음
+        passing.push_back(j);
+        continue;
+      }
+      auto r = QpdfTools::redact_content(bytes, password_, {solo}, true);
+      if (!r)
+        mp.skip = RedactionSkip::kBroken;
+      else if (!r->refusal.empty())
+        mp.skip = reason_of(r->refusal);
+      else
+        passing.push_back(j);
+    }
+    if (passing.size() == open.size()) return false;
+    std::map<int, std::set<int>> glyph_union;
+    std::set<int> image_union;
+    for (std::size_t j : passing) {
+      for (const auto& [object, indices] : w.mark_glyphs[j])
+        glyph_union[object].insert(indices.begin(), indices.end());
+      image_union.insert(w.mark_images[j].begin(), w.mark_images[j].end());
+    }
+    if (!build_redaction_surgery(w.inputs, glyph_union, image_union, w.surgery, nullptr)) {
+      for (std::size_t j : passing)
+        previews[static_cast<std::size_t>(w.marks[j])].skip = RedactionSkip::kGlyphMismatch;
+    }
+    return true;
   };
   if (dry_run) {
     std::optional<std::vector<std::uint8_t>> bytes;  // 바이트는 회차 사이에 변하지 않는다
@@ -3493,7 +3590,7 @@ Result<void> PdfiumDocument::redact_impl(const std::vector<RedactionMark>& marks
         }
         break;
       }
-      skip_for_refusal(*rep);
+      if (!isolate_refused(*bytes, *rep)) skip_for_refusal(*rep);
     }
     return finish_preview();
   }
