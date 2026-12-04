@@ -443,6 +443,70 @@ TEST(Annotations, MoveInkRedrawsAtNewPlace) {
   EXPECT_NEAR(snap->ink[0][0].y, 792 - 400 - 200, 0.05);
 }
 
+// 펜 /Rect 는 모양을 다시 만들어도 커지지 않는다 (#236): PDFium 의 펜 AP 생성이 기존 /Rect 를
+// 굵기/2 만큼 넓히므로 AP 를 지우는 경로(색·불투명도·두께·삭제 취소·이동)는 /Rect 를 획 경계로
+// 다시 잡는다
+TEST(Annotations, InkRectDoesNotGrowWhenAppearanceIsRebuilt) {
+  auto doc = PdfiumDocument::open(testdata("simple.pdf"));
+  ASSERT_TRUE(doc);
+  AnnotationSpec ink;
+  ink.kind = AnnotationKind::kInk;
+  ink.ink = {{{100, 400}, {150, 380}, {200, 400}}};
+  ink.rect = {98, 378, 104, 24};
+  ink.border_width = 4.0;
+  ink.color = {255, 0, 0, 255};
+  auto id = doc->add_annotation(0, ink);
+  ASSERT_TRUE(id);
+  RenderOptions opt;
+  opt.scale = 0.25f;
+  const auto rect_now = [&] {
+    EXPECT_TRUE(doc->render_page(0, opt));  // AP 를 다시 만든다
+    const auto list = *doc->annotations(0);
+    const AnnotationInfo* a = find_id(list, *id);
+    EXPECT_NE(a, nullptr);
+    return a ? a->rect : Rect{};
+  };
+  // 첫 모양을 만든 뒤 한 번 색을 바꿔 기준을 잡는다 (획 경계 + 굵기/2)
+  ASSERT_TRUE(doc->set_annotation_color(0, *id, {0, 0, 255, 255}));
+  const Rect base = rect_now();
+  const auto expect_same = [&](const Rect& r, const char* what) {
+    EXPECT_NEAR(r.x, base.x, 0.01) << what;
+    EXPECT_NEAR(r.y, base.y, 0.01) << what;
+    EXPECT_NEAR(r.w, base.w, 0.01) << what;
+    EXPECT_NEAR(r.h, base.h, 0.01) << what;
+  };
+  // 획 좌표 (100..200, 380..400) 를 굵기/2 = 2 만큼 감싼다
+  EXPECT_NEAR(base.x, 98, 0.01);
+  EXPECT_NEAR(base.w, 104, 0.01);
+  for (int i = 0; i < 5; ++i) {
+    ASSERT_TRUE(doc->set_annotation_color(0, *id, {static_cast<std::uint8_t>(i * 40), 0, 0, 200}));
+    expect_same(rect_now(), "color");
+  }
+  for (int i = 0; i < 3; ++i) {
+    ASSERT_TRUE(doc->set_annotation_border_width(0, *id, 4.0));
+    expect_same(rect_now(), "border width");
+  }
+  // 두께를 바꾸면 그 굵기만큼만 감싼다
+  ASSERT_TRUE(doc->set_annotation_border_width(0, *id, 8.0));
+  const Rect wide = rect_now();
+  EXPECT_NEAR(wide.x, 96, 0.01);
+  EXPECT_NEAR(wide.w, 108, 0.01);
+  ASSERT_TRUE(doc->set_annotation_border_width(0, *id, 4.0));
+  expect_same(rect_now(), "border width back");
+  // 삭제 → 되살리기 (실행 취소 경로)
+  for (int i = 0; i < 3; ++i) {
+    auto snap = doc->snapshot_annotation(0, *id);
+    ASSERT_TRUE(snap);
+    ASSERT_TRUE(doc->remove_annotation(0, *id));
+    ASSERT_TRUE(doc->restore_annotation(0, *snap));
+    expect_same(rect_now(), "restore");
+  }
+  // 이동 왕복
+  ASSERT_TRUE(doc->move_annotation(0, *id, {10, 10}));
+  ASSERT_TRUE(doc->move_annotation(0, *id, {-10, -10}));
+  expect_same(rect_now(), "move");
+}
+
 // 회전한 쪽에서도 쪽 포인트 Δ 는 화면 방향이다
 TEST(Annotations, MoveFollowsScreenDirectionOnRotatedPages) {
   for (int rotation = 0; rotation < 4; ++rotation) {

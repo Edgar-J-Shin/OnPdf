@@ -734,6 +734,36 @@ Result<std::string> ensure_nm(FPDF_ANNOTATION annot) {
   return nm;
 }
 
+// 펜 /Rect 를 획 좌표의 경계 상자로 맞춘다 (#236). PDFium 의 펜 AP 생성은 기존 /Rect 를 선
+// 굵기/2 만큼 넓히므로, AP 를 지우는 경로가 이대로 두면 모양을 다시 만들 때마다 커진다 — AP 를
+// 지운 뒤 부르면 다음 렌더가 만드는 /Rect 는 언제나 획 + 굵기/2 다. 펜이 아니거나 획이 없으면
+// 그대로
+Result<void> fit_ink_rect(FPDF_ANNOTATION annot) {
+  if (FPDFAnnot_GetSubtype(annot) != FPDF_ANNOT_INK) return {};
+  bool any = false;
+  FS_RECTF box{};
+  const unsigned long count = FPDFAnnot_GetInkListCount(annot);
+  for (unsigned long s = 0; s < count; ++s) {
+    const unsigned long n = FPDFAnnot_GetInkListPath(annot, s, nullptr, 0);
+    std::vector<FS_POINTF> pts(n);
+    if (n > 0 && FPDFAnnot_GetInkListPath(annot, s, pts.data(), n) != n)
+      return make_error(ErrorCode::kInvalidState, "FPDFAnnot_GetInkListPath failed");
+    for (const FS_POINTF& p : pts) {
+      if (!any) {
+        box = {p.x, p.y, p.x, p.y};
+        any = true;
+      }
+      box.left = std::min(box.left, p.x);
+      box.right = std::max(box.right, p.x);
+      box.bottom = std::min(box.bottom, p.y);
+      box.top = std::max(box.top, p.y);
+    }
+  }
+  if (any && !FPDFAnnot_SetRect(annot, &box))
+    return make_error(ErrorCode::kInvalidState, "FPDFAnnot_SetRect failed");
+  return {};
+}
+
 bool fill_color(FPDF_ANNOTATION annot, Color& color,
                 FPDFANNOT_COLORTYPE type = FPDFANNOT_COLORTYPE_Color) {
   unsigned r = 0, g = 0, b = 0, a = 255;
@@ -1022,6 +1052,8 @@ Result<void> PdfiumDocument::restore_annotation(int page_index, const Annotation
   FS_RECTF rect{static_cast<float>(snap.rect[0]), static_cast<float>(snap.rect[3]),
                 static_cast<float>(snap.rect[2]), static_cast<float>(snap.rect[1])};
   if (!FPDFAnnot_SetRect(annot.get(), &rect)) return fail("FPDFAnnot_SetRect failed");
+  // 보관한 /Rect 는 이미 굵기/2 만큼 넓혀진 값이다 — 펜은 획 경계로 다시 잡는다 (#236)
+  if (!fit_ink_rect(annot.get())) return fail("cannot fit ink rect");
   if (snap.has_border) (void)FPDFAnnot_SetBorder(annot.get(), 0, 0, snap.border_width);
   if (snap.has_color) {
     (void)FPDFAnnot_SetColor(annot.get(), FPDFANNOT_COLORTYPE_Color, snap.color.r, snap.color.g,
@@ -1057,6 +1089,7 @@ Result<void> PdfiumDocument::set_annotation_color(int page_index, std::string_vi
   if (!FPDFAnnot_SetColor(annot, FPDFANNOT_COLORTYPE_Color, color.r, color.g, color.b, color.a)) {
     return make_error(ErrorCode::kInvalidState, "FPDFAnnot_SetColor failed");
   }
+  if (auto fit = fit_ink_rect(annot); !fit) return fit;  // 다시 만들 모양이 /Rect 를 넓히지 않게
   (void)set_annot_string(annot, "M", pdf_date_now());
   return {};
 }
@@ -1083,6 +1116,7 @@ Result<void> PdfiumDocument::set_annotation_border_width(int page_index, std::st
   }
   if (!FPDFAnnot_SetBorder(annot, 0, 0, static_cast<float>(width)))
     return make_error(ErrorCode::kInvalidState, "FPDFAnnot_SetBorder failed");
+  if (auto fit = fit_ink_rect(annot); !fit) return fit;  // 새 굵기/2 만 감싸게
   (void)set_annot_string(annot, "M", pdf_date_now());
   return {};
 }
@@ -1138,23 +1172,10 @@ Result<std::string> PdfiumDocument::move_annotation(int page_index, std::string_
     }
   }
   FS_RECTF moved{rect.left + dx, rect.top + dy, rect.right + dx, rect.bottom + dy};
-  // 펜: PDFium 은 모양을 만들 때 기존 /Rect 를 선 굵기/2 만큼 넓힌다 → 옮길 때마다 커진다. 획
-  // 좌표의 경계 상자로 다시 잡아 몇 번을 옮겨도 /Rect 가 같다 (= 획 + 굵기/2)
-  bool any_point = false;
-  for (const auto& pts : strokes) {
-    for (const FS_POINTF& p : pts) {
-      if (!any_point) {
-        moved = {p.x, p.y, p.x, p.y};
-        any_point = true;
-      }
-      moved.left = std::min(moved.left, p.x);
-      moved.right = std::max(moved.right, p.x);
-      moved.bottom = std::min(moved.bottom, p.y);
-      moved.top = std::max(moved.top, p.y);
-    }
-  }
   if (!FPDFAnnot_SetRect(annot, &moved))
     return make_error(ErrorCode::kInvalidState, "FPDFAnnot_SetRect failed");
+  // 펜은 옮긴 획의 경계 상자로 (그냥 옮기면 다시 만드는 모양이 굵기/2 만큼씩 넓힌다, #236)
+  if (auto fit = fit_ink_rect(annot); !fit) return std::unexpected(fit.error());
   (void)set_annot_string(annot, "M", pdf_date_now());
   found->annot.reset();
   // 모양을 바로 만든다: 저장 전 AP 생성(#53)은 /NM onpdf-… 주석만 보므로, 다른 프로그램이 붙인 NM
