@@ -11,6 +11,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPainter>
+#include <algorithm>
 #include <gtest/gtest.h>
 
 namespace onpdf::app::design {
@@ -49,6 +50,20 @@ TEST(DesignTokens, DocumentOverlaysVisibleOnPaper) {
       EXPECT_GE(contrast_ratio(c.on_accent, c.accent), 3.0);  // 핸들 테두리
       // 종이가 캔버스와 구분된다 (라이트는 그림자, 다크는 큰 밝기 차)
       EXPECT_GE(contrast_ratio(c.page, c.canvas), 1.2);
+    }
+  }
+}
+
+TEST(DesignTokens, ToolbarGlyphsReadOnChrome) {
+  // 툴바 아이콘은 비글자 요소(3:1)지만 글자처럼 읽히므로 4.5:1, 비활성은 그보다 옅게 (#208)
+  for (Platform p : kPlatforms) {
+    for (Scheme s : kSchemes) {
+      SCOPED_TRACE(label(p, s));
+      const ColorRoles c = make_theme(p, s).colors;
+      EXPECT_GE(contrast_ratio(c.glyph, c.chrome), 4.5);
+      const double disabled = contrast_ratio(c.glyph_disabled, c.chrome);
+      EXPECT_GT(disabled, 1.2);
+      EXPECT_LT(disabled, contrast_ratio(c.glyph, c.chrome));
     }
   }
 }
@@ -179,6 +194,44 @@ TEST(DesignComponents, PageSurfaceIsWhiteWithShadowBelow) {
   // 종이 바로 아래는 그림자로 캔버스보다 어둡다
   EXPECT_LT(image.pixelColor(30, 51).lightness(), to_qcolor(t.colors.canvas).lightness());
   EXPECT_GT(page_shadow_extent(t), 0);
+}
+
+TEST(DesignComponents, EveryGlyphDrawsInsideItsCell) {
+  for (int i = 0; i < kGlyphCount; ++i) {
+    SCOPED_TRACE(i);
+    QImage image(40, 40, QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::transparent);
+    {
+      QPainter p(&image);
+      paint_glyph(p, QRectF(10, 10, 20, 20), static_cast<Glyph>(i), Qt::black);
+    }
+    int inside = 0;
+    int outside = 0;
+    for (int y = 0; y < 40; ++y) {
+      for (int x = 0; x < 40; ++x) {
+        if (qAlpha(image.pixel(x, y)) == 0) continue;
+        (x >= 9 && x <= 30 && y >= 9 && y <= 30 ? inside : outside) += 1;
+      }
+    }
+    EXPECT_GT(inside, 20);
+    EXPECT_EQ(outside, 0);
+  }
+}
+
+TEST(DesignComponents, GlyphIconUsesThemeColors) {
+  // 그릴 때 current() 를 읽는다: 보통은 glyph, 비활성은 glyph_disabled
+  const QIcon icon = glyph_icon(Glyph::kLineWidth);  // 가장 굵은 줄은 픽셀을 꽉 채운다
+  const auto max_alpha = [](const QPixmap& pm) {
+    const QImage img = pm.toImage();
+    int a = 0;
+    for (int y = 0; y < img.height(); ++y)
+      for (int x = 0; x < img.width(); ++x) a = std::max(a, qAlpha(img.pixel(x, y)));
+    return a;
+  };
+  const QPixmap normal = icon.pixmap(QSize(24, 24), QIcon::Normal);
+  const QPixmap disabled = icon.pixmap(QSize(24, 24), QIcon::Disabled);
+  EXPECT_EQ(max_alpha(normal), current().colors.glyph.a);
+  EXPECT_EQ(max_alpha(disabled), current().colors.glyph_disabled.a);
 }
 
 TEST(DesignComponents, FieldErrorStateRoundTrips) {

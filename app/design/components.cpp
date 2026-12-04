@@ -1,6 +1,8 @@
 #include "design/components.h"
 
 #include <QEvent>
+#include <QGuiApplication>
+#include <QIconEngine>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPainter>
@@ -84,6 +86,192 @@ QIcon color_swatch_icon(engine::Color color, const Theme& theme) {
   p.setBrush(QColor(color.r, color.g, color.b));
   p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
   return QIcon(pm);
+}
+
+// ---------------------------------------------------------------- 툴바 글리프
+
+namespace {
+
+// 24 격자 좌표 → rect 가운데 정사각형
+QTransform glyph_transform(const QRectF& rect) {
+  const double side = std::min(rect.width(), rect.height());
+  const double k = side / 24.0;
+  QTransform t;
+  t.translate(rect.x() + (rect.width() - side) / 2.0, rect.y() + (rect.height() - side) / 2.0);
+  t.scale(k, k);
+  return t;
+}
+
+QPainterPath polygon_path(std::initializer_list<QPointF> points, bool closed) {
+  QPainterPath path;
+  bool first = true;
+  for (const QPointF& pt : points) {
+    if (first)
+      path.moveTo(pt);
+    else
+      path.lineTo(pt);
+    first = false;
+  }
+  if (closed) path.closeSubpath();
+  return path;
+}
+
+}  // namespace
+
+void paint_glyph(QPainter& painter, const QRectF& rect, Glyph glyph, const QColor& color) {
+  // 선 굵기 1.75 격자 = 20px 에서 1.46px, 18px 에서 1.31px (Fluent System Icons Regular·SF Symbols
+  // Regular 와 비슷한 무게)
+  constexpr double kStroke = 1.75;
+  painter.save();
+  painter.setRenderHint(QPainter::Antialiasing);
+  painter.setTransform(glyph_transform(rect), true);
+  QPen pen(color, kStroke, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+  painter.setPen(pen);
+  painter.setBrush(Qt::NoBrush);
+  QColor soft = color;
+  soft.setAlphaF(color.alphaF() * 0.4);
+  switch (glyph) {
+    case Glyph::kSelect:  // 화살표 포인터
+      painter.drawPath(polygon_path(
+          {{6, 3.5}, {6, 18.5}, {9.8, 15}, {12.6, 20.5}, {15.2, 19.3}, {12.5, 13.8}, {17.5, 13.8}},
+          true));
+      break;
+    case Glyph::kHighlight: {  // 비스듬한 형광펜 + 아래 반투명 띠
+      painter.drawPath(polygon_path({{9, 13}, {16, 4}, {20, 8}, {11, 15}}, true));
+      painter.drawPath(polygon_path({{9, 13}, {6.5, 16.5}, {9, 17.5}, {11, 15}}, false));
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(soft);
+      painter.drawRoundedRect(QRectF(3, 19, 18, 2.5), 1, 1);
+      break;
+    }
+    case Glyph::kUnderline: {  // U + 밑줄
+      QPainterPath u;
+      u.moveTo(7, 4);
+      u.lineTo(7, 11);
+      u.arcTo(QRectF(7, 6, 10, 10), 180, 180);
+      u.lineTo(17, 4);
+      painter.drawPath(u);
+      painter.drawLine(QPointF(5, 20), QPointF(19, 20));
+      break;
+    }
+    case Glyph::kStrikeOut: {  // S + 가운데 줄
+      QPainterPath s;
+      s.moveTo(16.5, 6.5);
+      s.cubicTo(15.5, 4.2, 8, 3.8, 8, 7.8);
+      s.cubicTo(8, 9.6, 9.8, 10.4, 12, 11);
+      s.moveTo(14.6, 13.4);
+      s.cubicTo(15.6, 14, 16.2, 14.8, 16.2, 16);
+      s.cubicTo(16.2, 20.2, 8.6, 20, 7.4, 17.4);
+      painter.drawPath(s);
+      painter.drawLine(QPointF(4, 12.2), QPointF(20, 12.2));
+      break;
+    }
+    case Glyph::kNote:  // 귀퉁이 접힌 메모지 + 두 줄
+      painter.drawPath(polygon_path({{4, 4}, {20, 4}, {20, 14}, {14, 20}, {4, 20}}, true));
+      painter.drawPath(polygon_path({{14, 20}, {14, 14}, {20, 14}}, false));
+      painter.drawLine(QPointF(8, 9), QPointF(16, 9));
+      painter.drawLine(QPointF(8, 13), QPointF(11, 13));
+      break;
+    case Glyph::kPen:  // 연필
+      painter.drawPath(
+          polygon_path({{4.5, 19.5}, {5.5, 15}, {16, 4.5}, {19.5, 8}, {9, 18.5}}, true));
+      painter.drawLine(QPointF(13.8, 6.7), QPointF(17.3, 10.2));
+      break;
+    case Glyph::kRectangle:
+      painter.drawRoundedRect(QRectF(4, 6, 16, 12), 2, 2);
+      break;
+    case Glyph::kEllipse:
+      painter.drawEllipse(QRectF(3.5, 6, 17, 12));
+      break;
+    case Glyph::kText:  // T
+      painter.drawLine(QPointF(5.5, 5), QPointF(18.5, 5));
+      painter.drawLine(QPointF(12, 5), QPointF(12, 19.5));
+      painter.drawLine(QPointF(9.5, 19.5), QPointF(14.5, 19.5));
+      break;
+    case Glyph::kImage:  // 액자 + 해 + 산
+      painter.drawRoundedRect(QRectF(3, 5, 18, 14), 2, 2);
+      painter.drawEllipse(QPointF(8.5, 9.5), 1.5, 1.5);
+      painter.drawPath(
+          polygon_path({{3.5, 17}, {9, 12.5}, {13, 15.5}, {16, 13}, {20.5, 16.5}}, false));
+      break;
+    case Glyph::kDelete:  // 휴지통
+      painter.drawLine(QPointF(4, 7), QPointF(20, 7));
+      painter.drawPath(polygon_path({{9.5, 7}, {9.5, 4.5}, {14.5, 4.5}, {14.5, 7}}, false));
+      painter.drawPath(polygon_path({{6, 7}, {7, 20}, {17, 20}, {18, 7}}, false));
+      painter.drawLine(QPointF(10, 11), QPointF(10, 16));
+      painter.drawLine(QPointF(14, 11), QPointF(14, 16));
+      break;
+    case Glyph::kLineWidth: {  // 굵기가 다른 세 줄
+      const double widths[3] = {1.0, 2.0, 3.5};
+      const double ys[3] = {6, 12, 18};
+      for (int i = 0; i < 3; ++i) {
+        pen.setWidthF(widths[i]);
+        painter.setPen(pen);
+        painter.drawLine(QPointF(4, ys[i]), QPointF(20, ys[i]));
+      }
+      break;
+    }
+    case Glyph::kOpacity: {  // 반은 진하게, 반은 옅게 칠한 원
+      const QRectF circle(4, 4, 16, 16);
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(color);
+      painter.drawPie(circle, 90 * 16, 180 * 16);
+      painter.setBrush(soft);
+      painter.drawPie(circle, -90 * 16, 180 * 16);
+      painter.setPen(pen);
+      painter.setBrush(Qt::NoBrush);
+      painter.drawEllipse(circle);
+      break;
+    }
+  }
+  painter.restore();
+}
+
+namespace {
+
+// 그릴 때 테마를 읽는 아이콘 엔진. QIcon 이 픽스맵을 캐시하지 않으므로 모양이 바뀌면(PaletteChange
+// → update) 다음 그리기부터 새 색이다
+class GlyphIconEngine final : public QIconEngine {
+ public:
+  explicit GlyphIconEngine(Glyph glyph) : glyph_(glyph) {}
+
+  void paint(QPainter* painter, const QRect& rect, QIcon::Mode mode, QIcon::State) override {
+    paint_glyph(*painter, rect, glyph_, color_for(mode));
+  }
+  QPixmap pixmap(const QSize& size, QIcon::Mode mode, QIcon::State state) override {
+    return scaledPixmap(size, mode, state, 1.0);
+  }
+  // Qt 6.8+ 는 논리 크기 + 화면 배율로 부른다 (그 전에는 pixmap 에 장치 픽셀 크기)
+  QPixmap scaledPixmap(const QSize& size, QIcon::Mode mode, QIcon::State state,
+                       qreal scale) override {
+    const qreal dpr = scale > 0 ? scale : 1.0;
+    QPixmap pm(QSize(qRound(size.width() * dpr), qRound(size.height() * dpr)));
+    pm.setDevicePixelRatio(dpr);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    paint(&p, QRect(QPoint(0, 0), size), mode, state);
+    return pm;
+  }
+  QSize actualSize(const QSize& size, QIcon::Mode, QIcon::State) override { return size; }
+  QIconEngine* clone() const override { return new GlyphIconEngine(glyph_); }
+  QString key() const override { return QStringLiteral("onpdf_glyph"); }
+
+ private:
+  static QColor color_for(QIcon::Mode mode) {
+    const Theme& t = current();
+    if (mode == QIcon::Disabled) return to_qcolor(t.colors.glyph_disabled);
+    if (mode == QIcon::Selected && QGuiApplication::instance() != nullptr)  // 메뉴 강조 줄 위
+      return QGuiApplication::palette().color(QPalette::HighlightedText);
+    return to_qcolor(t.colors.glyph);
+  }
+
+  Glyph glyph_;
+};
+
+}  // namespace
+
+QIcon glyph_icon(Glyph glyph) {
+  return QIcon(new GlyphIconEngine(glyph));  // QIcon 이 엔진을 소유한다
 }
 
 void set_field_state(QLineEdit& edit, FieldState state) {
