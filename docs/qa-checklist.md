@@ -163,10 +163,11 @@ v1.0 게이트 #117 의 두 번째 조건 "실기기·타 뷰어 수동 QA" 를 
 | D-1 … D-6 | 생략(사용자 결정) | 실제 프린터 출력은 이번 판에서 하지 않음. 한 턴 한 장 인쇄(#225)는 세 플랫폼 CI 앱 테스트로 확인 |
 | E-10 Reader | 통과 | Adobe Acrobat Reader 26.003.22110: 열기 경고 없음, 덮개·남은 글자 위치가 OnPdf 와 같음, 찾기에서 `spaced`·`words`·`second`·`텍스트`·`between` 없음(`this`·`Quote`·`한글`·`images` 는 찾음), 글꼴 목록 원본과 같음, 닫을 때 저장 질문 없음(파일 해시 불변), 2쪽 공유 이미지 유지. 복사 대신 "텍스트로 저장" 추출로 지운 글자 없음 확인 |
 | E-10 미리보기·Poppler | 통과 | 표시 동일, PDFKit·`pdftotext` 추출에 지운 글자 없음, `qpdf --check` 오류 0 |
-| E-10 Chrome·Edge | 보류 | Edge 미설치, Chrome 은 확인 못 함(엔진이 OnPdf 와 같은 PDFium) |
+| E-10 Chrome | 통과 | Chrome(macOS): `e10.pdf`·`e10-img.pdf` 화면이 OnPdf 와 같음 — 덮개·남은 글자 위치, 1쪽 체크 무늬·Form 이미지 유지, 2쪽 공유 이미지 유지. 찾기는 하지 않음(엔진이 OnPdf 와 같은 PDFium — C-14 의 찾기 결과와 같다) (#232) |
+| E-10 Edge | 보류 | 미설치 |
 | 편집 깜박임 | 통과 | 352쪽 문서에 사각형 추가 화면 녹화 83프레임 중 흰 프레임 0(#219) — 체크리스트 밖 항목 |
 
-남은 것: Windows 10/11 전부(A·C·F·G), Intel Mac·macOS 13(B-2), 서명·공증 빌드(A-8·B-1·B-3), 실제 프린터(D), Chrome·Edge(E), E-1~E-9 의 Reader 확인, F·G 절.
+남은 것: Windows 10/11 전부(A·C·F·G), Intel Mac·macOS 13(B-2), 서명·공증 빌드(A-8·B-1·B-3), 실제 프린터(D), Edge(E), E-1~E-9 의 Reader 확인, F·G 절.
 
 실패는 `bug` 라벨 이슈로 올린다 — 제목 접두 `QA:`, 본문에 체크리스트 ID·배포물 파일 이름·OS 판·재현 파일(저장소 파일이면 이름, 실제 문서면 특징만)·스크린샷. 앱 충돌이면 보고 폴더의 `crash-*.txt`(와 Windows `.dmp`)를 붙인다 — 파일 경로는 기록에 들어가지 않는다.
 
