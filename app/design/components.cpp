@@ -129,7 +129,7 @@ void paint_glyph(QPainter& painter, const QRectF& rect, Glyph glyph, const QColo
   painter.setPen(pen);
   painter.setBrush(Qt::NoBrush);
   QColor soft = color;
-  soft.setAlphaF(color.alphaF() * 0.4);
+  soft.setAlphaF(color.alphaF() * 0.4f);
   switch (glyph) {
     case Glyph::kSelect:  // 화살표 포인터
       painter.drawPath(polygon_path(
@@ -194,6 +194,24 @@ void paint_glyph(QPainter& painter, const QRectF& rect, Glyph glyph, const QColo
       painter.drawPath(
           polygon_path({{3.5, 17}, {9, 12.5}, {13, 15.5}, {16, 13}, {20.5, 16.5}}, false));
       break;
+    case Glyph::kRedact: {  // 글줄 세 개, 가운데 줄은 칠한 띠 (지워진 자리)
+      painter.drawLine(QPointF(4, 6), QPointF(20, 6));
+      painter.drawLine(QPointF(4, 18), QPointF(15, 18));
+      painter.save();
+      painter.setBrush(color);
+      painter.drawRect(QRectF(4, 10, 16, 4));
+      painter.restore();
+      break;
+    }
+    case Glyph::kApplyRedaction: {  // 칠한 띠 + 오른쪽 아래 확인 표시
+      painter.drawLine(QPointF(4, 6), QPointF(20, 6));
+      painter.save();
+      painter.setBrush(color);
+      painter.drawRect(QRectF(4, 10, 12, 4));
+      painter.restore();
+      painter.drawPath(polygon_path({{12.5, 17.5}, {15.5, 20.5}, {21, 14.5}}, false));
+      break;
+    }
     case Glyph::kDelete:  // 휴지통
       painter.drawLine(QPointF(4, 7), QPointF(20, 7));
       painter.drawPath(polygon_path({{9.5, 7}, {9.5, 4.5}, {14.5, 4.5}, {14.5, 7}}, false));

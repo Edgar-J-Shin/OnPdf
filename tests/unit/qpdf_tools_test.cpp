@@ -8,6 +8,7 @@
 
 #include "../test_support.h"
 #include <filesystem>
+#include <fstream>
 #include <gtest/gtest.h>
 
 namespace onpdf::engine {
@@ -401,5 +402,117 @@ TEST(QpdfTools, RewriteDropsUnreferencedAndKeepsEncryption) {
     EXPECT_EQ(broken.error().code, ErrorCode::kJobFailed);
   }
 }
+
+// 리댁션 수술 (#207): dry-run 은 바이트를 바꾸지 않고 수·거절 사유만, 글리프 수가 코드 수와 다르면
+// 거절
+TEST(QpdfTools, RedactContentDryRunAndRefusals) {
+  auto doc = PdfiumDocument::open(testdata("redact-quote.pdf"));
+  ASSERT_TRUE(doc);
+  auto bytes = doc->save_to_memory();
+  ASSERT_TRUE(bytes);
+  // 쪽 직속 표시 연산자 10개. 순번 1 = "[(Kern) -500 (ing A) 250 (rray)] TJ" (13 코드) 의 글리프
+  // 4~8("ing A")을 지운다
+  RedactionSurgery surgery;
+  surgery.page_index = 0;
+  surgery.text_counts[-1] = 10;
+  surgery.image_counts[-1] = 0;
+  ShowOpRedaction red;
+  red.ordinal = 1;
+  red.glyph_count = 13;
+  red.runs.push_back({4, 5, -2000.0});
+  surgery.show_ops[-1].push_back(red);
+  auto dry = QpdfTools::redact_content(*bytes, "", {surgery}, true);
+  ASSERT_TRUE(dry) << dry.error().message;
+  EXPECT_TRUE(dry->refusal.empty()) << dry->refusal;
+  EXPECT_EQ(dry->glyphs_removed, 5);
+  EXPECT_EQ(dry->images_removed, 0);
+  EXPECT_TRUE(dry->bytes.empty()) << "dry-run 은 바이트를 만들지 않는다";
+  auto wet = QpdfTools::redact_content(*bytes, "", {surgery}, false);
+  ASSERT_TRUE(wet) << wet.error().message;
+  EXPECT_TRUE(wet->refusal.empty());
+  EXPECT_EQ(wet->glyphs_removed, 5);
+  EXPECT_FALSE(wet->bytes.empty());
+  {
+    ScopedTempDir dir;
+    const auto out = dir / "wet.pdf";
+    std::ofstream(out, std::ios::binary)
+        .write(reinterpret_cast<const char*>(wet->bytes.data()),
+               static_cast<std::streamsize>(wet->bytes.size()));
+    auto reopened = PdfiumDocument::open(out);
+    ASSERT_TRUE(reopened);
+    auto text = reopened->load_text(0);
+    ASSERT_TRUE(text);
+    EXPECT_EQ(text->all_text().find("ing A"), std::string::npos) << text->all_text();
+    EXPECT_NE(text->all_text().find("Kern"), std::string::npos);
+    EXPECT_NE(text->all_text().find("rray"), std::string::npos);
+  }
+  // 글리프 수 불일치 → glyph-mismatch
+  ShowOpRedaction bad = red;
+  bad.glyph_count = 12;
+  RedactionSurgery bad_surgery = surgery;
+  bad_surgery.show_ops[-1] = {bad};
+  auto mismatch = QpdfTools::redact_content(*bytes, "", {bad_surgery}, true);
+  ASSERT_TRUE(mismatch);
+  EXPECT_EQ(mismatch->refusal, "glyph-mismatch");
+  EXPECT_EQ(mismatch->refused_page, 0);
+  EXPECT_EQ(mismatch->refused_ordinal, 1);
+  // 텍스트 객체 수 불일치 → content-mismatch
+  RedactionSurgery wrong_count = surgery;
+  wrong_count.text_counts[-1] = 9;
+  auto content = QpdfTools::redact_content(*bytes, "", {wrong_count}, true);
+  ASSERT_TRUE(content);
+  EXPECT_EQ(content->refusal, "content-mismatch");
+  // 같은 BT 에서 Td 없이 이어지는 Tj 의 끝 구간을 tail_adjust 없이 지우면 displacement
+  ShowOpRedaction tail;
+  tail.ordinal = 5;  // "(abc) Tj" — 3 코드, 같은 BT 의 "(def) Tj" 가 뒤따른다
+  tail.glyph_count = 3;
+  tail.runs.push_back({2, 1, 0.0});
+  RedactionSurgery tail_surgery;
+  tail_surgery.page_index = 0;
+  tail_surgery.text_counts[-1] = 10;
+  tail_surgery.image_counts[-1] = 0;
+  tail_surgery.show_ops[-1].push_back(tail);
+  auto displaced = QpdfTools::redact_content(*bytes, "", {tail_surgery}, true);
+  ASSERT_TRUE(displaced);
+  EXPECT_EQ(displaced->refusal, "displacement");
+  tail.tail_adjust = -1000.0;
+  tail_surgery.show_ops[-1] = {tail};
+  auto adjusted = QpdfTools::redact_content(*bytes, "", {tail_surgery}, true);
+  ASSERT_TRUE(adjusted);
+  EXPECT_TRUE(adjusted->refusal.empty()) << adjusted->refusal;
+}
+
+// 이미지 제거 (#207): Do·인라인 이미지 순번으로 지우고, 이 쪽만 쓰는 /XObject 항목은 떨어뜨리며,
+// 다른 쪽도 쓰는 이미지는 남기고 shared_images 로 센다
+TEST(QpdfTools, RedactContentRemovesImages) {
+  auto doc = PdfiumDocument::open(testdata("redact-image.pdf"));
+  ASSERT_TRUE(doc);
+  auto bytes = doc->save_to_memory();
+  ASSERT_TRUE(bytes);
+  RedactionSurgery surgery;
+  surgery.page_index = 0;
+  surgery.text_counts[-1] = 1;
+  surgery.image_counts[-1] = 3;  // Im1, Im2, 인라인
+  surgery.text_counts[0] = 1;    // Form 안
+  surgery.image_counts[0] = 1;
+  surgery.image_ordinals[-1] = {0, 1, 2};
+  surgery.image_ordinals[0] = {0};
+  auto result = QpdfTools::redact_content(*bytes, "", {surgery}, false);
+  ASSERT_TRUE(result) << result.error().message;
+  EXPECT_TRUE(result->refusal.empty()) << result->refusal;
+  EXPECT_EQ(result->images_removed, 4);
+  EXPECT_EQ(result->shared_images, 1) << "Im1 은 2쪽도 쓴다";
+  const std::string out(result->bytes.begin(), result->bytes.end());
+  EXPECT_EQ(out.find("/Im2"), std::string::npos);
+  EXPECT_EQ(out.find("/Im3"), std::string::npos);
+  EXPECT_EQ(out.find("/DeviceRGB"), std::string::npos) << "Im2 스트림이 떨어진다";
+  EXPECT_NE(out.find("/Im1"), std::string::npos);
+  // 이미지 수 불일치 → image-mismatch
+  surgery.image_counts[-1] = 2;
+  auto mismatch = QpdfTools::redact_content(*bytes, "", {surgery}, true);
+  ASSERT_TRUE(mismatch);
+  EXPECT_EQ(mismatch->refusal, "image-mismatch");
+}
+
 }  // namespace
 }  // namespace onpdf::engine

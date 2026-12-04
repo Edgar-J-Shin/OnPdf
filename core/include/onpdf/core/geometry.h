@@ -45,6 +45,14 @@ struct Rect {
   [[nodiscard]] Rect translated(double dx, double dy) const noexcept {
     return {x + dx, y + dy, w, h};
   }
+  // 합집합의 경계 사각형. 한쪽이 비어 있으면 다른 쪽
+  [[nodiscard]] Rect united(const Rect& o) const noexcept {
+    if (empty()) return o;
+    if (o.empty()) return *this;
+    const double nx = std::min(x, o.x), ny = std::min(y, o.y);
+    const double nr = std::max(right(), o.right()), nb = std::max(bottom(), o.bottom());
+    return {nx, ny, nr - nx, nb - ny};
+  }
   [[nodiscard]] bool operator==(const Rect&) const = default;
 };
 

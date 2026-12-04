@@ -1140,6 +1140,186 @@ def make_text_lines_form() -> bytes:
     return w.write(root=root, info=info, file_id=g.file_id_for("text-lines-form.pdf"))
 
 
+def make_redact_ocr() -> bytes:
+    """리댁션(#207): 쪽 절반을 덮는 회색 그라데이션 이미지 XObject + 그 위 보이지 않는(3 Tr) OCR 줄 2개 +
+    보이는 줄 1개. 숨은 글이 리댁션으로 지워지고, 이미지는 옵션에 따라 통째로 지워진다(whole_images)."""
+    w = PdfWriter()
+    pages = w.reserve()
+    helv = g.simple_font(w)
+    width, height = 64, 48
+    px = bytearray(width * height)
+    for y in range(height):
+        for x in range(width):
+            px[y * width + x] = 60 + (x * 3) % 160
+    image = w.stream(b"/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray /BitsPerComponent 8"
+                     % (width, height), bytes(px))
+    c = w.stream(b"", content(
+        "q 468 0 0 360 72 360 cm /Im1 Do Q",
+        "BT /F1 14 Tf 3 Tr 90 660 Td (Invisible OCR line one) Tj ET",
+        "BT /F1 14 Tf 3 Tr 90 630 Td (Invisible OCR line two) Tj ET",
+        "BT /F1 12 Tf 0 Tr 72 300 Td (Visible line below the scan) Tj ET",
+    ), compress=False)
+    p = g.page(w, pages, g.LETTER, c, b"<< /Font << /F1 %d 0 R >> /XObject << /Im1 %d 0 R >> >>" % (helv, image))
+    g.pages_tree(w, pages, [p])
+    root = g.catalog(w, pages)
+    info = g.info_dict(w, "Redaction: scan with hidden OCR text")
+    return w.write(root=root, info=info, file_id=g.file_id_for("redact-ocr.pdf"))
+
+
+def make_redact_image() -> bytes:
+    """리댁션(#207) 이미지: 쪽 0 은 /Im1(좌상)·/Im2(우하) Do + 인라인 이미지 + 줄 하나 + Form 1단계 안의
+    이미지·줄; 쪽 1 은 /Im1 을 다시 그린다(공유 — 쪽 0 에서 지워도 /XObject 항목·스트림이 남는다)."""
+    w = PdfWriter()
+    pages = w.reserve()
+    helv = g.simple_font(w)
+    im1 = w.stream(b"/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8",
+                   bytes([40, 200, 200, 40]))
+    im2 = w.stream(b"/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8",
+                   bytes([255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0]))
+    im3 = w.stream(b"/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8",
+                   bytes([0, 128, 128, 0]))
+    form = w.stream(b"/Type /XObject /Subtype /Form /BBox [0 0 612 792] "
+                    b"/Resources << /Font << /F1 %d 0 R >> /XObject << /Im3 %d 0 R >> >>" % (helv, im3),
+                    content("q 80 0 0 40 72 120 cm /Im3 Do Q",
+                            "BT /F1 12 Tf 200 130 Td (Form line beside the form image) Tj ET"))
+    c = w.stream(b"", content(
+        "q 120 0 0 80 72 640 cm /Im1 Do Q",
+        "q 120 0 0 80 400 300 cm /Im2 Do Q",
+        "q 60 0 0 60 300 500 cm BI /W 2 /H 2 /CS /G /BPC 8 /F /AHx ID 28c8c828> EI Q",
+        "BT /F1 12 Tf 72 560 Td (Page line between the images) Tj ET",
+        "/Fm1 Do",
+    ), compress=False)
+    p0 = g.page(w, pages, g.LETTER, c,
+                b"<< /Font << /F1 %d 0 R >> /XObject << /Im1 %d 0 R /Im2 %d 0 R /Fm1 %d 0 R >> >>" % (helv, im1, im2, form))
+    c1 = w.stream(b"", content("q 120 0 0 80 72 640 cm /Im1 Do Q",
+                               "BT /F1 12 Tf 72 560 Td (Second page draws the shared image) Tj ET"), compress=False)
+    p1 = g.page(w, pages, g.LETTER, c1, b"<< /Font << /F1 %d 0 R >> /XObject << /Im1 %d 0 R >> >>" % (helv, im1))
+    g.pages_tree(w, pages, [p0, p1])
+    root = g.catalog(w, pages)
+    info = g.info_dict(w, "Redaction: images, inline image, shared XObject")
+    return w.write(root=root, info=info, file_id=g.file_id_for("redact-image.pdf"))
+
+
+def make_redact_marked() -> bytes:
+    """리댁션(#207 리뷰 F1·F4): 대체 문자열이 붙은 마크 콘텐츠 — 인라인 /ActualText, 이름 자원
+    /Properties(/ActualText·/Alt), 구조 트리(MCID → StructElem 과 조상의 /ActualText·/Alt) — 와 Tm 으로
+    90° 돌린 가로 글. 지운 뒤 대체 문자열이 파일에 남지 않고 돌린 글도 글리프 단위로 지워져야 한다."""
+    w = PdfWriter()
+    pages = w.reserve()
+    pnum = w.reserve()
+    helv = g.simple_font(w)
+    struct_root = w.reserve()
+    p_elem = w.reserve()
+    span_elem = w.reserve()
+    w.set(span_elem, b"<< /Type /StructElem /S /Span /P %d 0 R /Pg %d 0 R /K 0 "
+                     b"/ActualText (Secret struct text) /Alt (Alt struct) >>" % (p_elem, pnum))
+    w.set(p_elem, b"<< /Type /StructElem /S /P /P %d 0 R /Pg %d 0 R /K [%d 0 R] "
+                  b"/ActualText (Parent secret) >>" % (struct_root, pnum, span_elem))
+    w.set(struct_root, b"<< /Type /StructTreeRoot /K [%d 0 R] /ParentTree << /Nums [0 [%d 0 R]] >> >>"
+                       % (p_elem, span_elem))
+    c = w.stream(b"", content(
+        "/Span << /ActualText (Secret inline text) >> BDC",
+        "BT /F1 14 Tf 72 700 Td (Inline alt line) Tj ET",
+        "EMC",
+        "/Span /P1 BDC",
+        "BT /F1 14 Tf 72 660 Td (Named alt line) Tj ET",
+        "EMC",
+        "/P << /MCID 0 >> BDC",
+        "BT /F1 14 Tf 72 620 Td (Tagged struct line) Tj ET",
+        "EMC",
+        "BT /F1 14 Tf 0 1 -1 0 500 300 Tm (Rotated line text) Tj ET",
+        "BT /F1 14 Tf 72 580 Td (Plain line stays) Tj ET",
+    ), compress=False)
+    res = (b"<< /Font << /F1 %d 0 R >> /Properties << /P1 << /ActualText (Secret named text) "
+           b"/Alt (Alt named) /MCID 7 >> >> >>" % helv)
+    g.page(w, pages, g.LETTER, c, res, num=pnum, extra=b"/StructParents 0")
+    g.pages_tree(w, pages, [pnum])
+    root = g.catalog(w, pages, b"/StructTreeRoot %d 0 R /MarkInfo << /Marked true >>" % struct_root)
+    info = g.info_dict(w, "Redaction: alternate text and rotated text")
+    return w.write(root=root, info=info, file_id=g.file_id_for("redact-marked.pdf"))
+
+
+def make_redact_shared() -> bytes:
+    """리댁션(#207) 공유 콘텐츠: 두 쪽의 /Contents 가 같은 스트림 객체를 가리킨다(생성 문서의 템플릿 쪽).
+    한 쪽을 수술하면 다른 쪽도 같은 글리프를 잃으므로 거절(shared-content)해야 한다."""
+    w = PdfWriter()
+    pages = w.reserve()
+    helv = g.simple_font(w)
+    c = w.stream(b"", content(
+        "BT /F1 14 Tf 72 700 Td (Shared content line on both pages) Tj ET",
+        "BT /F1 12 Tf 72 660 Td (Second shared line) Tj ET",
+    ), compress=False)
+    res = b"<< /Font << /F1 %d 0 R >> >>" % helv
+    p0 = g.page(w, pages, g.LETTER, c, res)
+    p1 = g.page(w, pages, g.LETTER, c, res)
+    g.pages_tree(w, pages, [p0, p1])
+    root = g.catalog(w, pages)
+    info = g.info_dict(w, "Redaction: content stream shared by two pages")
+    return w.write(root=root, info=info, file_id=g.file_id_for("redact-shared.pdf"))
+
+
+def make_redact_quote() -> bytes:
+    """리댁션(#207) 글리프 분할: 50 Tz·Tw·Tc 줄, 커닝 TJ, '·" 연산자, 같은 BT 에서 Td 없이 이어지는 두 Tj
+    (끝 구간 tail_adjust), 임베딩 CID 한글 줄(Identity-H), Type3 줄."""
+    meta = _load_font_meta()
+    w = PdfWriter()
+    pages = w.reserve()
+    helv = g.simple_font(w)
+    g1 = w.stream(b"", content("600 0 0 0 500 700 d1", "50 0 400 700 re f"))
+    g2 = w.stream(b"", content("600 0 0 0 500 700 d1", "50 0 400 350 re f"))
+    t3_tounicode = w.stream(b"", (
+        "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
+        "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
+        "/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n"
+        "1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
+        "2 beginbfchar\n<41> <0041>\n<42> <0042>\nendbfchar\n"
+        "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n").encode("latin-1"))
+    t3 = w.add(b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 600 700] /FontMatrix [0.001 0 0 0.001 0 0] "
+               b"/CharProcs << /g1 %d 0 R /g2 %d 0 R >> /Encoding << /Type /Encoding /Differences [65 /g1 /g2] >> "
+               b"/FirstChar 65 /LastChar 66 /Widths [600 600] /Resources << >> /ToUnicode %d 0 R >>" % (g1, g2, t3_tounicode))
+    text = "한글 텍스트 줄"
+    hexs, used = _cid_text(meta, text)
+    ttf = FONT_TTF.read_bytes()
+    font_file = w.stream(b"/Length1 %d" % len(ttf), ttf)
+    gid_width = {v["gid"]: v["width"] for v in meta["glyphs"].values()}
+    widths = b" ".join(b"%d [%d]" % (gid, gid_width[gid]) for gid in sorted(used))
+    bbox = b" ".join(b"%d" % v for v in meta["bbox"])
+    font_name = b"ABCDEF+" + meta["family"].encode()
+    descriptor = w.add(
+        b"<< /Type /FontDescriptor /FontName /%s /Flags 4 /FontBBox [%s] /ItalicAngle 0 /Ascent %d "
+        b"/Descent %d /CapHeight %d /StemV 80 /FontFile2 %d 0 R >>"
+        % (font_name, bbox, meta["ascent"], meta["descent"], meta["cap_height"], font_file))
+    cid_font = w.add(
+        b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /%s "
+        b"/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> "
+        b"/FontDescriptor %d 0 R /DW 1000 /W [%s] /CIDToGIDMap /Identity >>" % (font_name, descriptor, widths))
+    gid_char = sorted((v["gid"], ch) for ch, v in meta["glyphs"].items() if v["gid"] in used)
+    bfchars = "\n".join("<%04X> <%s>" % (gid, ch.encode("utf-16-be").hex().upper()) for gid, ch in gid_char)
+    tounicode = w.stream(b"", (
+        "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
+        "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
+        "/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n"
+        "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n"
+        f"{len(gid_char)} beginbfchar\n{bfchars}\nendbfchar\n"
+        "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n").encode("latin-1"))
+    type0 = w.add(b"<< /Type /Font /Subtype /Type0 /BaseFont /%s /Encoding /Identity-H /DescendantFonts [%d 0 R] "
+                  b"/ToUnicode %d 0 R >>" % (font_name, cid_font, tounicode))
+    c = w.stream(b"", content(
+        "BT /F1 14 Tf 50 Tz 2 Tw 0.5 Tc 72 720 Td (Narrow spaced words in this line) Tj ET",
+        "BT /F1 14 Tf 72 690 Td [(Kern) -500 (ing A) 250 (rray)] TJ ET",
+        "BT /F1 12 Tf 14 TL 72 660 Td (Quote first) Tj (Quote second) ' 1 0.2 (Double quote) \" ET",
+        "BT /F1 12 Tf 72 600 Td (abc) Tj (def) Tj ET",
+        f"BT /F0 18 Tf 72 560 Td {hexs} Tj ET",
+        "BT /T3 24 Tf 72 510 Td (ABAB) Tj ET",
+        "BT /F1 12 Tf 72 470 Td (Plain line that stays) Tj ET",
+    ), compress=False)
+    p = g.page(w, pages, g.LETTER, c, b"<< /Font << /F1 %d 0 R /T3 %d 0 R /F0 %d 0 R >> >>" % (helv, t3, type0))
+    g.pages_tree(w, pages, [p])
+    root = g.catalog(w, pages)
+    info = g.info_dict(w, "Redaction: glyph-level show operator splitting")
+    return w.write(root=root, info=info, file_id=g.file_id_for("redact-quote.pdf"))
+
+
 def make_text_lines_type3() -> bytes:
     """Type3 글꼴 줄(ToUnicode 있음 — 원본 글꼴 재사용 불가 → 대체 글꼴)과 임베딩 CID 한글 줄(서브셋 밖 글자는 대체)."""
     meta = _load_font_meta()

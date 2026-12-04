@@ -50,6 +50,9 @@ TEST(DesignTokens, DocumentOverlaysVisibleOnPaper) {
       EXPECT_GE(contrast_ratio(c.on_accent, c.accent), 3.0);  // 핸들 테두리
       // 종이가 캔버스와 구분된다 (라이트는 그림자, 다크는 큰 밝기 차)
       EXPECT_GE(contrast_ratio(c.page, c.canvas), 1.2);
+      // 리댁션 표시 테두리는 흰 종이 위에서 보이고, 덮개 기본 색은 종이와 확실히 구분된다 (#207)
+      EXPECT_GE(contrast_ratio(c.redaction_mark, c.page), 3.0);
+      EXPECT_GE(contrast_ratio(c.redaction_cover, c.page), 7.0);
     }
   }
 }

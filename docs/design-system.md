@@ -127,7 +127,7 @@ OnPdf 는 Qt 6 Widgets 앱이다. 버튼·입력칸·메뉴·대화상자 같은
 | `paint_page_notice` | 렌더 거부 쪽 안내 (뷰·인쇄 미리보기) |
 | `selection_pen` / `paint_handle` | 주석·줄·텍스트 상자·이미지 선택, 크기 조절 핸들 |
 | `color_swatch_icon` | 주석 색 메뉴·설정의 색 콤보 |
-| `glyph_icon` / `paint_glyph` | 주석 툴바 아이콘 (#208) — 도구 10종 + 삭제·두께·불투명도. 24 격자 선 그림(굵기 1.75, 둥근 끝), `QIconEngine` 이 그릴 때 `current()` 의 `glyph`/`glyph_disabled` 로 칠한다 |
+| `glyph_icon` / `paint_glyph` | 주석 툴바 아이콘 (#208) — 도구 11종(리댁션 #207 포함) + 삭제·두께·불투명도·리댁션 적용. 24 격자 선 그림(굵기 1.75, 둥근 끝), `QIconEngine` 이 그릴 때 `current()` 의 `glyph`/`glyph_disabled` 로 칠한다 |
 | `set_field_state` | 검색칸 "결과 없음" |
 | `style_notice_banner` | 목차 손상 안내 띠 (시스템 모양이 바뀌면 다시 칠함) |
 

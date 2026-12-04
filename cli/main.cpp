@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -48,6 +49,11 @@ int usage() {
       "                   [--no-copy] [--no-modify] [--no-annotate] [--no-forms] [--no-assemble]\n"
       "                   [--password PW]   (AES-256 암호·권한. 입력 암호는 권한 암호)\n"
       "  onpdf_cli unprotect <in.pdf> <out.pdf> --password PW        (권한 암호로 암호 해제)\n"
+      "  onpdf_cli redact <in.pdf> <out.pdf> --rect PAGE:X,Y,W,H [--rect ...] [--cover RRGGBB]\n"
+      "                   [--keep-images] [--password PW]   (PAGE 는 1부터, 쪽 포인트 왼쪽 위 "
+      "기준; "
+      "글리프·이미지를\n"
+      "                   파일에서 지우고 덮개를 그린다 #207)\n"
       "  merge·split 결과 보안 (#195): --keep-security (첫/원본 파일의 암호화 그대로) 또는\n"
       "                   protect 와 같은 --user/--owner/--print/--no-* (없으면 평문)\n"
       "  암호는 UTF-8 바이트 그대로 쓴다(qpdf 와 같다). 앱은 규격의 SASLprep(전각 → ASCII 등)을\n"
@@ -88,7 +94,45 @@ struct Args {
   std::string owner_password;
   onpdf::engine::SecurityPermissions permissions;
   bool keep_security = false;  // merge·split (#195)
+  // redact (#207)
+  std::vector<onpdf::engine::RedactionMark> rects;
+  onpdf::engine::RedactionOptions redaction;
 };
+
+// "PAGE:X,Y,W,H" (쪽은 1부터)
+bool parse_rect(std::string_view v, onpdf::engine::RedactionMark& mark) {
+  const auto colon = v.find(':');
+  if (colon == std::string_view::npos) return false;
+  int page = 0;
+  if (!parse_number(v.substr(0, colon), page) || page < 1) return false;
+  double nums[4];
+  std::string_view rest = v.substr(colon + 1);
+  for (int k = 0; k < 4; ++k) {
+    const auto comma = rest.find(',');
+    const std::string_view part = k < 3 ? rest.substr(0, comma) : rest;
+    if (k < 3 && comma == std::string_view::npos) return false;
+    try {
+      nums[k] = std::stod(std::string(part));
+    } catch (...) {
+      return false;
+    }
+    if (!std::isfinite(nums[k])) return false;
+    if (k < 3) rest = rest.substr(comma + 1);
+  }
+  mark.page = page - 1;
+  mark.rect = {nums[0], nums[1], nums[2], nums[3]};
+  return mark.rect.w > 0 && mark.rect.h > 0;
+}
+
+bool parse_color(std::string_view v, onpdf::engine::Color& color) {
+  if (v.size() != 6) return false;
+  unsigned value = 0;
+  const auto r = std::from_chars(v.data(), v.data() + v.size(), value, 16);
+  if (r.ec != std::errc{} || r.ptr != v.data() + v.size()) return false;
+  color = {static_cast<std::uint8_t>(value >> 16), static_cast<std::uint8_t>((value >> 8) & 0xFF),
+           static_cast<std::uint8_t>(value & 0xFF), 255};
+  return true;
+}
 
 bool parse_args(int argc, char** argv, Args& args) {
   if (argc < 2) return false;
@@ -139,6 +183,14 @@ bool parse_args(int argc, char** argv, Args& args) {
       args.owner_password = std::string(v);
     } else if (a == "--keep-security") {
       args.keep_security = true;
+    } else if (a == "--rect") {
+      onpdf::engine::RedactionMark mark;
+      if (!next(v) || !parse_rect(v, mark)) return false;
+      args.rects.push_back(mark);
+    } else if (a == "--cover") {
+      if (!next(v) || !parse_color(v, args.redaction.cover)) return false;
+    } else if (a == "--keep-images") {
+      args.redaction.remove_images = false;
     } else if (a == "--print" &&
                (args.command == "protect" || args.command == "merge" || args.command == "split")) {
       if (!next(v)) return false;
@@ -505,6 +557,41 @@ int cmd_security(const Args& args, bool protect) {
   return 0;
 }
 
+int cmd_redact(const Args& args) {
+  if (args.positional.size() != 2 || args.rects.empty()) return usage();
+  auto doc = PdfiumDocument::open(onpdf::path_from_utf8(args.positional[0]), args.password);
+  if (!doc) return fail(doc.error());
+  for (const auto& m : args.rects) {
+    if (m.page >= doc->page_count()) {
+      std::fprintf(stderr, "error: page %d out of range\n", m.page + 1);
+      return 2;
+    }
+  }
+  auto preview = doc->preview_redaction(args.rects, args.redaction);
+  if (!preview) return fail(preview.error());
+  bool skipped = false;
+  for (const auto& m : preview->marks) {
+    if (m.skip == onpdf::engine::RedactionSkip::kNone) continue;
+    skipped = true;
+    std::fprintf(stderr, "error: mark %d (page %d) cannot be redacted: %s\n", m.mark + 1,
+                 args.rects[static_cast<std::size_t>(m.mark)].page + 1,
+                 onpdf::engine::redaction_skip_name(m.skip));
+  }
+  if (skipped) return 1;
+  auto result = doc->redact(args.rects, args.redaction);
+  if (!result) return fail(result.error());
+  auto saved =
+      onpdf::engine::save_document_safely(*doc, onpdf::path_from_utf8(args.positional[1]), {});
+  if (!saved) return fail(saved.error());
+  int shared = 0;
+  for (const auto& p : result->pages) shared += p.shared_images;
+  std::printf("%s  redacted %d glyph(s), %d image(s)%s (%ju bytes)\n",
+              onpdf::path_to_utf8(saved->path).c_str(), result->glyphs(), result->images(),
+              shared > 0 ? " — shared image XObjects kept in the file" : "",
+              static_cast<std::uintmax_t>(saved->bytes));
+  return 0;
+}
+
 int run(int argc, char** argv) {
   Args args;
   if (!parse_args(argc, argv, args)) return usage();
@@ -521,6 +608,7 @@ int run(int argc, char** argv) {
   if (args.command == "check") return cmd_check(args);
   if (args.command == "protect") return cmd_security(args, true);
   if (args.command == "unprotect") return cmd_security(args, false);
+  if (args.command == "redact") return cmd_redact(args);
   return usage();
 }
 

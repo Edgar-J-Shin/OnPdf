@@ -717,6 +717,10 @@ Continue?</source>
         <translation>이미지(&amp;G)</translation>
     </message>
     <message>
+        <source>Re&amp;dact</source>
+        <translation>리댁션(&amp;D)</translation>
+    </message>
+    <message>
         <source>Select text or pick an annotation</source>
         <translation>텍스트를 선택하거나 주석을 고른다</translation>
     </message>
@@ -757,6 +761,10 @@ Continue?</source>
         <translation>파일을 골라 클릭한 자리에 이미지를 놓는다</translation>
     </message>
     <message>
+        <source>Mark text or an area to remove from the document (Apply Redactions removes it)</source>
+        <translation>문서에서 지울 글자나 영역을 표시합니다 (리댁션 적용이 실제로 지웁니다)</translation>
+    </message>
+    <message>
         <source>Annotation color</source>
         <translation>주석 색</translation>
     </message>
@@ -787,6 +795,22 @@ Continue?</source>
     <message>
         <source>Delete the selected annotation (Delete)</source>
         <translation>선택한 주석을 지운다 (Delete)</translation>
+    </message>
+    <message>
+        <source>Apply Redactions…</source>
+        <translation>리댁션 적용…</translation>
+    </message>
+    <message>
+        <source>Remove the text and images under the redaction marks from the document</source>
+        <translation>리댁션 표시 아래의 글자와 이미지를 문서에서 지웁니다</translation>
+    </message>
+    <message>
+        <source>Clear Redaction Marks</source>
+        <translation>리댁션 표시 모두 지우기</translation>
+    </message>
+    <message>
+        <source>Remove all redaction marks without applying</source>
+        <translation>적용하지 않고 리댁션 표시를 모두 지웁니다</translation>
     </message>
     <message>
         <source>Highlight Selection</source>
@@ -990,6 +1014,26 @@ Please use other characters.</source>
         <source>Folder for the split files</source>
         <translation>분할 파일을 저장할 폴더</translation>
     </message>
+    <message>
+        <source>Redact</source>
+        <translation>리댁션</translation>
+    </message>
+    <message>
+        <source>A signed document cannot be redacted</source>
+        <translation>서명된 문서는 리댁션할 수 없습니다</translation>
+    </message>
+    <message>
+        <source>Redaction needs the permissions (owner) password</source>
+        <translation>리댁션에는 권한(소유자) 암호가 필요합니다</translation>
+    </message>
+    <message>
+        <source>Redaction could not be verified, so nothing was changed</source>
+        <translation>리댁션 결과를 검증하지 못해 아무것도 바꾸지 않았습니다</translation>
+    </message>
+    <message>
+        <source>Could not redact: %1</source>
+        <translation>리댁션하지 못했습니다: %1</translation>
+    </message>
     <message numerus="yes">
         <source>%n file(s) with the same name will be overwritten. Continue?</source>
         <translation>
@@ -1067,8 +1111,46 @@ No files were created.</source>
         <translation>파일에서 쪽 삽입 (뒤에)...</translation>
     </message>
     <message>
+        <source>Redaction marks were cleared because pages changed</source>
+        <translation>쪽이 바뀌어 리댁션 표시를 지웠습니다</translation>
+    </message>
+    <message>
+        <source>Redaction marks on the rotated pages were cleared</source>
+        <translation>회전한 쪽의 리댁션 표시를 지웠습니다</translation>
+    </message>
+    <message>
         <source>Letter spacing could not be restored; the edited text uses default spacing</source>
         <translation>자간을 되살리지 못해 고친 글이 기본 간격으로 표시됩니다</translation>
+    </message>
+    <message numerus="yes">
+        <source>Redacted %n glyph(s)</source>
+        <translation>
+            <numerusform>글자 %n개를 지웠습니다</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n image(s)</source>
+        <translation>
+            <numerusform>이미지 %n개</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>on %n page(s)</source>
+        <translation>
+            <numerusform>(%n쪽)</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n image(s) are also used elsewhere and stay in the file</source>
+        <translation>
+            <numerusform>이미지 %n개는 다른 곳에서도 써서 파일에 남습니다</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n mark(s) could not be applied</source>
+        <translation>
+            <numerusform>표시 %n개는 적용하지 못했습니다</numerusform>
+        </translation>
     </message>
     <message>
         <source>Save As</source>
@@ -1187,6 +1269,50 @@ If you know its permissions (owner) password, you can unlock printing.</source>
     <message>
         <source>Passwords will be removed when you save</source>
         <translation>저장할 때 암호가 해제됩니다</translation>
+    </message>
+    <message>
+        <source>Redacting this document needs its permissions (owner) password.</source>
+        <translation>이 문서를 리댁션하려면 권한(소유자) 암호가 필요합니다.</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n redaction mark(s). Choose Annotate &gt; Apply Redactions to remove the content</source>
+        <translation>
+            <numerusform>리댁션 표시 %n개. 내용을 지우려면 주석 &gt; 리댁션 적용을 고르세요</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Redaction marks cleared</source>
+        <translation>리댁션 표시를 지웠습니다</translation>
+    </message>
+    <message>
+        <source>Checking redaction marks…</source>
+        <translation>리댁션 표시를 확인하는 중…</translation>
+    </message>
+    <message>
+        <source>Redaction marks changed. Choose Apply Redactions again</source>
+        <translation>리댁션 표시가 바뀌었습니다. 리댁션 적용을 다시 고르세요</translation>
+    </message>
+    <message>
+        <source>Cannot redact right now. Try again in a moment</source>
+        <translation>지금은 리댁션할 수 없습니다. 잠시 뒤 다시 시도하세요</translation>
+    </message>
+    <message>
+        <source>Redacting…</source>
+        <translation>리댁션 중…</translation>
+    </message>
+    <message>
+        <source>Redaction Marks</source>
+        <translation>리댁션 표시</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n redaction mark(s) have not been applied. Choose Annotate &gt; Apply Redactions first to remove the content.</source>
+        <translation>
+            <numerusform>적용하지 않은 리댁션 표시가 %n개 있습니다. 내용을 지우려면 먼저 주석 &gt; 리댁션 적용을 고르세요.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Discard Marks</source>
+        <translation>표시 버리기</translation>
     </message>
     <message>
         <source>This document does not allow printing</source>
@@ -1602,6 +1728,145 @@ Other pages, search, editing and saving work as usual.</source>
     <message>
         <source>This page cannot be displayed</source>
         <translation>이 쪽은 표시할 수 없습니다</translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::RedactionDialog</name>
+    <message>
+        <source>Apply Redactions</source>
+        <translation>리댁션 적용</translation>
+    </message>
+    <message>
+        <source>Cover color:</source>
+        <translation>덮개 색:</translation>
+    </message>
+    <message>
+        <source>Black</source>
+        <translation>검정</translation>
+    </message>
+    <message>
+        <source>White</source>
+        <translation>흰색</translation>
+    </message>
+    <message>
+        <source>Custom</source>
+        <translation>사용자 지정</translation>
+    </message>
+    <message>
+        <source>Remove images that overlap the marks</source>
+        <translation>표시와 겹치는 이미지 지우기</translation>
+    </message>
+    <message>
+        <source>These marks cannot be applied:</source>
+        <translation>적용할 수 없는 표시:</translation>
+    </message>
+    <message>
+        <source>Page %1, mark %2: %3</source>
+        <translation>%1쪽, 표시 %2: %3</translation>
+    </message>
+    <message>
+        <source>Apply the remaining marks</source>
+        <translation>나머지 표시만 적용</translation>
+    </message>
+    <message>
+        <source>After the document is saved, redaction cannot be undone.</source>
+        <translation>문서를 저장한 뒤에는 리댁션을 되돌릴 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>Apply</source>
+        <translation>적용</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n mark(s)</source>
+        <translation>
+            <numerusform>표시 %n개</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>on %n page(s)</source>
+        <translation>
+            <numerusform>(%n쪽)</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n glyph(s) will be removed</source>
+        <translation>
+            <numerusform>글자 %n개를 지웁니다</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n image(s) will be removed</source>
+        <translation>
+            <numerusform>이미지 %n개를 지웁니다</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n of the image(s) are also used elsewhere in the document and stay in the file</source>
+        <translation>
+            <numerusform>그 가운데 %n개는 문서의 다른 곳에서도 써서 파일에 남습니다</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n image(s) extend beyond the marks and will be removed entirely</source>
+        <translation>
+            <numerusform>이미지 %n개는 표시 밖으로 나가며 통째로 지워집니다</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Apply Remaining</source>
+        <translation>나머지 적용</translation>
+    </message>
+    <message>
+        <source>the document is signed</source>
+        <translation>서명된 문서</translation>
+    </message>
+    <message>
+        <source>the page cannot be displayed</source>
+        <translation>표시할 수 없는 쪽</translation>
+    </message>
+    <message>
+        <source>content changes are not allowed</source>
+        <translation>내용 수정 권한 없음</translation>
+    </message>
+    <message>
+        <source>text inside a form shared by several pages</source>
+        <translation>여러 쪽이 공유하는 폼 안의 글자</translation>
+    </message>
+    <message>
+        <source>text inside a nested form</source>
+        <translation>중첩된 폼 안의 글자</translation>
+    </message>
+    <message>
+        <source>the font encoding does not allow splitting the text</source>
+        <translation>글꼴 인코딩 때문에 글자를 나눌 수 없음</translation>
+    </message>
+    <message>
+        <source>vertical text</source>
+        <translation>세로쓰기</translation>
+    </message>
+    <message>
+        <source>the text structure of the page cannot be read</source>
+        <translation>쪽의 글자 구조를 읽을 수 없음</translation>
+    </message>
+    <message>
+        <source>the image structure of the page cannot be read</source>
+        <translation>쪽의 이미지 구조를 읽을 수 없음</translation>
+    </message>
+    <message>
+        <source>the page content cannot be processed</source>
+        <translation>쪽 내용을 처리할 수 없음</translation>
+    </message>
+    <message>
+        <source>the page shares its content with other pages</source>
+        <translation>쪽 내용을 다른 쪽과 공유합니다</translation>
+    </message>
+    <message>
+        <source>an annotation or form field covers the area (remove it first)</source>
+        <translation>주석이나 폼 칸이 그 영역을 덮고 있습니다 (먼저 지우세요)</translation>
+    </message>
+    <message>
+        <source>the alternate text attached to the content cannot be removed</source>
+        <translation>내용에 붙은 대체 문자열을 뺄 수 없습니다</translation>
     </message>
 </context>
 <context>

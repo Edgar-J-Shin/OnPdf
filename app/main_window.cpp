@@ -15,6 +15,7 @@
 #include "onpdf/edit/move_pages.h"
 #include "onpdf/edit/object_commands.h"
 #include "onpdf/edit/page_ops.h"
+#include "onpdf/edit/redaction_commands.h"
 #include "onpdf/edit/rotate_page.h"
 #include "onpdf/edit/text_box_commands.h"
 #include "onpdf/edit/text_line_commands.h"
@@ -30,9 +31,10 @@
 #include "form_field_editor.h"
 #include "image_import.h"
 #include "outline_panel.h"
-#include "password_prep.h"
 #include "palette.h"
+#include "password_prep.h"
 #include "print_preview_dialog.h"
+#include "redaction_dialog.h"
 #include "search_bar.h"
 #include "settings_dialog.h"
 #include "structure_options_dialog.h"
@@ -86,6 +88,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
 
@@ -529,11 +532,24 @@ void MainWindow::on_opened(const QString& path, int page_count) {
     const PendingPrintUnlock unlock = *print_unlock_;
     print_unlock_.reset();
     if (unlock.page > 0) view_->go_to_page(unlock.page);
-    if (unlock.for_security) {  // (#181)
+    if (unlock.kind == UnlockKind::kSecurity) {  // (#181)
       if (session_.handle().info().security.owner_access) {
         QTimer::singleShot(0, this, &MainWindow::show_security_dialog);
       } else {
-        prompt_print_unlock_password(tr("That is not the permissions password."), true);
+        prompt_print_unlock_password(tr("That is not the permissions password."),
+                                     UnlockKind::kSecurity);
+      }
+    } else if (unlock.kind == UnlockKind::kRedaction) {  // (#207)
+      if (session_.handle().info().security.owner_access) {
+        update_edit_actions();
+        if (QAction* redact = tool_actions_[static_cast<int>(AnnotationTool::kRedact)];
+            redact != nullptr && redact->isEnabled()) {
+          redact->setChecked(true);
+          view_->set_tool(AnnotationTool::kRedact);
+        }
+      } else {
+        prompt_print_unlock_password(tr("That is not the permissions password."),
+                                     UnlockKind::kRedaction);
       }
     } else if (session_.handle().info().print.allowed) {
       show_transient(tr("Printing unlocked"));
@@ -588,6 +604,7 @@ QString MainWindow::command_label(std::string_view id) const {
   if (id == "remove_annotation") return tr("Delete Annotation");
   if (id == "set_annotation_color") return tr("Change Annotation Color");
   if (id == "set_annotation_contents") return tr("Edit Note");
+  if (id == "redact") return tr("Redact");
   return QString::fromUtf8(id.data(), static_cast<qsizetype>(id.size()));
 }
 
@@ -648,8 +665,11 @@ void MainWindow::update_edit_actions() {
     action->setEnabled(select || can_annotate);
     action->setStatusTip(select ? QString() : annotate_tip);
   }
-  if (!can_annotate &&
-      view_->tool() != AnnotationTool::kSelect) {  // 권한을 잃으면(문서 교체) 선택 도구로
+  if (const AnnotationTool tool = view_->tool();
+      !can_annotate && tool != AnnotationTool::kSelect && tool != AnnotationTool::kText &&
+      tool != AnnotationTool::kImage &&
+      tool != AnnotationTool::kRedact) {  // 주석 권한을 잃으면(문서 교체) 선택 도구로 — 내용 수정
+                                          // 도구는 아래에서 제 권한으로 따로 본다
     tool_actions_[0]->setChecked(true);
     view_->set_tool(AnnotationTool::kSelect);
   }
@@ -685,6 +705,29 @@ void MainWindow::update_edit_actions() {
         tool_actions_[0]->setChecked(true);
         view_->set_tool(AnnotationTool::kSelect);
       }
+    }
+    if (QAction* redact_tool = tool_actions_[static_cast<int>(AnnotationTool::kRedact)];
+        redact_tool !=
+        nullptr) {  // 리댁션 (#207): 내용 수정 권한 + 서명 없음 (+ 소유자 — 도구가 해제)
+      const engine::DocumentInfo& info = session_.handle().info();
+      const bool signed_doc = has_pages && info.signature_count > 0;
+      const bool restricted = has_pages && info.security.encrypted && !info.security.owner_access;
+      const bool tool_ok = can_edit_contents && !signed_doc;
+      const bool can_redact = tool_ok && !restricted;
+      redact_tool->setEnabled(tool_ok);
+      redact_tool->setStatusTip(
+          !has_pages           ? QString()
+          : !can_edit_contents ? tr("This document does not allow content changes")
+          : signed_doc         ? tr("A signed document cannot be redacted")
+          : restricted         ? tr("Redaction needs the permissions (owner) password")
+                               : QString());
+      if (!tool_ok && view_->tool() == AnnotationTool::kRedact) {
+        tool_actions_[0]->setChecked(true);
+        view_->set_tool(AnnotationTool::kSelect);
+      }
+      const bool has_marks = !view_->redaction_marks().empty();
+      apply_redactions_action_->setEnabled(content_edits_allowed_ && can_redact && has_marks);
+      clear_redaction_marks_action_->setEnabled(has_marks);
     }
     text_tool->setEnabled(text_ok);
     text_tool->setStatusTip(
@@ -864,6 +907,18 @@ void MainWindow::on_edit_failed(onpdf::ErrorCode code, const QString& message) {
     return;
   }
   pending_insert_.reset();
+  if (last_redaction_command_) {  // 리댁션 적용 실패 (#207): 표시는 그대로 남는다
+    last_redaction_command_.reset();
+    redaction_remaining_.clear();
+    if (message.startsWith(QStringLiteral("redaction verify"))) {
+      show_transient(tr("Redaction could not be verified, so nothing was changed"));
+    } else if (message.startsWith(QStringLiteral("redaction: "))) {
+      show_transient(tr("Could not redact: %1").arg(message.mid(11)));
+    } else {
+      show_transient(tr("Could not redact: %1").arg(message));
+    }
+    return;
+  }
   if (code == ErrorCode::kPermissionDenied) {
     show_transient(
         tr("This document does not allow page extraction, so its pages cannot be inserted"));
@@ -948,14 +1003,17 @@ void MainWindow::build_annotation_ui() {
     const int icon = design::current().metrics.toolbar_icon;
     annotation_toolbar_->setIconSize(QSize(icon, icon));
   }
-  static_assert(static_cast<int>(design::Glyph::kImage) == static_cast<int>(AnnotationTool::kImage),
-                "도구 글리프는 AnnotationTool 순서를 따른다");
+  static_assert(
+      static_cast<int>(design::Glyph::kRedact) == static_cast<int>(AnnotationTool::kRedact) &&
+          static_cast<int>(design::Glyph::kRedact) + 1 == kAnnotationToolCount,
+      "도구 글리프는 AnnotationTool 순서를 따른다");
   QMenu* menu = menuBar()->addMenu(tr("A&nnotate"));
   tool_group_ = new QActionGroup(this);
   tool_group_->setExclusive(true);
-  const QString names[kAnnotationToolCount] = {
-      tr("&Select"), tr("&Highlight"), tr("&Underline"), tr("Stri&keout"), tr("&Note"),
-      tr("&Pen"),    tr("&Rectangle"), tr("&Ellipse"),   tr("&Text"),      tr("Ima&ge")};
+  const QString names[kAnnotationToolCount] = {tr("&Select"),    tr("&Highlight"), tr("&Underline"),
+                                               tr("Stri&keout"), tr("&Note"),      tr("&Pen"),
+                                               tr("&Rectangle"), tr("&Ellipse"),   tr("&Text"),
+                                               tr("Ima&ge"),     tr("Re&dact")};
   const QString tips[kAnnotationToolCount] = {
       tr("Select text or pick an annotation"),
       tr("Highlight the dragged text"),
@@ -966,7 +1024,8 @@ void MainWindow::build_annotation_ui() {
       tr("Rectangle around the dragged area"),
       tr("Ellipse in the dragged area"),
       tr("Text box at the clicked spot (becomes page content)"),
-      tr("Choose a file and place the image at the clicked spot")};
+      tr("Choose a file and place the image at the clicked spot"),
+      tr("Mark text or an area to remove from the document (Apply Redactions removes it)")};
   for (int i = 0; i < kAnnotationToolCount; ++i) {
     QAction* action =
         tool_group_->addAction(design::glyph_icon(static_cast<design::Glyph>(i)), names[i]);
@@ -975,6 +1034,11 @@ void MainWindow::build_annotation_ui() {
     action->setChecked(i == 0);
     connect(action, &QAction::triggered, this, [this, i](bool checked) {
       if (!checked) return;
+      if (static_cast<AnnotationTool>(i) ==
+          AnnotationTool::kRedact) {  // 제한 문서는 해제 먼저 (#207)
+        on_redact_tool_triggered();
+        return;
+      }
       view_->set_tool(static_cast<AnnotationTool>(i));
       if (static_cast<AnnotationTool>(i) == AnnotationTool::kText)
         ensure_font_catalog();  // 줄 수정 전에 미리 (#73)
@@ -1075,6 +1139,24 @@ void MainWindow::build_annotation_ui() {
   delete_annotation_action_->setStatusTip(tr("Delete the selected annotation (Delete)"));
   delete_annotation_action_->setEnabled(false);
   menu->addAction(delete_annotation_action_);
+  menu->addSeparator();
+  // 리댁션 (#207): 표시 → 적용
+  annotation_toolbar_->addSeparator();
+  apply_redactions_action_ = annotation_toolbar_->addAction(
+      design::glyph_icon(design::Glyph::kApplyRedaction), tr("Apply Redactions…"), this,
+      [this] { on_apply_redactions(); });
+  apply_redactions_action_->setObjectName(QStringLiteral("apply_redactions"));
+  apply_redactions_action_->setStatusTip(
+      tr("Remove the text and images under the redaction marks from the document"));
+  apply_redactions_action_->setEnabled(false);
+  menu->addAction(apply_redactions_action_);
+  clear_redaction_marks_action_ =
+      menu->addAction(tr("Clear Redaction Marks"), this, [this] { on_clear_redaction_marks(); });
+  clear_redaction_marks_action_->setObjectName(QStringLiteral("clear_redaction_marks"));
+  clear_redaction_marks_action_->setStatusTip(tr("Remove all redaction marks without applying"));
+  clear_redaction_marks_action_->setEnabled(false);
+  connect(view_, &DocumentView::redaction_marks_changed, this,
+          &MainWindow::on_redaction_marks_changed);
   menu->addSeparator();
   const engine::AnnotationKind kinds[3] = {engine::AnnotationKind::kHighlight,
                                            engine::AnnotationKind::kUnderline,
@@ -2126,7 +2208,7 @@ void MainWindow::on_split_action() {
   if (!split_action_->isEnabled() || !session_.has_document()) return;
   // 분할은 디스크의 파일을 읽는다: 수정됐으면 먼저 저장할지 묻는다 (저장 안 함이면 디스크 상태로
   // 나눈다)
-  if (document_modified()) {
+  if (document_modified() || !view_->redaction_marks().empty()) {
     maybe_save([this] { prompt_split(); });
     return;
   }
@@ -2332,8 +2414,10 @@ void MainWindow::on_document_changed(const onpdf::engine::ChangeSet& change) {
     page_spin_->setRange(
         1, std::max(1, n));  // 뷰 재구성이 current_page_changed 로 값을 넣기 전에 범위를 넓힌다
     page_total_label_->setText(tr("/ %1").arg(n));
+    const bool had_marks = !view_->redaction_marks().empty();  // rebuild_pages 가 비운다 (#207)
     view_->rebuild_pages(change.focus_page >= 0 ? change.focus_page
                                                 : std::max(0, view_->current_page()));
+    if (had_marks) show_transient(tr("Redaction marks were cleared because pages changed"));
     thumbnail_panel_->reset_pages(std::max(0, view_->current_page()));
     thumbnail_panel_->select_pages(
         change.selected_pages);    // 옮긴·넣은·되살린 쪽을 다시 선택해 연속 조작이 이어진다
@@ -2342,6 +2426,9 @@ void MainWindow::on_document_changed(const onpdf::engine::ChangeSet& change) {
   } else {
     view_->invalidate_pages(change.pages, !change.new_sizes.empty());
     thumbnail_panel_->invalidate_pages(change.pages);
+    // 쪽 회전: 표시의 쪽 포인트 좌표가 더는 맞지 않는다 (#207)
+    if (!change.new_sizes.empty() && view_->remove_redaction_marks_on(change.pages))
+      show_transient(tr("Redaction marks on the rotated pages were cleared"));
   }
   // 검색 결과 사각형은 이전 모양 기준 → 같은 검색어로 다시 찾는다
   if (search_ && search_->active() && !search_bar_->query().trimmed().isEmpty()) {
@@ -2362,6 +2449,30 @@ void MainWindow::on_document_changed(const onpdf::engine::ChangeSet& change) {
     // 편집은 됐지만 PDFium 재생성으로 사라진 자간을 다시 넣지 못했다 (#87)
     statusBar()->showMessage(
         tr("Letter spacing could not be restored; the edited text uses default spacing"), 6000);
+  }
+  if (last_redaction_command_) {  // 리댁션 적용 완료 (#207): 적용한 표시는 지우고 결과를 알린다
+    const engine::RedactionResult& result = last_redaction_command_->result();
+    std::set<int> pages;
+    int shared = 0;
+    for (const auto& p : result.pages) {
+      pages.insert(p.page);
+      shared += p.shared_images;
+    }
+    QString text = tr("Redacted %n glyph(s)", nullptr, result.glyphs()) + QLatin1String(", ") +
+                   tr("%n image(s)", nullptr, result.images()) + QLatin1Char(' ') +
+                   tr("on %n page(s)", nullptr, static_cast<int>(pages.size()));
+    if (shared > 0) {
+      text += QLatin1String(". ") +
+              tr("%n image(s) are also used elsewhere and stay in the file", nullptr, shared);
+    }
+    if (!redaction_remaining_.empty()) {
+      text += QLatin1String(". ") + tr("%n mark(s) could not be applied", nullptr,
+                                       static_cast<int>(redaction_remaining_.size()));
+    }
+    last_redaction_command_.reset();
+    view_->set_redaction_marks(std::move(redaction_remaining_));
+    redaction_remaining_.clear();
+    statusBar()->showMessage(text, 8000);
   }
   refresh_status();
 }
@@ -2456,6 +2567,14 @@ bool MainWindow::start_save(const QString& path, std::function<void()> then) {
 
 void MainWindow::maybe_save(std::function<void()> then) {
   settle_form_edits();  // 입력 중인 칸도 "저장하지 않은 변경" 에 들어간다 (#51)
+  if (session_.has_document() && !view_->redaction_marks().empty()) {  // (#207)
+    if (!confirm_discard_redaction_marks()) return;
+    // 뒤의 저장 질문을 취소하면 표시도 남아야 한다 → 실제로 이어 갈 때 지운다
+    then = [this, then = std::move(then)] {
+      view_->clear_redaction_marks();
+      then();
+    };
+  }
   if (!session_.has_document() || !document_modified()) {
     then();
     return;
@@ -2491,7 +2610,8 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     event->ignore();
     return;
   }
-  if (allow_close_ || !session_.has_document() || !document_modified()) {
+  if (allow_close_ || !session_.has_document() ||
+      (!document_modified() && view_->redaction_marks().empty())) {
     if (saving_) {  // 저장이 끝날 때까지 닫지 않는다 (원본 교체 중)
       event->ignore();
       return;
@@ -2582,7 +2702,7 @@ void MainWindow::offer_print_unlock() {
   maybe_save([this] { prompt_print_unlock_password(QString()); });
 }
 
-void MainWindow::prompt_print_unlock_password(const QString& note, bool for_security) {
+void MainWindow::prompt_print_unlock_password(const QString& note, UnlockKind kind) {
   if (!session_.has_document()) return;
   QInputDialog dialog(this);
   dialog.setObjectName(QStringLiteral("print_unlock_password"));
@@ -2594,7 +2714,7 @@ void MainWindow::prompt_print_unlock_password(const QString& note, bool for_secu
   if (dialog.exec() != QDialog::Accepted) return;
   // 같은 파일을 그 암호로 다시 연다. 소유자 암호면 PDFium 이 권한 비트를 전부 켠다. 틀리면 세션이
   // 기존 문서를 유지한 채 password_required 를, 사용자 암호면 opened 를 보낸다
-  print_unlock_ = PendingPrintUnlock{std::max(0, view_->current_page()), for_security};
+  print_unlock_ = PendingPrintUnlock{std::max(0, view_->current_page()), kind};
   session_.open(session_.path(), dialog.textValue());
 }
 
@@ -2625,7 +2745,7 @@ void MainWindow::on_security_action() {
     box.setEscapeButton(cancel);
     box.exec();
     if (box.clickedButton() != enter) return;
-    maybe_save([this] { prompt_print_unlock_password(QString(), true); });
+    maybe_save([this] { prompt_print_unlock_password(QString(), UnlockKind::kSecurity); });
     return;
   }
   show_security_dialog();
@@ -2655,6 +2775,150 @@ void MainWindow::show_security_dialog() {
   update_edit_actions();
   show_transient(chosen.encrypted() ? tr("Security settings will be applied when you save")
                                     : tr("Passwords will be removed when you save"));
+}
+
+// ---------------------------------------------------------------- 리댁션 (#207)
+
+void MainWindow::on_redact_tool_triggered() {
+  if (!session_.has_document()) {
+    tool_actions_[0]->setChecked(true);
+    return;
+  }
+  const engine::DocumentInfo& info = session_.handle().info();
+  if (info.security.encrypted && !info.security.owner_access) {
+    // 사용자 암호로 연 제한 문서: 권한 암호로 다시 연다 (보안 변경과 같은 흐름, #185 규칙)
+    tool_actions_[0]->setChecked(true);
+    view_->set_tool(AnnotationTool::kSelect);
+    QMessageBox box(QMessageBox::Question, tr("Redact"),
+                    tr("Redacting this document needs its permissions (owner) password."),
+                    QMessageBox::NoButton, this);
+    box.setObjectName(QStringLiteral("redaction_unlock_question"));
+    QPushButton* enter = box.addButton(tr("Enter Permissions Password…"), QMessageBox::AcceptRole);
+    QPushButton* cancel = box.addButton(tr("Cancel"), QMessageBox::RejectRole);
+    box.setDefaultButton(enter);
+    box.setEscapeButton(cancel);
+    box.exec();
+    if (box.clickedButton() != enter) return;
+    maybe_save([this] { prompt_print_unlock_password(QString(), UnlockKind::kRedaction); });
+    return;
+  }
+  view_->set_tool(AnnotationTool::kRedact);
+}
+
+void MainWindow::on_redaction_marks_changed(int count) {
+  update_edit_actions();
+  if (count > 0 && view_->tool() == AnnotationTool::kRedact) {
+    show_transient(
+        tr("%n redaction mark(s). Choose Annotate > Apply Redactions to remove the "
+           "content",
+           nullptr, count));
+  }
+}
+
+void MainWindow::on_clear_redaction_marks() {
+  if (view_->redaction_marks().empty()) return;
+  view_->clear_redaction_marks();
+  show_transient(tr("Redaction marks cleared"));
+}
+
+void MainWindow::on_apply_redactions() {
+  if (apply_redactions_action_ == nullptr || !apply_redactions_action_->isEnabled()) return;
+  if (!session_.has_document() || redaction_preview_pending_ || last_redaction_command_) return;
+  settle_form_edits();
+  std::vector<engine::RedactionMark> marks = view_->redaction_marks();
+  if (marks.empty()) return;
+  engine::RedactionOptions options;
+  options.cover = settings_->redaction_color();
+  options.remove_images = settings_->redaction_remove_images();
+  redaction_preview_pending_ = true;
+  redaction_preview_generation_ = view_->redaction_marks_generation();
+  show_transient(tr("Checking redaction marks…"));
+  UiDispatcher* dispatcher = &dispatcher_;
+  QPointer<MainWindow> self(this);
+  const int generation = document_generation_;
+  session_.handle().preview_redaction(
+      marks, options, engine::Priority::kHigh,
+      // 워커 스레드: 메인으로 넘기기만
+      [dispatcher, self, generation, marks, options](Result<engine::RedactionPreview> preview) {
+        auto shared = std::make_shared<Result<engine::RedactionPreview>>(std::move(preview));
+        dispatcher->post_to(self, [generation, marks, options, shared](MainWindow* window) {
+          window->on_redaction_preview(generation, marks, options, std::move(*shared));
+        });
+      });
+}
+
+void MainWindow::on_redaction_preview(int generation, std::vector<engine::RedactionMark> marks,
+                                      engine::RedactionOptions options,
+                                      Result<engine::RedactionPreview> preview) {
+  redaction_preview_pending_ = false;
+  if (generation != document_generation_ || !session_.has_document()) return;
+  if (!preview) {
+    show_transient(tr("Could not redact: %1").arg(QString::fromStdString(preview.error().message)));
+    return;
+  }
+  // 그 사이(워커 왕복·모달 대화상자 동안) 표시가 바뀌었으면 — 지우기·추가·쪽 구조 편집·문서 교체 —
+  // 옛 사각형을 적용하지 않고 다시 요청하게 한다
+  const auto marks_unchanged = [this, generation] {
+    return session_.has_document() && generation == document_generation_ &&
+           view_->redaction_marks_generation() == redaction_preview_generation_;
+  };
+  if (!marks_unchanged()) {
+    show_transient(tr("Redaction marks changed. Choose Apply Redactions again"));
+    return;
+  }
+  RedactionDialog dialog(*preview, marks, options, this);
+  if (dialog.exec() != QDialog::Accepted) {
+    show_transient(QString());
+    return;
+  }
+  if (!marks_unchanged()) {
+    show_transient(tr("Redaction marks changed. Choose Apply Redactions again"));
+    return;
+  }
+  const engine::RedactionOptions chosen = dialog.options();
+  settings_->set_redaction_color(chosen.cover);
+  settings_->set_redaction_remove_images(chosen.remove_images);
+  std::vector<engine::RedactionMark> apply;
+  std::vector<bool> applied(marks.size(), false);
+  for (int index : dialog.apply_indices()) {
+    if (index < 0 || index >= static_cast<int>(marks.size())) continue;
+    apply.push_back(marks[static_cast<std::size_t>(index)]);
+    applied[static_cast<std::size_t>(index)] = true;
+  }
+  if (apply.empty()) return;
+  if (!content_edits_allowed_ || edit_->busy() || saving_) {
+    show_transient(tr("Cannot redact right now. Try again in a moment"));
+    return;
+  }
+  redaction_remaining_.clear();
+  for (std::size_t i = 0; i < marks.size(); ++i) {
+    if (!applied[i]) redaction_remaining_.push_back(marks[i]);
+  }
+  last_redaction_command_ =
+      std::make_shared<edit::ApplyRedactionsCommand>(std::move(apply), chosen);
+  show_transient(tr("Redacting…"));
+  if (!edit_->run(last_redaction_command_)) {
+    last_redaction_command_.reset();
+    redaction_remaining_.clear();
+    show_transient(tr("Cannot redact right now. Try again in a moment"));
+  }
+}
+
+bool MainWindow::confirm_discard_redaction_marks() {
+  const int count = static_cast<int>(view_->redaction_marks().size());
+  if (count == 0) return true;
+  QMessageBox box(QMessageBox::Warning, tr("Redaction Marks"),
+                  tr("%n redaction mark(s) have not been applied. Choose Annotate > Apply "
+                     "Redactions first to remove the content.",
+                     nullptr, count),
+                  QMessageBox::NoButton, this);
+  box.setObjectName(QStringLiteral("redaction_pending"));
+  QPushButton* discard = box.addButton(tr("Discard Marks"), QMessageBox::DestructiveRole);
+  QPushButton* cancel = box.addButton(tr("Cancel"), QMessageBox::RejectRole);
+  box.setDefaultButton(cancel);
+  box.setEscapeButton(cancel);
+  box.exec();
+  return box.clickedButton() == discard;
 }
 
 bool MainWindow::print_with(QPrinter& printer) {
@@ -2978,10 +3242,10 @@ void MainWindow::on_password_required(const QString& path) {
     fail_screenshot(QStringLiteral("password required"));
     return;
   }
-  if (print_unlock_) {  // 권한 암호가 틀렸다 — 기존 문서는 그대로다 (#23)
-    const bool for_security = print_unlock_->for_security;  // (#181)
+  if (print_unlock_) {                            // 권한 암호가 틀렸다 — 기존 문서는 그대로다 (#23)
+    const UnlockKind kind = print_unlock_->kind;  // (#181·#207)
     print_unlock_.reset();
-    prompt_print_unlock_password(tr("Wrong password."), for_security);
+    prompt_print_unlock_password(tr("Wrong password."), kind);
     return;
   }
   QInputDialog dialog(this);  // 이름을 붙여 테스트가 찾는다 (#181)

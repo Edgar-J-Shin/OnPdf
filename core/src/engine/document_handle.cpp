@@ -412,6 +412,26 @@ std::future<Result<Point>> DocumentHandle::resolve_location(int page_index, Poin
   });
 }
 
+TaskHandle DocumentHandle::preview_redaction(
+    std::vector<RedactionMark> marks, RedactionOptions options, Priority priority,
+    std::function<void(Result<RedactionPreview>)> on_done) const {
+  return DocumentHandleAccess::post_document_task<RedactionPreview>(
+      *this, priority, TaskKind::kQuery, -1,
+      [marks = std::move(marks), options](PdfiumDocument& doc) {
+        return doc.preview_redaction(marks, options);
+      },
+      std::move(on_done));
+}
+
+std::future<Result<RedactionPreview>> DocumentHandle::preview_redaction(
+    std::vector<RedactionMark> marks, RedactionOptions options, Priority priority) const {
+  return DocumentHandleAccess::to_future<RedactionPreview>(
+      [marks = std::move(marks), options, priority,
+       this](std::function<void(Result<RedactionPreview>)> cb) {
+        return preview_redaction(marks, options, priority, std::move(cb));
+      });
+}
+
 TaskHandle DocumentHandle::modify(std::function<Result<ChangeSet>(EditableDocument&)> edit,
                                   std::function<void(Result<ChangeSet>)> on_done) const {
   return DocumentHandleAccess::post_document_task<ChangeSet>(
