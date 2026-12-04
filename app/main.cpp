@@ -27,6 +27,7 @@
 #include <QDir>
 #include <QLocale>
 #include <QString>
+#include <QTemporaryDir>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -112,9 +113,21 @@ int main(int argc, char** argv) {
   // 충돌 보고 (#131): 워커(크래시가 날 수 있는 스레드)보다 먼저 설치. 점검·스크린샷 모드는 사용자
   // 폴더를 더럽히지 않게 임시 보고 폴더
   const bool check_mode = parser.isSet(screenshot) || parser.isSet(self_test);
+  // 점검·스크린샷 모드는 사용자 설정도 건드리지 않는다 (#213): 파일을 열면 세션 표식·최근 파일·
+  // 마지막 폴더를 쓰는데, 점검은 closeEvent 없이 끝나 표식이 남아 다음 실행에 충돌 안내가 뜬다.
+  // 실행마다 새 임시 INI (앱 테스트와 같은 방식) — 창보다 먼저 만들어 창이 소멸한 뒤 지워진다
+  std::optional<QTemporaryDir> check_settings;
   if (check_mode) {
     onpdf::app::set_report_dir_override(
         QDir::temp().filePath(QStringLiteral("onpdf-check-reports")));
+    check_settings.emplace(QDir::temp().filePath(QStringLiteral("onpdf-check-XXXXXX")));
+    if (!check_settings->isValid()) {
+      std::fprintf(stderr, "cannot create a temporary settings folder: %s\n",
+                   qPrintable(check_settings->errorString()));
+      return 1;
+    }
+    onpdf::app::Settings::set_default_path(
+        check_settings->filePath(QStringLiteral("settings.ini")));
   }
   {
     const auto dir = onpdf::path_from_utf8(onpdf::app::report_dir().absolutePath().toStdString());
