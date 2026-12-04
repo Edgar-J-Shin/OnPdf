@@ -159,7 +159,7 @@ Qt 가 필요한 기능이 core 에 들어가려 하면, core 에 순수 C++ 인
 ### 렌더링 (구현: core/view + app/DocumentView)
 - 쪽을 512×512 타일로 나눠 `PdfiumDocument::render_region`(`FPDF_RenderPageBitmapWithMatrix`, 회전 0 기준 — `page_size` 가 /Rotate 반영) 으로 그리고 `TileCache`(기본 256MB LRU) 에 보관
 - `TileScheduler::update(viewport)` 가 보이는 타일·쪽 미리보기(배율 1/8, 4,096pt 초과 쪽은 `preview_scale_q_for` 로 낮춤)를 kHigh, 앞뒤 1쪽(타일 ≤32개일 때)을 kLow 로 요청하고 밀려난 요청은 `TaskHandle::cancel`
-- 뷰는 쪽 배경 → 미리보기 → 이전 배율 타일(늘려 그림) → 현재 배율 타일 순으로 그려 확대·스크롤 중 빈 화면이 없다
+- 뷰는 쪽 배경 → 미리보기 → 이전 배율 타일(늘려 그림) → **편집 전 타일** → 현재 배율 타일 순으로 그려 확대·스크롤·편집 중 빈 화면이 없다. 편집 전 타일(#219): `invalidate_pages` 가 쪽의 타일을 지우기 전에 `stale_tiles_` 로 옮기고, 빠진 타일이 있을 때만 대체로 그린다 — 보이는 타일이 다 오면(빠진 것 없음) 버리고, 화면 밖으로 나간 쪽은 `schedule_update` 가 버린다. 쪽 크기가 바뀐 편집(회전)·구조 편집·문서 교체는 바로 버린다. 썸네일도 `Entry::stale` 로 옛 그림을 그리며 다시 요청하고 그 행만 `page_changed`(크기가 바뀌면 `relayout`)
 - 링크·목차 대상: 링크는 텍스트 추출 때 대상 위치를 쪽 포인트(`Link::location`)로 바로 변환한다. 목차는 항목이 많아 로드 때 쪽을 열지 않고 `user_location`(사용자 좌표)만 두며, 이동할 때 `MainWindow::navigate_to` 가 `resolve_location`(kHigh) 으로 변환
 - 현재 쪽: `go_to_page`·`scroll_to_page_point` 직후 스크롤 값이 그대로인 동안은 이동한 쪽(이동 고정 쪽), 그 밖에는 뷰포트 중앙 쪽. 짧은 쪽·문서 끝에서도 쪽 번호가 유지된다
 - 텍스트 인덱스가 없는 쪽의 드래그 지점은 보류했다가 인덱스 도착 시 다시 계산한다. 선택 변경은 선택 사각형 영역만 다시 그린다

@@ -63,6 +63,7 @@ void DocumentView::set_document(const engine::DocumentHandle& handle, UiDispatch
   scheduler_.reset();
   source_.reset();
   cache_.clear();
+  stale_tiles_.clear();
   ++doc_generation_;
   handle_ = handle;
   dispatcher_ = &dispatcher;
@@ -126,6 +127,18 @@ void DocumentView::invalidate_pages(const std::vector<int>& pages, bool sizes_ch
   text_requested_.clear();
   bool selection_hit = false;
   for (int page : pages) {
+    // 새 타일이 올 때까지 옛 그림을 대체 그림으로 남긴다 (#219). 크기가 바뀐 쪽(회전)은 모양이
+    // 맞지 않아 버린다. 같은 키는 새 것으로 (연달아 편집해도 쌓이지 않는다)
+    if (sizes_changed) {
+      stale_tiles_.erase(page);
+    } else {
+      auto& stale = stale_tiles_[page];
+      for (auto& tile : cache_.tiles_for_page(page)) {
+        std::erase_if(stale, [&](const auto& s) { return s.first == tile.first; });
+        stale.push_back(std::move(tile));
+      }
+      if (stale.empty()) stale_tiles_.erase(page);
+    }
     cache_.remove_page(page);
     text_cache_.erase(page);
     annot_cache_.erase(page);
@@ -223,6 +236,7 @@ void DocumentView::rebuild_pages(int keep_page) {
   text_requested_.clear();
   text_cache_.clear();
   cache_.clear();
+  stale_tiles_.clear();
   annot_cache_.clear();
   for (auto& [page, task] : annot_requested_) task.cancel();
   annot_requested_.clear();
@@ -293,6 +307,7 @@ void DocumentView::clear_document(const QString& placeholder) {
   clear_redaction_marks();
   layout_.reset();
   cache_.clear();
+  stale_tiles_.clear();
   ++doc_generation_;
   handle_ = engine::DocumentHandle{};
   text_cache_.clear();
@@ -487,6 +502,12 @@ void DocumentView::update_scrollbars() {
 
 void DocumentView::schedule_update() {
   if (!scheduler_) return;
+  if (!stale_tiles_.empty() && layout_) {  // 화면 밖으로 나간 쪽의 편집 전 그림은 버린다 (#219)
+    const std::vector<int> visible = layout_->pages_in(viewport_doc());
+    std::erase_if(stale_tiles_, [&](const auto& entry) {
+      return std::find(visible.begin(), visible.end(), entry.first) == visible.end();
+    });
+  }
   scheduler_->update(viewport_doc());
   request_text_indexes();
   place_form_editor();  // 스크롤·확대·크기 변경 때 칸을 따라간다
@@ -603,20 +624,33 @@ void DocumentView::paint_page(QPainter& painter, int page, const QRectF& page_lo
 
   // 2. 빠진 타일이 있을 때만 대체 타일(미리보기·이전 배율)을 뷰포트와 교차하는 것만 늘려 그린다.
   //    흐린 것(작은 배율)부터 그려 선명한 것이 위에 오게 한다
+  const auto draw_fallback = [&](const view::TileKey& key,
+                                 const std::shared_ptr<const onpdf::Bitmap>& bitmap) {
+    const double factor = cur / view::dequantize_scale(key.scale_q);
+    const onpdf::Rect src = view::tile_rect_px(key, pt);
+    const onpdf::Rect in_cur{src.x * factor, src.y * factor, src.w * factor, src.h * factor};
+    if (!in_cur.intersects(vis)) return;
+    const QRectF target(page_logical.x() + in_cur.x / d, page_logical.y() + in_cur.y / d,
+                        in_cur.w / d, in_cur.h / d);
+    painter.drawImage(target, to_qimage_shared(bitmap, 1.0));  // 복사 없음
+  };
+  const auto by_scale = [](const auto& a, const auto& b) {
+    return a.first.scale_q < b.first.scale_q;
+  };
+  const auto stale = stale_tiles_.find(page);
   if (missing) {
     auto others = cache_.tiles_for_page(page);
-    std::sort(others.begin(), others.end(),
-              [](const auto& a, const auto& b) { return a.first.scale_q < b.first.scale_q; });
+    std::sort(others.begin(), others.end(), by_scale);
     for (const auto& [key, bitmap] : others) {
-      if (key.scale_q == scale_q) continue;
-      const double factor = cur / view::dequantize_scale(key.scale_q);
-      const onpdf::Rect src = view::tile_rect_px(key, pt);
-      const onpdf::Rect in_cur{src.x * factor, src.y * factor, src.w * factor, src.h * factor};
-      if (!in_cur.intersects(vis)) continue;
-      const QRectF target(page_logical.x() + in_cur.x / d, page_logical.y() + in_cur.y / d,
-                          in_cur.w / d, in_cur.h / d);
-      painter.drawImage(target, to_qimage_shared(bitmap, 1.0));  // 복사 없음
+      if (key.scale_q != scale_q) draw_fallback(key, bitmap);
     }
+    // 편집 전 그림 (#219): 새 미리보기보다 선명해 그 위에, 새 현재 배율 타일(3) 아래에
+    if (stale != stale_tiles_.end()) {
+      std::stable_sort(stale->second.begin(), stale->second.end(), by_scale);
+      for (const auto& [key, bitmap] : stale->second) draw_fallback(key, bitmap);
+    }
+  } else if (stale != stale_tiles_.end()) {
+    stale_tiles_.erase(stale);  // 보이는 타일이 다 왔다
   }
 
   // 3. 현재 배율 타일
