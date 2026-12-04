@@ -1031,12 +1031,26 @@ Please use other characters.</source>
         <translation>리댁션에는 권한(소유자) 암호가 필요합니다</translation>
     </message>
     <message>
+        <source>This line mixes fonts, sizes or colors.
+Editing it applies the style of its first part (%1, %2 pt) to the whole line.</source>
+        <translation>이 줄에는 서로 다른 글꼴·크기·색이 섞여 있습니다.
+수정하면 줄 전체가 첫 부분의 서식(%1, %2pt)으로 바뀝니다.</translation>
+    </message>
+    <message>
+        <source>Edit Anyway</source>
+        <translation>그래도 수정</translation>
+    </message>
+    <message>
         <source>Redaction could not be verified, so nothing was changed</source>
         <translation>리댁션 결과를 검증하지 못해 아무것도 바꾸지 않았습니다</translation>
     </message>
     <message>
         <source>Could not redact: %1</source>
         <translation>리댁션하지 못했습니다: %1</translation>
+    </message>
+    <message>
+        <source>mixed colors</source>
+        <translation>색 섞임</translation>
     </message>
     <message numerus="yes">
         <source>%n file(s) with the same name will be overwritten. Continue?</source>

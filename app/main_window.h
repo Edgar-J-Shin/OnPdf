@@ -287,6 +287,8 @@ class MainWindow : public QMainWindow {
                         std::optional<double> size, std::optional<engine::Color> color,
                         std::shared_ptr<const edit::FontFace> fallback_face);
   void announce_line_edit();  // 줄 수정 Command 가 끝나면 새 상자를 고르고 대체 글꼴 안내
+  // 글꼴·크기·색이 섞인 줄은 줄 전체가 첫 부분 서식이 된다 — 수정 전에 묻는다 (#238). true = 진행
+  bool confirm_mixed_line(const engine::TextLineInfo& info);
   [[nodiscard]] QString line_reason_text(const engine::TextLineInfo& info) const;
   bool replace_selected_text(
       std::optional<QString> utf8, std::optional<double> size, std::optional<engine::Color> color,

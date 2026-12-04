@@ -811,6 +811,23 @@ bool MainWindow::warn_signature_once() {
   return true;
 }
 
+bool MainWindow::confirm_mixed_line(const engine::TextLineInfo& info) {
+  if (!info.mixed_fonts && !info.mixed_colors) return true;
+  // 서식 구간을 지키는 수정은 #239 — 그때까지는 줄 전체가 첫 객체의 글꼴·크기·색으로 바뀐다
+  QMessageBox box(QMessageBox::Question, tr("Edit Line"),
+                  tr("This line mixes fonts, sizes or colors.\nEditing it applies the style of its "
+                     "first part (%1, %2 pt) to the whole line.")
+                      .arg(QString::fromStdString(info.font_name))
+                      .arg(info.font_size, 0, 'f', 1),
+                  QMessageBox::NoButton, this);
+  box.setObjectName(QStringLiteral("mixed_line_confirm"));
+  QPushButton* go = box.addButton(tr("Edit Anyway"), QMessageBox::AcceptRole);
+  QPushButton* cancel = box.addButton(tr("Cancel"), QMessageBox::RejectRole);
+  box.setDefaultButton(cancel);
+  box.exec();
+  return box.clickedButton() == go;
+}
+
 bool MainWindow::delete_pages(std::vector<int> pages) {
   if (!delete_pages_action_->isEnabled() || !view_->has_document()) return false;
   pages = edit::normalize_pages(std::move(pages));
@@ -1274,8 +1291,9 @@ void MainWindow::set_annotation_color(engine::Color color) {
       return;
     }
     if (line->info.color.r == color.r && line->info.color.g == color.g &&
-        line->info.color.b == color.b)
+        line->info.color.b == color.b && !line->info.mixed_colors)
       return;
+    if (!confirm_mixed_line(line->info)) return;
     run_line_replace(
         line->page, line->info.id, std::nullopt, std::nullopt, color,
         fallback_font_for(line->info.font_name, QString::fromStdString(line->info.text)));
@@ -1441,6 +1459,10 @@ void MainWindow::set_text_size(double size) {
       return;
     }
     if (std::abs(line->info.font_size - size) < 0.01) return;
+    if (!confirm_mixed_line(line->info)) {
+      update_property_buttons();  // 콤보를 줄 크기로 되돌린다
+      return;
+    }
     run_line_replace(
         line->page, line->info.id, std::nullopt, size, std::nullopt,
         fallback_font_for(line->info.font_name, QString::fromStdString(line->info.text)));
@@ -1862,6 +1884,7 @@ void MainWindow::on_text_line_selected(bool has, int, const engine::TextLineInfo
                  .arg(QString::fromStdString(info.font_name))
                  .arg(info.font_size, 0, 'f', 1);
     if (info.mixed_fonts) parts << tr("mixed fonts");
+    if (info.mixed_colors) parts << tr("mixed colors");
     if (!info.font_embedded || info.font_type3) parts << tr("Edited with a substitute font");
     parts << QString::fromStdString(info.text).left(60);
     text = parts.join(QStringLiteral(" · "));
@@ -1898,6 +1921,7 @@ void MainWindow::on_text_line_edit_requested(int page, const engine::TextLineInf
     show_transient(line_reason_text(info));
     return;
   }
+  if (!confirm_mixed_line(info)) return;  // 글을 쓰기 전에 묻는다
   for (;;) {
     AnnotationDialog dialog(tr("Edit Line"), QString::fromStdString(info.text), this);
     dialog.setObjectName(QStringLiteral("text_input"));

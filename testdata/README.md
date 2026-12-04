@@ -57,6 +57,7 @@
 | `text-lines-type3.pdf` | ok |  | 1 | gen | Apache-2.0 | Type3 줄(대체 글꼴)·임베딩 CID 한글 줄(원본 글꼴 재사용)·보이지 않는 3 Tr 줄(불가)·행렬 배율 줄 1 Tf+Tm 18(#141) |
 | `text-lines-kern.pdf` | ok |  | 1 | gen | Apache-2.0 | 줄 폭 맞춤(#77): TJ 넓힘·Tc 자간·끝 공백·좁힘 커닝·보통·큰 자간(한계)·배열 문자열 하나 TJ 줄 |
 | `text-lines-split.pdf` | ok |  | 1 | gen | Apache-2.0 | /Contents 배열이 피연산자와 연산자 사이에서 나뉜 쪽(Word·LiveCycle 식, #81): 이어 붙여 세고 스트림별로 지운다 |
+| `text-lines-color.pdf` | ok |  | 1 | gen | Apache-2.0 | 색이 섞인 줄(#238): 같은 Helvetica 줄에서 가운데 `red` 만 빨강, 둘째 줄은 한 색(파랑) — 줄 수정 전 확인 창 |
 | `pattern-bomb.pdf` | ok |  | 4 | gen | Apache-2.0 | 렌더 위험(#121): 1쪽 정상(36pt 스텝 패턴), 2쪽 /XStep 0.001 타일링 패턴 폭탄, 3쪽 Form XObject 안 폭탄, 4쪽 Square 주석 AP 안 폭탄 — 2~4쪽 렌더는 kRenderRefused |
 | `redact-ocr.pdf` | ok |  | 1 | gen | Apache-2.0 | 리댁션(#207): 쪽 절반 회색 이미지 + 보이지 않는 3 Tr OCR 줄 2개 + 보이는 줄 — 숨은 글 제거, 이미지 통째 제거(whole_images) |
 | `redact-image.pdf` | ok |  | 2 | gen | Apache-2.0 | 리댁션(#207) 이미지: /Im1(2쪽과 공유)·/Im2·인라인 BI…EI·Form 1단계 안 /Im3 + 줄 — 비공유 /XObject 정리, 공유는 유지 |
