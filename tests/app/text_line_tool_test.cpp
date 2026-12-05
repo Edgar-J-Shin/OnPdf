@@ -338,6 +338,100 @@ TEST_F(TextLineToolTest, EmbeddedRunsAreKeptWhenEditing) {
   }));
 }
 
+// 문단 리플로우 (#248): 문단에 속한 줄을 세 번 클릭하면 문단이 골라지고(상태 표시줄 "문단 · 4줄"),
+// Enter 로 문단 글을 고치면 다시 줄바꿈된 문단 상자가 된다. 그 상자를 다시 고쳐도 문단이다
+TEST_F(TextLineToolTest, TripleClickSelectsParagraphAndEditReflows) {
+  open_copy("text-paragraphs.pdf");
+  ASSERT_TRUE(wait_lines(0));
+  ASSERT_TRUE(spin_until([&] { return view()->text_index(0) != nullptr; }));
+  const engine::TextLineInfo* found = line_containing(0, QStringLiteral("important"));
+  ASSERT_NE(found, nullptr);
+  ASSERT_NE(found->paragraph, nullptr);
+  const engine::TextLineInfo line = *found;
+  const std::string text = line.paragraph->text;
+  window_.tool_action(AnnotationTool::kText)->trigger();
+  const QPointF at = center_of(0, line);
+  click(at);
+  click(at);
+  click(at);
+  ASSERT_TRUE(view()->selected_line().has_value());
+  EXPECT_TRUE(view()->selected_line()->paragraph);
+  EXPECT_TRUE(window_.statusBar()->currentMessage().contains(QStringLiteral("문단")))
+      << window_.statusBar()->currentMessage().toStdString();
+  EXPECT_EQ(onpdf::test::find_dialog("text_input"), nullptr) << "세 번째 클릭이 줄 수정을 막았다";
+  const QString edited = QString::fromStdString(text) + QStringLiteral(" And one more sentence.");
+  when_dialog("text_input", [&](QWidget* w) {
+    auto* edit = w->findChild<QPlainTextEdit*>(QStringLiteral("note_text"));
+    ASSERT_NE(edit, nullptr);
+    EXPECT_EQ(edit->toPlainText().toStdString(), text);
+    edit->setPlainText(edited);
+    static_cast<AnnotationDialog*>(w)->accept();
+  });
+  QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+  QApplication::sendEvent(view(), &enter);
+  ASSERT_TRUE(wait_text_contains(0, QStringLiteral("sentence.")));  // 줄이 다시 나뉘어 단어 단위로
+  ASSERT_TRUE(spin_until([&] { return view()->selected_text_box().has_value(); }));
+  const auto box = *view()->selected_text_box();
+  EXPECT_TRUE(box.paragraph);
+  EXPECT_EQ(box.text, edited.toStdString());
+  EXPECT_TRUE(window_.undo_action()->text().contains(QStringLiteral("문단")))
+      << window_.undo_action()->text().toStdString();
+  // 상자 재수정도 문단
+  when_dialog("text_input", [](QWidget* w) {
+    auto* edit = w->findChild<QPlainTextEdit*>(QStringLiteral("note_text"));
+    ASSERT_NE(edit, nullptr);
+    edit->setPlainText(edit->toPlainText() + QStringLiteral(" Again."));
+    static_cast<AnnotationDialog*>(w)->accept();
+  });
+  Q_EMIT view()->text_edit_requested(box.page, box);
+  ASSERT_TRUE(wait_text_contains(0, QStringLiteral("Again.")));
+}
+
+// 늘어난 문단이 아래 사각형과 겹치면 묻는다: 취소 = 그대로, 그래도 넣기 = 적용
+TEST_F(TextLineToolTest, ParagraphOverlapAsksBeforePlacing) {
+  using onpdf::test::answer_message_box;
+  open_copy("text-paragraphs.pdf");
+  ASSERT_TRUE(wait_lines(0));
+  ASSERT_TRUE(spin_until([&] { return view()->text_index(0) != nullptr; }));
+  const engine::TextLineInfo* found = line_containing(0, QStringLiteral("첫째 둘째"));
+  ASSERT_NE(found, nullptr);
+  const engine::TextLineInfo line = *found;
+  window_.tool_action(AnnotationTool::kText)->trigger();
+  click(center_of(0, line));
+  ASSERT_TRUE(view()->selected_line().has_value());
+  auto* select = window_.findChild<QAction*>(QStringLiteral("select_paragraph"));
+  ASSERT_NE(select, nullptr);
+  select->trigger();
+  ASSERT_TRUE(view()->selected_line()->paragraph);
+  const QString longer = QString::fromStdString(line.paragraph->text) +
+                         QStringLiteral(" 저장 열기 회전 쪽 저장 열기 회전 쪽 저장 열기 회전 쪽");
+  const auto answer_text = [&] {
+    when_dialog("text_input", [&](QWidget* w) {
+      auto* edit = w->findChild<QPlainTextEdit*>(QStringLiteral("note_text"));
+      ASSERT_NE(edit, nullptr);
+      edit->setPlainText(longer);
+      static_cast<AnnotationDialog*>(w)->accept();
+    });
+  };
+  bool asked = false;
+  answer_text();
+  answer_message_box("paragraph_overlap_confirm", QMessageBox::RejectRole, &asked);
+  QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+  QApplication::sendEvent(view(), &enter);
+  ASSERT_TRUE(spin_until([&] { return asked; }));
+  ASSERT_TRUE(wait_idle());
+  EXPECT_FALSE(window_.edit_controller()->can_undo());
+  // 다시: 그래도 넣기
+  ASSERT_TRUE(view()->selected_line().has_value());
+  asked = false;
+  answer_text();
+  answer_message_box("paragraph_overlap_confirm", QMessageBox::AcceptRole, &asked);
+  QKeyEvent again(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+  QApplication::sendEvent(view(), &again);
+  ASSERT_TRUE(spin_until([&] { return asked; }));
+  ASSERT_TRUE(spin_until([&] { return idle() && window_.edit_controller()->can_undo(); }));
+}
+
 // #73: 카탈로그에 원본 글꼴과 같은 이름이 있으면 그 글꼴(CFF 포함)로, 없으면 번들로
 TEST_F(TextLineToolTest, FallbackFontComesFromCatalog) {
   edit::FontEntry helvetica;

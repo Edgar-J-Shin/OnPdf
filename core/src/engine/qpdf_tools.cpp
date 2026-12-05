@@ -966,7 +966,8 @@ RewriteResult rewrite_content(QPDF& owner, const std::string& data, const std::s
                               int ordinal_base, int& needs_displacement,
                               std::vector<std::string>* do_names,
                               const std::vector<ShowOpFit>& fits = {}, int* fitted = nullptr,
-                              int* already = nullptr) {
+                              int* already = nullptr,
+                              const std::set<std::string>* known_fonts = nullptr) {
   CollectOps c;
   auto stream = QPDFObjectHandle::newStream(
       &owner, data);  // 파서용 임시 객체 (트레일러에서 닿지 않아 쓰이진 않는다)
@@ -1055,6 +1056,32 @@ RewriteResult rewrite_content(QPDF& owner, const std::string& data, const std::s
     // 행렬을 바꾸지 않는다)
     if (follower_shifts(i + 1)) ++needs_displacement;
   }
+  // 쪽 자원에 없는 글꼴 이름의 Tf 는 지운다 (#248): 줄을 지운 뒤 같은 쪽의 다음 편집에서 PDFium
+  // GenerateContent 가 쓰이지 않는 글꼴 자원을 걷어 내면, 표시 연산자만 지운 빈 `BT /F1 11 Tf … ET`
+  // 의 Tf 가 없는 이름을 가리킨다(Poppler "Unknown font tag"). 이미 잘못된 연산자라 지워도 그리는
+  // 것은 같다
+  // 원래부터 자원에 없는 이름을 쓰는 망가진 문서는 건드리지 않도록, 다음 Tf 전까지 남는 표시
+  // 연산자가 하나도 없는(= 이 Tf 로 그려지는 글자가 없는) 것만 지운다
+  if (known_fonts != nullptr) {
+    for (std::size_t i = 0; i < c.ops.size(); ++i) {
+      const ContentOp& op = c.ops[i];
+      if (op.name != "Tf" || op.operands.size() < 2 ||
+          !op.operands[op.operands.size() - 2].isName())
+        continue;
+      if (known_fonts->count(op.operands[op.operands.size() - 2].getName()) != 0) continue;
+      bool draws = false;
+      for (std::size_t k = i + 1; k < c.ops.size() && c.ops[k].name != "Tf"; ++k) {
+        if (!is_show_op(c.ops[k].name)) continue;
+        if (ordinal_of[k] < 0 || ordinals.count(ordinal_of[k]) == 0) {
+          draws = true;
+          break;
+        }
+      }
+      if (!draws) r.edits.push_back({op.start, op.end, " "});
+    }
+    std::sort(r.edits.begin(), r.edits.end(),
+              [](const ContentEdit& x, const ContentEdit& y) { return x.start < y.start; });
+  }
   return r;
 }
 
@@ -1142,8 +1169,21 @@ Result<SurgeryReport> QpdfTools::remove_text_show_ops(const std::vector<std::uin
       segments.emplace_back(joined.size(), joined.size() + data.size());
       joined += data;
     }
+    // 쪽 글꼴 자원 이름 (/Resources 는 상속될 수 있다). 사전이 없으면 손대지 않는다
+    std::set<std::string> known_fonts;
+    bool fonts_known = false;
+    if (!ops.page_ordinals.empty()) {
+      QPDFObjectHandle res = page.getAttribute("/Resources", false);
+      QPDFObjectHandle fonts =
+          res.isDictionary() ? res.getKey("/Font") : QPDFObjectHandle::newNull();
+      if (fonts.isDictionary()) {
+        for (const auto& key : fonts.getKeys()) known_fonts.insert(key);
+        fonts_known = true;
+      }
+    }
     RewriteResult r = rewrite_content(q, joined, ops.page_ordinals, 0, report.needs_displacement,
-                                      &do_names, page_fits, &report.fitted, &report.already_fitted);
+                                      &do_names, page_fits, &report.fitted, &report.already_fitted,
+                                      fonts_known ? &known_fonts : nullptr);
     if (r.dangling)
       return make_error(ErrorCode::kUnsupported, "content stream ends inside an operator");
     for (std::size_t k = 0; k < streams.size(); ++k) {

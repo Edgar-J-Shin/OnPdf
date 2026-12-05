@@ -1358,6 +1358,7 @@ Result<std::vector<TextObjectInfo>> PdfiumDocument::text_objects(int page_index)
       info.letter_spacing = parse_points(ls);
     if (const std::string run = mark_string(mark, "run"); !run.empty())
       info.run = std::atoi(run.c_str());
+    info.paragraph = mark_string(mark, "para") == "1";
     if (FPDF_FONT font = FPDFTextObj_GetFont(obj); font != nullptr) {
       const std::size_t n = FPDFFont_GetBaseFontName(font, nullptr, 0);
       if (n > 0) {
@@ -2815,22 +2816,6 @@ Result<std::vector<std::uint8_t>> PdfiumDocument::save_to_memory() const {
   return std::move(writer.bytes);
 }
 
-Result<std::vector<TextLineInfo>> PdfiumDocument::text_lines(int page_index) const {
-  PdfiumLibrary::assert_current_thread();
-  auto page = load_page(page_index);
-  if (!page) return std::unexpected(page.error());
-  ScopedTextPage text_page(FPDFText_LoadPage(page->get()));
-  if (!text_page) return make_error(ErrorCode::kInvalidState, "FPDFText_LoadPage failed");
-  const detail::PageAnalysis analysis = detail::analyze_page(page->get(), text_page.get());
-  const detail::PageSpace space = detail::PageSpace::of(page->get());
-  std::vector<TextLineInfo> out;
-  for (const auto& line : analysis.lines) {
-    if (line.members.empty()) continue;
-    out.push_back(line_info_of(doc_.get(), analysis, line, space));
-  }
-  return out;
-}
-
 namespace {
 
 // 서식 구간 하나의 원본 (#239): 새 객체를 만들 때 쓰는 글꼴·크기·색·행렬과 조회용 정보
@@ -2865,6 +2850,149 @@ void fill_source_style(RunSource& src, FPDF_PAGEOBJECT obj) {
   FS_MATRIX m{};
   if (FPDFPageObj_GetMatrix(obj, &m)) src.matrix = {m.a, m.b, m.c, m.d, m.e, m.f};
   src.eff_size = src.size * std::hypot(src.matrix[2], src.matrix[3]);
+}
+
+constexpr std::string_view kParagraphPrefix = "q:";
+
+// 분석한 줄의 구간 원본
+std::vector<RunSource> line_sources(const detail::PageAnalysis& analysis,
+                                    const detail::AnalyzedLine& line, const TextLineInfo& info) {
+  std::vector<RunSource> out;
+  for (std::size_t k = 0; k < line.runs.size(); ++k) {
+    const auto& run = line.runs[k];
+    RunSource src;
+    for (int m = run.begin; m < run.end; ++m) {
+      src.objects.push_back(
+          analysis.objects[static_cast<std::size_t>(line.members[static_cast<std::size_t>(m)])]
+              .handle);
+    }
+    const auto& first =
+        analysis
+            .objects[static_cast<std::size_t>(line.members[static_cast<std::size_t>(run.begin)])];
+    src.font = first.font;
+    src.size = first.size;
+    src.r = first.r;
+    src.g = first.g;
+    src.b = first.b;
+    src.a = first.a;
+    src.matrix = first.matrix;
+    src.eff_size = first.eff_size;
+    if (k < info.runs.size()) src.info = info.runs[k];
+    out.push_back(std::move(src));
+  }
+  return out;
+}
+
+bool same_style(const RunSource& a, const RunSource& b) {
+  return a.font == b.font && std::abs(a.eff_size - b.eff_size) <= 0.01 && a.r == b.r &&
+         a.g == b.g && a.b == b.b;
+}
+
+// 문단 하나 (#248): 정보 + 구간 원본(줄을 넘는 같은 서식은 합침) + 기하(쪽 사용자 좌표 — 가로
+// 줄만이라 진행 방향 = +x, 다음 줄 = −y)
+struct ParagraphBuild {
+  std::shared_ptr<TextParagraphInfo> info;
+  std::vector<RunSource> sources;
+  std::vector<int> lines;  // analysis.lines index
+  double ox = 0, oy = 0;   // 왼쪽(들여쓰기 없는) · 첫 줄 기준선
+  double indent = 0, leading = 0, width = 0;
+};
+
+// precomputed 가 있으면(analysis.lines 와 같은 순서·길이) 줄 정보를 다시 만들지 않는다
+std::vector<ParagraphBuild> build_paragraphs(
+    FPDF_DOCUMENT doc, FPDF_PAGE page, const detail::PageAnalysis& analysis,
+    const detail::PageSpace& space, const std::vector<TextLineInfo>* precomputed = nullptr) {
+  std::vector<ParagraphBuild> out;
+  if (FPDFPage_GetRotation(page) != 0)
+    return out;  // 대체 글꼴 기저가 쪽 포인트라 첫 구현은 회전 0만
+  std::vector<TextLineInfo> infos(analysis.lines.size());
+  std::vector<bool> eligible(analysis.lines.size(), false);
+  for (std::size_t i = 0; i < analysis.lines.size(); ++i) {
+    const auto& line = analysis.lines[i];
+    if (line.members.empty()) continue;
+    infos[i] =
+        precomputed != nullptr ? (*precomputed)[i] : line_info_of(doc, analysis, line, space);
+    eligible[i] = infos[i].editable && infos[i].runs_consistent && line.container < 0;
+  }
+  const Rect unit = space.to_rect(0, 1, 0, 1);
+  const double scale = std::max(unit.w, unit.h);
+  for (const auto& para : detail::find_paragraphs(analysis, eligible)) {
+    ParagraphBuild b;
+    b.lines = para.lines;
+    auto info = std::make_shared<TextParagraphInfo>();
+    const auto& first_line = analysis.lines[static_cast<std::size_t>(para.lines.front())];
+    const double em = std::max(first_line.size, 1.0);
+    bool near_right = true, stretched = false;
+    for (std::size_t n = 0; n < para.lines.size(); ++n) {
+      const int li = para.lines[n];
+      const auto& line = analysis.lines[static_cast<std::size_t>(li)];
+      const TextLineInfo& line_info = infos[static_cast<std::size_t>(li)];
+      info->line_ids.push_back(line_info.id);
+      if (n > 0) info->text += ' ';
+      info->text += line_info.text;
+      if (n == 0) {
+        info->bbox = line_info.bbox;
+      } else {
+        info->bbox = info->bbox.united(line_info.bbox);
+      }
+      if (n + 1 < para.lines.size()) {
+        if (std::abs(line.ink_right - para.right) > 0.5 * em) near_right = false;
+        // 한 구간 줄이 자연 폭보다 넓으면 늘린 줄 (Tw·TJ·Tc 어느 방식이든 잉크로 판정)
+        if (line.runs.size() == 1 && line.ink_chars >= 2) {
+          const auto& o = analysis.objects[static_cast<std::size_t>(line.members.front())];
+          const double natural = natural_ink_width(doc, o, line.text);
+          if (natural > 0.0 && (line.ink_right - line.ink_left) > natural + 0.5) stretched = true;
+        }
+      }
+      for (RunSource& src : line_sources(analysis, line, line_info))
+        b.sources.push_back(std::move(src));
+      // 줄 경계 처리: 이 줄 첫 구간과 앞 줄 마지막 구간
+      if (n > 0) {
+        const std::size_t first_of_line = b.sources.size() - line.runs.size();
+        RunSource& prev = b.sources[first_of_line - 1];
+        RunSource& head = b.sources[first_of_line];
+        if (same_style(prev, head)) {
+          if (!prev.info.text.empty() && prev.info.text.back() != ' ') prev.info.text += ' ';
+          prev.info.text += head.info.text;
+          prev.objects.insert(prev.objects.end(), head.objects.begin(), head.objects.end());
+          prev.info.gap_is_space = head.info.gap_is_space;
+          prev.info.gap_after = head.info.gap_after;
+          b.sources.erase(b.sources.begin() + static_cast<std::ptrdiff_t>(first_of_line));
+        } else {
+          prev.info.gap_is_space = true;
+          prev.info.gap_after = 0.0;
+        }
+      }
+    }
+    if (b.sources.empty()) continue;
+    const bool justified = near_right && (stretched || para.lines.size() >= 3);
+    // 양쪽 맞춤 줄의 잉크 폭에는 늘린 낱말 간격이 들어 있어 구간 자간(#242)으로 잘못 읽힌다 —
+    // 문단의 간격은 줄바꿈이 다시 정하므로 버린다 (PDFKit 은 0.1em 넘는 Tc 를 글자마다 띄어
+    // 추출한다)
+    if (justified)
+      for (auto& src : b.sources) src.info.letter_spacing = 0.0;
+    for (const auto& src : b.sources) info->runs.push_back(src.info);
+    info->runs.back().gap_after = 0.0;
+    info->runs.back().gap_is_space = false;
+    info->line_count = static_cast<int>(para.lines.size());
+    info->id = std::string(kParagraphPrefix) + info->line_ids.front() + "/" +
+               std::to_string(info->line_count);
+    info->width = (para.right - para.left) * scale;
+    info->first_indent = std::max(0.0, para.first_left - para.left) * scale;
+    info->leading = para.leading * scale;
+    info->justified = justified;
+    info->font_name = b.sources.front().info.font_name;
+    info->font_size = b.sources.front().info.font_size;
+    info->color = b.sources.front().info.color;
+    b.ox = para.left;
+    b.oy = first_line.baseline;
+    b.indent = std::max(0.0, para.first_left - para.left);
+    b.leading = para.leading;
+    b.width = para.right - para.left;
+    b.info = std::move(info);
+    out.push_back(std::move(b));
+  }
+  return out;
 }
 
 // 줄 id 또는 OnPdf 상자 id 의 구간. 줄은 분석 결과(line_info_of 의 runs)를, 상자는 마크 run 으로
@@ -2916,7 +3044,11 @@ Result<std::vector<RunSource>> run_sources_of(FPDF_DOCUMENT doc, FPDF_PAGE page,
         }
       }
       out.back().objects.push_back(items[i].obj);
-      if (has_runs) out.back().info.text += mark_blob(mark, "text");
+      if (has_runs) {
+        if (mark_string(mark, "br") == "1")
+          out.back().info.text += '\n';  // 문단 강제 줄바꿈 (#248)
+        out.back().info.text += mark_blob(mark, "text");
+      }
     }
     // 구간 사이 간격: 앞 구간 마지막 객체 끝 → 다음 구간 첫 객체 시작 (진행 방향)
     const double hx = std::hypot(out.front().matrix[0], out.front().matrix[1]);
@@ -2933,32 +3065,15 @@ Result<std::vector<RunSource>> run_sources_of(FPDF_DOCUMENT doc, FPDF_PAGE page,
   ScopedTextPage text_page(FPDFText_LoadPage(page));
   if (!text_page) return make_error(ErrorCode::kInvalidState, "FPDFText_LoadPage failed");
   const detail::PageAnalysis analysis = detail::analyze_page(page, text_page.get());
+  if (id.starts_with(kParagraphPrefix)) {  // 문단 (#248)
+    for (auto& para : build_paragraphs(doc, page, analysis, space)) {
+      if (para.info->id == id) return std::move(para.sources);
+    }
+    return make_error(ErrorCode::kInvalidArgument, "paragraph not found");
+  }
   for (const auto& line : analysis.lines) {
     if (line.members.empty() || detail::line_id_of(analysis, line) != id) continue;
-    const TextLineInfo info = line_info_of(doc, analysis, line, space);
-    for (std::size_t k = 0; k < line.runs.size(); ++k) {
-      const auto& run = line.runs[k];
-      RunSource src;
-      for (int m = run.begin; m < run.end; ++m) {
-        src.objects.push_back(
-            analysis.objects[static_cast<std::size_t>(line.members[static_cast<std::size_t>(m)])]
-                .handle);
-      }
-      const auto& first =
-          analysis
-              .objects[static_cast<std::size_t>(line.members[static_cast<std::size_t>(run.begin)])];
-      src.font = first.font;
-      src.size = first.size;
-      src.r = first.r;
-      src.g = first.g;
-      src.b = first.b;
-      src.a = first.a;
-      src.matrix = first.matrix;
-      src.eff_size = first.eff_size;
-      if (k < info.runs.size()) src.info = info.runs[k];
-      out.push_back(std::move(src));
-    }
-    return out;
+    return line_sources(analysis, line, line_info_of(doc, analysis, line, space));
   }
   return make_error(ErrorCode::kInvalidArgument, "line not found");
 }
@@ -2969,6 +3084,159 @@ bool source_covers(const RunSource& src, const std::u32string& chars) {
 }
 
 }  // namespace
+
+namespace {
+
+// 문단으로 고친 OnPdf 상자 (#248): 첫 객체의 마크 para·width·lead·indent·align·ox·oy 로 문단 기하를
+// 되살린다. 문단 상자가 아니면 nullopt
+Result<std::optional<ParagraphBuild>> box_paragraph(FPDF_DOCUMENT doc, FPDF_PAGE page,
+                                                    const detail::PageSpace& space,
+                                                    std::string_view id) {
+  if (!id.starts_with(kBoxPrefix)) return std::optional<ParagraphBuild>{};
+  auto sources = run_sources_of(doc, page, space, id);
+  if (!sources) return std::unexpected(sources.error());
+  FPDF_PAGEOBJECT first = sources->front().objects.front();
+  FPDF_PAGEOBJECTMARK mark = onpdf_mark_of(first);
+  if (mark_string(mark, "para") != "1") return std::optional<ParagraphBuild>{};
+  const Rect unit = space.to_rect(0, 1, 0, 1);
+  const double scale = std::max(unit.w, unit.h);
+  ParagraphBuild b;
+  b.ox = parse_points(mark_string(mark, "ox"));
+  b.oy = parse_points(mark_string(mark, "oy"));
+  b.width = parse_points(mark_string(mark, "width"));
+  b.leading = parse_points(mark_string(mark, "lead"));
+  b.indent = parse_points(mark_string(mark, "indent"));
+  auto info = std::make_shared<TextParagraphInfo>();
+  info->id = std::string(id);
+  info->text = mark_blob(mark, "box_text");
+  info->width = b.width * scale;
+  info->leading = b.leading * scale;
+  info->first_indent = b.indent * scale;
+  info->justified = mark_string(mark, "align") == "j";
+  int max_line = 0;
+  bool has_box = false;
+  for (const auto& src : *sources) {
+    for (FPDF_PAGEOBJECT obj : src.objects) {
+      max_line = std::max(max_line, std::atoi(mark_string(onpdf_mark_of(obj), "ln").c_str()));
+      float l = 0, bt = 0, r = 0, t = 0;
+      if (!FPDFPageObj_GetBounds(obj, &l, &bt, &r, &t)) continue;
+      const Rect box = space.to_rect(l, r, bt, t);
+      info->bbox = has_box ? info->bbox.united(box) : box;
+      has_box = true;
+    }
+    info->runs.push_back(src.info);
+  }
+  info->line_count = max_line + 1;
+  info->font_name = sources->front().info.font_name;
+  info->font_size = sources->front().info.font_size;
+  info->color = sources->front().info.color;
+  b.sources = std::move(*sources);
+  b.info = std::move(info);
+  return std::optional<ParagraphBuild>{std::move(b)};
+}
+
+// 문단 id("q:") 또는 문단 상자 id 의 문단
+Result<ParagraphBuild> paragraph_of(FPDF_DOCUMENT doc, FPDF_PAGE page,
+                                    const detail::PageSpace& space, std::string_view id) {
+  if (id.starts_with(kBoxPrefix)) {
+    auto box = box_paragraph(doc, page, space, id);
+    if (!box) return std::unexpected(box.error());
+    if (!*box) return make_error(ErrorCode::kInvalidArgument, "not a paragraph box");
+    return std::move(**box);
+  }
+  ScopedTextPage text_page(FPDFText_LoadPage(page));
+  if (!text_page) return make_error(ErrorCode::kInvalidState, "FPDFText_LoadPage failed");
+  const detail::PageAnalysis analysis = detail::analyze_page(page, text_page.get());
+  for (auto& para : build_paragraphs(doc, page, analysis, space)) {
+    if (para.info->id == id) return std::move(para);
+  }
+  return make_error(ErrorCode::kInvalidArgument, "paragraph not found");
+}
+
+}  // namespace
+
+Result<std::vector<TextLineInfo>> PdfiumDocument::text_lines(int page_index) const {
+  PdfiumLibrary::assert_current_thread();
+  auto page = load_page(page_index);
+  if (!page) return std::unexpected(page.error());
+  ScopedTextPage text_page(FPDFText_LoadPage(page->get()));
+  if (!text_page) return make_error(ErrorCode::kInvalidState, "FPDFText_LoadPage failed");
+  const detail::PageAnalysis analysis = detail::analyze_page(page->get(), text_page.get());
+  const detail::PageSpace space = detail::PageSpace::of(page->get());
+  // 줄 정보는 한 번만 만든다 (문단 판정이 같은 값을 쓴다)
+  std::vector<TextLineInfo> infos(analysis.lines.size());
+  for (std::size_t i = 0; i < analysis.lines.size(); ++i) {
+    if (!analysis.lines[i].members.empty())
+      infos[i] = line_info_of(doc_.get(), analysis, analysis.lines[i], space);
+  }
+  for (auto& para : build_paragraphs(doc_.get(), page->get(), analysis, space, &infos)) {
+    std::shared_ptr<const TextParagraphInfo> shared = para.info;
+    for (const int li : para.lines) infos[static_cast<std::size_t>(li)].paragraph = shared;
+  }
+  std::vector<TextLineInfo> out;
+  for (std::size_t i = 0; i < analysis.lines.size(); ++i) {
+    if (!analysis.lines[i].members.empty()) out.push_back(std::move(infos[i]));
+  }
+  return out;
+}
+
+Result<TextParagraphInfo> PdfiumDocument::text_paragraph(int page_index,
+                                                         std::string_view id) const {
+  PdfiumLibrary::assert_current_thread();
+  auto page = load_page(page_index);
+  if (!page) return std::unexpected(page.error());
+  const detail::PageSpace space = detail::PageSpace::of(page->get());
+  auto para = paragraph_of(doc_.get(), page->get(), space, id);
+  if (!para) return std::unexpected(para.error());
+  return *para->info;
+}
+
+Result<std::vector<double>> PdfiumDocument::measure_run_glyphs(int page_index, std::string_view id,
+                                                               int run,
+                                                               std::string_view utf8) const {
+  PdfiumLibrary::assert_current_thread();
+  auto page = load_page(page_index);
+  if (!page) return std::unexpected(page.error());
+  const detail::PageSpace space = detail::PageSpace::of(page->get());
+  std::vector<RunSource> sources;
+  if (id.starts_with(kParagraphPrefix) || id.starts_with(kBoxPrefix)) {
+    auto para = paragraph_of(doc_.get(), page->get(), space, id);
+    if (para) {
+      sources = std::move(para->sources);
+    } else if (id.starts_with(kBoxPrefix)) {
+      auto s2 = run_sources_of(doc_.get(), page->get(), space, id);
+      if (!s2) return std::unexpected(s2.error());
+      sources = std::move(*s2);
+    } else {
+      return std::unexpected(para.error());
+    }
+  } else {
+    auto s2 = run_sources_of(doc_.get(), page->get(), space, id);
+    if (!s2) return std::unexpected(s2.error());
+    sources = std::move(*s2);
+  }
+  if (run < 0 || run >= static_cast<int>(sources.size()))
+    return make_error(ErrorCode::kInvalidArgument, "run out of range");
+  const RunSource& src = sources[static_cast<std::size_t>(run)];
+  if (src.font == nullptr) return make_error(ErrorCode::kInvalidState, "no font");
+  const Rect unit = space.to_rect(0, 1, 0, 1);
+  const double scale = std::max(unit.w, unit.h);
+  const double hx = std::hypot(src.matrix[0], src.matrix[1]);
+  std::vector<double> out;
+  for (const char32_t c : detail::utf8_to_utf32(utf8)) {
+    float w = 0;
+    if (!FPDFFont_GetGlyphWidth(src.font, static_cast<uint32_t>(c), src.size, &w))
+      return make_error(ErrorCode::kInvalidState, "FPDFFont_GetGlyphWidth failed");
+    out.push_back(static_cast<double>(w) * (hx > 0 ? hx : 1.0) * scale);
+  }
+  return out;
+}
+
+Result<LineEditResult> PdfiumDocument::replace_paragraph(int page_index, std::string_view id,
+                                                         const ParagraphReplacement& replacement) {
+  if (replacement.pieces.empty()) return make_error(ErrorCode::kInvalidArgument, "empty paragraph");
+  return edit_line(page_index, id, nullptr, &replacement);
+}
 
 Result<std::vector<TextRunInfo>> PdfiumDocument::line_runs(int page_index,
                                                            std::string_view line_id) const {
@@ -3126,7 +3394,8 @@ PixelRect pixel_rect_of(const Rect& r, double pad) {
 }  // namespace
 
 Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_view line_id,
-                                                 const LineReplacement* replacement) {
+                                                 const LineReplacement* replacement,
+                                                 const ParagraphReplacement* paragraph) {
   PdfiumLibrary::assert_current_thread();
   if (signature_count() > 0) return make_error(ErrorCode::kUnsupported, "signed document");
   if (page_index >= 0 && page_index < page_count() && hazard_for(page_index) != nullptr)
@@ -3206,6 +3475,23 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
         line_bbox = {x0, y0, x1 - x0, y1 - y0};
       }
     }
+  } else if (line_id.starts_with(kParagraphPrefix)) {  // 문단 (#248): 모든 줄의 객체
+    if (paragraph == nullptr)
+      return abort(make_error(ErrorCode::kInvalidArgument, "paragraph needs a paragraph edit"));
+    auto para = paragraph_of(doc_.get(), page->get(), space, line_id);
+    if (!para) return abort(std::unexpected(para.error()));
+    for (const auto& src : para->sources)
+      old_objects.insert(old_objects.end(), src.objects.begin(), src.objects.end());
+    const RunSource& first = para->sources.front();
+    font = first.font;
+    size = first.size;
+    r = first.r;
+    g = first.g;
+    b = first.b;
+    a = first.a;
+    matrix = first.matrix;
+    line_bbox = para->info->bbox;
+    line_eff_size = first.eff_size;
   } else {
     ScopedTextPage text_page(FPDFText_LoadPage(page->get()));
     if (!text_page) return abort(make_error(ErrorCode::kInvalidState, "FPDFText_LoadPage failed"));
@@ -3253,7 +3539,186 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
     return error;
   };
 
-  if (replacement != nullptr && !replacement->runs.empty()) {
+  if (paragraph != nullptr) {
+    // ---- 문단 리플로우 (#248): 조각을 문단 왼쪽·첫 줄 기준선에서 (x, 줄) 자리에 놓는다 ----
+    line_spacing = 0.0;
+    auto para = paragraph_of(doc_.get(), page->get(), space, line_id);
+    if (!para) return fail(std::unexpected(para.error()));
+    const std::vector<RunSource>& sources = para->sources;
+    const RunSource& base = sources.front();
+    double ratio = 1.0;
+    if (paragraph->size) {
+      if (!(*paragraph->size > 0.0))
+        return fail(make_error(ErrorCode::kInvalidArgument, "font size must be positive"));
+      if (base.eff_size > 0.0) ratio = *paragraph->size / base.eff_size;
+    }
+    const Rect unit = space.to_rect(0, 1, 0, 1);
+    const double scale = std::max(unit.w, unit.h) > 0 ? std::max(unit.w, unit.h) : 1.0;
+    const double leading = para->leading * ratio;  // 글자가 커지면 행간도 같은 비율
+    const std::string box = onpdf_box ? std::string(line_id) : new_box_id();
+    const auto set_mark = [&](FPDF_PAGEOBJECT obj, const char* key, const std::string& value) {
+      FPDF_PAGEOBJECTMARK mark = onpdf_mark_of(obj);
+      return mark != nullptr &&
+             FPDFPageObjMark_SetStringParam(doc_.get(), obj, mark, key, value.c_str());
+    };
+    for (std::size_t k = 0; k < paragraph->pieces.size(); ++k) {
+      const ParagraphPiece& piece = paragraph->pieces[k];
+      if (piece.source < 0 || piece.source >= static_cast<int>(sources.size()))
+        return fail(make_error(ErrorCode::kInvalidArgument, "piece source out of range"));
+      if (piece.utf8.empty()) return fail(make_error(ErrorCode::kInvalidArgument, "empty piece"));
+      const RunSource& src = sources[static_cast<std::size_t>(piece.source)];
+      const double x = piece.x / scale + (piece.line == 0 ? para->indent : 0.0);
+      const double e = para->ox + x;
+      const double f = para->oy - leading * piece.line;
+      std::vector<FPDF_PAGEOBJECT> piece_objects;
+      if (piece.fallback_line < 0) {
+        if (!source_covers(src, detail::utf8_to_utf32(piece.utf8)))
+          return fail(make_error(ErrorCode::kInvalidArgument,
+                                 "original font cannot draw run " + std::to_string(piece.source)));
+        ScopedFPDFPageObject obj(
+            FPDFPageObj_CreateTextObj(doc_.get(), src.font, static_cast<float>(src.size * ratio)));
+        if (!obj)
+          return fail(make_error(ErrorCode::kInvalidState, "FPDFPageObj_CreateTextObj failed"));
+        const std::vector<unsigned short> wide = detail::to_wide(piece.utf8);
+        if (!FPDFText_SetText(obj.get(), reinterpret_cast<FPDF_WIDESTRING>(wide.data())))
+          return fail(make_error(ErrorCode::kInvalidState, "FPDFText_SetText failed"));
+        const unsigned cr = paragraph->color ? paragraph->color->r : src.r;
+        const unsigned cg = paragraph->color ? paragraph->color->g : src.g;
+        const unsigned cb = paragraph->color ? paragraph->color->b : src.b;
+        if (!FPDFPageObj_SetFillColor(obj.get(), cr, cg, cb, src.a))
+          return fail(make_error(ErrorCode::kInvalidState, "FPDFPageObj_SetFillColor failed"));
+        FPDFPageObj_Transform(obj.get(), src.matrix[0], src.matrix[1], src.matrix[2], src.matrix[3],
+                              e, f);
+        FPDF_PAGEOBJECTMARK mark = FPDFPageObj_AddMark(obj.get(), "OnPdf");
+        const std::string id = new_text_id();
+        const auto* text_bytes = reinterpret_cast<const unsigned char*>(piece.utf8.data());
+        if (mark == nullptr ||
+            !FPDFPageObjMark_SetStringParam(doc_.get(), obj.get(), mark, "id", id.c_str()) ||
+            !FPDFPageObjMark_SetStringParam(doc_.get(), obj.get(), mark, "box", box.c_str()) ||
+            !FPDFPageObjMark_SetStringParam(doc_.get(), obj.get(), mark, "ofont", "1") ||
+            !FPDFPageObjMark_SetBlobParam(doc_.get(), obj.get(), mark, "text", text_bytes,
+                                          static_cast<unsigned long>(piece.utf8.size())))
+          return fail(make_error(ErrorCode::kInvalidState, "cannot set marks"));
+        FPDF_PAGEOBJECT raw = obj.release();
+        FPDFPage_InsertObject(page->get(), raw);
+        inserted.push_back(raw);
+        piece_objects.push_back(raw);
+        result.ids.push_back(id);
+      } else {
+        const auto spec_it = paragraph->fallback_specs.find(piece.source);
+        if (spec_it == paragraph->fallback_specs.end() ||
+            piece.fallback_line >= static_cast<int>(spec_it->second.lines.size()))
+          return fail(make_error(ErrorCode::kInvalidArgument, "missing fallback line"));
+        TextObjectsSpec spec = spec_it->second;
+        TextLineSpec line = spec.lines[static_cast<std::size_t>(piece.fallback_line)];
+        line.origin = space.to_pt(e, f);
+        line.text = piece.utf8;
+        if (paragraph->color) {
+          line.color.r = paragraph->color->r;
+          line.color.g = paragraph->color->g;
+          line.color.b = paragraph->color->b;
+        }
+        spec.lines = {line};
+        spec.box = box;
+        spec.box_text.clear();
+        spec.write_box = true;
+        spec.width = 0.0;
+        spec.letter_spacing = 0.0;  // ls 는 아래에서 줄 맞춤 Tc 와 합쳐 쓴다
+        spec.ids.clear();
+        auto added = add_text_objects_to(page->get(), spec);
+        if (!added) return fail(std::unexpected(added.error()));
+        for (const std::string& id : added->ids) {
+          if (auto [obj, index] = find_page_object(page->get(), id); obj != nullptr) {
+            inserted.push_back(obj);
+            piece_objects.push_back(obj);
+          }
+          result.ids.push_back(id);
+        }
+        result.used_fallback = true;
+        if (std::find(result.fallback_runs.begin(), result.fallback_runs.end(), piece.source) ==
+            result.fallback_runs.end())
+          result.fallback_runs.push_back(piece.source);
+      }
+      // 마크: 구간·줄·강제 줄바꿈·자간(구간 자간 + 줄 맞춤 Tc), 첫 조각에 문단 기하
+      const double line_tc = piece.line < static_cast<int>(paragraph->line_tc.size())
+                                 ? paragraph->line_tc[static_cast<std::size_t>(piece.line)]
+                                 : 0.0;
+      const double spacing = src.info.letter_spacing * ratio + line_tc;
+      std::u32string glyphs = detail::utf8_to_utf32(piece.utf8);
+      while (!glyphs.empty() && glyphs.back() == U' ') glyphs.pop_back();
+      for (FPDF_PAGEOBJECT obj : piece_objects) {
+        if (!set_mark(obj, "run", std::to_string(piece.source)) ||
+            !set_mark(obj, "ln", std::to_string(piece.line)) ||
+            (piece.forced_break && !set_mark(obj, "br", "1")) ||
+            (std::abs(spacing) > 1e-6 && !set_mark(obj, "ls", format_points(spacing))))
+          return fail(make_error(ErrorCode::kInvalidState, "cannot set paragraph marks"));
+        if (std::abs(spacing) > 1e-6 && glyphs.size() >= 2) run_targets.emplace_back(obj, spacing);
+      }
+      if (k == 0 && !piece_objects.empty()) {
+        FPDF_PAGEOBJECT obj = piece_objects.front();
+        FPDF_PAGEOBJECTMARK mark = onpdf_mark_of(obj);
+        const auto* box_bytes = reinterpret_cast<const unsigned char*>(paragraph->text.data());
+        if (!set_mark(obj, "para", "1") || !set_mark(obj, "width", format_points(para->width)) ||
+            !set_mark(obj, "lead", format_points(leading)) ||
+            !set_mark(obj, "indent", format_points(para->indent)) ||
+            !set_mark(obj, "align", para->info->justified ? "j" : "l") ||
+            !set_mark(obj, "ox", format_points(para->ox)) ||
+            !set_mark(obj, "oy", format_points(para->oy)) || mark == nullptr ||
+            !FPDFPageObjMark_SetBlobParam(doc_.get(), obj, mark, "box_text", box_bytes,
+                                          static_cast<unsigned long>(paragraph->text.size())))
+          return fail(make_error(ErrorCode::kInvalidState, "cannot set paragraph marks"));
+      }
+    }
+    if (!FPDFPage_GenerateContent(page->get()))
+      return fail(make_error(ErrorCode::kInvalidState, "FPDFPage_GenerateContent failed"));
+    result.box = box;
+    // 넘침: 쪽 밖이면 거절, 새로 늘어난 자리가 다른 내용과 겹치면 묻게 한다 (문서는 아직 그대로)
+    const auto bounds_of = [](FPDF_PAGEOBJECT obj) -> std::optional<std::array<double, 4>> {
+      float l = 0, bt = 0, rr = 0, t = 0;
+      if (!FPDFPageObj_GetBounds(obj, &l, &bt, &rr, &t)) return std::nullopt;
+      return std::array<double, 4>{l, bt, rr, t};
+    };
+    const auto unite = [](std::optional<std::array<double, 4>>& acc,
+                          const std::array<double, 4>& v) {
+      if (!acc) {
+        acc = v;
+        return;
+      }
+      (*acc)[0] = std::min((*acc)[0], v[0]);
+      (*acc)[1] = std::min((*acc)[1], v[1]);
+      (*acc)[2] = std::max((*acc)[2], v[2]);
+      (*acc)[3] = std::max((*acc)[3], v[3]);
+    };
+    std::optional<std::array<double, 4>> new_area, old_area;
+    for (FPDF_PAGEOBJECT obj : inserted)
+      if (auto v = bounds_of(obj)) unite(new_area, *v);
+    for (FPDF_PAGEOBJECT obj : old_objects)
+      if (auto v = bounds_of(obj)) unite(old_area, *v);
+    if (new_area) {
+      auto page_box = page_size(page_index);
+      const Rect pt = space.to_rect((*new_area)[0], (*new_area)[2], (*new_area)[1], (*new_area)[3]);
+      if (page_box && (pt.x < -0.5 || pt.y < -0.5 || pt.right() > page_box->width + 0.5 ||
+                       pt.bottom() > page_box->height + 0.5))
+        return fail(make_error(ErrorCode::kUnsupported, "paragraph-overflows-page"));
+      if (!paragraph->allow_overlap) {
+        const auto hits = [](const std::array<double, 4>& p, const std::array<double, 4>& q) {
+          return p[0] < q[2] - 0.5 && q[0] < p[2] - 0.5 && p[1] < q[3] - 0.5 && q[1] < p[3] - 0.5;
+        };
+        const int count = FPDFPage_CountObjects(page->get());
+        for (int i = 0; i < count; ++i) {
+          FPDF_PAGEOBJECT obj = FPDFPage_GetObject(page->get(), i);
+          if (obj == nullptr ||
+              std::find(inserted.begin(), inserted.end(), obj) != inserted.end() ||
+              std::find(old_objects.begin(), old_objects.end(), obj) != old_objects.end())
+            continue;
+          const auto v = bounds_of(obj);
+          if (!v || !hits(*v, *new_area)) continue;
+          if (old_area && hits(*v, *old_area)) continue;  // 원래도 겹쳐 있던 것(배경 등)
+          return fail(make_error(ErrorCode::kInvalidState, "paragraph-overlaps"));
+        }
+      }
+    }
+  } else if (replacement != nullptr && !replacement->runs.empty()) {
     // ---- 구간 수정 (#239): 구간마다 자기 글꼴·크기·색으로 새 객체를 만들어 이어 배치한다 ----
     line_spacing = 0.0;  // 구간별 자간은 아직 없다 (섞인 줄은 원래도 0)
     auto sources = run_sources_of(doc_.get(), page->get(), space, line_id);

@@ -485,6 +485,8 @@ PageAnalysis analyze_page(FPDF_PAGE page, FPDF_TEXTPAGE text_page) {
           obj(cur.members.front()).render_mode == 3 || obj(cur.members.front()).render_mode == 7;
       cur.text = line_text(ex, members);
       cur.container = obj(cur.members.front()).container;
+      cur.baseline = normal_of(obj(cur.members.front()));
+      cur.size = obj(cur.members.front()).eff_size;
       // 서식 구간 (#239): 진행 방향 순 이웃 객체의 글꼴 포인터·크기·RGB 가 같으면 한 구간
       {
         std::map<FPDF_PAGEOBJECT, int> run_of;
@@ -552,6 +554,104 @@ PageAnalysis analyze_page(FPDF_PAGE page, FPDF_TEXTPAGE text_page) {
     }
     flush();
   }
+  return out;
+}
+
+std::vector<AnalyzedParagraph> find_paragraphs(const PageAnalysis& analysis,
+                                               const std::vector<bool>& eligible) {
+  struct Open {
+    AnalyzedParagraph para;
+    int container = -1;
+    double last_baseline = 0.0, size = 0.0;
+    double lo = 0.0, hi = 0.0;  // 가로 범위 (잉크)
+    bool closed = false;
+  };
+  const auto& lines = analysis.lines;
+  std::vector<int> order;
+  for (int i = 0; i < static_cast<int>(lines.size()); ++i) {
+    const auto& l = lines[static_cast<std::size_t>(i)];
+    // 가로 줄만 (사용자 좌표 기준). 잉크가 없는 줄은 문단을 끊지도 잇지도 않는다
+    if (l.members.empty() || l.ink_chars == 0 || std::abs(l.dir_y) > 0.01 || l.dir_x < 0) continue;
+    order.push_back(i);
+  }
+  std::sort(order.begin(), order.end(), [&](int a, int b) {
+    const auto& la = lines[static_cast<std::size_t>(a)];
+    const auto& lb = lines[static_cast<std::size_t>(b)];
+    if (la.container != lb.container) return la.container < lb.container;
+    if (std::abs(la.baseline - lb.baseline) > 1e-6) return la.baseline > lb.baseline;
+    return la.ink_left < lb.ink_left;
+  });
+  std::vector<Open> open;
+  std::vector<AnalyzedParagraph> out;
+  const auto close = [&](Open& p) {
+    if (p.closed) return;
+    p.closed = true;
+    if (p.para.lines.size() >= 2) out.push_back(p.para);
+  };
+  for (const int i : order) {
+    const auto& l = lines[static_cast<std::size_t>(i)];
+    const bool ok = i < static_cast<int>(eligible.size()) && eligible[static_cast<std::size_t>(i)];
+    const double em = std::max(l.size, 1.0);
+    Open* taken = nullptr;
+    for (auto& p : open) {
+      if (p.closed || p.container != l.container) continue;
+      const bool overlaps = l.ink_left < p.hi && l.ink_right > p.lo;
+      const double delta = p.last_baseline - l.baseline;
+      if (delta > 2.5 * std::max(p.size, em)) {  // 너무 멀다 — 이 문단은 끝났다
+        close(p);
+        continue;
+      }
+      bool fits = ok && taken == nullptr && delta > 0.0 && overlaps &&
+                  std::abs(l.size - p.size) <= 0.1 * p.size;
+      if (fits) {
+        if (p.para.lines.size() == 1) {
+          const double indent = p.para.first_left - l.ink_left;
+          fits = delta >= 1.0 * p.size && indent >= -0.5 * em && indent <= 4.0 * em;
+        } else {
+          fits = std::abs(delta - p.para.leading) <= 0.1 * p.para.leading &&
+                 std::abs(l.ink_left - p.para.left) <= 0.5 * em;
+        }
+      }
+      if (fits) {
+        taken = &p;
+      } else if (overlaps && delta > 0.0) {
+        close(p);  // 가로로 겹치는 다른 줄이 사이에 끼었다
+      }
+    }
+    if (taken != nullptr) {
+      auto& p = *taken;
+      const double delta = p.last_baseline - l.baseline;
+      const std::size_t n = p.para.lines.size();
+      if (n == 1) {
+        p.para.left = std::min(l.ink_left, p.para.first_left);
+        p.para.leading = delta;
+      } else {
+        p.para.left = std::min(p.para.left, l.ink_left);
+        p.para.leading =
+            (p.para.leading * static_cast<double>(n - 1) + delta) / static_cast<double>(n);
+      }
+      p.para.lines.push_back(i);
+      p.para.right = std::max(p.para.right, l.ink_right);
+      p.last_baseline = l.baseline;
+      p.lo = std::min(p.lo, l.ink_left);
+      p.hi = std::max(p.hi, l.ink_right);
+      continue;
+    }
+    if (!ok) continue;
+    Open p;
+    p.para.lines = {i};
+    p.para.first_left = p.para.left = l.ink_left;
+    p.para.right = l.ink_right;
+    p.container = l.container;
+    p.last_baseline = l.baseline;
+    p.size = l.size;
+    p.lo = l.ink_left;
+    p.hi = l.ink_right;
+    open.push_back(std::move(p));
+  }
+  for (auto& p : open) close(p);
+  std::sort(out.begin(), out.end(),
+            [&](const auto& a, const auto& b) { return a.lines.front() < b.lines.front(); });
   return out;
 }
 

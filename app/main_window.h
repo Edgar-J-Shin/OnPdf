@@ -302,6 +302,25 @@ class MainWindow : public QMainWindow {
     return info.runs.size() > 1 && info.runs_consistent;
   }
   void announce_line_edit();  // 줄 수정 Command 가 끝나면 새 상자를 고르고 대체 글꼴 안내
+  // 문단 리플로우 (#248)
+  void on_text_paragraph_edit_requested(int page, const engine::TextLineInfo& line);
+  bool run_paragraph_replace(int page, const std::string& id, std::optional<QString> text,
+                             std::optional<double> size, std::optional<engine::Color> color,
+                             const std::vector<engine::TextRunInfo>& runs, const QString& probe,
+                             bool allow_overlap = false);
+  bool edit_paragraph_text(int page, const std::string& id, const QString& current,
+                           const std::vector<engine::TextRunInfo>& runs);
+  struct PendingParagraph {  // 겹침으로 거절된 문단 수정을 확인 뒤 다시 실행 (#248)
+    int page = -1;
+    std::string id;
+    std::optional<QString> text;
+    std::optional<double> size;
+    std::optional<engine::Color> color;
+    std::vector<engine::TextRunInfo> runs;
+    QString probe;
+  };
+  std::optional<PendingParagraph> pending_paragraph_;
+  QAction* select_paragraph_action_ = nullptr;
   // 서식 구간을 지킬 수 없는 섞인 줄(#239 구간 판정 실패)은 줄 전체가 첫 부분 서식이 된다 — 수정
   // 전에 묻는다 (#238). true = 진행
   bool confirm_mixed_line(const engine::TextLineInfo& info);

@@ -431,6 +431,51 @@ TEST(RenderRegression, RunsPreservedAndSavedPage) {
   onpdf::test::expect_bitmap_matches_png(*actual, expected_path, "text-lines-runs-p0-edited.png");
 }
 
+// 문단 리플로우(#248): 영문 문단에 문장을 늘리고(굵은 낱말·들여쓰기 유지), 한글 양쪽 맞춤 문단을
+// 고침 → 저장 → 다시 열어 렌더. 임베딩 글꼴만이라 플랫폼과 무관하다
+TEST(RenderRegression, ParagraphReflowedAndSavedPage) {
+  auto doc = PdfiumDocument::open(testdata("text-paragraphs.pdf"));
+  ASSERT_TRUE(doc) << doc.error().message;
+  auto face = edit::FontFace::load(testdata("fonts") / "NotoSansKR-subset.ttf");
+  ASSERT_TRUE(face);
+  auto paragraph = [&](const char* needle) -> std::shared_ptr<const engine::TextParagraphInfo> {
+    auto lines = doc->text_lines(0);
+    EXPECT_TRUE(lines);
+    for (const auto& l : *lines)
+      if (l.text.find(needle) != std::string::npos) return l.paragraph;
+    return nullptr;
+  };
+  auto faces = [&](const engine::TextParagraphInfo& p) {
+    return std::vector<std::shared_ptr<const edit::FontFace>>(p.runs.size(), *face);
+  };
+  const auto english = paragraph("quick brown");
+  ASSERT_NE(english, nullptr);
+  edit::ReplaceParagraphCommand first(0, english->id,
+                                      english->text + " And one more sentence to wrap.",
+                                      std::nullopt, std::nullopt, *face, faces(*english), true);
+  ASSERT_TRUE(first.execute(*doc));
+  const auto korean = paragraph("한글 텍스트");
+  ASSERT_NE(korean, nullptr);
+  edit::ReplaceParagraphCommand second(0, korean->id, "둘째 " + korean->text, std::nullopt,
+                                       std::nullopt, *face, faces(*korean), true);
+  ASSERT_TRUE(second.execute(*doc));
+  onpdf::test::ScopedTempDir dir;
+  const auto saved_path = dir / "paragraphs.pdf";
+  ASSERT_TRUE(engine::save_document_safely(*doc, saved_path, {}));
+  auto reopened = PdfiumDocument::open(saved_path);
+  ASSERT_TRUE(reopened) << reopened.error().message;
+  RenderOptions options;
+  options.scale = 1.0f;
+  auto actual = reopened->render_page(0, options);
+  ASSERT_TRUE(actual) << actual.error().message;
+  const auto expected_path = testdata("expected") / "text-paragraphs-p0-reflowed.png";
+  if (update_references()) {
+    ASSERT_TRUE(image::write_png(*actual, expected_path));
+    GTEST_SKIP() << "reference updated: " << expected_path;
+  }
+  onpdf::test::expect_bitmap_matches_png(*actual, expected_path, "text-paragraphs-p0-reflowed.png");
+}
+
 // 이미지(#49): 투명 PNG(파란 사각형 위) + JPEG → 이동·크기 조절 → 저장 → 다시 열어 렌더
 TEST(RenderRegression, ImageAddedAndSavedPage) {
   auto doc = PdfiumDocument::open(testdata("simple.pdf"));
