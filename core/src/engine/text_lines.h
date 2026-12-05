@@ -48,6 +48,8 @@ struct AnalyzedRun {
   std::u32string text;     // 구간 글 (추출 순서, 줄 앞뒤 공백 제외)
   bool gap_space = false;  // 다음 구간과의 사이에 추출이 공백을 끼운다(객체 밖 위치 간격)
   double gap = 0.0;        // 다음 구간 첫 객체까지 진행 방향 거리 (쪽 사용자 단위, 경계 상자)
+  double ink_left = 1e18, ink_right = -1e18;  // 구간 비공백 글자 상자의 가로 범위 (자간, #242)
+  int ink_chars = 0;
 };
 
 struct AnalyzedLine {

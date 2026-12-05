@@ -31,6 +31,8 @@ struct TextRunInfo {
   Point baseline_origin;       // 첫 객체 기준선 시작 (쪽 포인트)
   double gap_after = 0.0;     // 다음 구간 경계 상자까지 진행 방향 거리(pt). 마지막은 0, 겹치면 음수
   bool gap_is_space = false;  // 다음 구간과의 사이를 추출이 공백 하나로 본다 (위치 간격 = 공백)
+  double letter_spacing =
+      0.0;  // 구간 자간(pt) — 줄 letter_spacing 과 같은 규칙, 구간 글꼴로 (#242)
 };
 
 struct TextLineInfo {
@@ -61,7 +63,8 @@ struct RunReplacement {
   std::string utf8;
   double gap_before =
       0.0;  // 앞 구간 경계 상자와의 진행 방향 거리(pt, 크기 비율 적용 전). 첫 구간은 무시
-  bool gap_is_space = false;  // 앞 구간과의 간격이 추출에서 공백 하나 (상자 재수정이 다시 읽는다)
+  bool gap_is_space = false;    // 앞 구간과의 간격이 추출에서 공백 하나 (상자 재수정이 다시 읽는다)
+  double letter_spacing = 0.0;  // 이 구간에 넣을 자간(pt, 크기 비율 적용 전) — Tc 와 마크 ls (#242)
   std::optional<TextObjectsSpec> fallback;  // 원본 글꼴이 못 그릴 때 (기준선 origin 은 구간 것)
 };
 

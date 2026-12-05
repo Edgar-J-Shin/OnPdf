@@ -6,6 +6,7 @@
 #include "onpdf/core/engine/qpdf_tools.h"
 #include "onpdf/edit/font_catalog.h"
 #include "onpdf/edit/font_face.h"
+#include "onpdf/edit/object_commands.h"
 #include "onpdf/edit/text_line_commands.h"
 
 #include "../fake_document.h"
@@ -247,6 +248,67 @@ TEST(RunEdit, DeletingTheFirstRunMovesTheRestToTheLineStart) {
   ASSERT_EQ(box.size(), 1u);
   EXPECT_FALSE(box[0].font_name.ends_with("-Bold")) << "보통 구간만 남는다";
   EXPECT_NEAR(box[0].bbox.x, start, 1.0) << "줄 시작 자리";
+  cmd.discard(*doc);
+}
+
+// 구간별 자간 (#242): 굵게 0.8 Tc + 보통 1.5 Tc 줄을 고쳐도 구간마다 자기 자간, 뒤 구간은 겹치지
+// 않고, 추출은 글자 사이 공백 없이 그대로. 옮겨도(자간 재적용 #87) 폭이 유지된다
+TEST(RunEdit, PerRunLetterSpacingIsKept) {
+  auto doc = engine::PdfiumDocument::open(testdata("text-lines-runs.pdf"));
+  ASSERT_TRUE(doc);
+  auto lines = doc->text_lines(0);
+  ASSERT_TRUE(lines);
+  const TextLineInfo* spaced = find_line(*lines, "저장 열기");
+  ASSERT_NE(spaced, nullptr);
+  ASSERT_EQ(spaced->runs.size(), 2u);
+  EXPECT_NEAR(spaced->runs[0].letter_spacing, 0.8, 0.1);
+  EXPECT_NEAR(spaced->runs[1].letter_spacing, 1.5, 0.1);
+  const double old_width = spaced->bbox.w;
+  edit::ReplaceTextLineCommand cmd(0, spaced->id, std::string("저장 열기 회전 쪽 입력 저장"),
+                                   std::nullopt, std::nullopt, test_face(), faces_for(*spaced));
+  ASSERT_TRUE(cmd.execute(*doc));
+  const auto box_objects = [&] {
+    std::vector<engine::TextObjectInfo> box;
+    auto objects = doc->text_objects(0);
+    EXPECT_TRUE(objects);
+    if (objects)
+      for (const auto& o : *objects)
+        if (o.box == cmd.box()) box.push_back(o);
+    return box;
+  };
+  auto box = box_objects();
+  ASSERT_EQ(box.size(), 2u);
+  EXPECT_NEAR(box[0].letter_spacing, 0.8, 0.1);
+  EXPECT_NEAR(box[1].letter_spacing, 1.5, 0.1);
+  EXPECT_GT(box[1].bbox.x, box[0].bbox.right() + 2.0) << "Tc 로 늘어난 앞 구간과 겹치지 않는다";
+  EXPECT_GT(box[0].bbox.w + box[1].bbox.w, old_width * 0.9);
+  auto text = doc->load_text(0);
+  ASSERT_TRUE(text);
+  EXPECT_NE(text->all_text().find("저장 열기 회전 쪽 입력 저장"), std::string::npos)
+      << text->all_text();
+  auto runs = doc->line_runs(0, cmd.box());
+  ASSERT_TRUE(runs);
+  ASSERT_EQ(runs->size(), 2u);
+  EXPECT_NEAR((*runs)[1].letter_spacing, 1.5, 0.1) << "상자 재수정은 마크 ls 를 구간별로 읽는다";
+  const double width0 = box[0].bbox.w, width1 = box[1].bbox.w;
+
+  // 옮기면 PDFium 이 스트림을 다시 써 Tc 를 잃는다 → 재적용이 구간마다 자기 값으로 되돌린다
+  edit::MoveObjectsCommand move(0, {box[0].id, box[1].id}, {0.0, 20.0});
+  ASSERT_TRUE(move.execute(*doc));
+  (void)doc->settle_letter_spacing();
+  box = box_objects();
+  ASSERT_EQ(box.size(), 2u);
+  EXPECT_NEAR(box[0].bbox.w, width0, 0.3);
+  EXPECT_NEAR(box[1].bbox.w, width1, 0.3) << "보통 구간이 굵은 구간 자간(첫 값)으로 바뀌지 않는다";
+
+  ASSERT_TRUE(move.undo(*doc));
+  (void)doc->settle_letter_spacing();
+  ASSERT_TRUE(cmd.undo(*doc));
+  auto restored = doc->text_lines(0);
+  ASSERT_TRUE(restored);
+  ASSERT_NE(find_line(*restored, "저장 열기 회전 쪽 입력"), nullptr);
+  ASSERT_TRUE(cmd.execute(*doc));
+  EXPECT_NE(doc->load_text(0)->all_text().find("저장 열기 회전 쪽 입력 저장"), std::string::npos);
   cmd.discard(*doc);
 }
 
