@@ -562,6 +562,49 @@ TEST(Roundtrip, PreservedRunsSurviveSave) {
   }
 }
 
+// 문단 리플로우 (#248): 임베딩 문단(굵은 낱말)·한글 양쪽 맞춤·비임베딩 Helvetica 문단을 고쳐 저장 →
+// 다시 열기 → 추출·렌더·qpdf, 다시 연 문서에서 문단 상자를 또 고친다
+TEST(Roundtrip, ReflowedParagraphsSurviveSave) {
+  auto face = edit::FontFace::load(testdata("fonts") / "NotoSansKR-subset.ttf");
+  ASSERT_TRUE(face);
+  for (const char* needle : {"quick brown", "한글 텍스트", "Plain Helvetica"}) {
+    auto doc = PdfiumDocument::open(testdata("text-paragraphs.pdf"));
+    ASSERT_TRUE(doc);
+    std::shared_ptr<const engine::TextParagraphInfo> para;
+    for (const auto& l : *doc->text_lines(0))
+      if (l.text.find(needle) != std::string::npos) para = l.paragraph;
+    ASSERT_NE(para, nullptr) << needle;
+    const std::string text = para->text + " 저장 열기";
+    const std::vector<std::shared_ptr<const edit::FontFace>> faces(para->runs.size(), *face);
+    edit::ReplaceParagraphCommand edit_cmd(0, para->id, text, std::nullopt, std::nullopt, *face,
+                                           faces, true);
+    ASSERT_TRUE(edit_cmd.execute(*doc)) << needle;
+    RenderOptions render;
+    render.scale = 1.0f;
+    auto before = doc->render_page(0, render);
+    ASSERT_TRUE(before);
+    ScopedTempDir dir;
+    const auto target_path = dir / "paragraph.pdf";
+    auto saved = save_document_safely(*doc, target_path, {});
+    ASSERT_TRUE(saved) << needle << ": " << saved.error().message;
+    auto reopened = PdfiumDocument::open(target_path);
+    ASSERT_TRUE(reopened);
+    auto after = reopened->render_page(0, render);
+    ASSERT_TRUE(after);
+    EXPECT_EQ(after->pixels, before->pixels) << needle;
+    auto again_info = reopened->text_paragraph(0, edit_cmd.box());
+    ASSERT_TRUE(again_info) << needle;
+    EXPECT_EQ(again_info->text, text) << needle;
+    auto check = engine::QpdfTools::check(target_path);
+    ASSERT_TRUE(check) << needle;
+    EXPECT_TRUE(check->warnings.empty()) << needle;
+    edit::ReplaceParagraphCommand again(0, edit_cmd.box(), text + " 회전", std::nullopt,
+                                        std::nullopt, *face, faces, true);
+    ASSERT_TRUE(again.execute(*reopened)) << needle;
+    again.discard(*reopened);
+  }
+}
+
 // #73: 비임베딩 줄을 CFF 대체 글꼴로 고쳐 저장 → 규격(FontFile3) 변환 뒤에도 렌더·추출 동일, 다시
 // 열어 원본 글꼴로 재수정
 TEST(Roundtrip, CffLinesSurviveSave) {

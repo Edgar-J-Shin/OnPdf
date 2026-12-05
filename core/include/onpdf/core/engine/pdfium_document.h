@@ -145,6 +145,12 @@ class PdfiumDocument final : public EditableDocument {
   [[nodiscard]] Result<std::vector<TextLineInfo>> text_lines(int page_index) const override;
   [[nodiscard]] Result<bool> line_font_covers(int page_index, std::string_view line_id,
                                               std::string_view utf8) const override;
+  [[nodiscard]] Result<TextParagraphInfo> text_paragraph(int page_index,
+                                                         std::string_view id) const override;
+  [[nodiscard]] Result<std::vector<double>> measure_run_glyphs(
+      int page_index, std::string_view id, int run, std::string_view utf8) const override;
+  [[nodiscard]] Result<LineEditResult> replace_paragraph(
+      int page_index, std::string_view id, const ParagraphReplacement& replacement) override;
   [[nodiscard]] Result<std::vector<TextRunInfo>> line_runs(int page_index,
                                                            std::string_view line_id) const override;
   [[nodiscard]] Result<bool> run_font_covers(int page_index, std::string_view line_id, int run,
@@ -251,7 +257,8 @@ class PdfiumDocument final : public EditableDocument {
                                                               const TextObjectsSpec& spec);
   // 줄 삭제·교체 공용 (replacement == nullptr 이면 삭제)
   [[nodiscard]] Result<LineEditResult> edit_line(int page_index, std::string_view line_id,
-                                                 const LineReplacement* replacement);
+                                                 const LineReplacement* replacement,
+                                                 const ParagraphReplacement* paragraph = nullptr);
   // 문서를 새 바이트로 다시 연다 (같은 객체 안에서). 실패하면 옛 문서 유지. 폼 환경·폰트 캐시·필드
   // 지도는 재설정
   [[nodiscard]] Result<void> replace_bytes(std::vector<std::uint8_t> bytes);

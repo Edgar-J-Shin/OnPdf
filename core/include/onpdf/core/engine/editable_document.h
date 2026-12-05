@@ -175,6 +175,17 @@ class EditableDocument {
   // 그 구간의 원본 글꼴이 utf8 을 그릴 수 있는가 (#239)
   [[nodiscard]] virtual Result<bool> run_font_covers(int page_index, std::string_view line_id,
                                                      int run, std::string_view utf8) const = 0;
+  // ---- 문단 리플로우 (#248) ----
+  // 문단 id("q:…") 또는 문단으로 고친 OnPdf 상자 id 의 문단
+  [[nodiscard]] virtual Result<TextParagraphInfo> text_paragraph(int page_index,
+                                                                 std::string_view id) const = 0;
+  // 그 구간 원본 글꼴로 놓았을 때 글자마다의 전진 폭 (쪽 포인트, 자간 제외, 구간 원래 크기).
+  // 결과는 utf8 의 코드 포인트 순서 — 줄바꿈 계산이 글자별 표를 한 번에 받는다
+  [[nodiscard]] virtual Result<std::vector<double>> measure_run_glyphs(
+      int page_index, std::string_view id, int run, std::string_view utf8) const = 0;
+  // 문단 교체: 문단의 모든 줄을 수술로 지우고 조각을 넣는다. 결과 before 는 상태 토큰
+  [[nodiscard]] virtual Result<LineEditResult> replace_paragraph(
+      int page_index, std::string_view id, const ParagraphReplacement& replacement) = 0;
   // 줄 삭제: qpdf 수술 → 다시 열기. 결과 before 가 수술 전 상태 토큰 (호출자가 drop)
   [[nodiscard]] virtual Result<LineEditResult> remove_text_line(int page_index,
                                                                 std::string_view line_id) = 0;

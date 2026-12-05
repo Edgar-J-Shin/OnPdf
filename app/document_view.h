@@ -117,7 +117,8 @@ class DocumentView : public QAbstractScrollArea {
     bool marked = true;  // 이미지: 기존(다른 프로그램) 이미지면 false
     bool original_font =
         false;  // 텍스트: 기존 줄을 원본 글꼴로 고친 상자 (#65) — 재수정도 원본 글꼴 경로
-    std::string font_name;  // 텍스트: 첫 줄 객체 글꼴의 BaseFont — 재수정의 대체 글꼴 후보 (#73)
+    std::string font_name;   // 텍스트: 첫 줄 객체 글꼴의 BaseFont — 재수정의 대체 글꼴 후보 (#73)
+    bool paragraph = false;  // 텍스트: 문단으로 고친 상자 (#248) — 재수정도 문단 리플로우
     // 텍스트: 서식 구간을 지켜 고친 줄(마크 run)의 구간 (#239). 2개 이상이면 재수정도 구간 수정
     std::vector<engine::TextRunInfo> runs;
   };
@@ -147,7 +148,10 @@ class DocumentView : public QAbstractScrollArea {
   struct SelectedLine {
     int page = -1;
     engine::TextLineInfo info;
+    bool paragraph = false;  // 줄이 속한 문단 전체를 골랐다 (#248 — 세 번 클릭·편집 > 문단 선택)
   };
+  // 선택한 줄이 문단에 속하면 문단 선택으로 넓힌다 (#248). 넓혔으면 true
+  bool select_paragraph();
   [[nodiscard]] std::optional<SelectedLine> selected_line() const { return selected_line_; }
   [[nodiscard]] const std::vector<engine::TextLineInfo>* text_lines(
       int page) const;  // 캐시에 있을 때만
@@ -286,6 +290,8 @@ class DocumentView : public QAbstractScrollArea {
   void locked_object_edit_attempted();  // 기존 이미지를 옮기거나 지우려 했다 (#57) — 수신자가 안내
   // ---- 기존 텍스트 줄 (#65) ----
   void text_line_selected(bool has, int page, const onpdf::engine::TextLineInfo& info);
+  // 문단 수정 (#248): line.paragraph 가 그 문단
+  void text_paragraph_edit_requested(int page, const onpdf::engine::TextLineInfo& line);
   void text_line_edit_requested(int page,
                                 const onpdf::engine::TextLineInfo& info);  // 두 번 클릭·Enter
   void text_line_delete_requested(int page, const onpdf::engine::TextLineInfo& info);  // Delete
@@ -448,6 +454,7 @@ class DocumentView : public QAbstractScrollArea {
   std::unordered_map<int, engine::TaskHandle> line_requested_;
   std::optional<std::pair<int, std::string>> hovered_line_;  // (쪽, 줄 id)
   std::optional<SelectedLine> selected_line_;
+  QTimer line_edit_timer_;  // 문단에 속한 줄의 두 번 클릭 수정은 세 번째 클릭을 기다린다 (#248)
   void request_text_lines();
   void on_text_lines(int page, int generation,
                      std::shared_ptr<const std::vector<engine::TextLineInfo>> list, bool cancelled);

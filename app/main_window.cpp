@@ -194,6 +194,8 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
           &MainWindow::on_text_line_edit_requested);
   connect(view_, &DocumentView::text_line_delete_requested, this,
           &MainWindow::on_text_line_delete_requested);
+  connect(view_, &DocumentView::text_paragraph_edit_requested, this,
+          &MainWindow::on_text_paragraph_edit_requested);
   connect(view_, &DocumentView::form_field_clicked, this, &MainWindow::on_form_field_clicked);
   connect(view_, &DocumentView::form_text_committed, this, &MainWindow::on_form_text_committed);
   connect(view_, &DocumentView::ink_requested, this, &MainWindow::on_ink_requested);
@@ -354,6 +356,12 @@ void MainWindow::build_menus() {
   copy_action_->setEnabled(false);
   select_all_action_ = edit->addAction(tr("Select &All on Page"), QKeySequence::SelectAll, this,
                                        &MainWindow::on_select_all);
+  // 문단 선택 (#248): 텍스트 도구로 고른 줄이 문단에 속하면 문단 전체로 (세 번 클릭과 같다)
+  select_paragraph_action_ = edit->addAction(tr("Select &Paragraph"), this, [this] {
+    if (!view_->select_paragraph())
+      show_transient(tr("Select a line that belongs to a paragraph with the text tool first"));
+  });
+  select_paragraph_action_->setObjectName(QStringLiteral("select_paragraph"));
   edit->addSeparator();
   edit->addAction(tr("&Find..."), QKeySequence::Find, this, &MainWindow::open_find);
   find_next_action_ =
@@ -574,6 +582,23 @@ void MainWindow::on_opened(const QString& path, int page_count) {
 
 // 주석 속성 표시용 (두께는 도형·펜만)
 namespace {
+
+// 상자의 구간 (#239·#248): 뷰가 마크 run 으로 묶은 구간, 없으면 상자 하나
+std::vector<onpdf::engine::TextRunInfo> box_runs(
+    const onpdf::app::DocumentView::SelectedObject& box) {
+  if (!box.runs.empty()) return box.runs;
+  onpdf::engine::TextRunInfo run;
+  run.text = box.text;
+  run.font_name = box.font_name;
+  run.font_size = box.font_size;
+  run.color = box.color;
+  run.original_font = box.original_font;
+  return {run};
+}
+
+}  // namespace
+
+namespace {
 using engine::has_border_width;
 QString width_text(double width) {
   return MainWindow::tr("%1 pt").arg(width);
@@ -605,6 +630,8 @@ QString MainWindow::command_label(std::string_view id) const {
   if (id == "resize_text") return tr("Change Text Width");
   if (id == "replace_line") return tr("Edit Line");
   if (id == "format_line") return tr("Format Line");
+  if (id == "edit_paragraph") return tr("Edit Paragraph");  // (#248)
+  if (id == "format_paragraph") return tr("Format Paragraph");
   if (id == "remove_line") return tr("Delete Line");
   if (id == "form_text") return tr("Fill Form Field");
   if (id == "form_check" || id == "form_choice") return tr("Choose Form Option");
@@ -901,6 +928,28 @@ bool MainWindow::insert_pages_with(const QString& path, int at, QStringList cand
 }
 
 void MainWindow::on_edit_failed(onpdf::ErrorCode code, const QString& message) {
+  if (pending_paragraph_) {  // 문단 리플로우 (#248)
+    PendingParagraph pending = std::move(*pending_paragraph_);
+    pending_paragraph_.reset();
+    if (message == QLatin1String("paragraph-overlaps")) {
+      QMessageBox box(QMessageBox::Question, tr("Edit Paragraph"),
+                      tr("The edited paragraph is longer and overlaps the content below it."),
+                      QMessageBox::NoButton, this);
+      box.setObjectName(QStringLiteral("paragraph_overlap_confirm"));
+      QPushButton* go = box.addButton(tr("Place Anyway"), QMessageBox::AcceptRole);
+      QPushButton* cancel = box.addButton(tr("Cancel"), QMessageBox::RejectRole);
+      box.setDefaultButton(cancel);
+      box.exec();
+      if (box.clickedButton() == go)
+        run_paragraph_replace(pending.page, pending.id, pending.text, pending.size, pending.color,
+                              pending.runs, pending.probe, true);
+      return;
+    }
+    if (message == QLatin1String("paragraph-overflows-page")) {
+      show_transient(tr("The edited paragraph does not fit on the page"));
+      return;
+    }
+  }
   if (pending_image_) {
     const PendingImage pending = *pending_image_;
     pending_image_.reset();
@@ -1291,6 +1340,12 @@ void MainWindow::set_annotation_color(engine::Color color) {
       show_transient(line_reason_text(line->info));
       return;
     }
+    if (line->paragraph && line->info.paragraph) {  // 문단 (#248)
+      const auto& para = *line->info.paragraph;
+      run_paragraph_replace(line->page, para.id, std::nullopt, std::nullopt, color, para.runs,
+                            QString::fromStdString(para.text));
+      return;
+    }
     if (line->info.color.r == color.r && line->info.color.g == color.g &&
         line->info.color.b == color.b && !line->info.mixed_colors)
       return;
@@ -1308,6 +1363,11 @@ void MainWindow::set_annotation_color(engine::Color color) {
     return;
   }
   if (auto selected = view_->selected_text_box(); selected) {  // 선택한 텍스트 상자의 색만
+    if (selected->paragraph) {                                 // 문단 상자 (#248)
+      run_paragraph_replace(selected->page, selected->box, std::nullopt, std::nullopt, color,
+                            box_runs(*selected), QString::fromStdString(selected->text));
+      return;
+    }
     if (selected->color.r == color.r && selected->color.g == color.g &&
         selected->color.b == color.b && selected->runs.size() <= 1)
       return;
@@ -1521,6 +1581,13 @@ void MainWindow::set_text_size(double size) {
       return;
     }
     if (std::abs(line->info.font_size - size) < 0.01) return;
+    if (line->paragraph && line->info.paragraph) {  // 문단 (#248)
+      const auto& para = *line->info.paragraph;
+      if (!run_paragraph_replace(line->page, para.id, std::nullopt, size, std::nullopt, para.runs,
+                                 QString::fromStdString(para.text)))
+        update_property_buttons();
+      return;
+    }
     if (!confirm_mixed_line(line->info)) {
       update_property_buttons();  // 콤보를 줄 크기로 되돌린다
       return;
@@ -1544,6 +1611,12 @@ void MainWindow::set_text_size(double size) {
   // 텍스트의 기본값
   if (auto selected = view_->selected_text_box(); selected && !view_->selected_annotation()) {
     if (std::abs(selected->font_size - size) < 0.01) return;
+    if (selected->paragraph) {  // 문단 상자 (#248)
+      if (!run_paragraph_replace(selected->page, selected->box, std::nullopt, size, std::nullopt,
+                                 box_runs(*selected), QString::fromStdString(selected->text)))
+        update_property_buttons();
+      return;
+    }
     if (selected->runs.size() > 1) {  // 구간을 지켜 고친 줄 (#239)
       RunFonts fonts = run_fonts_for(selected->runs, QString::fromStdString(selected->text));
       if (!confirm_run_fonts(fonts.missing)) {
@@ -1959,6 +2032,16 @@ void MainWindow::on_text_line_selected(bool has, int, const engine::TextLineInfo
     text = tr("Text in a signed document cannot be edited");
   } else if (!info.editable) {
     text = line_reason_text(info);
+  } else if (auto selected = view_->selected_line();
+             selected && selected->paragraph && info.paragraph) {  // 문단 (#248)
+    const auto& para = *info.paragraph;
+    QStringList parts;
+    parts << tr("Paragraph") << tr("%n line(s)", nullptr, para.line_count);
+    if (para.justified) parts << tr("justified");
+    if (para.runs.size() > 1)
+      parts << tr("%n style run(s)", nullptr, static_cast<int>(para.runs.size()));
+    parts << QString::fromStdString(para.text).left(60);
+    text = parts.join(QStringLiteral(" · "));
   } else {
     QStringList parts;
     parts << tr("Line")
@@ -2061,6 +2144,17 @@ void MainWindow::announce_line_edit() {
   if (!command) return;
   pending_line_edit_.reset();
   if (edit_->undo_command() != command) return;  // 실패했다 (on_edit_failed 가 알린다)
+  if (auto* para = dynamic_cast<edit::ReplaceParagraphCommand*>(command.get())) {  // (#248)
+    pending_paragraph_.reset();
+    tool_actions_[0]->setChecked(true);
+    view_->set_tool(AnnotationTool::kSelect);
+    view_->select_after_refresh(para->page(), para->box());
+    pending_line_notice_ = para->used_fallback()
+                               ? tr("Some characters are not in the original font, so %1 was used")
+                                     .arg(QString::fromStdString(para->fallback_family()))
+                               : QString();
+    return;
+  }
   auto* replace = dynamic_cast<edit::ReplaceTextLineCommand*>(command.get());
   if (replace == nullptr) return;
   if (!replace->box().empty()) {  // 고친 줄은 OnPdf 텍스트 상자가 됐다: 선택 도구로 돌아가 그
@@ -2076,6 +2170,67 @@ void MainWindow::announce_line_edit() {
                              : QString();
   if (replace->box().empty() && !pending_line_notice_.isEmpty())
     show_transient(std::exchange(pending_line_notice_, QString()));
+}
+
+bool MainWindow::run_paragraph_replace(int page, const std::string& id, std::optional<QString> text,
+                                       std::optional<double> size,
+                                       std::optional<engine::Color> color,
+                                       const std::vector<engine::TextRunInfo>& runs,
+                                       const QString& probe, bool allow_overlap) {
+  if (!text_edits_allowed_ || text_font_ == nullptr) return false;
+  if (!warn_signature_once()) return false;
+  RunFonts fonts = run_fonts_for(runs, probe);
+  if (!allow_overlap && !confirm_run_fonts(fonts.missing)) return false;
+  std::optional<std::string> utf8;
+  if (text) utf8 = text->toUtf8().toStdString();
+  if (color) color->a = 255;
+  auto command = std::make_shared<edit::ReplaceParagraphCommand>(
+      page, id, utf8, size, color, text_font_, std::move(fonts.faces), allow_overlap);
+  pending_paragraph_ = PendingParagraph{page, id, text, size, color, runs, probe};
+  pending_line_edit_ = command;
+  if (!edit_->run(command)) {
+    pending_paragraph_.reset();
+    pending_line_edit_.reset();
+    return false;
+  }
+  return true;
+}
+
+bool MainWindow::edit_paragraph_text(int page, const std::string& id, const QString& current,
+                                     const std::vector<engine::TextRunInfo>& runs) {
+  for (;;) {
+    AnnotationDialog dialog(tr("Edit Paragraph"), current, this);
+    dialog.setObjectName(QStringLiteral("text_input"));
+    if (dialog.exec() != QDialog::Accepted) return false;
+    // 여러 줄 입력: 줄바꿈은 강제 줄바꿈으로 남긴다 (#248)
+    const QString text = dialog.text().normalized(QString::NormalizationForm_C).trimmed();
+    if (text.isEmpty() || text == current) return false;
+    RunFonts fonts = run_fonts_for(runs, text);
+    std::u32string missing;
+    for (const auto& face : fonts.faces) {
+      if (face == nullptr) continue;
+      missing = face->missing(text.toUtf8().toStdString());
+      if (!missing.empty()) break;
+    }
+    if (missing.empty())
+      return run_paragraph_replace(page, id, text, std::nullopt, std::nullopt, runs, text);
+    QMessageBox warn(QMessageBox::Warning, tr("Edit Paragraph"),
+                     tr("Some characters are not in the font: %1\nPlease use other characters.")
+                         .arg(QString::fromStdU32String(missing.substr(0, 10))),
+                     QMessageBox::Ok, this);
+    warn.setObjectName(QStringLiteral("text_missing_glyphs"));
+    warn.exec();
+  }
+}
+
+void MainWindow::on_text_paragraph_edit_requested(int page, const engine::TextLineInfo& line) {
+  if (!text_edits_allowed_ || text_font_ == nullptr || line.paragraph == nullptr) return;
+  if (session_.handle().info().signature_count > 0) {
+    show_transient(tr("Text in a signed document cannot be edited"));
+    return;
+  }
+  const auto& para = *line.paragraph;
+  edit_paragraph_text(page, para.id, QString::fromStdString(para.text), para.runs);
 }
 
 void MainWindow::explain_locked_object() {
@@ -2107,6 +2262,10 @@ bool MainWindow::delete_selected_text_box() {
 
 void MainWindow::on_text_edit_requested(int, const DocumentView::SelectedTextBox& box) {
   if (!text_edits_allowed_ || text_font_ == nullptr) return;
+  if (box.paragraph) {  // 문단으로 고친 상자 (#248): 다시 리플로우
+    edit_paragraph_text(box.page, box.box, QString::fromStdString(box.text), box_runs(box));
+    return;
+  }
   for (;;) {
     AnnotationDialog dialog(tr("Edit Text"), QString::fromStdString(box.text), this);
     dialog.setObjectName(QStringLiteral("text_input"));

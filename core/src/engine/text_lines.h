@@ -55,7 +55,10 @@ struct AnalyzedRun {
 struct AnalyzedLine {
   std::vector<int> members;       // objects 의 index (진행 방향 순)
   std::vector<AnalyzedRun> runs;  // 서식 구간 (≥ 1)
-  bool runs_consistent = true;    // 구간 글을 이으면 text 와 같다 (추출 순서가 구간 순서와 맞다)
+  double baseline =
+      0.0;            // 첫 객체 원점의 직각 좌표 (쪽 사용자 좌표, 위가 큼 — 가로 줄이면 y) (#248)
+  double size = 0.0;  // 첫 객체 유효 크기 (#248)
+  bool runs_consistent = true;  // 구간 글을 이으면 text 와 같다 (추출 순서가 구간 순서와 맞다)
   double dir_x = 1, dir_y = 0;
   double eff_size = 0;
   double left = 0, bottom = 0, right = 0, top = 0;  // 쪽 사용자 좌표 bbox
@@ -82,6 +85,16 @@ struct AnalyzedImage {
   bool nested = false;  // 2단계 이상 Form 안 (수술 범위 밖 — 순번 없음, container = -2)
 };
 
+// 문단 (#248): 같은 컨테이너의 가로 줄 2개 이상 — 왼쪽 정렬선(첫 줄 들여쓰기 허용)·일정한 행간·
+// 비슷한 크기. 좌표는 쪽 사용자 좌표 (진행 방향 = x)
+struct AnalyzedParagraph {
+  std::vector<int> lines;   // PageAnalysis::lines index (위 → 아래)
+  double left = 0.0;        // 둘째 줄부터의 왼쪽 (잉크)
+  double first_left = 0.0;  // 첫 줄 왼쪽 (잉크)
+  double right = 0.0;       // 가장 긴 줄의 잉크 끝
+  double leading = 0.0;     // 평균 기준선 간격
+};
+
 struct PageAnalysis {
   std::vector<AnalyzedObject> objects;
   std::vector<AnalyzedLine> lines;
@@ -92,6 +105,10 @@ struct PageAnalysis {
   int page_image_objects = 0;
   std::vector<int> form_image_objects;
 };
+
+// 문단 찾기 (#248). eligible[i] 가 false 인 줄은 문단이 되지 않고 사이에 끼면 문단을 끊는다
+std::vector<AnalyzedParagraph> find_paragraphs(const PageAnalysis& analysis,
+                                               const std::vector<bool>& eligible);
 
 // 쪽 전체 분석. text_page 는 호출자가 연 FPDFText 페이지
 PageAnalysis analyze_page(FPDF_PAGE page, FPDF_TEXTPAGE text_page);
