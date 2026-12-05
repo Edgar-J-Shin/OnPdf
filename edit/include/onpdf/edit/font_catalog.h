@@ -6,6 +6,7 @@
 // 공유한다. 글꼴 바이트는 들고 있지 않다 — 후보가 정해지면 FontFace::load(path, face_index) 로
 // 연다.
 
+#include "onpdf/core/font_style.h"
 #include "onpdf/core/platform/font_dirs.h"
 
 #include <filesystem>
@@ -47,6 +48,14 @@ class FontCatalog {
   // 제외
   [[nodiscard]] std::vector<const FontEntry*> match(std::string_view base_font_name,
                                                     bool allow_cff) const;
+  // 스타일을 아는 매칭 (#239): 이름이 같은 항목(없으면 Base14 별칭 — Helvetica→Arial·Liberation
+  // Sans·Nimbus Sans, Times→Times New Roman·Liberation Serif·Nimbus Roman, Courier→Courier New·
+  // Liberation Mono·Nimbus Mono) 가운데 굵기 차이 + 기울임 불일치(150)가 작은 순, 그다음 glyf·경로.
+  // want 가 {400, false} 면 Regular 가 먼저다 (match 와 첫 후보가 같다)
+  [[nodiscard]] std::vector<const FontEntry*> match(std::string_view base_font_name, bool allow_cff,
+                                                    FontStyle want) const;
+  // 항목의 굵기·기울임 (usWeightClass 가 400 이고 스타일 이름이 굵기를 말하면 이름 쪽)
+  [[nodiscard]] static FontStyle style_of(const FontEntry& entry);
   // 한글 기본 Sans: 플랫폼 선호 목록(Apple SD Gothic Neo, 맑은 고딕, Noto Sans CJK KR, Noto Sans
   // KR, NanumGothic, AppleGothic, Gulim) 순. 없으면 한글이 있는 아무 glyf 글꼴, 그다음 아무 한글
   // 글꼴. 없으면 nullptr

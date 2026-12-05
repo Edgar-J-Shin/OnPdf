@@ -42,8 +42,18 @@ struct AnalyzedObject {
   std::vector<int> extract_lines;  // 이 객체의 글자가 속한 추출 줄 번호들
 };
 
+// 줄 안의 서식 구간 (#239): members[begin, end) — 이웃 객체의 글꼴·크기·RGB 가 같다
+struct AnalyzedRun {
+  int begin = 0, end = 0;
+  std::u32string text;     // 구간 글 (추출 순서, 줄 앞뒤 공백 제외)
+  bool gap_space = false;  // 다음 구간과의 사이에 추출이 공백을 끼운다(객체 밖 위치 간격)
+  double gap = 0.0;        // 다음 구간 첫 객체까지 진행 방향 거리 (쪽 사용자 단위, 경계 상자)
+};
+
 struct AnalyzedLine {
-  std::vector<int> members;  // objects 의 index (진행 방향 순)
+  std::vector<int> members;       // objects 의 index (진행 방향 순)
+  std::vector<AnalyzedRun> runs;  // 서식 구간 (≥ 1)
+  bool runs_consistent = true;    // 구간 글을 이으면 text 와 같다 (추출 순서가 구간 순서와 맞다)
   double dir_x = 1, dir_y = 0;
   double eff_size = 0;
   double left = 0, bottom = 0, right = 0, top = 0;  // 쪽 사용자 좌표 bbox

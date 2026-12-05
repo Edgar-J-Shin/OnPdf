@@ -11,6 +11,13 @@
         </translation>
     </message>
     <message numerus="yes">
+        <source>%n style run(s)</source>
+        <translation>
+            <numerusform>%n style run</numerusform>
+            <numerusform>%n style runs</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
         <source>%n file(s) with the same name will be overwritten. Continue?</source>
         <translation>
             <numerusform>%n file with the same name will be overwritten. Continue?</numerusform>

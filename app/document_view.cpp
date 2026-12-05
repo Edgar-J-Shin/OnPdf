@@ -1,5 +1,6 @@
 #include "document_view.h"
 
+#include "onpdf/core/font_style.h"
 #include "onpdf/core/view/tile.h"
 
 #include "design/components.h"
@@ -1186,6 +1187,8 @@ std::optional<DocumentView::SelectedTextBox> DocumentView::text_box_by_id(
   out.page = page;
   out.box = box;
   bool first = true;
+  int last_run = -1;
+  std::string box_text;
   for (const engine::TextObjectInfo& t : *list) {
     if (t.box != box) continue;
     out.ids.push_back(t.id);
@@ -1205,8 +1208,31 @@ std::optional<DocumentView::SelectedTextBox> DocumentView::text_box_by_id(
       out.text += "\n" + t.text;
     }
     ++out.lines;
+    if (t.run >= 0) {  // 서식 구간 (#239): 같은 run 마크가 이어지면 한 구간
+      if (out.runs.empty() || last_run != t.run) {
+        engine::TextRunInfo run;
+        run.font_name = t.font_name;
+        const FontStyle style = style_from_name(t.font_name);
+        run.weight = style.weight;
+        run.italic = style.italic;
+        run.font_size = t.font_size;
+        run.color = t.color;
+        run.original_font = t.original_font;
+        run.baseline_origin = t.baseline_origin;
+        out.runs.push_back(std::move(run));
+      }
+      out.runs.back().text += t.text;
+      if (!t.box_text.empty()) box_text = t.box_text;
+      last_run = t.run;
+    }
   }
   if (out.ids.empty()) return std::nullopt;
+  if (out.runs.size() > 1) {  // 한 줄: 원문은 상자 원문, 줄 수는 1
+    out.text = box_text;
+    out.lines = 1;
+  } else {
+    out.runs.clear();
+  }
   return out;
 }
 

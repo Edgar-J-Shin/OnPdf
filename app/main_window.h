@@ -285,9 +285,25 @@ class MainWindow : public QMainWindow {
   void on_text_line_delete_requested(int page, const engine::TextLineInfo& info);
   bool run_line_replace(int page, const std::string& line_id, std::optional<QString> text,
                         std::optional<double> size, std::optional<engine::Color> color,
-                        std::shared_ptr<const edit::FontFace> fallback_face);
+                        std::shared_ptr<const edit::FontFace> fallback_face,
+                        std::vector<std::shared_ptr<const edit::FontFace>> run_faces = {});
+  // 서식 구간 보존 (#239): 구간마다 대체 글꼴 후보(구간 글꼴 이름·굵기·기울임으로). missing 은 이
+  // 컴퓨터에서 찾지 못해 서식(굵기 등)을 잃을 구간 글꼴 이름 — 다른 구간과 이름이 다를 때만
+  struct RunFonts {
+    std::vector<std::shared_ptr<const edit::FontFace>> faces;
+    QStringList missing;
+  };
+  [[nodiscard]] RunFonts run_fonts_for(const std::vector<engine::TextRunInfo>& runs,
+                                       const QString& text);
+  // 찾지 못한 구간 글꼴이 있으면 묻는다 (#239). true = 진행
+  bool confirm_run_fonts(const QStringList& missing);
+  // 구간 수정을 할 수 있는 줄인가 (구간 ≥ 2, 추출 순서와 구간이 맞다)
+  [[nodiscard]] static bool preserves_runs(const engine::TextLineInfo& info) {
+    return info.runs.size() > 1 && info.runs_consistent;
+  }
   void announce_line_edit();  // 줄 수정 Command 가 끝나면 새 상자를 고르고 대체 글꼴 안내
-  // 글꼴·크기·색이 섞인 줄은 줄 전체가 첫 부분 서식이 된다 — 수정 전에 묻는다 (#238). true = 진행
+  // 서식 구간을 지킬 수 없는 섞인 줄(#239 구간 판정 실패)은 줄 전체가 첫 부분 서식이 된다 — 수정
+  // 전에 묻는다 (#238). true = 진행
   bool confirm_mixed_line(const engine::TextLineInfo& info);
   [[nodiscard]] QString line_reason_text(const engine::TextLineInfo& info) const;
   bool replace_selected_text(
@@ -298,6 +314,9 @@ class MainWindow : public QMainWindow {
   // 글자가 다 있는지 본다. 서명 문서는 CFF 후보를 제외한다(증분 저장은 후처리를 못 한다)
   [[nodiscard]] std::shared_ptr<const edit::FontFace> fallback_font_for(
       const std::string& base_font_name, const QString& text);
+  // 스타일을 아는 대체 글꼴 (#239). matched 가 있으면 이름(별칭 포함)으로 찾았는지 알린다
+  [[nodiscard]] std::shared_ptr<const edit::FontFace> fallback_font_for(
+      const std::string& base_font_name, const QString& text, FontStyle style, bool* matched);
   [[nodiscard]] std::shared_ptr<const edit::FontFace> load_catalog_font(
       const edit::FontEntry& entry);
   void on_ink_requested(int page, const std::vector<onpdf::Point>& points, onpdf::Rect bbox);

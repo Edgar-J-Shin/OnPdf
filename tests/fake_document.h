@@ -324,7 +324,61 @@ class FakeDocument final : public engine::EditableDocument {
     bool editable = true;
     bool covers = true;  // 원본 글꼴이 새 글자를 그릴 수 있다
     double size = 12.0;
+    std::vector<engine::TextRunInfo> runs{};  // 비면 줄 전체가 한 구간 (#239)
+    std::vector<bool> run_covers{};           // 구간별 covers (비면 covers)
   };
+  // 구간이 있는 줄 (#239). runs 의 글을 gap_is_space 에 따라 이은 것이 줄 글
+  void add_run_line(int page, std::string id, std::vector<engine::TextRunInfo> runs,
+                    std::vector<bool> run_covers) {
+    std::string text;
+    for (const auto& r : runs) text += r.text + (r.gap_is_space ? " " : "");
+    FakeLine line{std::move(id), text, true, true, runs.empty() ? 12.0 : runs.front().font_size};
+    line.runs = std::move(runs);
+    line.run_covers = std::move(run_covers);
+    lines_[page].push_back(std::move(line));
+  }
+  mutable std::vector<std::string> run_cover_queries;  // "run:text" (호출 기록)
+  [[nodiscard]] Result<std::vector<engine::TextRunInfo>> line_runs(
+      int page, std::string_view line_id) const override {
+    if (!valid(page)) return make_error(ErrorCode::kPageNotFound, "page");
+    if (line_id.starts_with("onpdf-box-") || line_id.rfind("fake-box-", 0) == 0) {
+      std::vector<engine::TextRunInfo> out;
+      for (const auto& t : text_objects_on(page)) {
+        if (t.box != line_id) continue;
+        engine::TextRunInfo r;
+        r.text = t.line.text;
+        r.font_size = t.line.font_size;
+        r.color = t.line.color;
+        r.original_font = t.font_key == "original";
+        r.font_name = "Fake";
+        out.push_back(std::move(r));
+      }
+      if (out.empty()) return make_error(ErrorCode::kInvalidArgument, "line not found");
+      return out;
+    }
+    for (const auto& l : lines_on(page)) {
+      if (l.id != line_id) continue;
+      if (!l.runs.empty()) return l.runs;
+      engine::TextRunInfo r;
+      r.text = l.text;
+      r.font_size = l.size;
+      r.font_name = "Fake";
+      r.font_embedded = true;
+      return std::vector<engine::TextRunInfo>{r};
+    }
+    return make_error(ErrorCode::kInvalidArgument, "line not found");
+  }
+  [[nodiscard]] Result<bool> run_font_covers(int page, std::string_view line_id, int run,
+                                             std::string_view utf8) const override {
+    run_cover_queries.push_back(std::to_string(run) + ":" + std::string(utf8));
+    for (const auto& l : lines_on(page)) {
+      if (l.id != line_id) continue;
+      if (run >= 0 && run < static_cast<int>(l.run_covers.size()))
+        return static_cast<bool>(l.run_covers[static_cast<std::size_t>(run)]);
+      return l.covers;
+    }
+    return line_font_covers(page, line_id, utf8);
+  }
   void add_line(int page, std::string id, std::string text, bool covers = true,
                 bool editable = true) {
     lines_[page].push_back(FakeLine{std::move(id), std::move(text), editable, covers, 12.0});
@@ -877,7 +931,7 @@ class FakeDocument final : public engine::EditableDocument {
                              [&](const FakeLine& l) { return l.id == line_id; });
       if (it == lines.end()) return make_error(ErrorCode::kInvalidArgument, "line not found");
       if (!it->editable) return make_error(ErrorCode::kUnsupported, "fake");
-      if (r != nullptr && !*covers && !r->fallback)
+      if (r != nullptr && r->runs.empty() && !*covers && !r->fallback)
         return make_error(ErrorCode::kInvalidArgument, "original font cannot draw the text");
       result.before = next_state_++;
       states_[result.before] = FakeState{texts_, lines_, images_, redactions_};
@@ -891,7 +945,29 @@ class FakeDocument final : public engine::EditableDocument {
                                  [&](const FakeTextObject& t) { return t.box == line_id; }),
                   texts.end());
     }
-    if (r != nullptr) {
+    if (r != nullptr && !r->runs.empty()) {  // 구간 수정 (#239): 구간마다 객체 하나
+      const std::string box =
+          onpdf_box ? std::string(line_id) : "fake-box-" + std::to_string(next_text_++);
+      for (const auto& run : r->runs) {
+        FakeTextObject t;
+        t.id = "fake-text-" + std::to_string(next_text_++);
+        t.box = box;
+        t.line.text = run.utf8;
+        t.line.font_size = r->size.value_or(12.0);
+        if (r->color) t.line.color = *r->color;
+        if (run.fallback) {
+          t.font_key = run.fallback->font.key;
+          font_keys_[t.font_key] = run.fallback->font.ttf.size();
+          result.used_fallback = true;
+          result.fallback_runs.push_back(run.source);
+        } else {
+          t.font_key = "original";
+        }
+        result.ids.push_back(t.id);
+        texts_[page].push_back(std::move(t));
+      }
+      result.box = box;
+    } else if (r != nullptr) {
       FakeTextObject t;
       t.id = "fake-text-" + std::to_string(next_text_++);
       t.box = onpdf_box ? std::string(line_id) : "fake-box-" + std::to_string(next_text_++);

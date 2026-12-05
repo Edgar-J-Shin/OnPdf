@@ -87,6 +87,7 @@ struct TextObjectInfo {
   std::string font_name;  // 객체 글꼴의 BaseFont (서브셋 태그 제거) — 재수정 때 같은 계열의 대체
                           // 글꼴을 고른다 (#73)
   double letter_spacing = 0.0;  // 마크 "ls": 원 줄 자간(pt) (#77)
+  int run = -1;  // 마크 "run": 서식 구간을 지켜 고친 줄의 구간 순서 (#239). -1 = 구간 없음
 };
 
 }  // namespace onpdf::engine

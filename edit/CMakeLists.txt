@@ -18,6 +18,7 @@ add_library(onpdf_edit STATIC
   src/object_commands.cpp
   src/form_commands.cpp
   src/text_line_commands.cpp
+  src/line_runs.cpp
   src/redaction_commands.cpp
   src/font_catalog.cpp
 )

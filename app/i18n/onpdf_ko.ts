@@ -1049,6 +1049,18 @@ Editing it applies the style of its first part (%1, %2 pt) to the whole line.</s
         <translation>리댁션하지 못했습니다: %1</translation>
     </message>
     <message>
+        <source>Some fonts in this line are not available on this computer: %1
+Those parts will use a substitute font and may lose their style (such as bold).</source>
+        <translation>이 줄의 일부 글꼴을 이 컴퓨터에서 찾지 못했습니다: %1
+그 부분은 대체 글꼴로 바뀌어 굵기 같은 서식이 사라질 수 있습니다.</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n style run(s)</source>
+        <translation>
+            <numerusform>서식 구간 %n개</numerusform>
+        </translation>
+    </message>
+    <message>
         <source>mixed colors</source>
         <translation>색 섞임</translation>
     </message>

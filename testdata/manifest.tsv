@@ -52,6 +52,7 @@ text-lines-type3.pdf	ok			1	612	792	0	gen	Apache-2.0	Type3 줄(대체 글꼴)·�
 text-lines-kern.pdf	ok			1	612	792	0	gen	Apache-2.0	줄 폭 맞춤(#77): TJ 넓힘·Tc 자간·끝 공백·좁힘 커닝·보통·큰 자간(한계)·배열 문자열 하나 TJ 줄	139
 text-lines-split.pdf	ok			1	612	792	0	gen	Apache-2.0	/Contents 배열이 피연산자와 연산자 사이에서 나뉜 쪽(Word·LiveCycle 식, #81): 이어 붙여 세고 스트림별로 지운다	46
 text-lines-color.pdf	ok			1	612	792	0	gen	Apache-2.0	색이 섞인 줄(#238): 같은 Helvetica 줄에서 가운데 `red` 만 빨강, 둘째 줄은 한 색(파랑) — 줄 수정 전 확인 창	31
+text-lines-runs.pdf	ok			1	612	792	0	gen	Apache-2.0	서식 구간 보존(#239): 임베딩 한글 CID 글꼴을 보통·굵게(이름·/FontWeight) 두 글꼴로 넣어 만든 굵기·크기·색 구간 줄 세 개	28
 pattern-bomb.pdf	ok			4	612	792	0	gen	Apache-2.0	렌더 위험(#121): 1쪽 정상(36pt 스텝 패턴), 2쪽 /XStep 0.001 타일링 패턴 폭탄, 3쪽 Form XObject 안 폭탄, 4쪽 Square 주석 AP 안 폭탄 — 2~4쪽 렌더는 kRenderRefused	33
 redact-ocr.pdf	ok			1	612	792	0	gen	Apache-2.0	리댁션(#207): 쪽 절반 회색 이미지 + 보이지 않는 3 Tr OCR 줄 2개 + 보이는 줄 — 숨은 글 제거, 이미지 통째 제거(whole_images)	71
 redact-image.pdf	ok			2	612	792	0	gen	Apache-2.0	리댁션(#207) 이미지: /Im1(2쪽과 공유)·/Im2·인라인 BI…EI·Form 1단계 안 /Im3 + 줄 — 비공유 /XObject 정리, 공유는 유지	59

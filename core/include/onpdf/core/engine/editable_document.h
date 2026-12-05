@@ -169,6 +169,12 @@ class EditableDocument {
   // 그 줄의 원본 글꼴이 utf8 의 모든 글자를 그릴 수 있는가 (Type3·비임베딩이면 false)
   [[nodiscard]] virtual Result<bool> line_font_covers(int page_index, std::string_view line_id,
                                                       std::string_view utf8) const = 0;
+  // 줄(또는 OnPdf 상자)의 서식 구간 (#239). 상자는 마크 run 으로 묶고, 없으면 상자 전체가 한 구간
+  [[nodiscard]] virtual Result<std::vector<TextRunInfo>> line_runs(
+      int page_index, std::string_view line_id) const = 0;
+  // 그 구간의 원본 글꼴이 utf8 을 그릴 수 있는가 (#239)
+  [[nodiscard]] virtual Result<bool> run_font_covers(int page_index, std::string_view line_id,
+                                                     int run, std::string_view utf8) const = 0;
   // 줄 삭제: qpdf 수술 → 다시 열기. 결과 before 가 수술 전 상태 토큰 (호출자가 drop)
   [[nodiscard]] virtual Result<LineEditResult> remove_text_line(int page_index,
                                                                 std::string_view line_id) = 0;
