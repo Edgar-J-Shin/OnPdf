@@ -149,6 +149,16 @@ v1.0 게이트 #117 의 두 번째 조건 "실기기·타 뷰어 수동 QA" 를 
 
 ### 진행 기록
 
+#### 0.14.0 — 2026-12-05, macOS 26.7.3 Apple Silicon (#246)
+
+환경: 다크 모드·한국어 UI. 앱은 **GitHub Release `v0.14.0` 의 `OnPdf-0.14.0-macos-arm64.dmg`**(배포물 그대로, ad-hoc 서명·미공증). 조작은 System Events·cliclick 자동화, 입력 직전마다 맨 앞 앱을 확인했다.
+
+| ID | macOS Apple Silicon | 비고 |
+|---|---|---|
+| B-1 (일부) | 통과 | `SHA256SUMS.txt` 와 체크섬 일치. DMG 안 `OnPdf.app`·Applications 바로가기·README, `CFBundleShortVersionString` 0.14.0, `LSMinimumSystemVersion` 13.0, `codesign --verify --deep --strict` 통과. `/Applications` 로 복사해 실행. `--self-test`(한글 경로) `ok: OnPdf 0.14.0`, 사용자 설정 불변 |
+| B-3 | 보류(미공증) | `spctl` 거절 — 서명·공증 빌드가 아니라 예상한 결과(#117) |
+| C-5 (서식 구간) | 통과 | `text-lines-runs.pdf`(#239·#242): 굵게+보통 줄 선택 시 상태 표시줄 "서식 구간 2개", 끝 글자 지우기 → 확인 창 없이 적용·구간 사이 간격 유지. 12+16pt 줄을 크기 18 → 18·24pt(같은 비율)·기준선 유지. 자간 0.8·1.5 Tc 줄 수정 → 구간별 자간 유지. Cmd+S 저장본: qpdf 경고 0, 추출 문장 그대로, `pdffonts` 에 보통·굵게 두 글꼴(임베딩·서브셋·ToUnicode), 종료 때 저장 질문 없음 |
+
 #### 0.13.0 — 2026-12-04, macOS 26.6 Apple Silicon (#230)
 
 환경: 다크 모드·한국어 UI. 앱은 `v0.13.0` 과 같은 소스(develop 8b38e08)의 로컬 릴리스 빌드(ad-hoc 서명, `/Applications`) — **배포 DMG·서명·공증 빌드가 아니다**(A·B 절은 서명 빌드에서). C-14~16 은 리댁션 머지 직후 dev-app 빌드(develop ea4927e)에서 했다. 조작은 System Events·cliclick 자동화, 입력 직전마다 맨 앞 앱을 확인했다.
