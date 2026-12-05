@@ -1133,7 +1133,8 @@ def make_text_lines_runs() -> bytes:
     """서식 구간 보존(#239): 임베딩 한글 CID 글꼴로 만든 섞인 줄 세 개. 같은 NotoSansKR 서브셋을
     `/F0`(보통)·`/F1`(이름 `NotoSansKR-Bold`, /FontWeight 700, ForceBold)로 두 번 넣어 PDFium 이 다른
     글꼴로 보게 한다(원본 글꼴 재사용 경로). 1) 굵게 "한글 제목" + 위치 간격 + 보통 "메모 작성자"
-    2) 12pt "첫째" + 16pt "둘째 셋째" 3) 검정 "테스트 " + 빨강 "빨강" + 검정 " 문서". x 는 글리프 폭으로 이었다."""
+    2) 12pt "첫째" + 16pt "둘째 셋째" 3) 검정 "테스트 " + 빨강 "빨강" + 검정 " 문서"
+    4) 자간이 다른 굵게(0.8 Tc) "저장 열기" + 보통(1.5 Tc) "회전 쪽 입력" (#242). x 는 글리프 폭(+Tc)으로 이었다."""
     meta = _load_font_meta()
 
     def width(text: str, size: float) -> float:
@@ -1145,17 +1146,22 @@ def make_text_lines_runs() -> bytes:
         [("F0", 12, "0 g", "첫째", 660, 0.0), ("F0", 16, "0 g", "둘째 셋째", 660, 0.0)],
         [("F0", 12, "0 g", "테스트 ", 620, 0.0), ("F0", 12, "1 0 0 rg", "빨강", 620, 0.0),
          ("F0", 12, "0 g", " 문서", 620, 0.0)],
+        # 4) 자간(Tc)을 준 굵게·보통 구간 (#242): 굵게 0.8 Tc, 보통 1.5 Tc
+        [("F1", 12, "0 g", "저장 열기", 580, 0.0, 0.8), ("F0", 12, "0 g", "회전 쪽 입력", 580, 6.0, 1.5)],
     ]
     used: set[int] = set()
     ops = []
     for line in runs:
         x = 72.0
-        for font, size, color, text, y, gap in line:
+        for font, size, color, text, y, gap, *rest in line:
+            tc = rest[0] if rest else 0.0
             x += gap
             hexs, gids = _cid_text(meta, text)
             used |= gids
-            ops.append(f"{color} BT /{font} {size} Tf {x:.3f} {y} Td {hexs} Tj ET")
-            x += width(text, size)
+            spacing = f"{tc} Tc " if tc else ""
+            reset = " 0 Tc" if tc else ""
+            ops.append(f"{color} BT /{font} {size} Tf {spacing}{x:.3f} {y} Td {hexs} Tj ET{reset}")
+            x += width(text, size) + tc * len(text)
     w = PdfWriter()
     pages = w.reserve()
     regular = _embed_cid_font(w, meta, used, "ABCDEF", meta["family"])

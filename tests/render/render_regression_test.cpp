@@ -381,7 +381,8 @@ TEST(RenderRegression, LineEditedAndSavedPage) {
 }
 
 // 서식 구간 보존(#239): 굵게·보통 구간 줄의 글을 늘리고, 크기 구간 줄을 키우고, 색 구간 줄을
-// 파랑으로 → 저장 → 다시 열어 렌더. 임베딩 글꼴만이라 플랫폼과 무관하다
+// 파랑으로, 구간별 자간 줄(#242)의 글을 늘림 → 저장 → 다시 열어 렌더. 임베딩 글꼴만이라 플랫폼과
+// 무관하다
 TEST(RenderRegression, RunsPreservedAndSavedPage) {
   auto doc = PdfiumDocument::open(testdata("text-lines-runs.pdf"));
   ASSERT_TRUE(doc) << doc.error().message;
@@ -409,6 +410,10 @@ TEST(RenderRegression, RunsPreservedAndSavedPage) {
   edit::ReplaceTextLineCommand color(0, colors.id, std::nullopt, std::nullopt,
                                      engine::Color{0, 0, 200, 255}, *face, faces(colors));
   ASSERT_TRUE(color.execute(*doc));
+  const auto spaced = line("저장 열기");  // 구간별 자간 (#242)
+  edit::ReplaceTextLineCommand spacing(0, spaced.id, std::string("저장 열기 회전 쪽 입력 저장"),
+                                       std::nullopt, std::nullopt, *face, faces(spaced));
+  ASSERT_TRUE(spacing.execute(*doc));
   onpdf::test::ScopedTempDir dir;
   const auto saved_path = dir / "runs.pdf";
   ASSERT_TRUE(engine::save_document_safely(*doc, saved_path, {}));

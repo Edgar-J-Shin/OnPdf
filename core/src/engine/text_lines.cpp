@@ -503,11 +503,20 @@ PageAnalysis analyze_page(FPDF_PAGE page, FPDF_TEXTPAGE text_page) {
               const auto& p = obj(cur.members[static_cast<std::size_t>(m - 1)]);
               cur.runs.back().gap = along_range(o).first - along_range(p).second;
             }
-            cur.runs.push_back({m, m + 1, {}, false, 0.0});
+            cur.runs.push_back({m, m + 1, {}, false, 0.0, 1e18, -1e18, 0});
           }
           run_of[o.handle] = static_cast<int>(cur.runs.size()) - 1;
         }
         cur.runs_consistent = fill_run_texts(ex, run_of, cur.runs);
+        for (std::size_t i = 0; i < ex.chars.size(); ++i) {  // 구간 잉크 폭 (#242)
+          if (!ex.has_box[i]) continue;
+          const auto it = run_of.find(ex.char_obj[i]);
+          if (it == run_of.end()) continue;
+          auto& run = cur.runs[static_cast<std::size_t>(it->second)];
+          run.ink_left = std::min(run.ink_left, ex.boxes[i][0]);
+          run.ink_right = std::max(run.ink_right, ex.boxes[i][2]);
+          ++run.ink_chars;
+        }
         if (cur.runs_consistent) {
           std::u32string joined;
           for (const auto& run : cur.runs) {

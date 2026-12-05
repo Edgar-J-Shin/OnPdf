@@ -2756,6 +2756,16 @@ TextLineInfo line_info_of(FPDF_DOCUMENT doc, const detail::PageAnalysis& analysi
       r.baseline_origin = space.to_pt(o.matrix[4], o.matrix[5]);
       r.gap_after = run.gap * scale;
       r.gap_is_space = run.gap_space;
+      // 구간 자간 (#242): 줄 자간(#77)과 같은 규칙을 구간 글꼴·구간 글(앞뒤 공백 제외)로
+      if (run.ink_chars >= 2 && run.ink_right > run.ink_left) {
+        std::u32string trimmed = run.text;
+        while (!trimmed.empty() && trimmed.back() == U' ') trimmed.pop_back();
+        while (!trimmed.empty() && trimmed.front() == U' ') trimmed.erase(trimmed.begin());
+        const double gaps = static_cast<double>(trimmed.size()) - 1.0;
+        const double natural = gaps >= 1.0 ? natural_ink_width(doc, o, trimmed) : 0.0;
+        if (natural > 0.0)
+          r.letter_spacing = ((run.ink_right - run.ink_left) - natural) * scale / gaps;
+      }
       info.runs.push_back(std::move(r));
     }
     if (!info.runs.empty()) info.runs.back().gap_after = 0.0;
@@ -2895,6 +2905,8 @@ Result<std::vector<RunSource>> run_sources_of(FPDF_DOCUMENT doc, FPDF_PAGE page,
         src.info.font_embedded = src.font != nullptr && FPDFFont_GetIsEmbedded(src.font) == 1;
         src.info.font_type3 = is_type3(src.font);
         src.info.original_font = mark_string(mark, "ofont") == "1";
+        if (const std::string ls = mark_string(mark, "ls"); !ls.empty() && has_runs)
+          src.info.letter_spacing = parse_points(ls);  // 구간 자간 (#242)
         src.info.baseline_origin = space.to_pt(src.matrix[4], src.matrix[5]);
         gap_space_before.push_back(mark_string(mark, "gs") == "1");
         out.push_back(std::move(src));
@@ -3029,10 +3041,12 @@ namespace {
 
 // 자간(쪽 포인트, 부호 포함)을 넣을 쪽 직속 텍스트 객체들의 Tc fit (#77·#87). Tc(텍스트 공간) =
 // spacing(사용자 단위) / 가로 배율, |Tc| ≤ 0.25em. 표시 연산자가 없거나 Form 안이거나 2글자
-// 미만이면 건너뛴다
-std::vector<ShowOpFit> spacing_fits(
-    const detail::PageSpace& space, const detail::PageAnalysis& analysis,
-    const std::vector<std::pair<FPDF_PAGEOBJECT, double>>& targets) {
+// 미만이면 건너뛴다. glyphs_known 이면 글자 수는 호출자가 이미 확인했다 — 지우기 전 원본 글자와
+// 같은 자리에 같은 글자로 겹친 새 객체는 PDFium 추출이 중복으로 버려 추출 글이 비기 때문 (#242)
+std::vector<ShowOpFit> spacing_fits(const detail::PageSpace& space,
+                                    const detail::PageAnalysis& analysis,
+                                    const std::vector<std::pair<FPDF_PAGEOBJECT, double>>& targets,
+                                    bool glyphs_known = false) {
   std::vector<ShowOpFit> fits;
   const Rect unit = space.to_rect(0, 1, 0, 1);
   const double scale = std::max(unit.w, unit.h);
@@ -3046,7 +3060,7 @@ std::vector<ShowOpFit> spacing_fits(
     FS_MATRIX m{};
     if (!FPDFTextObj_GetFontSize(obj, &obj_size) || !FPDFPageObj_GetMatrix(obj, &m)) continue;
     const double hx = std::hypot(m.a, m.b);  // Tc 는 텍스트 x 축을 따라 가로 배율로 움직인다
-    if (hx <= 0.0 || obj_size <= 0.0f || it->text.size() < 2) continue;
+    if (hx <= 0.0 || obj_size <= 0.0f || (!glyphs_known && it->text.size() < 2)) continue;
     const double limit = 0.25 * obj_size;
     const double tc = std::clamp((spacing / scale) / hx, -limit, limit);
     fits.push_back({-1, it->ordinal, tc});
@@ -3224,6 +3238,8 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
   // ---- 3. 새 텍스트 (덧붙인 스트림에만 쓴다 — 원본 스트림을 더럽히지 않는다) ----
   LineEditResult result;
   std::vector<FPDF_PAGEOBJECT> inserted;
+  // 구간 수정의 자간 대상 (#242): 새 객체 → 자간(pt). 비면 줄 자간(line_spacing)을 모든 새 객체에
+  std::vector<std::pair<FPDF_PAGEOBJECT, double>> run_targets;
   const auto remove_inserted = [&] {
     for (FPDF_PAGEOBJECT obj : inserted) {
       if (FPDFPage_RemoveObject(page->get(), obj)) FPDFPageObj_Destroy(obj);
@@ -3281,6 +3297,7 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
       const RunSource& src = (*sources)[static_cast<std::size_t>(rep.source)];
       // 기준선: 첫 구간 기준선 시작 + (구간 기준선 − 첫 구간) × 비율. 진행 방향 자리는 아래 배치가
       // 다시 정한다 — 직각 방향(위·아래 첨자) 오프셋만 비율대로 남는다
+      const double run_spacing = rep.letter_spacing * ratio;  // 자간도 크기 비율로 (#242)
       const double e = base.matrix[4] + (src.matrix[4] - base.matrix[4]) * ratio;
       const double f = base.matrix[5] + (src.matrix[5] - base.matrix[5]) * ratio;
       std::vector<FPDF_PAGEOBJECT> run_objects;
@@ -3317,6 +3334,10 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
         }
         if (!set_run_marks(obj.get(), k, rep))
           return fail(make_error(ErrorCode::kInvalidState, "cannot set run marks"));
+        if (std::abs(run_spacing) > 1e-6 &&
+            !FPDFPageObjMark_SetStringParam(doc_.get(), obj.get(), mark, "ls",
+                                            format_points(run_spacing).c_str()))
+          return fail(make_error(ErrorCode::kInvalidState, "cannot set mark ls"));
         FPDF_PAGEOBJECT raw = obj.release();
         FPDFPage_InsertObject(page->get(), raw);
         inserted.push_back(raw);
@@ -3330,7 +3351,7 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
         spec.box = box;
         spec.box_text = k == 0 ? full_text : std::string();
         spec.write_box = true;
-        spec.letter_spacing = 0.0;
+        spec.letter_spacing = run_spacing;  // 마크 ls (Tc 는 아래 수술에서)
         spec.ids.clear();
         if (spec.lines.empty())
           return fail(make_error(ErrorCode::kInvalidArgument, "empty fallback spec"));
@@ -3366,6 +3387,26 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
       }
       if (lo > hi)
         return fail(make_error(ErrorCode::kInvalidState, "FPDFPageObj_GetBounds failed"));
+      // 자간(Tc)은 수술이 넣으므로 지금 경계 상자에는 없다 — 늘어날 폭을 미리 더한다 (#242)
+      std::u32string glyphs = detail::utf8_to_utf32(rep.utf8);
+      while (!glyphs.empty() && glyphs.back() == U' ') glyphs.pop_back();
+      if (std::abs(run_spacing) > 1e-6 && glyphs.size() >= 2) {
+        for (FPDF_PAGEOBJECT obj : run_objects) run_targets.emplace_back(obj, run_spacing);
+        const Rect unit = space.to_rect(0, 1, 0, 1);
+        const double scale = std::max(unit.w, unit.h);
+        float obj_size = 0;
+        FS_MATRIX m{};
+        if (scale > 0.0 && !run_objects.empty() &&
+            FPDFTextObj_GetFontSize(run_objects.front(), &obj_size) &&
+            FPDFPageObj_GetMatrix(run_objects.front(), &m)) {
+          const double obj_hx = std::hypot(m.a, m.b);
+          const double limit = 0.25 * obj_size;
+          if (obj_hx > 0.0 && obj_size > 0.0f) {
+            const double tc = std::clamp((run_spacing / scale) / obj_hx, -limit, limit);
+            hi += tc * obj_hx * static_cast<double>(glyphs.size() - 1);
+          }
+        }
+      }
       double shift = 0.0;
       if (k > 0)
         shift = prev_end + rep.gap_before * ratio - lo;
@@ -3495,8 +3536,10 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
       else
         ops.form_ordinals[it->container].insert(it->ordinal);
     }
-    // 원 줄 자간을 새 객체에 Tc 로 (#77)
-    if (std::abs(line_spacing) > 1e-6) {
+    // 원 줄 자간을 새 객체에 Tc 로 (#77). 구간 수정은 구간마다 (#242)
+    if (!run_targets.empty()) {
+      ops.fits = spacing_fits(space, analysis, run_targets, true);
+    } else if (std::abs(line_spacing) > 1e-6) {
       std::vector<std::pair<FPDF_PAGEOBJECT, double>> targets;
       for (FPDF_PAGEOBJECT obj : inserted) targets.emplace_back(obj, line_spacing);
       ops.fits = spacing_fits(space, analysis, targets);
@@ -4302,14 +4345,21 @@ Result<bool> PdfiumDocument::reapply_spacing(int page_index) {
       if (const std::string ls = mark_string(mark, "ls"); !ls.empty())
         spacing_of_box[box_of(mark)] = parse_points(ls);
     }
+    // 구간 객체(#242)도 ls 가 있으면 spacing_of_box 가 비지 않아 여기 든다
     for (int i = 0; i < count && !spacing_of_box.empty(); ++i) {
       FPDF_PAGEOBJECT obj = FPDFPage_GetObject(page->get(), i);
       if (obj == nullptr || FPDFPageObj_GetType(obj) != FPDF_PAGEOBJ_TEXT) continue;
       FPDF_PAGEOBJECTMARK mark = onpdf_mark_of(obj);
       if (mark == nullptr) continue;
-      const auto found = spacing_of_box.find(box_of(mark));
-      if (found == spacing_of_box.end() || std::abs(found->second) <= 1e-6) continue;
-      targets.emplace_back(obj, found->second);
+      double spacing = 0.0;
+      if (!mark_string(mark, "run").empty()) {  // 구간 객체는 자기 자간만 (#242)
+        if (const std::string ls = mark_string(mark, "ls"); !ls.empty()) spacing = parse_points(ls);
+      } else if (const auto found = spacing_of_box.find(box_of(mark));
+                 found != spacing_of_box.end()) {
+        spacing = found->second;
+      }
+      if (std::abs(spacing) <= 1e-6) continue;
+      targets.emplace_back(obj, spacing);
       float l = 0, b = 0, r = 0, t = 0;
       if (FPDFPageObj_GetBounds(obj, &l, &b, &r, &t)) {
         plan.widths[mark_string(mark, "id")] = static_cast<double>(r) - l;

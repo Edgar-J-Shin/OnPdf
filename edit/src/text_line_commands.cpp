@@ -146,6 +146,7 @@ Result<engine::LineReplacement> ReplaceTextLineCommand::run_replacement(
     run.utf8 = m.utf8;
     run.gap_before = m.gap_before;
     run.gap_is_space = m.gap_is_space;
+    run.letter_spacing = runs[static_cast<std::size_t>(m.source)].letter_spacing;  // (#242)
     auto covers = doc.run_font_covers(page_, target, m.source, m.utf8);
     if (!covers) return std::unexpected(covers.error());
     if (!*covers) {
