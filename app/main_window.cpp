@@ -813,7 +813,8 @@ bool MainWindow::warn_signature_once() {
 
 bool MainWindow::confirm_mixed_line(const engine::TextLineInfo& info) {
   if (!info.mixed_fonts && !info.mixed_colors) return true;
-  // 서식 구간을 지키는 수정은 #239 — 그때까지는 줄 전체가 첫 객체의 글꼴·크기·색으로 바뀐다
+  if (preserves_runs(info)) return true;  // 구간을 지킨다 (#239) — 잃는 글꼴은 confirm_run_fonts
+  // 구간 판정이 추출 순서와 맞지 않는 줄: 줄 전체가 첫 객체의 글꼴·크기·색으로 바뀐다
   QMessageBox box(QMessageBox::Question, tr("Edit Line"),
                   tr("This line mixes fonts, sizes or colors.\nEditing it applies the style of its "
                      "first part (%1, %2 pt) to the whole line.")
@@ -1294,16 +1295,30 @@ void MainWindow::set_annotation_color(engine::Color color) {
         line->info.color.b == color.b && !line->info.mixed_colors)
       return;
     if (!confirm_mixed_line(line->info)) return;
+    std::vector<std::shared_ptr<const edit::FontFace>> faces;
+    if (preserves_runs(line->info)) {  // 구간마다 자기 글꼴로 (#239)
+      RunFonts fonts = run_fonts_for(line->info.runs, QString::fromStdString(line->info.text));
+      if (!confirm_run_fonts(fonts.missing)) return;
+      faces = std::move(fonts.faces);
+    }
     run_line_replace(
         line->page, line->info.id, std::nullopt, std::nullopt, color,
-        fallback_font_for(line->info.font_name, QString::fromStdString(line->info.text)));
+        fallback_font_for(line->info.font_name, QString::fromStdString(line->info.text)),
+        std::move(faces));
     return;
   }
   if (auto selected = view_->selected_text_box(); selected) {  // 선택한 텍스트 상자의 색만
     if (selected->color.r == color.r && selected->color.g == color.g &&
-        selected->color.b == color.b)
+        selected->color.b == color.b && selected->runs.size() <= 1)
       return;
-    if (selected->original_font)
+    if (selected->runs.size() > 1) {  // 구간을 지켜 고친 줄 (#239)
+      RunFonts fonts = run_fonts_for(selected->runs, QString::fromStdString(selected->text));
+      if (!confirm_run_fonts(fonts.missing)) return;
+      run_line_replace(
+          selected->page, selected->box, std::nullopt, std::nullopt, color,
+          fallback_font_for(selected->font_name, QString::fromStdString(selected->text)),
+          std::move(fonts.faces));
+    } else if (selected->original_font)
       run_line_replace(
           selected->page, selected->box, std::nullopt, std::nullopt, color,
           fallback_font_for(selected->font_name,
@@ -1408,13 +1423,21 @@ std::shared_ptr<const edit::FontFace> MainWindow::load_catalog_font(const edit::
 
 std::shared_ptr<const edit::FontFace> MainWindow::fallback_font_for(
     const std::string& base_font_name, const QString& text) {
+  return fallback_font_for(base_font_name, text, FontStyle{}, nullptr);
+}
+
+std::shared_ptr<const edit::FontFace> MainWindow::fallback_font_for(
+    const std::string& base_font_name, const QString& text, FontStyle style, bool* matched) {
+  if (matched != nullptr) *matched = false;
   if (font_catalog_ == nullptr) {
     ensure_font_catalog();  // 끝나기 전에는 번들
     return text_font_;
   }
   const bool allow_cff = session_.handle().info().signature_count == 0;
   const std::string utf8 = text.toUtf8().toStdString();
-  std::vector<const edit::FontEntry*> candidates = font_catalog_->match(base_font_name, allow_cff);
+  std::vector<const edit::FontEntry*> candidates =
+      font_catalog_->match(base_font_name, allow_cff, style);
+  const std::size_t named = candidates.size();
   bool hangul = false;
   for (const QChar ch : text) {
     const ushort u = ch.unicode();
@@ -1427,11 +1450,50 @@ std::shared_ptr<const edit::FontFace> MainWindow::fallback_font_for(
         sans != nullptr)
       candidates.push_back(sans);
   }
-  for (const edit::FontEntry* entry : candidates) {
-    auto face = load_catalog_font(*entry);
-    if (face != nullptr && face->missing(utf8).empty()) return face;
+  for (std::size_t i = 0; i < candidates.size(); ++i) {
+    auto face = load_catalog_font(*candidates[i]);
+    if (face != nullptr && face->missing(utf8).empty()) {
+      if (matched != nullptr) *matched = i < named;
+      return face;
+    }
   }
   return text_font_;
+}
+
+MainWindow::RunFonts MainWindow::run_fonts_for(const std::vector<engine::TextRunInfo>& runs,
+                                               const QString& text) {
+  RunFonts out;
+  for (const auto& run : runs) {
+    bool matched = false;
+    out.faces.push_back(
+        fallback_font_for(run.font_name, text, FontStyle{run.weight, run.italic}, &matched));
+    // 원본 글꼴로 그릴 수 없는 구간(비임베딩)인데 같은 이름 글꼴이 없고, 다른 구간과 글꼴이 다르면
+    // 그 구간은 번들·기본 글꼴이 되어 다른 구간과 구별되지 않는다
+    const bool distinct = std::any_of(runs.begin(), runs.end(), [&](const auto& other) {
+      return other.font_name != run.font_name;
+    });
+    const bool drawable_by_original = run.font_embedded && !run.font_type3;
+    if (!matched && !drawable_by_original && !run.original_font && distinct) {
+      const QString name = QString::fromStdString(run.font_name);
+      if (!out.missing.contains(name)) out.missing << name;
+    }
+  }
+  return out;
+}
+
+bool MainWindow::confirm_run_fonts(const QStringList& missing) {
+  if (missing.isEmpty()) return true;
+  QMessageBox box(QMessageBox::Question, tr("Edit Line"),
+                  tr("Some fonts in this line are not available on this computer: %1\nThose parts "
+                     "will use a substitute font and may lose their style (such as bold).")
+                      .arg(missing.join(QStringLiteral(", "))),
+                  QMessageBox::NoButton, this);
+  box.setObjectName(QStringLiteral("mixed_line_confirm"));
+  QPushButton* go = box.addButton(tr("Edit Anyway"), QMessageBox::AcceptRole);
+  QPushButton* cancel = box.addButton(tr("Cancel"), QMessageBox::RejectRole);
+  box.setDefaultButton(cancel);
+  box.exec();
+  return box.clickedButton() == go;
 }
 
 bool MainWindow::set_text_font(const QString& path) {
@@ -1463,16 +1525,36 @@ void MainWindow::set_text_size(double size) {
       update_property_buttons();  // 콤보를 줄 크기로 되돌린다
       return;
     }
+    std::vector<std::shared_ptr<const edit::FontFace>> faces;
+    if (preserves_runs(line->info)) {  // 구간마다 같은 비율로 (#239)
+      RunFonts fonts = run_fonts_for(line->info.runs, QString::fromStdString(line->info.text));
+      if (!confirm_run_fonts(fonts.missing)) {
+        update_property_buttons();
+        return;
+      }
+      faces = std::move(fonts.faces);
+    }
     run_line_replace(
         line->page, line->info.id, std::nullopt, size, std::nullopt,
-        fallback_font_for(line->info.font_name, QString::fromStdString(line->info.text)));
+        fallback_font_for(line->info.font_name, QString::fromStdString(line->info.text)),
+        std::move(faces));
     return;
   }
   // 텍스트 상자가 선택돼 있으면 그 상자의 크기만 바꾼다 (주석 색 버튼과 같은 규칙). 없으면 새
   // 텍스트의 기본값
   if (auto selected = view_->selected_text_box(); selected && !view_->selected_annotation()) {
     if (std::abs(selected->font_size - size) < 0.01) return;
-    if (selected->original_font)
+    if (selected->runs.size() > 1) {  // 구간을 지켜 고친 줄 (#239)
+      RunFonts fonts = run_fonts_for(selected->runs, QString::fromStdString(selected->text));
+      if (!confirm_run_fonts(fonts.missing)) {
+        update_property_buttons();
+        return;
+      }
+      run_line_replace(
+          selected->page, selected->box, std::nullopt, size, std::nullopt,
+          fallback_font_for(selected->font_name, QString::fromStdString(selected->text)),
+          std::move(fonts.faces));
+    } else if (selected->original_font)
       run_line_replace(
           selected->page, selected->box, std::nullopt, size, std::nullopt,
           fallback_font_for(selected->font_name,
@@ -1883,8 +1965,12 @@ void MainWindow::on_text_line_selected(bool has, int, const engine::TextLineInfo
           << QStringLiteral("%1 %2pt")
                  .arg(QString::fromStdString(info.font_name))
                  .arg(info.font_size, 0, 'f', 1);
-    if (info.mixed_fonts) parts << tr("mixed fonts");
-    if (info.mixed_colors) parts << tr("mixed colors");
+    if (preserves_runs(info)) {
+      parts << tr("%n style run(s)", nullptr, static_cast<int>(info.runs.size()));
+    } else {
+      if (info.mixed_fonts) parts << tr("mixed fonts");
+      if (info.mixed_colors) parts << tr("mixed colors");
+    }
     if (!info.font_embedded || info.font_type3) parts << tr("Edited with a substitute font");
     parts << QString::fromStdString(info.text).left(60);
     text = parts.join(QStringLiteral(" · "));
@@ -1895,14 +1981,15 @@ void MainWindow::on_text_line_selected(bool has, int, const engine::TextLineInfo
 
 bool MainWindow::run_line_replace(int page, const std::string& line_id, std::optional<QString> text,
                                   std::optional<double> size, std::optional<engine::Color> color,
-                                  std::shared_ptr<const edit::FontFace> fallback_face) {
+                                  std::shared_ptr<const edit::FontFace> fallback_face,
+                                  std::vector<std::shared_ptr<const edit::FontFace>> run_faces) {
   if (!text_edits_allowed_ || text_font_ == nullptr) return false;
   if (!warn_signature_once()) return false;
   std::optional<std::string> utf8;
   if (text) utf8 = text->toUtf8().toStdString();
   if (fallback_face == nullptr) fallback_face = text_font_;
-  auto command = std::make_shared<edit::ReplaceTextLineCommand>(page, line_id, utf8, size, color,
-                                                                std::move(fallback_face));
+  auto command = std::make_shared<edit::ReplaceTextLineCommand>(
+      page, line_id, utf8, size, color, std::move(fallback_face), std::move(run_faces));
   pending_line_edit_ = command;
   if (!edit_->run(command)) {
     pending_line_edit_.reset();
@@ -1932,10 +2019,18 @@ void MainWindow::on_text_line_edit_requested(int page, const engine::TextLineInf
     // (AnnotationDialog 는 여러 줄 입력이지만 줄 수정은 한 줄이다)
     if (text.isEmpty() || text.toStdString() == info.text) return;
     auto face = fallback_font_for(info.font_name, text);  // 원본 글꼴이 못 그릴 때 쓸 후보 (#73)
-    const std::u32string missing =
-        face->missing(text.toUtf8().toStdString());  // 대체 글꼴에도 없는 글자는 거절
+    const std::string utf8 = text.toUtf8().toStdString();
+    std::u32string missing = face->missing(utf8);  // 대체 글꼴에도 없는 글자는 거절
+    RunFonts fonts;
+    if (preserves_runs(info)) {  // 구간마다 자기 글꼴 (#239)
+      fonts = run_fonts_for(info.runs, text);
+      for (const auto& run_face : fonts.faces)
+        if (run_face != nullptr && missing.empty()) missing = run_face->missing(utf8);
+    }
     if (missing.empty()) {
-      run_line_replace(page, info.id, text, std::nullopt, std::nullopt, std::move(face));
+      if (!confirm_run_fonts(fonts.missing)) return;
+      run_line_replace(page, info.id, text, std::nullopt, std::nullopt, std::move(face),
+                       std::move(fonts.faces));
       return;
     }
     QMessageBox warn(QMessageBox::Warning, tr("Edit Line"),
@@ -2022,7 +2117,13 @@ void MainWindow::on_text_edit_requested(int, const DocumentView::SelectedTextBox
     auto face = fallback_font_for(box.font_name, text);  // 같은 계열의 대체 글꼴 (#73)
     const std::u32string missing = face->missing(text.toUtf8().toStdString());
     if (missing.empty()) {
-      if (box.original_font)
+      if (box.runs.size() > 1) {  // 구간을 지켜 고친 줄 (#239): 한 줄로
+        const QString line = QString(text).replace(QLatin1Char('\n'), QLatin1Char(' ')).trimmed();
+        RunFonts fonts = run_fonts_for(box.runs, line);
+        if (!confirm_run_fonts(fonts.missing)) return;
+        run_line_replace(box.page, box.box, line, std::nullopt, std::nullopt, face,
+                         std::move(fonts.faces));
+      } else if (box.original_font)
         run_line_replace(box.page, box.box, text, std::nullopt, std::nullopt,
                          face);  // 원본 글꼴로 고친 줄은 다시 원본 글꼴로 (#65)
       else

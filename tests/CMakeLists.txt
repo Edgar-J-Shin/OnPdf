@@ -51,6 +51,7 @@ onpdf_add_test(onpdf_unit_tests
   unit/text_box_commands_test.cpp
   unit/text_line_test.cpp
   unit/text_line_commands_test.cpp
+  unit/line_runs_test.cpp
   unit/page_object_test.cpp
   unit/form_test.cpp
   unit/object_commands_test.cpp

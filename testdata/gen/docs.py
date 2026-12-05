@@ -1097,6 +1097,77 @@ def make_text_lines_color() -> bytes:
     return w.write(root=root, info=info, file_id=g.file_id_for("text-lines-color.pdf"))
 
 
+def _embed_cid_font(w: PdfWriter, meta: dict, used: set[int], tag: str, family: str, *,
+                    flags: int = 4, weight: int | None = None) -> int:
+    """NotoSansKR 서브셋을 Type0/CIDFontType2(Identity-H)로 넣는다. 같은 바이트를 다른 이름으로 두 번
+    넣으면 PDFium 은 서로 다른 글꼴로 본다 (#239 서식 구간 픽스처)."""
+    ttf = FONT_TTF.read_bytes()
+    font_file = w.stream(b"/Length1 %d" % len(ttf), ttf)
+    gid_width = {v["gid"]: v["width"] for v in meta["glyphs"].values()}
+    widths = b" ".join(b"%d [%d]" % (gid, gid_width[gid]) for gid in sorted(used))
+    bbox = b" ".join(b"%d" % v for v in meta["bbox"])
+    font_name = (tag + "+" + family).encode()
+    weight_entry = b" /FontWeight %d" % weight if weight is not None else b""
+    descriptor = w.add(
+        b"<< /Type /FontDescriptor /FontName /%s /Flags %d /FontBBox [%s] /ItalicAngle 0 /Ascent %d "
+        b"/Descent %d /CapHeight %d /StemV 80%s /FontFile2 %d 0 R >>"
+        % (font_name, flags, bbox, meta["ascent"], meta["descent"], meta["cap_height"], weight_entry, font_file))
+    cid_font = w.add(
+        b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /%s "
+        b"/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> "
+        b"/FontDescriptor %d 0 R /DW 1000 /W [%s] /CIDToGIDMap /Identity >>" % (font_name, descriptor, widths))
+    gid_char = sorted((v["gid"], ch) for ch, v in meta["glyphs"].items() if v["gid"] in used)
+    bfchars = "\n".join("<%04X> <%s>" % (gid, ch.encode("utf-16-be").hex().upper()) for gid, ch in gid_char)
+    tounicode = w.stream(b"", (
+        "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
+        "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
+        "/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n"
+        "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n"
+        f"{len(gid_char)} beginbfchar\n{bfchars}\nendbfchar\n"
+        "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n").encode("latin-1"))
+    return w.add(b"<< /Type /Font /Subtype /Type0 /BaseFont /%s /Encoding /Identity-H /DescendantFonts [%d 0 R] "
+                 b"/ToUnicode %d 0 R >>" % (font_name, cid_font, tounicode))
+
+
+def make_text_lines_runs() -> bytes:
+    """서식 구간 보존(#239): 임베딩 한글 CID 글꼴로 만든 섞인 줄 세 개. 같은 NotoSansKR 서브셋을
+    `/F0`(보통)·`/F1`(이름 `NotoSansKR-Bold`, /FontWeight 700, ForceBold)로 두 번 넣어 PDFium 이 다른
+    글꼴로 보게 한다(원본 글꼴 재사용 경로). 1) 굵게 "한글 제목" + 위치 간격 + 보통 "메모 작성자"
+    2) 12pt "첫째" + 16pt "둘째 셋째" 3) 검정 "테스트 " + 빨강 "빨강" + 검정 " 문서". x 는 글리프 폭으로 이었다."""
+    meta = _load_font_meta()
+
+    def width(text: str, size: float) -> float:
+        return sum(meta["glyphs"][ch]["width"] for ch in text) * size / 1000.0
+
+    runs = [
+        # (글꼴, 크기, 색 연산자, 글, y, 앞 간격)
+        [("F1", 12, "0 g", "한글 제목", 700, 0.0), ("F0", 12, "0 g", "메모 작성자", 700, 6.0)],
+        [("F0", 12, "0 g", "첫째", 660, 0.0), ("F0", 16, "0 g", "둘째 셋째", 660, 0.0)],
+        [("F0", 12, "0 g", "테스트 ", 620, 0.0), ("F0", 12, "1 0 0 rg", "빨강", 620, 0.0),
+         ("F0", 12, "0 g", " 문서", 620, 0.0)],
+    ]
+    used: set[int] = set()
+    ops = []
+    for line in runs:
+        x = 72.0
+        for font, size, color, text, y, gap in line:
+            x += gap
+            hexs, gids = _cid_text(meta, text)
+            used |= gids
+            ops.append(f"{color} BT /{font} {size} Tf {x:.3f} {y} Td {hexs} Tj ET")
+            x += width(text, size)
+    w = PdfWriter()
+    pages = w.reserve()
+    regular = _embed_cid_font(w, meta, used, "ABCDEF", meta["family"])
+    bold = _embed_cid_font(w, meta, used, "GHIJKL", meta["family"] + "-Bold", flags=4 | (1 << 18), weight=700)
+    c = w.stream(b"", content(*ops))
+    p = g.page(w, pages, g.LETTER, c, b"<< /Font << /F0 %d 0 R /F1 %d 0 R >> >>" % (regular, bold))
+    g.pages_tree(w, pages, [p])
+    root = g.catalog(w, pages)
+    info = g.info_dict(w, "Text lines with format runs")
+    return w.write(root=root, info=info, file_id=g.file_id_for("text-lines-runs.pdf"))
+
+
 def make_text_lines_split() -> bytes:
     """줄 폭·수술(#81): /Contents 배열이 피연산자와 연산자 사이에서 나뉜다 (Word·LiveCycle 식). 1쪽 3 스트림:
     A 는 `(Split operands line)` 로 끝나고 B 가 `Tj ET` 로 시작, B 는 `[(Arr) -200 (ay split)]` 로 끝나고 C 가 `TJ ET` 로 시작."""

@@ -5,6 +5,7 @@
 // = 재수술). OnPdf 상자(원본 글꼴로 고친 줄)를 다시 고칠 때는 수술이 없으므로 취소는 이전 글로 다시
 // 교체한다.
 
+#include "onpdf/core/engine/editable_document.h"
 #include "onpdf/core/engine/text_line.h"
 #include "onpdf/edit/command.h"
 #include "onpdf/edit/font_face.h"
@@ -23,6 +24,13 @@ class ReplaceTextLineCommand final : public Command {
   ReplaceTextLineCommand(int page, std::string line_id, std::optional<std::string> utf8,
                          std::optional<double> size, std::optional<engine::Color> color,
                          std::shared_ptr<const FontFace> fallback_face);
+  // 서식 구간 보존 (#239): run_faces[i] 는 i 번째 구간(TextLineInfo::runs)의 원본 글꼴이 글자를 못
+  // 그릴 때 쓸 대체 글꼴 (빈 포인터면 fallback_face). 실행 때 엔진의 구간 수와 다르면 실패
+  // (kInvalidState — 줄이 바뀌었다). 구간이 하나면 기존 경로와 같다
+  ReplaceTextLineCommand(int page, std::string line_id, std::optional<std::string> utf8,
+                         std::optional<double> size, std::optional<engine::Color> color,
+                         std::shared_ptr<const FontFace> fallback_face,
+                         std::vector<std::shared_ptr<const FontFace>> run_faces);
   // 글이 바뀌면 "replace_line", 서식만이면 "format_line" (#69)
   [[nodiscard]] std::string_view id() const noexcept override {
     return utf8_ ? "replace_line" : "format_line";
@@ -34,20 +42,25 @@ class ReplaceTextLineCommand final : public Command {
   // 유지하고 뒤 값으로 갱신
   bool merge_with(const Command& next) override;
   [[nodiscard]] bool used_fallback() const noexcept { return used_fallback_; }
-  [[nodiscard]] std::string fallback_family() const {
-    return face_ ? face_->family_name() : std::string();
-  }  // 안내용 (#73)
+  [[nodiscard]] std::string fallback_family() const;  // 안내용 (#73). 구간 수정은 쓴 글꼴들
+  [[nodiscard]] int run_count() const noexcept { return run_count_; }  // 넣은 구간 수 (#239)
   [[nodiscard]] const std::string& box() const noexcept { return box_; }
   [[nodiscard]] const std::vector<std::string>& ids() const noexcept { return ids_; }
   [[nodiscard]] int page() const noexcept { return page_; }
 
  private:
+  Result<engine::LineReplacement> run_replacement(engine::EditableDocument& doc,
+                                                  std::string_view target,
+                                                  const std::vector<engine::TextRunInfo>& runs);
   int page_;
   std::string line_id_;
   std::optional<std::string> utf8_;
   std::optional<double> size_;
   std::optional<engine::Color> color_;
   std::shared_ptr<const FontFace> face_;
+  std::vector<std::shared_ptr<const FontFace>> run_faces_;
+  std::vector<int> fallback_runs_;  // 대체 글꼴로 넣은 구간 (#239)
+  int run_count_ = 0;
   engine::DocumentStateId before_ = 0;
   bool executed_ = false;
   bool used_fallback_ = false;

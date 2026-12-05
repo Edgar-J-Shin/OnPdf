@@ -505,6 +505,63 @@ TEST(Roundtrip, EditedLinesSurviveSave) {
   }
 }
 
+// 서식 구간 보존 (#239): 구간을 지켜 고친 줄(임베딩 굵게·보통, 비임베딩 Helvetica-Bold·Helvetica
+// 의 구간별 대체 글꼴) → 저장 → 다시 열기 → 구간·추출·렌더·qpdf, 다시 연 문서에서 상자 재수정
+TEST(Roundtrip, PreservedRunsSurviveSave) {
+  auto face = edit::FontFace::load(testdata("fonts") / "NotoSansKR-subset.ttf");
+  ASSERT_TRUE(face);
+  struct Case {
+    const char* file;
+    const char* target;
+    const char* replacement;
+  };
+  for (const Case c : {Case{"text-lines-runs.pdf", "한글 제목", "한글 제목 둘째 메모 작성자"},
+                       Case{"text-lines-basic.pdf", "Bold start",
+                            "Bold begin then regular end of the mixed line"}}) {
+    auto doc = PdfiumDocument::open(testdata(c.file));
+    ASSERT_TRUE(doc) << c.file;
+    std::string target;
+    std::size_t runs = 0;
+    for (const auto& l : *doc->text_lines(0)) {
+      if (l.text.find(c.target) == std::string::npos) continue;
+      target = l.id;
+      runs = l.runs.size();
+    }
+    ASSERT_EQ(runs, 2u) << c.file;
+    edit::ReplaceTextLineCommand replace(
+        0, target, std::string(c.replacement), std::nullopt, std::nullopt, *face,
+        std::vector<std::shared_ptr<const edit::FontFace>>(runs, *face));
+    ASSERT_TRUE(replace.execute(*doc)) << c.file;
+    RenderOptions render;
+    render.scale = 1.0f;
+    auto before = doc->render_page(0, render);
+    ASSERT_TRUE(before);
+    ScopedTempDir dir;
+    const auto target_path = dir / "runs.pdf";
+    auto saved = save_document_safely(*doc, target_path, {});
+    ASSERT_TRUE(saved) << c.file << ": " << saved.error().message;
+    auto reopened = PdfiumDocument::open(target_path);
+    ASSERT_TRUE(reopened) << c.file;
+    EXPECT_NE(reopened->load_text(0)->all_text().find(c.replacement), std::string::npos) << c.file;
+    auto after = reopened->render_page(0, render);
+    ASSERT_TRUE(after);
+    EXPECT_EQ(after->pixels, before->pixels) << c.file;
+    auto box_runs = reopened->line_runs(0, replace.box());
+    ASSERT_TRUE(box_runs) << c.file;
+    EXPECT_EQ(box_runs->size(), 2u) << c.file;
+    auto check = engine::QpdfTools::check(target_path);
+    ASSERT_TRUE(check) << c.file << ": " << check.error().message;
+    EXPECT_TRUE(check->warnings.empty()) << c.file;
+    // 다시 연 문서에서 상자를 또 고친다 (구간이 마크로 남았다)
+    edit::ReplaceTextLineCommand again(
+        0, replace.box(), std::string(c.replacement) + " 셋째", std::nullopt, std::nullopt, *face,
+        std::vector<std::shared_ptr<const edit::FontFace>>(2, *face));
+    ASSERT_TRUE(again.execute(*reopened)) << c.file;
+    EXPECT_EQ(again.run_count(), 2) << c.file;
+    again.discard(*reopened);
+  }
+}
+
 // #73: 비임베딩 줄을 CFF 대체 글꼴로 고쳐 저장 → 규격(FontFile3) 변환 뒤에도 렌더·추출 동일, 다시
 // 열어 원본 글꼴로 재수정
 TEST(Roundtrip, CffLinesSurviveSave) {

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstdlib>
 #include <fstream>
 #include <hb-ot.h>
 #include <hb.h>
@@ -168,6 +169,43 @@ std::string FontCatalog::normalize_name(std::string_view name) {
     s.erase(dash);
   }
   return fold(s);
+}
+
+FontStyle FontCatalog::style_of(const FontEntry& entry) {
+  FontStyle out = style_from_name(entry.style);
+  if (entry.weight != 400 || out.weight == 400) out.weight = entry.weight;
+  return out;
+}
+
+std::vector<const FontEntry*> FontCatalog::match(std::string_view base_font_name, bool allow_cff,
+                                                 FontStyle want) const {
+  std::vector<const FontEntry*> out = match(base_font_name, allow_cff);
+  if (out.empty()) {  // Base14 별칭 (Windows 에는 Helvetica·Times·Courier 가 없다)
+    static const std::array<std::pair<std::string_view, std::array<std::string_view, 3>>, 3>
+        kAliases = {{
+            {"helvetica", {"Arial", "Liberation Sans", "Nimbus Sans"}},
+            {"times", {"Times New Roman", "Liberation Serif", "Nimbus Roman"}},
+            {"courier", {"Courier New", "Liberation Mono", "Nimbus Mono"}},
+        }};
+    const std::string want_name = normalize_name(base_font_name);
+    for (const auto& [base, aliases] : kAliases) {
+      if (want_name != base) continue;
+      for (const auto alias : aliases) {
+        out = match(alias, allow_cff);
+        if (!out.empty()) break;
+      }
+    }
+  }
+  const auto distance = [&](const FontEntry& e) {
+    const FontStyle style = style_of(e);
+    return std::abs(style.weight - want.weight) + (style.italic != want.italic ? 150 : 0);
+  };
+  std::stable_sort(out.begin(), out.end(), [&](const FontEntry* a, const FontEntry* b) {
+    const int da = distance(*a), db = distance(*b);
+    if (da != db) return da < db;
+    return better(*a, *b);
+  });
+  return out;
 }
 
 std::vector<const FontEntry*> FontCatalog::match(std::string_view base_font_name,

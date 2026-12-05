@@ -240,6 +240,40 @@ TEST_P(CompatTest, EditedLines) {
   }
 }
 
+// 서식 구간 보존 (#239): 굵게·보통 두 임베딩 글꼴 구간을 고친 줄 — 구간마다 자기 글꼴, 추출 문장
+// 그대로
+TEST_P(CompatTest, PreservedRuns) {
+  auto doc = PdfiumDocument::open(testdata("text-lines-runs.pdf"));
+  ASSERT_TRUE(doc);
+  auto lines = doc->text_lines(0);
+  ASSERT_TRUE(lines);
+  const engine::TextLineInfo* bold = nullptr;
+  for (const auto& l : *lines)
+    if (l.text.find("한글 제목") != std::string::npos) bold = &l;
+  ASSERT_NE(bold, nullptr);
+  ASSERT_EQ(bold->runs.size(), 2u);
+  edit::ReplaceTextLineCommand replace(
+      0, bold->id, std::string("한글 제목 둘째 메모 작성자"), std::nullopt, std::nullopt,
+      korean_font(), std::vector<std::shared_ptr<const edit::FontFace>>(2, korean_font()));
+  ASSERT_TRUE(replace.execute(*doc));
+  EXPECT_EQ(replace.run_count(), 2);
+  const auto saved = out("text-lines-runs.pdf");
+  ASSERT_TRUE(save_document_safely(*doc, saved, {}));
+  const std::string text = text_of(saved, 1);
+  EXPECT_TRUE(contains(text, "한글 제목 둘째 메모 작성자")) << text;
+  if (lists_fonts()) {
+    int bold_fonts = 0;
+    for (const auto& f : fonts_of(saved)) {
+      EXPECT_TRUE(f.embedded) << f.name;
+      if (f.name.find("-Bold") != std::string::npos) ++bold_fonts;
+    }
+    EXPECT_GE(bold_fonts, 1) << "굵은 구간 글꼴이 남는다";
+  }
+  expect_no_new_syntax_problems(testdata("text-lines-runs.pdf"), saved);
+  expect_same_rendering(saved, "runs");
+  expect_inserted_text_drawn(saved, "runs");
+}
+
 // E-2: 한글+영문 텍스트 상자(번들 글꼴 서브셋) — 회전 쪽 포함. 추출이 한글(ToUnicode), 글꼴 임베딩
 TEST_P(CompatTest, AddedKoreanText) {
   auto doc = PdfiumDocument::open(testdata("simple.pdf"));

@@ -229,8 +229,9 @@ TEST_F(TextLineToolTest, SizeComboAndPaletteApplyToSelectedLine) {
 }
 
 // #238: 글꼴·크기·색이 섞인 줄은 수정·서식 변경 전에 묻는다 (줄 전체가 첫 부분 서식이 된다).
-// 취소면 문서·콤보 불변, [그래도 수정] 이면 진행
-TEST_F(TextLineToolTest, MixedLineAsksBeforeFlattening) {
+// 서식 구간 보존 (#239): 굵게 섞인 비임베딩 줄(Helvetica-Bold + Helvetica)은 이 컴퓨터에서 글꼴을
+// 찾지 못하면(테스트 카탈로그는 비어 있다) 굵기를 잃으므로 먼저 묻는다. 계속하면 구간은 따로 남는다
+TEST_F(TextLineToolTest, MixedLineAsksWhenRunFontsAreMissing) {
   using onpdf::test::answer_message_box;
   open_copy("text-lines-basic.pdf");
   ASSERT_TRUE(wait_lines(0));
@@ -238,66 +239,103 @@ TEST_F(TextLineToolTest, MixedLineAsksBeforeFlattening) {
   const engine::TextLineInfo* found = line_containing(0, QStringLiteral("Bold start"));
   ASSERT_NE(found, nullptr);
   const engine::TextLineInfo bold = *found;
-  ASSERT_TRUE(bold.mixed_fonts);
+  ASSERT_EQ(bold.runs.size(), 2u);
   window_.tool_action(AnnotationTool::kText)->trigger();
   click(center_of(0, bold));
   ASSERT_TRUE(view()->selected_line().has_value());
-  EXPECT_TRUE(window_.statusBar()->currentMessage().contains(QStringLiteral("글꼴 섞임")));
-  // Enter → 확인 창 [취소] → 수정 창도 뜨지 않고 문서 불변
+  EXPECT_TRUE(window_.statusBar()->currentMessage().contains(QStringLiteral("서식 구간 2개")))
+      << window_.statusBar()->currentMessage().toStdString();
+  // 크기 콤보 [취소] → 문서 불변, 콤보는 줄 크기로 돌아온다
   bool asked = false;
   QString text;
   answer_message_box("mixed_line_confirm", QMessageBox::RejectRole, &asked, &text);
-  QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
-  QApplication::sendEvent(view(), &enter);
-  EXPECT_TRUE(asked);
-  EXPECT_TRUE(text.contains(QString::fromStdString(bold.font_name))) << text.toStdString();
-  EXPECT_EQ(onpdf::test::find_dialog("text_input"), nullptr);
-  EXPECT_FALSE(window_.edit_controller()->can_undo());
-  // 크기 콤보 [취소] → 문서 불변, 콤보는 줄 크기로 돌아온다
-  asked = false;
-  answer_message_box("mixed_line_confirm", QMessageBox::RejectRole, &asked);
   window_.set_text_size(30);
   EXPECT_TRUE(asked);
+  EXPECT_TRUE(text.contains(QStringLiteral("Helvetica-Bold"))) << text.toStdString();
   ASSERT_TRUE(wait_idle());
   EXPECT_FALSE(window_.edit_controller()->can_undo());
   EXPECT_NEAR(window_.text_size_combo()->currentData().toDouble(), bold.font_size, 0.05);
-  // [그래도 수정] → 줄 전체가 30pt 로 (첫 부분 글꼴)
+  // [그래도 수정] → 구간마다 30pt, 객체 둘 (줄 전체가 한 글꼴이 되지 않는다)
   asked = false;
   answer_message_box("mixed_line_confirm", QMessageBox::AcceptRole, &asked);
   window_.set_text_size(30);
   EXPECT_TRUE(asked);
   ASSERT_TRUE(spin_until([&] { return idle() && window_.edit_controller()->can_undo(); }));
   EXPECT_TRUE(window_.undo_action()->text().contains(QStringLiteral("줄 서식 변경")));
+  ASSERT_TRUE(spin_until([&] { return view()->selected_text_box().has_value(); }));
+  const auto box = *view()->selected_text_box();
+  ASSERT_EQ(box.runs.size(), 2u);
+  EXPECT_EQ(box.lines, 1);
+  EXPECT_EQ(box.text, bold.text);
+  EXPECT_NEAR(box.runs[0].font_size, 30.0, 0.05);
+  EXPECT_NEAR(box.runs[1].font_size, 30.0, 0.05);
 }
 
-// 색만 섞인 줄도 묻는다. 한 색 줄은 묻지 않는다
-TEST_F(TextLineToolTest, MixedColorLineAsksToo) {
-  using onpdf::test::answer_message_box;
+// 색만 섞인 줄은 글꼴이 하나라 잃을 서식이 없다 — 묻지 않고 구간마다 같은 색으로 바꾼다
+TEST_F(TextLineToolTest, MixedColorLineKeepsRunsWithoutAsking) {
   open_copy("text-lines-color.pdf");
   ASSERT_TRUE(wait_lines(0));
   ASSERT_TRUE(spin_until([&] { return view()->text_index(0) != nullptr; }));
   const engine::TextLineInfo* found = line_containing(0, QStringLiteral("red word"));
   ASSERT_NE(found, nullptr);
   const engine::TextLineInfo mixed = *found;
-  ASSERT_TRUE(mixed.mixed_colors);
+  ASSERT_EQ(mixed.runs.size(), 3u);
   window_.tool_action(AnnotationTool::kText)->trigger();
   click(center_of(0, mixed));
   ASSERT_TRUE(view()->selected_line().has_value());
-  EXPECT_TRUE(window_.statusBar()->currentMessage().contains(QStringLiteral("색 섞임")));
-  bool asked = false;
-  answer_message_box("mixed_line_confirm", QMessageBox::RejectRole, &asked);
-  window_.set_annotation_color({0, 0, 0, 255});  // 첫 부분과 같은 색이어도 빨강이 사라진다 → 묻는다
-  EXPECT_TRUE(asked);
-  ASSERT_TRUE(wait_idle());
-  EXPECT_FALSE(window_.edit_controller()->can_undo());
-  // 한 색 줄: 묻지 않고 바로 바뀐다 (응답을 걸지 않는다 — 물으면 멈춤 감시가 실패로 끝낸다)
-  const engine::TextLineInfo* blue = line_containing(0, QStringLiteral("All blue"));
-  ASSERT_NE(blue, nullptr);
-  ASSERT_FALSE(blue->mixed_colors);
-  click(center_of(0, *blue));
-  ASSERT_TRUE(view()->selected_line().has_value());
-  window_.set_annotation_color({200, 0, 0, 255});
+  // 응답을 걸지 않는다 — 물으면 멈춤 감시가 실패로 끝낸다
+  window_.set_annotation_color({0, 0, 0, 255});  // 첫 부분과 같은 색이어도 빨강 구간이 바뀐다
   ASSERT_TRUE(spin_until([&] { return idle() && window_.edit_controller()->can_undo(); }));
+  ASSERT_TRUE(wait_text_contains(0, QStringLiteral("Plain red word end")));
+  ASSERT_TRUE(spin_until([&] { return view()->selected_text_box().has_value(); }));
+  const auto box = *view()->selected_text_box();
+  ASSERT_EQ(box.runs.size(), 3u);
+  for (const auto& run : box.runs) EXPECT_EQ(run.color.r, 0);
+}
+
+// 임베딩 글꼴 구간(text-lines-runs): 묻지 않고 글을 고쳐도 굵은 구간·보통 구간이 따로 남는다.
+// 고친 상자를 다시 고쳐도 구간이 유지된다
+TEST_F(TextLineToolTest, EmbeddedRunsAreKeptWhenEditing) {
+  open_copy("text-lines-runs.pdf");
+  ASSERT_TRUE(wait_lines(0));
+  ASSERT_TRUE(spin_until([&] { return view()->text_index(0) != nullptr; }));
+  const engine::TextLineInfo* found = line_containing(0, QStringLiteral("한글 제목"));
+  ASSERT_NE(found, nullptr);
+  const engine::TextLineInfo bold = *found;
+  ASSERT_EQ(bold.runs.size(), 2u);
+  window_.tool_action(AnnotationTool::kText)->trigger();
+  click(center_of(0, bold));
+  ASSERT_TRUE(view()->selected_line().has_value());
+  when_dialog("text_input", [](QWidget* w) {
+    auto* edit = w->findChild<QPlainTextEdit*>(QStringLiteral("note_text"));
+    ASSERT_NE(edit, nullptr);
+    edit->setPlainText(QStringLiteral("한글 제목 둘째 메모 작성자"));
+    static_cast<AnnotationDialog*>(w)->accept();
+  });
+  QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+  QApplication::sendEvent(view(), &enter);
+  ASSERT_TRUE(wait_text_contains(0, QStringLiteral("한글 제목 둘째 메모 작성자")));
+  ASSERT_TRUE(spin_until([&] { return view()->selected_text_box().has_value(); }));
+  auto box = *view()->selected_text_box();
+  ASSERT_EQ(box.runs.size(), 2u);
+  EXPECT_EQ(box.runs[0].text, "한글 제목 둘째");
+  EXPECT_TRUE(box.runs[0].font_name.ends_with("-Bold")) << box.runs[0].font_name;
+  EXPECT_FALSE(box.runs[1].font_name.ends_with("-Bold")) << box.runs[1].font_name;
+  // 상자 재수정 (선택 도구에서 두 번 클릭과 같은 경로)
+  when_dialog("text_input", [](QWidget* w) {
+    auto* edit = w->findChild<QPlainTextEdit*>(QStringLiteral("note_text"));
+    ASSERT_NE(edit, nullptr);
+    edit->setPlainText(QStringLiteral("한글 제목 둘째 메모 작성자 셋째"));
+    static_cast<AnnotationDialog*>(w)->accept();
+  });
+  box = *view()->selected_text_box();
+  Q_EMIT view()->text_edit_requested(box.page, box);
+  ASSERT_TRUE(wait_text_contains(0, QStringLiteral("메모 작성자 셋째")));
+  ASSERT_TRUE(spin_until([&] {
+    auto selected = view()->selected_text_box();
+    return idle() && selected && selected->runs.size() == 2 &&
+           selected->runs[1].text == "메모 작성자 셋째";
+  }));
 }
 
 // #73: 카탈로그에 원본 글꼴과 같은 이름이 있으면 그 글꼴(CFF 포함)로, 없으면 번들로
