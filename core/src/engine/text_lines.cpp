@@ -312,6 +312,53 @@ std::u32string line_text(const Extraction& ex, const std::set<FPDF_PAGEOBJECT>& 
   return trim(out);
 }
 
+// 줄의 구간별 글 (#239). line_text 와 같은 규칙으로 글자를 모으되, 글자마다 구간을 붙인다. 두
+// 구간 사이에 끼우는 공백(객체 밖 공백·줄바꿈)은 구간 글이 아니라 앞 구간의 gap_space 로 둔다.
+// 추출 순서가 구간 순서와 어긋나면(뒤 구간 글자 뒤에 앞 구간 글자) false
+bool fill_run_texts(const Extraction& ex, const std::map<FPDF_PAGEOBJECT, int>& run_of,
+                    std::vector<AnalyzedRun>& runs) {
+  struct Owned {
+    char32_t c;
+    int run;  // -1 = 구간 사이 간격 공백
+  };
+  std::vector<Owned> seq;
+  bool pending_space = false;
+  int last_run = -1;
+  for (std::size_t i = 0; i < ex.chars.size(); ++i) {
+    const char32_t c = ex.chars[i];
+    if (c == U'\r' || c == U'\n') {
+      if (!seq.empty()) pending_space = true;
+      continue;
+    }
+    const auto it = ex.char_obj[i] != nullptr ? run_of.find(ex.char_obj[i]) : run_of.end();
+    if (it != run_of.end()) {
+      const int run = it->second;
+      if (run < last_run) return false;
+      if (pending_space && !seq.empty() && !is_space(seq.back().c) && !is_space(c))
+        seq.push_back({U' ', run == last_run ? run : -1});
+      pending_space = false;
+      seq.push_back({c, run});
+      last_run = run;
+    } else if (!seq.empty() && is_space(c)) {
+      pending_space = true;
+    }
+  }
+  // 앞뒤 공백 제거 (line_text 의 trim 과 같다)
+  std::size_t b = 0, e = seq.size();
+  while (b < e && is_space(seq[b].c)) ++b;
+  while (e > b && is_space(seq[e - 1].c)) --e;
+  int prev = -1;
+  for (std::size_t i = b; i < e; ++i) {
+    if (seq[i].run < 0) {
+      if (prev >= 0) runs[static_cast<std::size_t>(prev)].gap_space = true;
+      continue;
+    }
+    runs[static_cast<std::size_t>(seq[i].run)].text += seq[i].c;
+    prev = seq[i].run;
+  }
+  return true;
+}
+
 struct GlyphSig {
   int segments = -1;
   std::vector<float> points;
@@ -438,6 +485,47 @@ PageAnalysis analyze_page(FPDF_PAGE page, FPDF_TEXTPAGE text_page) {
           obj(cur.members.front()).render_mode == 3 || obj(cur.members.front()).render_mode == 7;
       cur.text = line_text(ex, members);
       cur.container = obj(cur.members.front()).container;
+      // 서식 구간 (#239): 진행 방향 순 이웃 객체의 글꼴 포인터·크기·RGB 가 같으면 한 구간
+      {
+        std::map<FPDF_PAGEOBJECT, int> run_of;
+        for (int m = 0; m < static_cast<int>(cur.members.size()); ++m) {
+          const auto& o = obj(cur.members[static_cast<std::size_t>(m)]);
+          bool same = false;
+          if (!cur.runs.empty()) {
+            const auto& p = obj(cur.members[static_cast<std::size_t>(m - 1)]);
+            same = p.font == o.font && std::abs(p.eff_size - o.eff_size) <= 0.01 && p.r == o.r &&
+                   p.g == o.g && p.b == o.b;
+          }
+          if (same) {
+            cur.runs.back().end = m + 1;
+          } else {
+            if (!cur.runs.empty()) {
+              const auto& p = obj(cur.members[static_cast<std::size_t>(m - 1)]);
+              cur.runs.back().gap = along_range(o).first - along_range(p).second;
+            }
+            cur.runs.push_back({m, m + 1, {}, false, 0.0, 1e18, -1e18, 0});
+          }
+          run_of[o.handle] = static_cast<int>(cur.runs.size()) - 1;
+        }
+        cur.runs_consistent = fill_run_texts(ex, run_of, cur.runs);
+        for (std::size_t i = 0; i < ex.chars.size(); ++i) {  // 구간 잉크 폭 (#242)
+          if (!ex.has_box[i]) continue;
+          const auto it = run_of.find(ex.char_obj[i]);
+          if (it == run_of.end()) continue;
+          auto& run = cur.runs[static_cast<std::size_t>(it->second)];
+          run.ink_left = std::min(run.ink_left, ex.boxes[i][0]);
+          run.ink_right = std::max(run.ink_right, ex.boxes[i][2]);
+          ++run.ink_chars;
+        }
+        if (cur.runs_consistent) {
+          std::u32string joined;
+          for (const auto& run : cur.runs) {
+            joined += run.text;
+            if (run.gap_space) joined += U' ';
+          }
+          cur.runs_consistent = trim(joined) == cur.text;
+        }
+      }
       out.lines.push_back(std::move(cur));
       cur = AnalyzedLine{};
       cur_end = -1e18;

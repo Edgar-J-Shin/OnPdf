@@ -97,6 +97,8 @@ TEST(TextLines, GroupsLinesAndFlagsFontsAndEditability) {
   const TextLineInfo* mixed = find_line(*lines, "Bold start");
   ASSERT_NE(mixed, nullptr);
   EXPECT_TRUE(mixed->mixed_fonts);
+  EXPECT_FALSE(mixed->mixed_colors) << "굵기만 다르고 색은 같다";
+  EXPECT_FALSE(fox->mixed_colors);
   EXPECT_EQ(mixed->object_count, 2);
   EXPECT_NE(mixed->text.find("mixed line"), std::string::npos)
       << "두 객체가 한 줄로 묶인다: " << mixed->text;
@@ -1204,5 +1206,33 @@ TEST(TextLines, ScaledMatrixLineReportsEffectiveSize) {
   EXPECT_NEAR(it->font_size, 36.0, 0.05) << "행렬 배율을 곱한 유효 크기";
 }
 
+}  // namespace
+}  // namespace onpdf::engine
+
+namespace onpdf::engine {
+namespace {
+// 색이 섞인 줄 (#238): 같은 글꼴이라 mixed_fonts 는 아니지만 mixed_colors 다. 한 색 줄은 아니다
+TEST(TextLines, MixedFillColorIsReported) {
+  auto doc = PdfiumDocument::open(onpdf::test::testdata("text-lines-color.pdf"));
+  ASSERT_TRUE(doc);
+  auto lines = doc->text_lines(0);
+  ASSERT_TRUE(lines) << lines.error().message;
+  ASSERT_EQ(lines->size(), 2u);
+  const TextLineInfo* mixed = nullptr;
+  const TextLineInfo* blue = nullptr;
+  for (const auto& l : *lines) {
+    if (l.text.find("red word") != std::string::npos) mixed = &l;
+    if (l.text.find("All blue") != std::string::npos) blue = &l;
+  }
+  ASSERT_NE(mixed, nullptr);
+  ASSERT_NE(blue, nullptr);
+  EXPECT_EQ(mixed->object_count, 3);
+  EXPECT_TRUE(mixed->editable);
+  EXPECT_FALSE(mixed->mixed_fonts) << "글꼴·크기는 같다 (자간 계산은 그대로)";
+  EXPECT_TRUE(mixed->mixed_colors);
+  EXPECT_EQ(mixed->color.r, 0) << "첫 객체 색 (검정)";
+  EXPECT_FALSE(blue->mixed_colors);
+  EXPECT_EQ(blue->color.b, 255);
+}
 }  // namespace
 }  // namespace onpdf::engine

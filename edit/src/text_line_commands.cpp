@@ -2,6 +2,7 @@
 
 #include "onpdf/core/engine/text_object.h"
 #include "onpdf/edit/add_text_command.h"
+#include "onpdf/edit/line_runs.h"
 #include "onpdf/edit/text_box_commands.h"
 
 #include <algorithm>
@@ -98,6 +99,89 @@ ReplaceTextLineCommand::ReplaceTextLineCommand(int page, std::string line_id,
   if (color_) color_->a = 255;
 }
 
+ReplaceTextLineCommand::ReplaceTextLineCommand(
+    int page, std::string line_id, std::optional<std::string> utf8, std::optional<double> size,
+    std::optional<engine::Color> color, std::shared_ptr<const FontFace> fallback_face,
+    std::vector<std::shared_ptr<const FontFace>> run_faces)
+    : ReplaceTextLineCommand(page, std::move(line_id), std::move(utf8), size, color,
+                             std::move(fallback_face)) {
+  run_faces_ = std::move(run_faces);
+}
+
+std::string ReplaceTextLineCommand::fallback_family() const {
+  if (fallback_runs_.empty()) return face_ ? face_->family_name() : std::string();
+  std::vector<std::string> names;
+  for (const int run : fallback_runs_) {
+    const auto& face = run >= 0 && run < static_cast<int>(run_faces_.size()) &&
+                               run_faces_[static_cast<std::size_t>(run)] != nullptr
+                           ? run_faces_[static_cast<std::size_t>(run)]
+                           : face_;
+    if (face == nullptr) continue;
+    std::string name = face->family_name();
+    if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
+  }
+  std::string out;
+  for (const auto& name : names) out += (out.empty() ? "" : ", ") + name;
+  return out;
+}
+
+// 구간 수정 (#239): 구간마다 원본 글꼴이 못 그리면 그 구간의 대체 글꼴 스펙을 만든다
+Result<engine::LineReplacement> ReplaceTextLineCommand::run_replacement(
+    engine::EditableDocument& doc, std::string_view target,
+    const std::vector<engine::TextRunInfo>& runs) {
+  engine::LineReplacement replacement;
+  replacement.size = size_;
+  replacement.color = color_;
+  const std::vector<MappedRun> mapped = utf8_ ? map_line_runs(runs, *utf8_) : unchanged_runs(runs);
+  if (mapped.empty()) return make_error(ErrorCode::kInvalidArgument, "empty text");
+  const double base = runs.front().font_size;
+  const double ratio = size_ && base > 0.0 ? *size_ / base : 1.0;
+  std::string full;
+  for (std::size_t k = 0; k < mapped.size(); ++k) {
+    const MappedRun& m = mapped[k];
+    if (k > 0 && m.gap_is_space) full += ' ';
+    full += m.utf8;
+    engine::RunReplacement run;
+    run.source = m.source;
+    run.utf8 = m.utf8;
+    run.gap_before = m.gap_before;
+    run.gap_is_space = m.gap_is_space;
+    run.letter_spacing = runs[static_cast<std::size_t>(m.source)].letter_spacing;  // (#242)
+    auto covers = doc.run_font_covers(page_, target, m.source, m.utf8);
+    if (!covers) return std::unexpected(covers.error());
+    if (!*covers) {
+      const auto& src = runs[static_cast<std::size_t>(m.source)];
+      std::shared_ptr<const FontFace> face =
+          m.source < static_cast<int>(run_faces_.size()) &&
+                  run_faces_[static_cast<std::size_t>(m.source)] != nullptr
+              ? run_faces_[static_cast<std::size_t>(m.source)]
+              : face_;
+      if (face == nullptr)
+        return make_error(ErrorCode::kUnsupported, "original font cannot draw the text");
+      TextBoxSpec spec;
+      spec.page = page_;
+      spec.size = src.font_size > 0.0 ? src.font_size * ratio : 12.0;
+      spec.origin = {src.baseline_origin.x,
+                     src.baseline_origin.y - face->shape("", spec.size).ascent};
+      spec.color = src.color;  // 알파는 원래 구간 것
+      if (color_) {
+        spec.color.r = color_->r;
+        spec.color.g = color_->g;
+        spec.color.b = color_->b;
+      }
+      spec.utf8 = m.utf8;
+      spec.face = face;
+      auto built = build_text_objects_spec(spec, engine::make_text_box_id(), {});
+      if (!built) return std::unexpected(built.error());
+      run.fallback = std::move(*built);
+    }
+    replacement.runs.push_back(std::move(run));
+  }
+  replacement.utf8 = full;
+  run_count_ = static_cast<int>(mapped.size());
+  return replacement;
+}
+
 Result<engine::ChangeSet> ReplaceTextLineCommand::execute(engine::EditableDocument& doc) {
   if (!utf8_ && !size_ && !color_)
     return make_error(ErrorCode::kInvalidArgument, "nothing to change");
@@ -115,6 +199,31 @@ Result<engine::ChangeSet> ReplaceTextLineCommand::execute(engine::EditableDocume
     previous_size_ = geometry->size;
     previous_color_ = geometry->color;
   }
+  // 서식 구간 (#239): 구간이 둘 이상이고 앱이 구간 글꼴을 넘겼으면 구간 수정
+  if (!run_faces_.empty()) {
+    auto runs = doc.line_runs(page_, target);
+    if (!runs) return std::unexpected(runs.error());
+    if (runs->size() > 1) {
+      if (runs->size() != run_faces_.size())
+        return make_error(ErrorCode::kInvalidState, "runs changed");
+      auto replacement = run_replacement(doc, target, *runs);
+      if (!replacement) return std::unexpected(replacement.error());
+      if (before_ != 0) {
+        doc.drop_document_state(before_);
+        before_ = 0;
+      }
+      auto result = doc.replace_text_line(page_, target, *replacement);
+      if (!result) return std::unexpected(result.error());
+      before_ = result->before;
+      used_fallback_ = result->used_fallback;
+      fallback_runs_ = result->fallback_runs;
+      box_ = result->box;
+      ids_ = result->ids;
+      executed_ = true;
+      return page_change(page_);
+    }
+  }
+  run_count_ = 1;
   const std::string text = utf8_ ? *utf8_ : geometry->text;
   const double size = size_ ? *size_ : geometry->size;
   const engine::Color color = color_ ? *color_ : geometry->color;
@@ -182,6 +291,9 @@ bool ReplaceTextLineCommand::merge_with(const Command& next) {
   box_ = other->box_;
   ids_ = other->ids_;
   used_fallback_ = other->used_fallback_;
+  run_faces_ = other->run_faces_;  // 구간 안내는 마지막 실행 기준 (#239)
+  fallback_runs_ = other->fallback_runs_;
+  run_count_ = other->run_count_;
   // before_(첫 수술 전 토큰)는 그대로 — 취소는 첫 상태로. other 의 토큰은 호출자(UndoStack 이
   // 돌려준 뒤 discard)가 해제한다
   return true;

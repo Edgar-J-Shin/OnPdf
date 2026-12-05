@@ -380,6 +380,57 @@ TEST(RenderRegression, LineEditedAndSavedPage) {
                                          "text-lines-basic-p0-line-edited.png");
 }
 
+// 서식 구간 보존(#239): 굵게·보통 구간 줄의 글을 늘리고, 크기 구간 줄을 키우고, 색 구간 줄을
+// 파랑으로, 구간별 자간 줄(#242)의 글을 늘림 → 저장 → 다시 열어 렌더. 임베딩 글꼴만이라 플랫폼과
+// 무관하다
+TEST(RenderRegression, RunsPreservedAndSavedPage) {
+  auto doc = PdfiumDocument::open(testdata("text-lines-runs.pdf"));
+  ASSERT_TRUE(doc) << doc.error().message;
+  auto face = edit::FontFace::load(testdata("fonts") / "NotoSansKR-subset.ttf");
+  ASSERT_TRUE(face);
+  auto line = [&](const char* needle) -> engine::TextLineInfo {
+    auto lines = doc->text_lines(0);
+    EXPECT_TRUE(lines);
+    for (const auto& l : *lines)
+      if (l.text.find(needle) != std::string::npos) return l;
+    return {};
+  };
+  auto faces = [&](const engine::TextLineInfo& l) {
+    return std::vector<std::shared_ptr<const edit::FontFace>>(l.runs.size(), *face);
+  };
+  const auto bold = line("한글 제목");
+  edit::ReplaceTextLineCommand text(0, bold.id, std::string("한글 제목 둘째 메모 작성자"),
+                                    std::nullopt, std::nullopt, *face, faces(bold));
+  ASSERT_TRUE(text.execute(*doc));
+  const auto sizes = line("첫째");
+  edit::ReplaceTextLineCommand size(0, sizes.id, std::nullopt, 18.0, std::nullopt, *face,
+                                    faces(sizes));
+  ASSERT_TRUE(size.execute(*doc));
+  const auto colors = line("빨강");
+  edit::ReplaceTextLineCommand color(0, colors.id, std::nullopt, std::nullopt,
+                                     engine::Color{0, 0, 200, 255}, *face, faces(colors));
+  ASSERT_TRUE(color.execute(*doc));
+  const auto spaced = line("저장 열기");  // 구간별 자간 (#242)
+  edit::ReplaceTextLineCommand spacing(0, spaced.id, std::string("저장 열기 회전 쪽 입력 저장"),
+                                       std::nullopt, std::nullopt, *face, faces(spaced));
+  ASSERT_TRUE(spacing.execute(*doc));
+  onpdf::test::ScopedTempDir dir;
+  const auto saved_path = dir / "runs.pdf";
+  ASSERT_TRUE(engine::save_document_safely(*doc, saved_path, {}));
+  auto reopened = PdfiumDocument::open(saved_path);
+  ASSERT_TRUE(reopened) << reopened.error().message;
+  RenderOptions options;
+  options.scale = 1.0f;
+  auto actual = reopened->render_page(0, options);
+  ASSERT_TRUE(actual) << actual.error().message;
+  const auto expected_path = testdata("expected") / "text-lines-runs-p0-edited.png";
+  if (update_references()) {
+    ASSERT_TRUE(image::write_png(*actual, expected_path));
+    GTEST_SKIP() << "reference updated: " << expected_path;
+  }
+  onpdf::test::expect_bitmap_matches_png(*actual, expected_path, "text-lines-runs-p0-edited.png");
+}
+
 // 이미지(#49): 투명 PNG(파란 사각형 위) + JPEG → 이동·크기 조절 → 저장 → 다시 열어 렌더
 TEST(RenderRegression, ImageAddedAndSavedPage) {
   auto doc = PdfiumDocument::open(testdata("simple.pdf"));

@@ -118,6 +118,8 @@ class DocumentView : public QAbstractScrollArea {
     bool original_font =
         false;  // 텍스트: 기존 줄을 원본 글꼴로 고친 상자 (#65) — 재수정도 원본 글꼴 경로
     std::string font_name;  // 텍스트: 첫 줄 객체 글꼴의 BaseFont — 재수정의 대체 글꼴 후보 (#73)
+    // 텍스트: 서식 구간을 지켜 고친 줄(마크 run)의 구간 (#239). 2개 이상이면 재수정도 구간 수정
+    std::vector<engine::TextRunInfo> runs;
   };
   using SelectedTextBox = SelectedObject;
   [[nodiscard]] const std::vector<engine::TextObjectInfo>* text_objects(
