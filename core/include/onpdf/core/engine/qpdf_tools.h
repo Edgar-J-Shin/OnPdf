@@ -141,11 +141,30 @@ struct ShowOpFit {
   int ordinal = 0;
   double char_space = 0.0;
 };
+// 아래 내용 내리기 (#252): 쪽 콘텐츠의 객체를 쪽 사용자 좌표로 (0, dy) 옮긴다 — 제자리 수술이라
+// 원본 연산자는 그대로다. 표시 연산자는 앞뒤 `tx ty Td … −tx −ty Td`(텍스트 공간 역변환),
+// 이미지·Form Do·인라인 이미지·셰이딩(sh)·칠하는 경로 묶음은 `q 1 0 0 1 tx ty cm … Q`(CTM 역변환).
+// 순번은 종류별 콘텐츠 순서 (텍스트 = 비어 있지 않은 표시 연산자, 이미지 = Do(이미지)+인라인, Form
+// = Do(Form), 경로 = 칠하기 연산자 S s f F f* B B* b b*(n 제외), 셰이딩 = sh). *_count 는 PDFium 이
+// 센 개수 — 다르면 거절
+struct ContentShift {
+  double dy = 0.0;
+  std::set<int> text_ordinals;
+  std::set<int> image_ordinals;
+  std::set<int> form_ordinals;
+  std::set<int> path_ordinals;
+  std::set<int> shading_ordinals;
+  int image_count = 0;
+  int form_count = 0;
+  int path_count = 0;
+  int shading_count = 0;
+};
 struct ShowOpSurgery {
   std::set<int> page_ordinals;
   std::map<int, std::set<int>>
       form_ordinals;  // 쪽의 Form Do 순번(이미지 Do 제외) → 그 Form 안 순번
   std::vector<ShowOpFit> fits;
+  std::optional<ContentShift> shift;  // 쪽 콘텐츠만 (#252)
 };
 struct SurgeryReport {
   std::vector<std::uint8_t> bytes;
@@ -157,6 +176,12 @@ struct SurgeryReport {
       0;  // 지운 연산자 뒤 같은 BT 의 표시 연산자가 위치 연산자 없이 이어진다 (밀림 — 거절)
   int shared_forms = 0;    // 수술 대상 Form 이 다른 쪽에서도 쓰인다 (거절)
   int shared_content = 0;  // 쪽 콘텐츠 스트림을 다른 쪽과 공유한다 — 쪽 스트림을 고칠 때만 (거절)
+  // 내리기(#252) 거절 사유 — 비면 성공(shift 가 없으면 늘 빈다): "count"(종류별 개수가 PDFium 과
+  // 다름) | "displacement"(옮길 표시 연산자 앞뒤로 같은 BT 의 글이 위치 연산자 없이 이어짐) |
+  // "in-text-object"(BT 안의 Do·경로·sh) | "clip"(클립 경로 묶음) | "singular"(역행렬 없음) |
+  // "missing"(요청한 순번이 없다)
+  std::string shift_refusal;
+  int shifted = 0;  // 감싼 연산자(묶음) 수
 };
 
 // ---- 리댁션 수술 (#207) ----

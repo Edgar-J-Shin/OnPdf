@@ -29,6 +29,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -962,12 +963,196 @@ std::optional<std::string> fitted_operands(const ContentOp& op, std::string_view
   return number + " Tc " + std::string(op_bytes) + " 0 Tc";
 }
 
+// ---- 아래 내용 내리기 (#252) ----
+// 행렬 [a b c d e f] (행 벡터 규칙: p' = p × M)
+using Mat6 = std::array<double, 6>;
+Mat6 mat_mul(const Mat6& m, const Mat6& n) {  // m × n
+  return {m[0] * n[0] + m[1] * n[2],        m[0] * n[1] + m[1] * n[3],
+          m[2] * n[0] + m[3] * n[2],        m[2] * n[1] + m[3] * n[3],
+          m[4] * n[0] + m[5] * n[2] + n[4], m[4] * n[1] + m[5] * n[3] + n[5]};
+}
+// 사용자 공간 이동 (0, dy) 를 선형부 L 앞에서 일으키는 이동 (tx, ty) = (0, dy) × L⁻¹. 역이 없으면
+// nullopt
+std::optional<std::pair<double, double>> pre_translation(const Mat6& l, double dy) {
+  const double det = l[0] * l[3] - l[1] * l[2];
+  if (std::abs(det) < 1e-12) return std::nullopt;
+  // L⁻¹ = 1/det [d −b; −c a]; (0, dy) × L⁻¹ = dy × (−c, a) / det
+  return std::pair{-dy * l[2] / det, dy * l[0] / det};
+}
+std::string real(double v) {
+  return QPDFObjectHandle::newReal(std::abs(v) < 1e-9 ? 0.0 : v, 6).unparse();  // -0 금지
+}
+
+bool is_path_construction(const std::string& n) {
+  return n == "m" || n == "l" || n == "c" || n == "v" || n == "y" || n == "h" || n == "re";
+}
+bool is_path_paint(const std::string& n) {
+  return n == "S" || n == "s" || n == "f" || n == "F" || n == "f*" || n == "B" || n == "B*" ||
+         n == "b" || n == "b*" || n == "n";
+}
+
+// 종류별 순번을 세고 옮길 연산자를 감싸는 편집을 edits 에 더한다. 거절이면 사유(편집은 더하지
+// 않는다)
+std::string shift_edits(const std::vector<ContentOp>& ops, const std::string& data,
+                        const std::vector<int>& text_ordinal_of, const ContentShift& shift,
+                        const std::function<int(const std::string&)>* do_kind,
+                        std::vector<ContentEdit>& edits, int& shifted) {
+  std::vector<ContentEdit> out;
+  int images = 0, forms = 0, paths = 0, shadings = 0;
+  std::set<int> seen_text, seen_image, seen_form, seen_path, seen_shading;
+  Mat6 ctm{1, 0, 0, 1, 0, 0};
+  std::vector<Mat6> saved;
+  bool in_text = false;
+  Mat6 tlm{1, 0, 0, 1, 0, 0};  // 선형부만 쓴다
+  bool fresh = true;           // 마지막 위치 지정 뒤 표시 연산자가 없었다 (Tm = Tlm)
+  std::size_t path_start = ops.size();
+  bool path_clip = false;
+  std::size_t open_bi = ops.size();
+  const auto bytes = [&](std::size_t from, std::size_t to) {
+    return std::string(data, from, to - from);
+  };
+  const auto wrap = [&](std::size_t from, std::size_t to) -> std::string {
+    if (in_text) return "in-text-object";
+    const auto t = pre_translation(ctm, shift.dy);
+    if (!t) return "singular";
+    out.push_back(
+        {from, to,
+         "q 1 0 0 1 " + real(t->first) + " " + real(t->second) + " cm " + bytes(from, to) + " Q"});
+    ++shifted;
+    return {};
+  };
+  const auto follower_continues = [&](std::size_t from) {
+    for (std::size_t k = from; k < ops.size(); ++k) {
+      const std::string& nm = ops[k].name;
+      if (nm == "ET" || sets_text_line(nm)) return false;
+      if ((nm == "Tj" || nm == "TJ") && text_ordinal_of[k] >= 0) return true;
+    }
+    return false;
+  };
+  const auto number = [](const QPDFObjectHandle& h) {
+    return h.isNumber() ? h.getNumericValue() : 0.0;
+  };
+  for (std::size_t i = 0; i < ops.size(); ++i) {
+    const ContentOp& op = ops[i];
+    const std::string& nm = op.name;
+    if (nm == "q") {
+      saved.push_back(ctm);
+    } else if (nm == "Q") {
+      if (!saved.empty()) {
+        ctm = saved.back();
+        saved.pop_back();
+      }
+    } else if (nm == "cm" && op.operands.size() >= 6) {
+      const std::size_t b = op.operands.size() - 6;
+      Mat6 m{};
+      for (int k = 0; k < 6; ++k)
+        m[static_cast<std::size_t>(k)] = number(op.operands[b + static_cast<std::size_t>(k)]);
+      ctm = mat_mul(m, ctm);
+    } else if (nm == "BT") {
+      in_text = true;
+      tlm = {1, 0, 0, 1, 0, 0};
+      fresh = true;
+    } else if (nm == "ET") {
+      in_text = false;
+    } else if (nm == "Tm" && op.operands.size() >= 6) {
+      const std::size_t b = op.operands.size() - 6;
+      for (int k = 0; k < 4; ++k)
+        tlm[static_cast<std::size_t>(k)] = number(op.operands[b + static_cast<std::size_t>(k)]);
+      fresh = true;
+    } else if (nm == "Td" || nm == "TD" || nm == "T*") {
+      fresh = true;
+    }
+    // 텍스트
+    if (text_ordinal_of[i] >= 0) {
+      const int ordinal = text_ordinal_of[i];
+      if (shift.text_ordinals.count(ordinal) != 0) {
+        seen_text.insert(ordinal);
+        const bool positioned = fresh || nm == "'" || nm == "\"";
+        if (!positioned || follower_continues(i + 1)) return "displacement";
+        const auto t = pre_translation(mat_mul(tlm, ctm), shift.dy);
+        if (!t) return "singular";
+        const std::string tx = real(t->first), ty = real(t->second);
+        const std::string ntx = real(-t->first), nty = real(-t->second);
+        out.push_back(
+            {op.start, op.end,
+             tx + " " + ty + " Td " + bytes(op.start, op.end) + " " + ntx + " " + nty + " Td"});
+        ++shifted;
+      }
+    }
+    if (is_show_op(nm)) fresh = false;
+    // 경로
+    if (is_path_construction(nm)) {
+      if (path_start == ops.size()) {
+        path_start = i;
+        path_clip = false;
+      }
+    } else if (nm == "W" || nm == "W*") {
+      path_clip = true;
+    } else if (is_path_paint(nm)) {
+      const std::size_t from = path_start == ops.size() ? i : path_start;
+      path_start = ops.size();
+      if (nm != "n") {
+        const int ordinal = paths++;
+        if (shift.path_ordinals.count(ordinal) != 0) {
+          seen_path.insert(ordinal);
+          if (path_clip) return "clip";
+          if (auto why = wrap(ops[from].start, op.end); !why.empty()) return why;
+        }
+      }
+    }
+    // 이미지·Form·셰이딩
+    if (nm == "Do" && !op.operands.empty() && op.operands.back().isName() && do_kind != nullptr) {
+      const int kind = (*do_kind)(op.operands.back().getName());
+      if (kind == 1) {
+        const int ordinal = images++;
+        if (shift.image_ordinals.count(ordinal) != 0) {
+          seen_image.insert(ordinal);
+          if (auto why = wrap(op.start, op.end); !why.empty()) return why;
+        }
+      } else if (kind == 2) {
+        const int ordinal = forms++;
+        if (shift.form_ordinals.count(ordinal) != 0) {
+          seen_form.insert(ordinal);
+          if (auto why = wrap(op.start, op.end); !why.empty()) return why;
+        }
+      }
+    } else if (nm == "BI") {
+      open_bi = i;
+    } else if (nm == "EI" && open_bi < i) {
+      const int ordinal = images++;
+      if (shift.image_ordinals.count(ordinal) != 0) {
+        seen_image.insert(ordinal);
+        if (auto why = wrap(ops[open_bi].start, op.end); !why.empty()) return why;
+      }
+      open_bi = ops.size();
+    } else if (nm == "sh") {
+      const int ordinal = shadings++;
+      if (shift.shading_ordinals.count(ordinal) != 0) {
+        seen_shading.insert(ordinal);
+        if (auto why = wrap(op.start, op.end); !why.empty()) return why;
+      }
+    }
+  }
+  if (images != shift.image_count || forms != shift.form_count || paths != shift.path_count ||
+      shadings != shift.shading_count)
+    return "count";
+  if (seen_text != shift.text_ordinals || seen_image != shift.image_ordinals ||
+      seen_form != shift.form_ordinals || seen_path != shift.path_ordinals ||
+      seen_shading != shift.shading_ordinals)
+    return "missing";
+  edits.insert(edits.end(), out.begin(), out.end());
+  return {};
+}
+
 RewriteResult rewrite_content(QPDF& owner, const std::string& data, const std::set<int>& ordinals,
                               int ordinal_base, int& needs_displacement,
                               std::vector<std::string>* do_names,
                               const std::vector<ShowOpFit>& fits = {}, int* fitted = nullptr,
                               int* already = nullptr,
-                              const std::set<std::string>* known_fonts = nullptr) {
+                              const std::set<std::string>* known_fonts = nullptr,
+                              const ContentShift* shift = nullptr,
+                              const std::function<int(const std::string&)>* do_kind = nullptr,
+                              SurgeryReport* shift_report = nullptr) {
   CollectOps c;
   auto stream = QPDFObjectHandle::newStream(
       &owner, data);  // 파서용 임시 객체 (트레일러에서 닿지 않아 쓰이진 않는다)
@@ -1079,9 +1264,13 @@ RewriteResult rewrite_content(QPDF& owner, const std::string& data, const std::s
       }
       if (!draws) r.edits.push_back({op.start, op.end, " "});
     }
-    std::sort(r.edits.begin(), r.edits.end(),
-              [](const ContentEdit& x, const ContentEdit& y) { return x.start < y.start; });
   }
+  if (shift != nullptr && shift_report != nullptr) {
+    shift_report->shift_refusal =
+        shift_edits(c.ops, data, ordinal_of, *shift, do_kind, r.edits, shift_report->shifted);
+  }
+  std::sort(r.edits.begin(), r.edits.end(),
+            [](const ContentEdit& x, const ContentEdit& y) { return x.start < y.start; });
   return r;
 }
 
@@ -1153,7 +1342,7 @@ Result<SurgeryReport> QpdfTools::remove_text_show_ops(const std::vector<std::uin
       if (f.container < 0) page_fits.push_back(f);
     }
     // 쪽 스트림을 고치는 수술이면 다른 쪽과 공유하는 스트림은 거절 (리뷰 F2 — 리댁션과 같은 규칙)
-    if ((!ops.page_ordinals.empty() || !page_fits.empty()) &&
+    if ((!ops.page_ordinals.empty() || !page_fits.empty() || ops.shift) &&
         any_shared(streams, content_stream_users(pages))) {
       report.shared_content = 1;
       return report;
@@ -1181,9 +1370,23 @@ Result<SurgeryReport> QpdfTools::remove_text_show_ops(const std::vector<std::uin
         fonts_known = true;
       }
     }
+    // Do 의 종류 (1 이미지, 2 Form, 0 그 밖) — 내리기 순번용 (#252)
+    QPDFObjectHandle page_resources = page.getAttribute("/Resources", false);
+    QPDFObjectHandle page_xobjects = page_resources.isDictionary()
+                                         ? page_resources.getKey("/XObject")
+                                         : QPDFObjectHandle::newNull();
+    const std::function<int(const std::string&)> do_kind = [&](const std::string& name) {
+      QPDFObjectHandle x =
+          page_xobjects.isDictionary() ? page_xobjects.getKey(name) : QPDFObjectHandle::newNull();
+      if (!x.isStream()) return 0;
+      QPDFObjectHandle subtype = x.getDict().getKey("/Subtype");
+      return subtype.isNameAndEquals("/Image") ? 1 : subtype.isNameAndEquals("/Form") ? 2 : 0;
+    };
     RewriteResult r = rewrite_content(q, joined, ops.page_ordinals, 0, report.needs_displacement,
                                       &do_names, page_fits, &report.fitted, &report.already_fitted,
-                                      fonts_known ? &known_fonts : nullptr);
+                                      fonts_known ? &known_fonts : nullptr,
+                                      ops.shift ? &*ops.shift : nullptr, &do_kind, &report);
+    if (!report.shift_refusal.empty()) return report;
     if (r.dangling)
       return make_error(ErrorCode::kUnsupported, "content stream ends inside an operator");
     for (std::size_t k = 0; k < streams.size(); ++k) {

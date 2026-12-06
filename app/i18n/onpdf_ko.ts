@@ -1061,8 +1061,16 @@ Editing it applies the style of its first part (%1, %2 pt) to the whole line.</s
         <translation>고친 문단이 길어져 아래 내용과 겹칩니다.</translation>
     </message>
     <message>
+        <source>Move Content Down</source>
+        <translation>아래 내용 내리기</translation>
+    </message>
+    <message>
         <source>Place Anyway</source>
         <translation>그래도 넣기</translation>
+    </message>
+    <message>
+        <source>Move Content Down shifts the text and images below the paragraph in the same column by the added height.</source>
+        <translation>아래 내용 내리기는 같은 단에서 문단 아래의 글과 그림을 늘어난 높이만큼 함께 내립니다.</translation>
     </message>
     <message>
         <source>The edited paragraph does not fit on the page</source>
@@ -1090,6 +1098,14 @@ Those parts will use a substitute font and may lose their style (such as bold).<
         <source>justified</source>
         <translation>양쪽 맞춤</translation>
     </message>
+    <message>
+        <source>centered</source>
+        <translation>가운데 맞춤</translation>
+    </message>
+    <message>
+        <source>right-aligned</source>
+        <translation>오른쪽 맞춤</translation>
+    </message>
     <message numerus="yes">
         <source>%n style run(s)</source>
         <translation>
@@ -1099,6 +1115,26 @@ Those parts will use a substitute font and may lose their style (such as bold).<
     <message>
         <source>mixed colors</source>
         <translation>색 섞임</translation>
+    </message>
+    <message>
+        <source>Moving the content below down would push it off the page.</source>
+        <translation>아래 내용을 내리면 쪽 밖으로 밀려납니다.</translation>
+    </message>
+    <message>
+        <source>Comments or form fields below the paragraph cannot be moved with it.</source>
+        <translation>문단 아래의 메모·주석이나 폼 칸은 함께 내릴 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>The moved content would overlap other content on the page.</source>
+        <translation>내린 내용이 쪽의 다른 내용과 겹칩니다.</translation>
+    </message>
+    <message>
+        <source>The paragraph overlaps content beside it, not below it.</source>
+        <translation>문단이 아래가 아니라 옆의 내용과 겹칩니다.</translation>
+    </message>
+    <message>
+        <source>Some of the content below the paragraph cannot be moved.</source>
+        <translation>문단 아래 내용 가운데 옮길 수 없는 것이 있습니다.</translation>
     </message>
     <message numerus="yes">
         <source>%n file(s) with the same name will be overwritten. Continue?</source>

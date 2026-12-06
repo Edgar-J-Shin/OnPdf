@@ -60,6 +60,7 @@
 | `text-lines-color.pdf` | ok |  | 1 | gen | Apache-2.0 | 색이 섞인 줄(#238): 같은 Helvetica 줄에서 가운데 `red` 만 빨강, 둘째 줄은 한 색(파랑) — 줄 수정 전 확인 창 |
 | `text-lines-runs.pdf` | ok |  | 1 | gen | Apache-2.0 | 서식 구간 보존(#239): 임베딩 한글 CID 글꼴을 보통·굵게(이름·/FontWeight) 두 글꼴로 넣어 만든 굵기·크기·색 구간 줄 세 개 + 구간별 자간(Tc) 줄(#242) |
 | `text-paragraphs.pdf` | ok |  | 1 | gen | Apache-2.0 | 문단 리플로우(#248): 영문 왼쪽 맞춤(들여쓰기·굵은 낱말)·한글 양쪽 맞춤(공백 뒤 TJ)·한글 왼쪽 맞춤 + 아래 사각형·Helvetica 문단·가운데 정렬 줄(문단 아님)·두 단 |
+| `text-paragraphs-flow.pdf` | ok |  | 1 | gen | Apache-2.0 | 문단 리플로우 2차(#252): 왼쪽 문단 아래 같은 단의 글(배율 CTM 안 BT)·이미지·사각형·Form + 옆 단, 가운데·오른쪽 맞춤 문단, 아래 주석이 있는 문단, 쪽 끝 문단 + 쪽 끝 사각형, 숫자 열(문단 아님) |
 | `pattern-bomb.pdf` | ok |  | 4 | gen | Apache-2.0 | 렌더 위험(#121): 1쪽 정상(36pt 스텝 패턴), 2쪽 /XStep 0.001 타일링 패턴 폭탄, 3쪽 Form XObject 안 폭탄, 4쪽 Square 주석 AP 안 폭탄 — 2~4쪽 렌더는 kRenderRefused |
 | `redact-ocr.pdf` | ok |  | 1 | gen | Apache-2.0 | 리댁션(#207): 쪽 절반 회색 이미지 + 보이지 않는 3 Tr OCR 줄 2개 + 보이는 줄 — 숨은 글 제거, 이미지 통째 제거(whole_images) |
 | `redact-image.pdf` | ok |  | 2 | gen | Apache-2.0 | 리댁션(#207) 이미지: /Im1(2쪽과 공유)·/Im2·인라인 BI…EI·Form 1단계 안 /Im3 + 줄 — 비공유 /XObject 정리, 공유는 유지 |

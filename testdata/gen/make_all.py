@@ -60,6 +60,7 @@ GENERATED = {
     "text-lines-color.pdf": docs.make_text_lines_color,
     "text-lines-runs.pdf": docs.make_text_lines_runs,
     "text-paragraphs.pdf": docs.make_text_paragraphs,
+    "text-paragraphs-flow.pdf": docs.make_text_paragraphs_flow,
     "text-lines-form.pdf": docs.make_text_lines_form,
     "text-lines-type3.pdf": docs.make_text_lines_type3,
     "pattern-bomb.pdf": docs.make_pattern_bomb,
