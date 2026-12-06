@@ -337,6 +337,51 @@ class FakeDocument final : public engine::EditableDocument {
     line.run_covers = std::move(run_covers);
     lines_[page].push_back(std::move(line));
   }
+  // 문단 (#248): 테스트가 넣는다. 글자 폭은 모두 6pt
+  std::map<int, std::vector<engine::TextParagraphInfo>> paragraphs_;
+  void add_paragraph(int page, engine::TextParagraphInfo info) {
+    paragraphs_[page].push_back(std::move(info));
+  }
+  std::vector<engine::ParagraphReplacement> paragraph_edits;  // replace_paragraph 호출 기록
+  bool refuse_overlap = false;  // true 면 allow_overlap 없는 문단 교체를 "paragraph-overlaps" 로
+  [[nodiscard]] Result<engine::TextParagraphInfo> text_paragraph(
+      int page, std::string_view id) const override {
+    if (auto it = paragraphs_.find(page); it != paragraphs_.end())
+      for (const auto& p : it->second)
+        if (p.id == id) return p;
+    return make_error(ErrorCode::kInvalidArgument, "paragraph not found");
+  }
+  [[nodiscard]] Result<std::vector<double>> measure_run_glyphs(
+      int, std::string_view, int, std::string_view utf8) const override {
+    std::vector<double> out;
+    for (const char c : utf8)
+      if ((static_cast<unsigned char>(c) & 0xC0) != 0x80) out.push_back(6.0);
+    return out;
+  }
+  [[nodiscard]] Result<engine::LineEditResult> replace_paragraph(
+      int page, std::string_view id, const engine::ParagraphReplacement& r) override {
+    if (!valid(page)) return make_error(ErrorCode::kPageNotFound, "page");
+    if (refuse_overlap && !r.allow_overlap)
+      return make_error(ErrorCode::kInvalidState, "paragraph-overlaps");
+    auto found = text_paragraph(page, id);
+    if (!found) return std::unexpected(found.error());
+    engine::LineEditResult result;
+    result.before = next_state_++;
+    states_[result.before] = FakeState{texts_, lines_, images_, redactions_};
+    paragraph_edits.push_back(r);
+    result.box = "fake-box-" + std::to_string(next_text_++);
+    for (const auto& piece : r.pieces) {
+      FakeTextObject t;
+      t.id = "fake-text-" + std::to_string(next_text_++);
+      t.box = result.box;
+      t.line.text = piece.utf8;
+      t.font_key = piece.fallback_line >= 0 ? "fallback" : "original";
+      if (piece.fallback_line >= 0) result.used_fallback = true;
+      result.ids.push_back(t.id);
+      texts_[page].push_back(std::move(t));
+    }
+    return result;
+  }
   mutable std::vector<std::string> run_cover_queries;  // "run:text" (호출 기록)
   [[nodiscard]] Result<std::vector<engine::TextRunInfo>> line_runs(
       int page, std::string_view line_id) const override {
@@ -371,6 +416,9 @@ class FakeDocument final : public engine::EditableDocument {
   [[nodiscard]] Result<bool> run_font_covers(int page, std::string_view line_id, int run,
                                              std::string_view utf8) const override {
     run_cover_queries.push_back(std::to_string(run) + ":" + std::string(utf8));
+    if (auto it = paragraphs_.find(page); it != paragraphs_.end())
+      for (const auto& p : it->second)
+        if (p.id == line_id) return true;  // 문단 (#248): 원본 글꼴로
     for (const auto& l : lines_on(page)) {
       if (l.id != line_id) continue;
       if (run >= 0 && run < static_cast<int>(l.run_covers.size()))

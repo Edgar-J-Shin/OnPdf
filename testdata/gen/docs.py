@@ -1174,6 +1174,90 @@ def make_text_lines_runs() -> bytes:
     return w.write(root=root, info=info, file_id=g.file_id_for("text-lines-runs.pdf"))
 
 
+def make_text_paragraphs() -> bytes:
+    """문단 리플로우(#248): 임베딩 NotoSansKR 서브셋(보통 /F0 · 굵게 /F1)과 비임베딩 Helvetica(/F2)로 만든
+    문단들. 1) 영문 왼쪽 맞춤 4줄, 첫 줄 들여쓰기, 둘째 줄 가운데 굵은 낱말 2) 한글 양쪽 맞춤 3줄(공백 뒤 TJ
+    로 폭을 채움, 마지막 줄 짧음) 3) 한글 왼쪽 맞춤 3줄 + 바로 아래 사각형(늘리면 겹침) 4) Helvetica 왼쪽
+    맞춤 3줄(대체 글꼴 경로) 5) 가운데 정렬 3줄(문단 아님) 6) 두 단 — 같은 기준선의 왼쪽·오른쪽 2줄씩."""
+    meta = _load_font_meta()
+    size = 11
+
+    def width(text: str) -> float:
+        return sum(meta["glyphs"][ch]["width"] for ch in text) * size / 1000.0
+
+    used: set[int] = set()
+    ops: list[str] = []
+
+    def show(font: str, x: float, y: float, text: str) -> None:
+        hexs, gids = _cid_text(meta, text)
+        used.update(gids)
+        ops.append(f"BT /{font} {size} Tf {x:.3f} {y} Td {hexs} Tj ET")
+
+    # 1) 영문 왼쪽 맞춤, 들여쓰기 18, 행간 15, 둘째 줄의 important 만 굵게
+    left = 72.0
+    show("F0", left + 18, 740, "The quick brown fox jumps over the lazy dog")
+    head = "and this "
+    show("F0", left, 725, head)
+    show("F1", left + width(head), 725, "important")
+    show("F0", left + width(head) + width("important"), 725, " word stays bold in the line")
+    show("F0", left, 710, "while the paragraph wraps to the same width")
+    show("F0", left, 695, "when text is added or removed.")
+
+    # 2) 한글 양쪽 맞춤: 공백 뒤 TJ 로 줄 폭을 width_j 에 맞춘다
+    lines_j = ["한글 텍스트 추가 검증 임베딩 왕복 객체 편집", "대한민국 서울특별시 메모 작성자 북마크 저장", "열기 회전 쪽"]
+    width_j = max(width(t) for t in lines_j[:2]) + 14.0
+    sp = "%04X" % meta["glyphs"][" "]["gid"]
+    for i, text in enumerate(lines_j):
+        y = 660 - 15 * i
+        hexs, gids = _cid_text(meta, text)
+        used.update(gids)
+        if i == len(lines_j) - 1:
+            ops.append(f"BT /F0 {size} Tf {left} {y} Td {hexs} Tj ET")
+            continue
+        spaces = text.count(" ")
+        adjust = -(width_j - width(text)) / spaces * 1000.0 / size
+        codes = [hexs[1 + k:5 + k] for k in range(0, len(hexs) - 2, 4)]
+        parts, cur = [], ""
+        for c in codes:
+            cur += c
+            if c == sp:
+                parts.append(f"<{cur}> {adjust:.2f}")
+                cur = ""
+        parts.append(f"<{cur}>")
+        ops.append(f"BT /F0 {size} Tf {left} {y} Td [{' '.join(parts)}] TJ ET")
+
+    # 3) 한글 왼쪽 맞춤 + 바로 아래 사각형
+    for i, text in enumerate(["첫째 둘째 셋째 장 절 항", "가나다라마바사 아자차카타파하", "안녕하세요 입니다"]):
+        show("F0", left, 590 - 15 * i, text)
+    ops.append("0.85 g 72 549 220 5 re f 0 g")
+
+    # 4) Helvetica 왼쪽 맞춤 (비임베딩 — 대체 글꼴)
+    for i, text in enumerate(["Plain Helvetica paragraph line one", "goes on to the second line here", "and ends."]):
+        ops.append(f"BT /F2 {size} Tf {left} {510 - 15 * i} Td ({text}) Tj ET")
+
+    # 5) 가운데 정렬 (문단 아님)
+    for i, text in enumerate(["Centered title line", "a much longer centered subtitle line", "end"]):
+        show("F0", 306 - width(text) / 2, 440 - 15 * i, text)
+
+    # 6) 두 단
+    for i, (a, b) in enumerate([("Left column first line", "Right column first line"), ("left column second", "right column second")]):
+        show("F0", left, 370 - 15 * i, a)
+        show("F0", 330, 370 - 15 * i, b)
+
+    w = PdfWriter()
+    pages = w.reserve()
+    regular = _embed_cid_font(w, meta, used, "ABCDEF", meta["family"])
+    bold = _embed_cid_font(w, meta, used, "GHIJKL", meta["family"] + "-Bold", flags=4 | (1 << 18), weight=700)
+    helv = g.simple_font(w)
+    c = w.stream(b"", content(*ops))
+    p = g.page(w, pages, g.LETTER, c,
+               b"<< /Font << /F0 %d 0 R /F1 %d 0 R /F2 %d 0 R >> >>" % (regular, bold, helv))
+    g.pages_tree(w, pages, [p])
+    root = g.catalog(w, pages)
+    info = g.info_dict(w, "Paragraphs for reflow")
+    return w.write(root=root, info=info, file_id=g.file_id_for("text-paragraphs.pdf"))
+
+
 def make_text_lines_split() -> bytes:
     """줄 폭·수술(#81): /Contents 배열이 피연산자와 연산자 사이에서 나뉜다 (Word·LiveCycle 식). 1쪽 3 스트림:
     A 는 `(Split operands line)` 로 끝나고 B 가 `Tj ET` 로 시작, B 는 `[(Arr) -200 (ay split)]` 로 끝나고 C 가 `TJ ET` 로 시작."""

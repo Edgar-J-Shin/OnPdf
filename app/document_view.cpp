@@ -50,6 +50,12 @@ DocumentView::DocumentView(QWidget* parent) : QAbstractScrollArea(parent) {
   resize_timer_.setSingleShot(true);
   resize_timer_.setInterval(100);
   connect(&resize_timer_, &QTimer::timeout, this, &DocumentView::relayout);
+  line_edit_timer_.setSingleShot(true);
+  line_edit_timer_.setInterval(kMultiClickMs);
+  connect(&line_edit_timer_, &QTimer::timeout, this, [this] {
+    if (selected_line_ && !selected_line_->paragraph)
+      emit text_line_edit_requested(selected_line_->page, selected_line_->info);
+  });
   autoscroll_timer_.setInterval(kAutoscrollMs);
   connect(&autoscroll_timer_, &QTimer::timeout, this, &DocumentView::autoscroll_step);
   viewport()->setMouseTracking(true);
@@ -1208,7 +1214,8 @@ std::optional<DocumentView::SelectedTextBox> DocumentView::text_box_by_id(
       out.text += "\n" + t.text;
     }
     ++out.lines;
-    if (t.run >= 0) {  // 서식 구간 (#239): 같은 run 마크가 이어지면 한 구간
+    if (t.paragraph) out.paragraph = true;  // 문단 상자 (#248)
+    if (t.run >= 0) {                       // 서식 구간 (#239): 같은 run 마크가 이어지면 한 구간
       if (out.runs.empty() || last_run != t.run) {
         engine::TextRunInfo run;
         run.font_name = t.font_name;
@@ -1218,6 +1225,7 @@ std::optional<DocumentView::SelectedTextBox> DocumentView::text_box_by_id(
         run.font_size = t.font_size;
         run.color = t.color;
         run.original_font = t.original_font;
+        run.font_embedded = true;  // OnPdf 객체의 글꼴은 늘 임베딩이다 (원본 재사용 또는 서브셋)
         run.baseline_origin = t.baseline_origin;
         out.runs.push_back(std::move(run));
       }
@@ -1227,7 +1235,9 @@ std::optional<DocumentView::SelectedTextBox> DocumentView::text_box_by_id(
     }
   }
   if (out.ids.empty()) return std::nullopt;
-  if (out.runs.size() > 1) {  // 한 줄: 원문은 상자 원문, 줄 수는 1
+  if (out.paragraph) {  // 문단 상자: 원문은 상자 원문(강제 줄바꿈만 '\n'), 구간은 그대로
+    out.text = box_text;
+  } else if (out.runs.size() > 1) {  // 한 줄: 원문은 상자 원문, 줄 수는 1
     out.text = box_text;
     out.lines = 1;
   } else {
@@ -1349,7 +1359,21 @@ const engine::TextLineInfo* DocumentView::text_line_at(int page, onpdf::Point pt
   return nullptr;
 }
 
+bool DocumentView::select_paragraph() {
+  if (!selected_line_ || selected_line_->info.paragraph == nullptr ||
+      !selected_line_->info.editable)
+    return false;
+  line_edit_timer_.stop();
+  if (!selected_line_->paragraph) {
+    selected_line_->paragraph = true;
+    update_page(selected_line_->page);
+    emit text_line_selected(true, selected_line_->page, selected_line_->info);
+  }
+  return true;
+}
+
 void DocumentView::clear_line_selection() {
+  line_edit_timer_.stop();
   if (!selected_line_) return;
   const int page = selected_line_->page;
   selected_line_.reset();
@@ -1674,7 +1698,9 @@ void DocumentView::paint_annotations(QPainter& painter, int page, const QRectF& 
     }
   }
   if (selected_line_ && selected_line_->page == page) {
-    const onpdf::Rect& r = selected_line_->info.bbox;
+    const onpdf::Rect& r = selected_line_->paragraph && selected_line_->info.paragraph
+                               ? selected_line_->info.paragraph->bbox
+                               : selected_line_->info.bbox;
     painter.setBrush(Qt::NoBrush);
     painter.setPen(design::selection_pen(selected_line_->info.editable));
     painter.drawRect(
@@ -2220,6 +2246,12 @@ void DocumentView::keyPressEvent(QKeyEvent* event) {
     return;
   }
   if (selected_line_ && (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)) {
+    line_edit_timer_.stop();
+    if (selected_line_->paragraph) {
+      emit text_paragraph_edit_requested(selected_line_->page, selected_line_->info);
+      event->accept();
+      return;
+    }
     emit text_line_edit_requested(selected_line_->page, selected_line_->info);
     event->accept();
     return;
@@ -2317,10 +2349,31 @@ void DocumentView::mousePressEvent(QMouseEvent* event) {
         return;
       }
       // 기존 줄 (#65): 클릭 = 선택, 같은 줄 두 번 클릭 = 수정. 빈 곳 클릭 = 새 텍스트
+      // 문단 (#248): 문단에 속한 줄은 세 번 클릭 = 문단 선택(두 번 클릭 수정은 세 번째 클릭을
+      // 기다린 뒤), 문단을 고른 상태의 두 번 클릭·Enter = 문단 수정
       if (const engine::TextLineInfo* line = text_editable_ ? text_line_at(page, pt) : nullptr) {
+        // 줄 목록을 다시 받으면 포인터가 바뀌므로 id 로 비교한다
+        const bool same_paragraph = selected_line_ && selected_line_->paragraph &&
+                                    selected_line_->page == page && line->paragraph != nullptr &&
+                                    selected_line_->info.paragraph != nullptr &&
+                                    selected_line_->info.paragraph->id == line->paragraph->id;
+        if (same_paragraph) {
+          if (click_count_ == 2) emit text_paragraph_edit_requested(page, selected_line_->info);
+          return;
+        }
         const bool same =
             selected_line_ && selected_line_->page == page && selected_line_->info.id == line->id;
+        if (same && click_count_ >= 3 && line->paragraph != nullptr) {
+          line_edit_timer_.stop();
+          select_paragraph();
+          return;
+        }
+        if (same && click_count_ == 2 && line->paragraph != nullptr) {
+          line_edit_timer_.start();
+          return;
+        }
         if (!same) {
+          line_edit_timer_.stop();  // 다른 줄을 골랐다 — 앞 줄의 늦춘 수정은 버린다
           const int previous_page = selected_line_ ? selected_line_->page : -1;
           selected_line_ = SelectedLine{page, *line};
           if (previous_page >= 0 && previous_page != page) update_page(previous_page);

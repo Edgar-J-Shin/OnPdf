@@ -10,6 +10,8 @@
 #include "onpdf/core/geometry.h"
 
 #include <cstdint>
+#include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -35,6 +37,8 @@ struct TextRunInfo {
       0.0;  // 구간 자간(pt) — 줄 letter_spacing 과 같은 규칙, 구간 글꼴로 (#242)
 };
 
+struct TextParagraphInfo;
+
 struct TextLineInfo {
   std::string
       id;  // "<p|fN>/<첫 객체 index>/<fnv>" — 같은 문서 바이트에서만 안정 (편집 뒤에는 다시 받는다)
@@ -55,6 +59,27 @@ struct TextLineInfo {
                                   // 폭)/(글자 수−1). 수정 때 TJ 커닝으로 보존 (#77)
   std::vector<TextRunInfo> runs;  // 서식 구간 (≥ 1). 구간 글을 이으면 text 가 된다 (#239)
   bool runs_consistent = true;  // false 면 구간 글이 추출 순서와 맞지 않아 구간 수정을 하지 않는다
+  // 이 줄이 속한 문단 (#248). 같은 문단의 줄들이 공유한다 (불변). 문단이 아니면 nullptr
+  std::shared_ptr<const TextParagraphInfo> paragraph;
+};
+
+// 문단 (#248): 왼쪽 정렬선·일정한 행간·비슷한 크기로 이어진 2줄 이상의 가로 줄. 글을 고치면 문단
+// 폭 안에서 다시 줄바꿈한다. 거리는 쪽 포인트(진행 방향·직각 방향)
+struct TextParagraphInfo {
+  std::string
+      id;  // "q:<첫 줄 id>/<줄 수>" 또는 문단으로 고친 OnPdf 상자 id (같은 문서 바이트에서만)
+  std::vector<std::string> line_ids;
+  Rect bbox;                      // 쪽 포인트
+  std::string text;               // 줄을 공백으로 이은 글 (강제 줄바꿈은 '\n' — 고친 상자만)
+  std::vector<TextRunInfo> runs;  // 문단 구간 (줄 경계에서 같은 서식이면 하나로)
+  double width = 0.0;             // 문단 폭 (왼쪽 → 가장 긴 줄의 잉크 끝)
+  double first_indent = 0.0;      // 첫 줄 들여쓰기 (음수 없음)
+  double leading = 0.0;           // 행간 (기준선 사이)
+  bool justified = false;         // 양쪽 맞춤
+  int line_count = 0;
+  std::string font_name;  // 첫 구간 (콤보·안내용)
+  double font_size = 0.0;
+  Color color{0, 0, 0, 255};
 };
 
 // 구간 수정의 한 구간 (#239). source 는 TextLineInfo::runs(상자면 상자 구간) index
@@ -79,6 +104,29 @@ struct LineReplacement {
   // 비어 있지 않으면 구간 수정 (#239): 구간마다 자기 글꼴·크기·색으로 다시 넣고 이어 배치한다.
   // utf8·fallback 은 쓰지 않는다. size 는 첫 구간 기준 비율로 모든 구간에, color 는 모든 구간에
   std::vector<RunReplacement> runs{};
+};
+
+// 문단 교체의 조각 하나 (#248): 문단 왼쪽·첫 줄 기준선에서 line 번째 줄, 진행 방향 x(pt) 자리에
+// source 구간 서식으로 utf8 을 넣는다. fallback_line ≥ 0 이면 fallback_specs[source] 의 그 줄
+// (원점은 엔진이 덮어쓴다) — 구간마다 서브셋 글꼴 하나를 조각들이 함께 쓴다
+struct ParagraphPiece {
+  int line = 0;
+  int source = 0;
+  std::string utf8;
+  double x = 0.0;
+  bool forced_break = false;  // 강제 줄바꿈 뒤 줄의 첫 조각 (상자 재수정이 '\n' 으로 읽는다)
+  int fallback_line = -1;
+};
+struct ParagraphReplacement {
+  std::vector<ParagraphPiece> pieces;
+  std::map<int, TextObjectsSpec> fallback_specs;  // source → 조각마다 한 줄인 대체 글꼴 스펙
+  int line_count = 0;
+  std::vector<double> line_tc;  // 줄마다 더할 자간(pt) — 공백 없는 양쪽 맞춤 줄 (≤ 0.1em)
+  std::optional<double> size;   // 첫 구간 기준 유효 크기 (모든 구간에 같은 비율)
+  std::optional<Color> color;   // RGB (모든 구간)
+  bool allow_overlap =
+      false;         // false 면 새로 늘어난 영역이 다른 내용과 겹칠 때 "paragraph-overlaps"
+  std::string text;  // 문단 전체 글 (box_text)
 };
 
 using DocumentStateId = std::uint64_t;  // 0 = 없음. 수술 전 문서 바이트를 가리킨다

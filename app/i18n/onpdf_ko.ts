@@ -1015,6 +1015,14 @@ Please use other characters.</source>
         <translation>분할 파일을 저장할 폴더</translation>
     </message>
     <message>
+        <source>Select &amp;Paragraph</source>
+        <translation>문단 선택(&amp;P)</translation>
+    </message>
+    <message>
+        <source>Select a line that belongs to a paragraph with the text tool first</source>
+        <translation>먼저 텍스트 도구로 문단에 속한 줄을 고르세요</translation>
+    </message>
+    <message>
         <source>Move Annotation</source>
         <translation>주석 이동</translation>
     </message>
@@ -1041,6 +1049,26 @@ Editing it applies the style of its first part (%1, %2 pt) to the whole line.</s
         <translation>그래도 수정</translation>
     </message>
     <message>
+        <source>Edit Paragraph</source>
+        <translation>문단 수정</translation>
+    </message>
+    <message>
+        <source>Format Paragraph</source>
+        <translation>문단 서식 변경</translation>
+    </message>
+    <message>
+        <source>The edited paragraph is longer and overlaps the content below it.</source>
+        <translation>고친 문단이 길어져 아래 내용과 겹칩니다.</translation>
+    </message>
+    <message>
+        <source>Place Anyway</source>
+        <translation>그래도 넣기</translation>
+    </message>
+    <message>
+        <source>The edited paragraph does not fit on the page</source>
+        <translation>고친 문단이 쪽 안에 들어가지 않습니다</translation>
+    </message>
+    <message>
         <source>Redaction could not be verified, so nothing was changed</source>
         <translation>리댁션 결과를 검증하지 못해 아무것도 바꾸지 않았습니다</translation>
     </message>
@@ -1053,6 +1081,14 @@ Editing it applies the style of its first part (%1, %2 pt) to the whole line.</s
 Those parts will use a substitute font and may lose their style (such as bold).</source>
         <translation>이 줄의 일부 글꼴을 이 컴퓨터에서 찾지 못했습니다: %1
 그 부분은 대체 글꼴로 바뀌어 굵기 같은 서식이 사라질 수 있습니다.</translation>
+    </message>
+    <message>
+        <source>Paragraph</source>
+        <translation>문단</translation>
+    </message>
+    <message>
+        <source>justified</source>
+        <translation>양쪽 맞춤</translation>
     </message>
     <message numerus="yes">
         <source>%n style run(s)</source>

@@ -72,6 +72,45 @@ class ReplaceTextLineCommand final : public Command {
   bool onpdf_box_ = false;
 };
 
+// 문단 리플로우 (#248): 문단(id "q:…" 또는 문단으로 고친 OnPdf 상자)의 글·크기·색을 바꾸고 문단
+// 폭 안에서 다시 줄바꿈한다. 서식 구간은 map_line_runs 로 지킨다. 취소는 상태 토큰
+class ReplaceParagraphCommand final : public Command {
+ public:
+  ReplaceParagraphCommand(int page, std::string paragraph_id, std::optional<std::string> utf8,
+                          std::optional<double> size, std::optional<engine::Color> color,
+                          std::shared_ptr<const FontFace> fallback_face,
+                          std::vector<std::shared_ptr<const FontFace>> run_faces,
+                          bool allow_overlap = false);
+  [[nodiscard]] std::string_view id() const noexcept override {
+    return utf8_ ? "edit_paragraph" : "format_paragraph";
+  }
+  Result<engine::ChangeSet> execute(engine::EditableDocument& doc) override;
+  Result<engine::ChangeSet> undo(engine::EditableDocument& doc) override;
+  void discard(engine::EditableDocument& doc) noexcept override;
+  bool merge_with(const Command& next) override;
+  [[nodiscard]] bool used_fallback() const noexcept { return used_fallback_; }
+  [[nodiscard]] std::string fallback_family() const;
+  [[nodiscard]] const std::string& box() const noexcept { return box_; }
+  [[nodiscard]] int page() const noexcept { return page_; }
+  [[nodiscard]] int line_count() const noexcept { return line_count_; }
+
+ private:
+  int page_;
+  std::string id_;
+  std::optional<std::string> utf8_;
+  std::optional<double> size_;
+  std::optional<engine::Color> color_;
+  std::shared_ptr<const FontFace> face_;
+  std::vector<std::shared_ptr<const FontFace>> run_faces_;
+  bool allow_overlap_ = false;
+  engine::DocumentStateId before_ = 0;
+  bool executed_ = false;
+  bool used_fallback_ = false;
+  std::vector<int> fallback_runs_;
+  std::string box_;
+  int line_count_ = 0;
+};
+
 class RemoveTextLineCommand final : public Command {
  public:
   RemoveTextLineCommand(int page, std::string line_id);

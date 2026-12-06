@@ -274,6 +274,39 @@ TEST_P(CompatTest, PreservedRuns) {
   expect_inserted_text_drawn(saved, "runs");
 }
 
+// 문단 리플로우 (#248): 고친 영문 문단·한글 양쪽 맞춤 문단 — 엔진 추출에 낱말 사이 공백이 하나,
+// 렌더 일치
+TEST_P(CompatTest, ReflowedParagraph) {
+  auto doc = PdfiumDocument::open(testdata("text-paragraphs.pdf"));
+  ASSERT_TRUE(doc);
+  auto paragraph = [&](const char* needle) -> std::shared_ptr<const engine::TextParagraphInfo> {
+    for (const auto& l : *doc->text_lines(0))
+      if (l.text.find(needle) != std::string::npos) return l.paragraph;
+    return nullptr;
+  };
+  for (const char* needle : {"quick brown", "한글 텍스트"}) {
+    auto para = paragraph(needle);
+    ASSERT_NE(para, nullptr) << needle;
+    edit::ReplaceParagraphCommand cmd(
+        0, para->id, "둘째 " + para->text, std::nullopt, std::nullopt, korean_font(),
+        std::vector<std::shared_ptr<const edit::FontFace>>(para->runs.size(), korean_font()), true);
+    ASSERT_TRUE(cmd.execute(*doc)) << needle;
+  }
+  const auto saved = out("text-paragraphs.pdf");
+  ASSERT_TRUE(save_document_safely(*doc, saved, {}));
+  std::string text = text_of(saved, 1);
+  for (char& c : text)
+    if (c == '\n' || c == '\r') c = ' ';
+  EXPECT_TRUE(contains(text, "important word")) << text;
+  EXPECT_TRUE(contains(text, "서울특별시 메모")) << text;
+  // contains 는 공백을 무시하므로 글자 사이 공백은 직접 찾는다
+  EXPECT_EQ(text.find("서 울"), std::string::npos) << "양쪽 맞춤 줄의 글자 사이에 공백이 없다:\n"
+                                                   << text;
+  expect_no_new_syntax_problems(testdata("text-paragraphs.pdf"), saved);
+  expect_same_rendering(saved, "paragraphs");
+  expect_inserted_text_drawn(saved, "paragraphs");
+}
+
 // E-2: 한글+영문 텍스트 상자(번들 글꼴 서브셋) — 회전 쪽 포함. 추출이 한글(ToUnicode), 글꼴 임베딩
 TEST_P(CompatTest, AddedKoreanText) {
   auto doc = PdfiumDocument::open(testdata("simple.pdf"));

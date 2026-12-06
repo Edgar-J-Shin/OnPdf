@@ -88,6 +88,7 @@ struct TextObjectInfo {
                           // 글꼴을 고른다 (#73)
   double letter_spacing = 0.0;  // 마크 "ls": 원 줄 자간(pt) (#77)
   int run = -1;  // 마크 "run": 서식 구간을 지켜 고친 줄의 구간 순서 (#239). -1 = 구간 없음
+  bool paragraph = false;  // 마크 "para": 문단으로 고친 상자의 첫 객체 (#248)
 };
 
 }  // namespace onpdf::engine
