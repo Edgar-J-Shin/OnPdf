@@ -73,14 +73,15 @@ class ReplaceTextLineCommand final : public Command {
 };
 
 // 문단 리플로우 (#248): 문단(id "q:…" 또는 문단으로 고친 OnPdf 상자)의 글·크기·색을 바꾸고 문단
-// 폭 안에서 다시 줄바꿈한다. 서식 구간은 map_line_runs 로 지킨다. 취소는 상태 토큰
+// 폭 안에서 다시 줄바꿈한다. 서식 구간은 map_line_runs 로 지킨다. 취소는 상태 토큰.
+// push_below(#252) 면 문단이 아래로 늘어난 만큼 같은 단의 아래 내용도 함께 내린다(같은 토큰)
 class ReplaceParagraphCommand final : public Command {
  public:
   ReplaceParagraphCommand(int page, std::string paragraph_id, std::optional<std::string> utf8,
                           std::optional<double> size, std::optional<engine::Color> color,
                           std::shared_ptr<const FontFace> fallback_face,
                           std::vector<std::shared_ptr<const FontFace>> run_faces,
-                          bool allow_overlap = false);
+                          bool allow_overlap = false, bool push_below = false);
   [[nodiscard]] std::string_view id() const noexcept override {
     return utf8_ ? "edit_paragraph" : "format_paragraph";
   }
@@ -103,6 +104,7 @@ class ReplaceParagraphCommand final : public Command {
   std::shared_ptr<const FontFace> face_;
   std::vector<std::shared_ptr<const FontFace>> run_faces_;
   bool allow_overlap_ = false;
+  bool push_below_ = false;
   engine::DocumentStateId before_ = 0;
   bool executed_ = false;
   bool used_fallback_ = false;

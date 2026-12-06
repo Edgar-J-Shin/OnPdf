@@ -10,7 +10,10 @@
 #include "../fake_document.h"
 #include "../test_support.h"
 #include <cmath>
+#include <filesystem>
 #include <gtest/gtest.h>
+#include <map>
+#include <optional>
 #include <set>
 
 namespace onpdf {
@@ -46,8 +49,8 @@ const auto kEm = [](int) { return 10.0; };
 
 TEST(ParagraphLayout, GreedyWrapKeepsTrailingSpacesAndIndent) {
   // 폭 100 = 10글자. 첫 줄은 들여쓰기 20 → 8글자
-  const auto laid =
-      edit::layout_paragraph({{0, U"aaa bbb ccc ddd eee"}}, kMono, kEm, 100, 20, false);
+  const auto laid = edit::layout_paragraph({{0, U"aaa bbb ccc ddd eee"}}, kMono, kEm, 100, 20,
+                                           engine::ParagraphAlign::kLeft);
   EXPECT_EQ(lines_of(laid), "aaa bbb |ccc ddd |eee");
   EXPECT_EQ(laid.lines, 3);
   ASSERT_EQ(laid.pieces.size(), 3u) << "왼쪽 맞춤 줄은 같은 구간을 한 조각으로";
@@ -55,8 +58,8 @@ TEST(ParagraphLayout, GreedyWrapKeepsTrailingSpacesAndIndent) {
 }
 
 TEST(ParagraphLayout, LongWordBreaksByCharacterAndForcedBreak) {
-  const auto laid =
-      edit::layout_paragraph({{0, U"abcdefghijklmn op\nqr"}}, kMono, kEm, 100, 0, false);
+  const auto laid = edit::layout_paragraph({{0, U"abcdefghijklmn op\nqr"}}, kMono, kEm, 100, 0,
+                                           engine::ParagraphAlign::kLeft);
   EXPECT_EQ(lines_of(laid), "abcdefghij|klmn op|qr");
   bool forced = false;
   for (const auto& p : laid.pieces)
@@ -65,8 +68,8 @@ TEST(ParagraphLayout, LongWordBreaksByCharacterAndForcedBreak) {
 }
 
 TEST(ParagraphLayout, RunsSplitPiecesAndKeepSources) {
-  const auto laid =
-      edit::layout_paragraph({{0, U"aa "}, {1, U"BB"}, {0, U" cc"}}, kMono, kEm, 100, 0, false);
+  const auto laid = edit::layout_paragraph({{0, U"aa "}, {1, U"BB"}, {0, U" cc"}}, kMono, kEm, 100,
+                                           0, engine::ParagraphAlign::kLeft);
   ASSERT_EQ(laid.pieces.size(), 3u);
   EXPECT_EQ(laid.pieces[1].source, 1);
   EXPECT_DOUBLE_EQ(laid.pieces[1].x, 30.0);
@@ -77,7 +80,8 @@ TEST(ParagraphLayout, RunsSplitPiecesAndKeepSources) {
 
 TEST(ParagraphLayout, JustifiedSpreadsWordsExceptLastLine) {
   // 폭 100: "aaa bb" (자연 60) → 남는 40 을 공백 1개에 → bb 가 x=80
-  const auto laid = edit::layout_paragraph({{0, U"aaa bb cccc"}}, kMono, kEm, 100, 0, true);
+  const auto laid = edit::layout_paragraph({{0, U"aaa bb cccc"}}, kMono, kEm, 100, 0,
+                                           engine::ParagraphAlign::kJustified);
   EXPECT_EQ(lines_of(laid), "aaa bb |cccc");
   ASSERT_GE(laid.pieces.size(), 3u);
   EXPECT_EQ(laid.pieces[1].utf8, "bb ");
@@ -87,17 +91,32 @@ TEST(ParagraphLayout, JustifiedSpreadsWordsExceptLastLine) {
 
 TEST(ParagraphLayout, JustifiedLineWithoutSpacesUsesCappedTc) {
   // 9글자(90) 줄은 남는 10 → 글자 사이 8칸 → 1.25 > 0.1em(1.0) → 왼쪽 그대로
-  auto laid = edit::layout_paragraph({{0, U"abcdefghi jk"}}, kMono, kEm, 100, 0, true);
+  auto laid = edit::layout_paragraph({{0, U"abcdefghi jk"}}, kMono, kEm, 100, 0,
+                                     engine::ParagraphAlign::kJustified);
   EXPECT_DOUBLE_EQ(laid.line_tc[0], 0.0);
   // 10글자 줄 + 남는 폭 없음 → Tc 0 / 남는 5 → 5/9 ≤ 1 → Tc
-  laid = edit::layout_paragraph({{0, U"abcdefghij k"}}, kMono, kEm, 105, 0, true);
+  laid = edit::layout_paragraph({{0, U"abcdefghij k"}}, kMono, kEm, 105, 0,
+                                engine::ParagraphAlign::kJustified);
   EXPECT_NEAR(laid.line_tc[0], 5.0 / 9.0, 1e-9);
+}
+
+TEST(ParagraphLayout, CenterAndRightOffsetLines) {
+  // 폭 80 = 8글자: "aaa bbb " | "cc" → 자연 폭(끝 공백 제외) 70·20
+  const auto center = edit::layout_paragraph({{0, U"aaa bbb cc"}}, kMono, kEm, 80, 0,
+                                             engine::ParagraphAlign::kCenter);
+  ASSERT_EQ(center.pieces.size(), 2u);
+  EXPECT_DOUBLE_EQ(center.pieces[0].x, 5.0);
+  EXPECT_DOUBLE_EQ(center.pieces[1].x, 30.0);
+  const auto right = edit::layout_paragraph({{0, U"aaa bbb cc"}}, kMono, kEm, 80, 0,
+                                            engine::ParagraphAlign::kRight);
+  EXPECT_DOUBLE_EQ(right.pieces[0].x, 10.0);
+  EXPECT_DOUBLE_EQ(right.pieces[1].x, 60.0);
 }
 
 TEST(ParagraphLayout, SpaceOnlyRunJoinsThePreviousPiece) {
   // 굵은 낱말 뒤 공백이 다른 구간이어도 공백만의 조각은 만들지 않는다
-  const auto laid =
-      edit::layout_paragraph({{0, U"aa"}, {1, U" "}, {0, U"bb"}}, kMono, kEm, 100, 0, false);
+  const auto laid = edit::layout_paragraph({{0, U"aa"}, {1, U" "}, {0, U"bb"}}, kMono, kEm, 100, 0,
+                                           engine::ParagraphAlign::kLeft);
   for (const auto& p : laid.pieces) EXPECT_NE(p.utf8, " ");
   EXPECT_EQ(lines_of(laid), "aa bb");
 }
@@ -110,7 +129,7 @@ const TextLineInfo* find_line(const std::vector<TextLineInfo>& lines, const std:
   return nullptr;
 }
 
-TEST(Paragraphs, DetectsLeftJustifiedAndColumnsButNotCentered) {
+TEST(Paragraphs, DetectsLeftJustifiedAndColumnsButNotTitleLines) {
   auto doc = engine::PdfiumDocument::open(testdata("text-paragraphs.pdf"));
   ASSERT_TRUE(doc);
   auto lines = doc->text_lines(0);
@@ -125,7 +144,7 @@ TEST(Paragraphs, DetectsLeftJustifiedAndColumnsButNotCentered) {
   EXPECT_EQ(english->line_count, 4);
   EXPECT_NEAR(english->first_indent, 18.0, 0.6);
   EXPECT_NEAR(english->leading, 15.0, 0.1);
-  EXPECT_FALSE(english->justified);
+  EXPECT_EQ(english->alignment, engine::ParagraphAlign::kLeft);
   EXPECT_EQ(para_of("important"), english) << "같은 문단의 줄은 같은 정보를 공유";
   EXPECT_EQ(english->runs.size(), 3u) << "보통 · 굵게 · 보통 (줄을 넘는 보통은 하나)";
   EXPECT_NE(english->text.find("lazy dog and this important"), std::string::npos) << english->text;
@@ -133,17 +152,18 @@ TEST(Paragraphs, DetectsLeftJustifiedAndColumnsButNotCentered) {
   auto korean = para_of("한글 텍스트");
   ASSERT_NE(korean, nullptr);
   EXPECT_EQ(korean->line_count, 3);
-  EXPECT_TRUE(korean->justified);
+  EXPECT_EQ(korean->alignment, engine::ParagraphAlign::kJustified);
 
   auto plain = para_of("첫째 둘째");
   ASSERT_NE(plain, nullptr);
   EXPECT_EQ(plain->line_count, 3);
-  EXPECT_FALSE(plain->justified);
+  EXPECT_EQ(plain->alignment, engine::ParagraphAlign::kLeft);
 
   auto helv = para_of("Plain Helvetica");
   ASSERT_NE(helv, nullptr);
   EXPECT_EQ(helv->line_count, 3);
 
+  // 가운데 정렬이지만 줄바꿈으로 생긴 문단이 아니다 — 제목 줄 뒤 다음 줄 첫 낱말이 들어간다 (#252)
   EXPECT_EQ(para_of("Centered title"), nullptr);
   EXPECT_EQ(para_of("longer centered"), nullptr);
 
@@ -242,7 +262,7 @@ TEST(ParagraphEdit, JustifiedLinesFillTheWidth) {
   ASSERT_TRUE(doc);
   auto para = paragraph_with(*doc, "한글 텍스트");
   ASSERT_NE(para, nullptr);
-  ASSERT_TRUE(para->justified);
+  ASSERT_EQ(para->alignment, engine::ParagraphAlign::kJustified);
   const std::string text =
       "한글 텍스트 추가 검증 임베딩 왕복 객체 편집 대한민국 서울특별시 메모 "
       "작성자 북마크 저장 열기 회전 쪽 둘째";
@@ -282,7 +302,7 @@ TEST(ParagraphEdit, OverlapIsReportedAndCanBeForced) {
                                         faces_for(*para));
   auto r = refused.execute(*doc);
   ASSERT_FALSE(r);
-  EXPECT_EQ(r.error().message, "paragraph-overlaps");
+  EXPECT_TRUE(engine::parse_paragraph_overlap(r.error().message)) << r.error().message;
   EXPECT_NE(paragraph_with(*doc, "첫째 둘째"), nullptr) << "문서는 그대로";
   edit::ReplaceParagraphCommand forced(0, para->id, text, std::nullopt, std::nullopt, test_face(),
                                        faces_for(*para), true);
@@ -364,6 +384,311 @@ TEST(ParagraphEdit, CommandOnFakeDocument) {
   ASSERT_TRUE(cmd.undo(doc));
   ASSERT_TRUE(cmd.execute(doc));
   cmd.discard(doc);
+}
+
+// ------------------------------------------------------------------ 2차 (#252)
+
+TEST(Paragraphs, DetectsCenterAndRightButNotNumberColumns) {
+  auto doc = engine::PdfiumDocument::open(testdata("text-paragraphs-flow.pdf"));
+  ASSERT_TRUE(doc);
+  auto lines = doc->text_lines(0);
+  ASSERT_TRUE(lines);
+  const auto para_of = [&](const std::string& needle) {
+    const TextLineInfo* l = find_line(*lines, needle);
+    EXPECT_NE(l, nullptr) << needle;
+    return l ? l->paragraph : nullptr;
+  };
+  auto a = para_of("quick brown fox jumps over");
+  ASSERT_NE(a, nullptr);
+  EXPECT_EQ(a->alignment, engine::ParagraphAlign::kLeft);
+  EXPECT_EQ(a->line_count, 3);
+  auto centered = para_of("the lazy dog when");
+  ASSERT_NE(centered, nullptr);
+  EXPECT_EQ(centered->alignment, engine::ParagraphAlign::kCenter);
+  EXPECT_EQ(centered->line_count, 3);
+  EXPECT_DOUBLE_EQ(centered->first_indent, 0.0);
+  auto right = para_of("and ends.");
+  ASSERT_NE(right, nullptr);
+  EXPECT_EQ(right->alignment, engine::ParagraphAlign::kRight);
+  EXPECT_EQ(right->line_count, 3);
+  EXPECT_EQ(para_of("56,789"), nullptr) << "공백 없는 숫자 열은 문단이 아니다";
+  EXPECT_NE(para_of("Right column first"), a) << "옆 단은 따로";
+}
+
+// 같은 기준선(0.5pt)끼리 묶은 줄의 잉크 [왼쪽, 오른쪽]
+std::map<int, std::pair<double, double>> box_lines(engine::PdfiumDocument& doc,
+                                                   const std::string& box) {
+  std::map<int, std::pair<double, double>> out;
+  for (const auto& o : box_objects(doc, box)) {
+    const int key = static_cast<int>(std::lround(o.baseline_origin.y * 2));
+    auto [it, fresh] = out.try_emplace(key, o.bbox.x, o.bbox.right());
+    if (!fresh) {
+      it->second.first = std::min(it->second.first, o.bbox.x);
+      it->second.second = std::max(it->second.second, o.bbox.right());
+    }
+  }
+  return out;
+}
+
+TEST(ParagraphEdit, CenteredAndRightParagraphsRewrapAligned) {
+  auto doc = engine::PdfiumDocument::open(testdata("text-paragraphs-flow.pdf"));
+  ASSERT_TRUE(doc);
+  for (const std::string needle : {"the lazy dog when", "and ends."}) {
+    auto para = paragraph_with(*doc, needle);
+    ASSERT_NE(para, nullptr) << needle;
+    const bool center = para->alignment == engine::ParagraphAlign::kCenter;
+    const double mid = para->bbox.x + para->bbox.w / 2, right = para->bbox.right();
+    const std::string text = para->text + " over the lazy dog";
+    edit::ReplaceParagraphCommand cmd(0, para->id, text, std::nullopt, std::nullopt, test_face(),
+                                      faces_for(*para), true);
+    auto done = cmd.execute(*doc);
+    ASSERT_TRUE(done) << done.error().message;
+    const auto rows = box_lines(*doc, cmd.box());
+    ASSERT_GE(rows.size(), 3u);
+    for (const auto& [y, ink] : rows) {
+      if (center)
+        EXPECT_NEAR((ink.first + ink.second) / 2, mid, 1.0) << needle << " y " << y;
+      else
+        EXPECT_NEAR(ink.second, right, 1.0) << needle << " y " << y;
+    }
+    auto again = doc->text_paragraph(0, cmd.box());  // 상자 재수정도 같은 정렬
+    ASSERT_TRUE(again) << again.error().message;
+    EXPECT_EQ(again->alignment, para->alignment);
+    cmd.discard(*doc);
+  }
+}
+
+TEST(ParagraphEdit, MovedParagraphBoxReeditsInPlace) {
+  // 원본 글꼴 문단과 대체 글꼴 문단(Helvetica 비임베딩) 모두
+  for (const std::string needle : {"quick brown", "Plain Helvetica"}) {
+    auto doc = engine::PdfiumDocument::open(testdata("text-paragraphs.pdf"));
+    ASSERT_TRUE(doc);
+    auto para = paragraph_with(*doc, needle);
+    ASSERT_NE(para, nullptr) << needle;
+    edit::ReplaceParagraphCommand first(0, para->id, para->text + " now", std::nullopt,
+                                        std::nullopt, test_face(), faces_for(*para), true);
+    ASSERT_TRUE(first.execute(*doc)) << needle;
+    const auto before = box_objects(*doc, first.box());
+    ASSERT_FALSE(before.empty()) << needle;
+    std::vector<std::string> ids;
+    for (const auto& o : before) ids.push_back(o.id);
+    edit::MoveObjectsCommand move(0, ids, Point{30.0, 100.0});
+    ASSERT_TRUE(move.execute(*doc)) << needle;
+    auto moved = doc->text_paragraph(0, first.box());
+    ASSERT_TRUE(moved) << needle << ": " << moved.error().message;
+    edit::ReplaceParagraphCommand second(0, first.box(), moved->text + " again", std::nullopt,
+                                         std::nullopt, test_face(), faces_for(*moved), true);
+    auto done = second.execute(*doc);
+    ASSERT_TRUE(done) << needle << ": " << done.error().message;
+    const auto after = box_objects(*doc, second.box());
+    ASSERT_FALSE(after.empty()) << needle;
+    EXPECT_NEAR(after.front().baseline_origin.x, before.front().baseline_origin.x + 30.0, 0.5)
+        << needle;
+    EXPECT_NEAR(after.front().baseline_origin.y, before.front().baseline_origin.y + 100.0, 0.5)
+        << needle << ": 옮긴 자리에서 다시 나뉜다 (0.15.0 은 원래 자리로 돌아갔다)";
+    second.discard(*doc);
+    first.discard(*doc);
+  }
+}
+
+// 줄 글(앞부분)의 잉크 상자
+std::optional<Rect> line_box(engine::PdfiumDocument& doc, const std::string& needle) {
+  auto lines = doc.text_lines(0);
+  if (!lines) return std::nullopt;
+  const TextLineInfo* l = find_line(*lines, needle);
+  return l ? std::optional<Rect>(l->bbox) : std::nullopt;
+}
+
+TEST(ParagraphPush, MovesSameColumnContentDown) {
+  test::ScopedTempDir dir;
+  const auto path = dir.path() / "flow.pdf";
+  std::filesystem::copy_file(testdata("text-paragraphs-flow.pdf"), path);
+  auto doc = engine::PdfiumDocument::open(path);
+  ASSERT_TRUE(doc);
+  auto para = paragraph_with(*doc, "quick brown fox jumps over");
+  ASSERT_NE(para, nullptr);
+  const auto helv = line_box(*doc, "Helvetica line below");
+  const auto form = line_box(*doc, "Form text below");
+  const auto side = line_box(*doc, "Right column first");
+  ASSERT_TRUE(helv && form && side);
+  auto images = doc->page_objects(0);
+  ASSERT_TRUE(images);
+  ASSERT_EQ(images->size(), 1u);
+  const Rect image = images->front().bbox;
+  const std::string text = para->text + " while the paragraph wraps to the same width again";
+  // 1. 내리기 없이: 겹침 + 내리기 가능
+  edit::ReplaceParagraphCommand asked(0, para->id, text, std::nullopt, std::nullopt, test_face(),
+                                      faces_for(*para));
+  auto r = asked.execute(*doc);
+  ASSERT_FALSE(r);
+  auto overlap = engine::parse_paragraph_overlap(r.error().message);
+  ASSERT_TRUE(overlap) << r.error().message;
+  EXPECT_TRUE(overlap->push_possible) << overlap->push_refusal;
+  // 2. 내리기
+  edit::ReplaceParagraphCommand cmd(0, para->id, text, std::nullopt, std::nullopt, test_face(),
+                                    faces_for(*para), false, true);
+  auto done = cmd.execute(*doc);
+  ASSERT_TRUE(done) << done.error().message;
+  const auto helv2 = line_box(*doc, "Helvetica line below");
+  const auto form2 = line_box(*doc, "Form text below");
+  const auto side2 = line_box(*doc, "Right column first");
+  ASSERT_TRUE(helv2 && form2 && side2);
+  const double dy = helv2->y - helv->y;
+  EXPECT_GE(dy, 10.0) << "늘어난 줄만큼 내려간다";
+  EXPECT_NEAR(form2->y - form->y, dy, 0.01) << "Form 도 같이";
+  EXPECT_NEAR(side2->y, side->y, 0.01) << "옆 단은 그대로";
+  images = doc->page_objects(0);
+  ASSERT_TRUE(images);
+  EXPECT_NEAR(images->front().bbox.y - image.y, dy, 0.01) << "이미지도 같이";
+  const auto rows = box_lines(*doc, cmd.box());
+  ASSERT_FALSE(rows.empty());
+  auto all = doc->load_text(0);
+  ASSERT_TRUE(all);
+  EXPECT_NE(all->all_text().find("and its second line"), std::string::npos);
+  // 3. 저장 → qpdf 검사 → 다시 열기
+  auto saved = engine::save_document_safely(*doc, path, {});
+  ASSERT_TRUE(saved) << saved.error().message;
+  auto check = engine::QpdfTools::check(path);
+  ASSERT_TRUE(check);
+  EXPECT_TRUE(check->warnings.empty());
+  // 4. 취소 → 제자리, 다시 실행 → 다시 내려감
+  ASSERT_TRUE(cmd.undo(*doc));
+  EXPECT_NEAR(line_box(*doc, "Helvetica line below")->y, helv->y, 0.01);
+  ASSERT_TRUE(cmd.execute(*doc));
+  EXPECT_NEAR(line_box(*doc, "Helvetica line below")->y, helv2->y, 0.01);
+  cmd.discard(*doc);
+}
+
+TEST(ParagraphPush, ReportsWhyContentCannotBePushed) {
+  auto doc = engine::PdfiumDocument::open(testdata("text-paragraphs-flow.pdf"));
+  ASSERT_TRUE(doc);
+  const auto reason = [&](const std::string& needle, const std::string& extra) -> std::string {
+    auto para = paragraph_with(*doc, needle);
+    EXPECT_NE(para, nullptr) << needle;
+    if (!para) return {};
+    edit::ReplaceParagraphCommand cmd(0, para->id, para->text + extra, std::nullopt, std::nullopt,
+                                      test_face(), faces_for(*para));
+    auto r = cmd.execute(*doc);
+    EXPECT_FALSE(r) << needle;
+    if (r) return {};
+    auto overlap = engine::parse_paragraph_overlap(r.error().message);
+    EXPECT_TRUE(overlap) << r.error().message;
+    return overlap ? overlap->push_refusal : std::string();
+  };
+  EXPECT_EQ(reason("Paragraph with a note", " and the quick brown fox jumps over the lazy dog"),
+            "push-annotations");
+  EXPECT_EQ(reason("Paragraph at the bottom", " and the quick brown fox jumps over the lazy dog"),
+            "push-overflows-page");
+  // 내리기를 고집하면 같은 사유로 거절
+  auto para = paragraph_with(*doc, "Paragraph with a note");
+  ASSERT_NE(para, nullptr);
+  edit::ReplaceParagraphCommand pushed(
+      0, para->id, para->text + " and the quick brown fox jumps over the lazy dog", std::nullopt,
+      std::nullopt, test_face(), faces_for(*para), false, true);
+  auto r = pushed.execute(*doc);
+  ASSERT_FALSE(r);
+  EXPECT_EQ(r.error().message, "paragraph-push:push-annotations");
+}
+
+TEST(ParagraphPush, CommandPassesPushBelowOnFake) {
+  onpdf::test::FakeDocument doc({{612, 792}});
+  TextParagraphInfo info;
+  info.id = "q:fake/2";
+  info.width = 60;
+  info.leading = 14;
+  engine::TextRunInfo run;
+  run.text = "aaa bbb ccc";
+  run.font_size = 12;
+  info.runs = {run};
+  info.text = run.text;
+  info.line_count = 2;
+  doc.add_paragraph(0, info);
+  doc.refuse_overlap = true;
+  edit::ReplaceParagraphCommand cmd(0, "q:fake/2", std::string("aaa bbb ccc ddd eee"), std::nullopt,
+                                    std::nullopt, test_face(), {nullptr}, false, true);
+  ASSERT_TRUE(cmd.execute(doc));
+  ASSERT_EQ(doc.paragraph_edits.size(), 1u);
+  EXPECT_TRUE(doc.paragraph_edits[0].push_below);
+  ASSERT_TRUE(cmd.undo(doc));
+  ASSERT_TRUE(cmd.execute(doc));
+  EXPECT_TRUE(doc.paragraph_edits.back().push_below) << "다시 실행도 내린다";
+  cmd.discard(doc);
+}
+
+TEST(ParagraphPush, OverlapMessageParser) {
+  auto ok = engine::parse_paragraph_overlap("paragraph-overlaps");
+  ASSERT_TRUE(ok);
+  EXPECT_TRUE(ok->push_possible);
+  auto no = engine::parse_paragraph_overlap("paragraph-overlaps:push-collides");
+  ASSERT_TRUE(no);
+  EXPECT_FALSE(no->push_possible);
+  EXPECT_EQ(no->push_refusal, "push-collides");
+  EXPECT_FALSE(engine::parse_paragraph_overlap("paragraph-overflows-page"));
+}
+
+// ------------------------------------------------------------------ qpdf 내리기 수술 (#252)
+
+std::vector<std::uint8_t> tiny_pdf(const std::string& content) {
+  std::string s =
+      "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+      "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
+      "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
+      "/Resources << /Font << /F1 6 0 R >> /XObject << /Im1 5 0 R >> >> >> endobj\n"
+      "4 0 obj << /Length " +
+      std::to_string(content.size()) + " >> stream\n" + content +
+      "\nendstream endobj\n"
+      "5 0 obj << /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray "
+      "/BitsPerComponent 8 /Length 1 >> stream\n\x80\nendstream endobj\n"
+      "6 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n"
+      "trailer << /Root 1 0 R /Size 7 >>\n%%EOF\n";
+  return {s.begin(), s.end()};
+}
+
+engine::ShowOpSurgery shift_of(std::set<int> text, std::set<int> images, std::set<int> paths,
+                               int image_count, int path_count) {
+  engine::ShowOpSurgery ops;
+  engine::ContentShift shift;
+  shift.dy = -10;
+  shift.text_ordinals = std::move(text);
+  shift.image_ordinals = std::move(images);
+  shift.path_ordinals = std::move(paths);
+  shift.image_count = image_count;
+  shift.path_count = path_count;
+  ops.shift = shift;
+  return ops;
+}
+
+TEST(QpdfShift, WrapsTextImagesAndPathsInTheirOwnSpace) {
+  const auto pdf = tiny_pdf(
+      "q 0.5 0 0 0.5 0 0 cm BT /F1 20 Tf 100 100 Td (a) Tj ET Q "
+      "q 10 0 0 10 50 50 cm /Im1 Do Q 1 0 0 rg 10 10 20 20 re f 0 0 m 5 5 l S");
+  auto report = engine::QpdfTools::remove_text_show_ops(pdf, {}, 0, shift_of({0}, {0}, {0}, 1, 2));
+  ASSERT_TRUE(report) << report.error().message;
+  EXPECT_EQ(report->shift_refusal, "");
+  EXPECT_EQ(report->shifted, 3);
+  auto content = engine::QpdfTools::page_content(report->bytes, {}, 0);
+  ASSERT_TRUE(content);
+  EXPECT_NE(content->find("0 -20 Td (a) Tj 0 20 Td"), std::string::npos) << *content;
+  EXPECT_NE(content->find("q 1 0 0 1 0 -1 cm /Im1 Do Q"), std::string::npos) << *content;
+  EXPECT_NE(content->find("q 1 0 0 1 0 -10 cm 10 10 20 20 re f Q"), std::string::npos) << *content;
+  EXPECT_NE(content->find("0 0 m 5 5 l S"), std::string::npos) << "옮기지 않은 경로는 그대로";
+}
+
+TEST(QpdfShift, RefusesWhatCannotMoveInPlace) {
+  const auto refusal = [](const std::string& content, engine::ShowOpSurgery ops) {
+    auto report = engine::QpdfTools::remove_text_show_ops(tiny_pdf(content), {}, 0, ops);
+    EXPECT_TRUE(report) << (report ? "" : report.error().message);
+    return report ? report->shift_refusal : std::string("error");
+  };
+  EXPECT_EQ(refusal("0 0 m 5 5 l 5 0 l h W f", shift_of({}, {}, {0}, 0, 1)), "clip");
+  EXPECT_EQ(refusal("BT /F1 12 Tf 10 10 Td (a) Tj (b) Tj ET", shift_of({1}, {}, {}, 0, 0)),
+            "displacement");
+  EXPECT_EQ(refusal("BT /F1 12 Tf 10 10 Td (a) Tj (b) Tj ET", shift_of({0}, {}, {}, 0, 0)),
+            "displacement")
+      << "뒤 글이 위치 연산자 없이 이어진다";
+  EXPECT_EQ(refusal("BT /F1 12 Tf /Im1 Do ET", shift_of({}, {0}, {}, 1, 0)), "in-text-object");
+  EXPECT_EQ(refusal("/Im1 Do", shift_of({}, {0}, {}, 2, 0)), "count");
+  EXPECT_EQ(refusal("q 0 0 0 0 0 0 cm /Im1 Do Q", shift_of({}, {0}, {}, 1, 0)), "singular");
 }
 
 }  // namespace

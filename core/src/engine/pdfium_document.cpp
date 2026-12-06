@@ -2935,7 +2935,7 @@ std::vector<ParagraphBuild> build_paragraphs(
       } else {
         info->bbox = info->bbox.united(line_info.bbox);
       }
-      if (n + 1 < para.lines.size()) {
+      if (n + 1 < para.lines.size() && para.align == detail::AnalyzedAlign::kLeft) {
         if (std::abs(line.ink_right - para.right) > 0.5 * em) near_right = false;
         // 한 구간 줄이 자연 폭보다 넓으면 늘린 줄 (Tw·TJ·Tc 어느 방식이든 잉크로 판정)
         if (line.runs.size() == 1 && line.ink_chars >= 2) {
@@ -2965,7 +2965,8 @@ std::vector<ParagraphBuild> build_paragraphs(
       }
     }
     if (b.sources.empty()) continue;
-    const bool justified = near_right && (stretched || para.lines.size() >= 3);
+    const bool justified = para.align == detail::AnalyzedAlign::kLeft && near_right &&
+                           (stretched || para.lines.size() >= 3);
     // 양쪽 맞춤 줄의 잉크 폭에는 늘린 낱말 간격이 들어 있어 구간 자간(#242)으로 잘못 읽힌다 —
     // 문단의 간격은 줄바꿈이 다시 정하므로 버린다 (PDFKit 은 0.1em 넘는 Tc 를 글자마다 띄어
     // 추출한다)
@@ -2980,7 +2981,10 @@ std::vector<ParagraphBuild> build_paragraphs(
     info->width = (para.right - para.left) * scale;
     info->first_indent = std::max(0.0, para.first_left - para.left) * scale;
     info->leading = para.leading * scale;
-    info->justified = justified;
+    info->alignment = para.align == detail::AnalyzedAlign::kCenter  ? ParagraphAlign::kCenter
+                      : para.align == detail::AnalyzedAlign::kRight ? ParagraphAlign::kRight
+                      : justified                                   ? ParagraphAlign::kJustified
+                                                                    : ParagraphAlign::kLeft;
     info->font_name = b.sources.front().info.font_name;
     info->font_size = b.sources.front().info.font_size;
     info->color = b.sources.front().info.color;
@@ -3087,8 +3091,10 @@ bool source_covers(const RunSource& src, const std::u32string& chars) {
 
 namespace {
 
-// 문단으로 고친 OnPdf 상자 (#248): 첫 객체의 마크 para·width·lead·indent·align·ox·oy 로 문단 기하를
-// 되살린다. 문단 상자가 아니면 nullopt
+// 문단으로 고친 OnPdf 상자 (#248): 첫 객체의 마크 para·width·lead·indent·align·px 와 그 객체의
+// 현재 행렬로 문단 기하를 되살린다. 원점은 행렬에서(ox = e − indent − px, oy = f) — 상자를 끌어
+// 옮기거나 아래 내용 내리기(#252)로 옮겨도 그 자리에서 다시 나뉜다 (0.15.0 은 마크 ox·oy 를 읽어 옛
+// 자리로 돌아갔다; px 가 없는 0.15.0 상자는 첫 조각 x 가 늘 0). 문단 상자가 아니면 nullopt
 Result<std::optional<ParagraphBuild>> box_paragraph(FPDF_DOCUMENT doc, FPDF_PAGE page,
                                                     const detail::PageSpace& space,
                                                     std::string_view id) {
@@ -3101,18 +3107,25 @@ Result<std::optional<ParagraphBuild>> box_paragraph(FPDF_DOCUMENT doc, FPDF_PAGE
   const Rect unit = space.to_rect(0, 1, 0, 1);
   const double scale = std::max(unit.w, unit.h);
   ParagraphBuild b;
-  b.ox = parse_points(mark_string(mark, "ox"));
-  b.oy = parse_points(mark_string(mark, "oy"));
+  FS_MATRIX m{};
+  if (!FPDFPageObj_GetMatrix(first, &m))
+    return make_error(ErrorCode::kInvalidState, "FPDFPageObj_GetMatrix failed");
   b.width = parse_points(mark_string(mark, "width"));
   b.leading = parse_points(mark_string(mark, "lead"));
   b.indent = parse_points(mark_string(mark, "indent"));
+  b.ox = m.e - b.indent - parse_points(mark_string(mark, "px"));
+  b.oy = m.f;
   auto info = std::make_shared<TextParagraphInfo>();
   info->id = std::string(id);
   info->text = mark_blob(mark, "box_text");
   info->width = b.width * scale;
   info->leading = b.leading * scale;
   info->first_indent = b.indent * scale;
-  info->justified = mark_string(mark, "align") == "j";
+  const std::string align = mark_string(mark, "align");
+  info->alignment = align == "j"   ? ParagraphAlign::kJustified
+                    : align == "c" ? ParagraphAlign::kCenter
+                    : align == "r" ? ParagraphAlign::kRight
+                                   : ParagraphAlign::kLeft;
   int max_line = 0;
   bool has_box = false;
   for (const auto& src : *sources) {
@@ -3135,6 +3148,20 @@ Result<std::optional<ParagraphBuild>> box_paragraph(FPDF_DOCUMENT doc, FPDF_PAGE
   return std::optional<ParagraphBuild>{std::move(b)};
 }
 
+const char* align_mark(ParagraphAlign align) {
+  switch (align) {
+    case ParagraphAlign::kJustified:
+      return "j";
+    case ParagraphAlign::kCenter:
+      return "c";
+    case ParagraphAlign::kRight:
+      return "r";
+    case ParagraphAlign::kLeft:
+      break;
+  }
+  return "l";
+}
+
 // 문단 id("q:") 또는 문단 상자 id 의 문단
 Result<ParagraphBuild> paragraph_of(FPDF_DOCUMENT doc, FPDF_PAGE page,
                                     const detail::PageSpace& space, std::string_view id) {
@@ -3154,6 +3181,15 @@ Result<ParagraphBuild> paragraph_of(FPDF_DOCUMENT doc, FPDF_PAGE page,
 }
 
 }  // namespace
+
+Result<int> PdfiumDocument::debug_check_object_texts(int page_index) const {
+  PdfiumLibrary::assert_current_thread();
+  auto page = load_page(page_index);
+  if (!page) return std::unexpected(page.error());
+  ScopedTextPage text_page(FPDFText_LoadPage(page->get()));
+  if (!text_page) return make_error(ErrorCode::kInvalidState, "FPDFText_LoadPage failed");
+  return detail::count_object_text_mismatches(page->get(), text_page.get());
+}
 
 Result<std::vector<TextLineInfo>> PdfiumDocument::text_lines(int page_index) const {
   PdfiumLibrary::assert_current_thread();
@@ -3384,11 +3420,203 @@ bool same_outside(const Bitmap& A, const Bitmap& B, int x0, int y0, int x1, int 
   return same_outside_mask(A, B, {PixelRect{x0, y0, x1, y1}});
 }
 
+// 사각형들(rects) 안의 픽셀 p 가 B 의 p − (0, dy_px) 와 같은가 — 아래 내용 내리기(#252) 검증.
+// p 나 그 원래 자리가 exclude 안이면 건너뛴다(문단 영역)
+bool same_shifted_inside(const Bitmap& A, const Bitmap& B, const std::vector<PixelRect>& rects,
+                         int dy_px, const std::vector<PixelRect>& exclude) {
+  if (A.width != B.width || A.height != B.height) return false;
+  const auto excluded = [&](int x, int y) {
+    for (const PixelRect& e : exclude)
+      if (x >= e.x0 && x < e.x1 && y >= e.y0 && y < e.y1) return true;
+    return false;
+  };
+  for (const PixelRect& r : rects) {
+    for (int y = std::max(0, r.y0); y < std::min(A.height, r.y1); ++y) {
+      const int src_y = y - dy_px;
+      if (src_y < 0 || src_y >= B.height) continue;
+      for (int x = std::max(0, r.x0); x < std::min(A.width, r.x1); ++x) {
+        if (excluded(x, y) || excluded(x, src_y)) continue;
+        const std::uint8_t* pa = A.row(y) + x * 4;
+        const std::uint8_t* pb = B.row(src_y) + x * 4;
+        if (pa[0] != pb[0] || pa[1] != pb[1] || pa[2] != pb[2]) return false;
+      }
+    }
+  }
+  return true;
+}
+
 // 쪽 포인트 사각형 → 여유 pad 를 둔 정수 픽셀 사각형 (배율 1)
 PixelRect pixel_rect_of(const Rect& r, double pad) {
   return {static_cast<int>(std::floor(r.x - pad)), static_cast<int>(std::floor(r.y - pad)),
           static_cast<int>(std::ceil(r.right() + pad)),
           static_cast<int>(std::ceil(r.bottom() + pad))};
+}
+
+}  // namespace
+
+namespace {
+
+using UserBox = std::array<double, 4>;  // l, b, r, t (쪽 사용자 좌표)
+
+std::optional<UserBox> user_bounds(FPDF_PAGEOBJECT obj) {
+  float l = 0, b = 0, r = 0, t = 0;
+  if (!FPDFPageObj_GetBounds(obj, &l, &b, &r, &t)) return std::nullopt;
+  return UserBox{l, b, r, t};
+}
+
+bool boxes_hit(const UserBox& p, const UserBox& q) {
+  return p[0] < q[2] - 0.5 && q[0] < p[2] - 0.5 && p[1] < q[3] - 0.5 && q[1] < p[3] - 0.5;
+}
+
+// 아래 내용 내리기 계획 (#252)
+struct PushPlan {
+  std::string refusal;  // 비면 가능 ("push-…")
+  ContentShift shift;
+  double dy_pt = 0.0;                      // 내리는 거리 (정수 pt, 쪽 포인트 아래 = +)
+  std::vector<Rect> moved_old, moved_new;  // 쪽 포인트
+};
+
+// 문단의 옛·새 영역(사용자 좌표)으로 같은 단의 아래 내용을 고른다. 텍스트 순번은 분석의 것.
+// 아래 내용은 세로로 이어진 덩어리 단위로 위에서부터 Δ 만큼 내리고, 다음 덩어리까지의 빈칸이
+// Δ + 행간 이상이면 거기서 멈춘다 — 큰 빈칸이 늘어난 만큼을 흡수하고 꼬리말·쪽 번호는 남는다
+PushPlan plan_push(FPDF_PAGE page, const detail::PageSpace& space,
+                   const detail::PageAnalysis& analysis,
+                   const std::vector<FPDF_PAGEOBJECT>& old_objects,
+                   const std::vector<FPDF_PAGEOBJECT>& inserted, const UserBox& old_area,
+                   const UserBox& new_area, double leading, double page_height_pt) {
+  PushPlan plan;
+  const auto refuse = [&](const char* why) {
+    plan.refusal = why;
+    return plan;
+  };
+  if (FPDFPage_GetRotation(page) != 0) return refuse("push-unsupported");
+  const double growth = old_area[1] - new_area[1];
+  if (growth < 0.5) return refuse("push-no-growth");
+  plan.dy_pt = std::ceil(growth - 1e-6);
+  plan.shift.dy = -plan.dy_pt;  // 회전 0: 쪽 포인트 아래 = 사용자 y 감소
+  const double lo = std::min(old_area[0], new_area[0]), hi = std::max(old_area[2], new_area[2]);
+  const double old_bottom = old_area[1];
+  std::map<FPDF_PAGEOBJECT, int> text_ordinal;
+  for (const auto& o : analysis.objects)
+    if (o.container < 0) text_ordinal[o.handle] = o.ordinal;
+  const auto skip = [&](FPDF_PAGEOBJECT obj) {
+    return std::find(old_objects.begin(), old_objects.end(), obj) != old_objects.end() ||
+           std::find(inserted.begin(), inserted.end(), obj) != inserted.end();
+  };
+  struct Item {
+    FPDF_PAGEOBJECT obj;
+    UserBox box;
+    bool moved;
+    std::set<int>* target;
+    int ordinal;
+  };
+  std::vector<Item> items;
+  int images = 0, forms = 0, paths = 0, shadings = 0;
+  const int count = FPDFPage_CountObjects(page);
+  for (int i = 0; i < count; ++i) {
+    FPDF_PAGEOBJECT obj = FPDFPage_GetObject(page, i);
+    if (obj == nullptr) continue;
+    const int type = FPDFPageObj_GetType(obj);
+    int ordinal = -1;
+    std::set<int>* target = nullptr;
+    if (type == FPDF_PAGEOBJ_IMAGE) {
+      ordinal = images++;
+      target = &plan.shift.image_ordinals;
+    } else if (type == FPDF_PAGEOBJ_FORM) {
+      ordinal = forms++;
+      target = &plan.shift.form_ordinals;
+    } else if (type == FPDF_PAGEOBJ_PATH) {
+      ordinal = paths++;
+      target = &plan.shift.path_ordinals;
+    } else if (type == FPDF_PAGEOBJ_SHADING) {
+      ordinal = shadings++;
+      target = &plan.shift.shading_ordinals;
+    } else if (type == FPDF_PAGEOBJ_TEXT) {
+      const auto it = text_ordinal.find(obj);
+      ordinal = it == text_ordinal.end() ? -1 : it->second;
+      target = &plan.shift.text_ordinals;
+    }
+    if (skip(obj)) continue;
+    const auto box = user_bounds(obj);
+    if (!box) continue;
+    const bool below = (*box)[3] <= old_bottom + 0.5 && (*box)[0] < hi && (*box)[2] > lo;
+    items.push_back({obj, *box, below, target, ordinal});
+  }
+  plan.shift.image_count = images;
+  plan.shift.form_count = forms;
+  plan.shift.path_count = paths;
+  plan.shift.shading_count = shadings;
+  // 덩어리: 아래 후보를 위부터 보며, 앞 덩어리 아래 끝과 겹치거나 닿으면 같은 덩어리
+  std::vector<Item*> below_items;
+  for (Item& it : items)
+    if (it.moved) below_items.push_back(&it);
+  std::sort(below_items.begin(), below_items.end(),
+            [](const Item* a, const Item* b) { return a->box[3] > b->box[3]; });
+  double frontier = old_bottom;  // 앞(문단 또는 앞 덩어리)의 원래 아래 끝
+  bool stopped = false;
+  for (std::size_t k = 0; k < below_items.size();) {
+    double cluster_bottom = below_items[k]->box[1];
+    std::size_t end = k + 1;
+    while (end < below_items.size() && below_items[end]->box[3] >= cluster_bottom - 0.5) {
+      cluster_bottom = std::min(cluster_bottom, below_items[end]->box[1]);
+      ++end;
+    }
+    const double gap = frontier - below_items[k]->box[3];
+    if (stopped || gap >= plan.dy_pt + leading) stopped = true;
+    for (std::size_t j = k; j < end; ++j) below_items[j]->moved = !stopped;
+    frontier = cluster_bottom;
+    k = end;
+  }
+  bool unsupported = false;
+  for (const Item& it : items) {
+    if (!it.moved) continue;
+    if (it.target == nullptr || it.ordinal < 0)
+      unsupported = true;  // 알 수 없는 객체·빈 글
+    else
+      it.target->insert(it.ordinal);
+  }
+  if (unsupported) return refuse("push-unsupported");
+  // 쪽 밖
+  for (const Item& it : items) {
+    if (!it.moved) continue;
+    Rect r = space.to_rect(it.box[0], it.box[2], it.box[1], it.box[3]);
+    plan.moved_old.push_back(r);
+    r.y += plan.dy_pt;
+    plan.moved_new.push_back(r);
+    if (r.bottom() > page_height_pt + 0.5) return refuse("push-overflows-page");
+  }
+  // 옮긴 내용이 지나가는 띠(문단 가로 범위 × 옮긴 것의 새 아래 끝 ~ 옛 문단 아래)와 겹치는 주석·폼
+  // 칸 — 쪽 내용 위에 따로 그려져 함께 움직이지 않는다
+  double swept_bottom = old_bottom;
+  for (const Item& it : items)
+    if (it.moved) swept_bottom = std::min(swept_bottom, it.box[1] - plan.dy_pt);
+  const int annots = std::max(0, FPDFPage_GetAnnotCount(page));
+  for (int i = 0; i < annots; ++i) {
+    ScopedAnnotation annot(FPDFPage_GetAnnot(page, i));
+    if (!annot || FPDFAnnot_GetSubtype(annot.get()) == FPDF_ANNOT_POPUP) continue;
+    FS_RECTF rect{};
+    if (!FPDFAnnot_GetRect(annot.get(), &rect)) continue;
+    const double bottom = std::min(rect.bottom, rect.top), top = std::max(rect.bottom, rect.top);
+    if (bottom < old_bottom - 0.5 && top > swept_bottom + 0.5 &&
+        std::min(rect.left, rect.right) < hi - 0.5 && std::max(rect.left, rect.right) > lo + 0.5)
+      return refuse("push-annotations");
+  }
+  // 충돌: 옮기지 않는 것이 옮긴 것의 새 자리나 새 문단과 새로 겹친다
+  for (const Item& still : items) {
+    if (still.moved) continue;
+    if (boxes_hit(still.box, new_area) && !boxes_hit(still.box, old_area))
+      return refuse("push-collides");
+    for (const Item& m : items) {
+      if (!m.moved) continue;
+      UserBox shifted = m.box;
+      shifted[1] -= plan.dy_pt;
+      shifted[3] -= plan.dy_pt;
+      if (boxes_hit(still.box, shifted) && !boxes_hit(still.box, m.box))
+        return refuse("push-collides");
+    }
+  }
+  if (plan.moved_new.empty()) return refuse("push-no-growth");  // 내릴 것이 없다 — 겹침은 옆
+  return plan;
 }
 
 }  // namespace
@@ -3523,6 +3751,11 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
 
   // ---- 3. 새 텍스트 (덧붙인 스트림에만 쓴다 — 원본 스트림을 더럽히지 않는다) ----
   LineEditResult result;
+  // 문단 넘침 (#248·#252): 새로 늘어난 자리가 다른 내용과 겹치면 순번을 센 뒤(5단계) 내리기
+  // 가능성까지 판정해 묻게 하거나 내린다
+  bool paragraph_overlaps = false;
+  std::optional<UserBox> paragraph_old_area, paragraph_new_area;
+  double paragraph_leading = 0.0;  // 사용자 단위 (크기 비율 적용)
   std::vector<FPDF_PAGEOBJECT> inserted;
   // 구간 수정의 자간 대상 (#242): 새 객체 → 자간(pt). 비면 줄 자간(line_spacing)을 모든 새 객체에
   std::vector<std::pair<FPDF_PAGEOBJECT, double>> run_targets;
@@ -3555,6 +3788,7 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
     const Rect unit = space.to_rect(0, 1, 0, 1);
     const double scale = std::max(unit.w, unit.h) > 0 ? std::max(unit.w, unit.h) : 1.0;
     const double leading = para->leading * ratio;  // 글자가 커지면 행간도 같은 비율
+    paragraph_leading = leading;
     const std::string box = onpdf_box ? std::string(line_id) : new_box_id();
     const auto set_mark = [&](FPDF_PAGEOBJECT obj, const char* key, const std::string& value) {
       FPDF_PAGEOBJECTMARK mark = onpdf_mark_of(obj);
@@ -3661,9 +3895,9 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
         if (!set_mark(obj, "para", "1") || !set_mark(obj, "width", format_points(para->width)) ||
             !set_mark(obj, "lead", format_points(leading)) ||
             !set_mark(obj, "indent", format_points(para->indent)) ||
-            !set_mark(obj, "align", para->info->justified ? "j" : "l") ||
-            !set_mark(obj, "ox", format_points(para->ox)) ||
-            !set_mark(obj, "oy", format_points(para->oy)) || mark == nullptr ||
+            !set_mark(obj, "align", align_mark(para->info->alignment)) ||
+            !set_mark(obj, "px", format_points(paragraph->pieces.front().x / scale)) ||
+            mark == nullptr ||
             !FPDFPageObjMark_SetBlobParam(doc_.get(), obj, mark, "box_text", box_bytes,
                                           static_cast<unsigned long>(paragraph->text.size())))
           return fail(make_error(ErrorCode::kInvalidState, "cannot set paragraph marks"));
@@ -3694,6 +3928,8 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
       if (auto v = bounds_of(obj)) unite(new_area, *v);
     for (FPDF_PAGEOBJECT obj : old_objects)
       if (auto v = bounds_of(obj)) unite(old_area, *v);
+    paragraph_old_area = old_area;
+    paragraph_new_area = new_area;
     if (new_area) {
       auto page_box = page_size(page_index);
       const Rect pt = space.to_rect((*new_area)[0], (*new_area)[2], (*new_area)[1], (*new_area)[3]);
@@ -3714,7 +3950,8 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
           const auto v = bounds_of(obj);
           if (!v || !hits(*v, *new_area)) continue;
           if (old_area && hits(*v, *old_area)) continue;  // 원래도 겹쳐 있던 것(배경 등)
-          return fail(make_error(ErrorCode::kInvalidState, "paragraph-overlaps"));
+          paragraph_overlaps = true;
+          break;
         }
       }
     }
@@ -3985,6 +4222,7 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
   ShowOpSurgery ops;
   int page_text_objects = 0;
   std::vector<int> form_text_objects;
+  std::optional<PushPlan> push;  // 아래 내용 내리기 (#252)
   {
     ScopedTextPage text_page(FPDFText_LoadPage(page->get()));
     if (!text_page) return fail(make_error(ErrorCode::kInvalidState, "FPDFText_LoadPage failed"));
@@ -4009,6 +4247,36 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
       for (FPDF_PAGEOBJECT obj : inserted) targets.emplace_back(obj, line_spacing);
       ops.fits = spacing_fits(space, analysis, targets);
     }
+    // 문단이 다른 내용과 겹친다 (#252): 내리기를 요청했으면 계획을 수술에 싣고, 아니면 내리기
+    // 가능성(기하 + qpdf 시험 수술)을 실어 묻게 한다. 문서는 아직 그대로(새 객체만 걷어 낸다)
+    if (paragraph != nullptr && paragraph_overlaps && paragraph_old_area && paragraph_new_area) {
+      const auto box = page_size(page_index);
+      PushPlan plan = plan_push(page->get(), space, analysis, old_objects, inserted,
+                                *paragraph_old_area, *paragraph_new_area, paragraph_leading,
+                                box ? box->height : std::numeric_limits<double>::max());
+      if (paragraph->push_below) {
+        if (!plan.refusal.empty())
+          return fail(make_error(ErrorCode::kUnsupported,
+                                 std::string(kParagraphPushPrefix) + plan.refusal));
+        ops.shift = plan.shift;
+        push = std::move(plan);
+      } else {
+        std::string why = plan.refusal;
+        if (why.empty()) {
+          ShowOpSurgery trial = ops;
+          trial.shift = plan.shift;
+          auto bytes = save_to_memory();
+          auto trial_report =
+              bytes ? QpdfTools::remove_text_show_ops(*bytes, password_, page_index, trial)
+                    : Result<SurgeryReport>(std::unexpected(bytes.error()));
+          if (!trial_report || trial_report->shared_content > 0 ||
+              !trial_report->shift_refusal.empty())
+            why = "push-unsupported";
+        }
+        return fail(make_error(ErrorCode::kInvalidState,
+                               std::string(kParagraphOverlaps) + (why.empty() ? "" : ":" + why)));
+      }
+    }
   }
   Result<SurgeryReport> report =
       [&]() -> Result<SurgeryReport> {  // 수술할 바이트(새 텍스트 포함)는 이 범위에서만 (리뷰 I6)
@@ -4019,6 +4287,11 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
   if (!report) return fail(std::unexpected(report.error()));
   if (report->shared_content > 0)  // 순번 비교 전에 — 거절한 보고서는 순번을 세지 않았다 (F2)
     return fail(make_error(ErrorCode::kUnsupported, "shared-content"));
+  // 내리기 거절도 순번 비교 전에 — 거절한 보고서는 순번을 세지 않았다 (시험 수술은 통과했지만 대비,
+  // #252)
+  if (!report->shift_refusal.empty())
+    return fail(make_error(ErrorCode::kUnsupported,
+                           std::string(kParagraphPushPrefix) + "push-unsupported"));
   result.fitted = report->fitted > 0;
   bool consistent = report->page_show_ops == page_text_objects;
   std::string mismatch;
@@ -4081,8 +4354,22 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
             y0 = static_cast<int>(std::floor(verify_box.y - pad));
   const int x1 = static_cast<int>(std::ceil(verify_box.right() + pad)),
             y1 = static_cast<int>(std::ceil(verify_box.bottom() + pad));
-  if (!same_outside(*before_render, *after_render, x0, y0, x1, y1))
+  std::vector<PixelRect> mask{PixelRect{x0, y0, x1, y1}};
+  std::vector<PixelRect> moved_rects;
+  if (push) {  // 옮긴 내용: 옛·새 자리는 밖 비교에서 빼고, 새 자리는 옛 그림을 Δ 옮긴 것과 비교
+    for (const Rect& area : push->moved_old) mask.push_back(pixel_rect_of(area, 2.0));
+    for (const Rect& area : push->moved_new) {
+      mask.push_back(pixel_rect_of(area, 2.0));
+      moved_rects.push_back(pixel_rect_of(area, 1.0));
+    }
+  }
+  if (!same_outside_mask(*before_render, *after_render, mask))
     return rollback(make_error(ErrorCode::kSaveVerifyFailed, "line edit changed other content"));
+  if (push &&
+      !same_shifted_inside(*after_render, *before_render, moved_rects,
+                           static_cast<int>(std::lround(push->dy_pt)), {PixelRect{x0, y0, x1, y1}}))
+    return rollback(
+        make_error(ErrorCode::kSaveVerifyFailed, "paragraph push changed the moved content"));
   if (auto unparked = unpark_detached(parked); !unparked)
     return rollback(std::unexpected(unparked.error()));
   result.before = before;

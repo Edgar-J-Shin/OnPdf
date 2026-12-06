@@ -13,6 +13,10 @@
 //    공백이 없는 줄은 글자 사이(Tc)를 늘리되 0.1em 까지(PDFKit 이 그 위에서 글자마다 띄어
 //    추출한다), 넘으면 그 줄은 왼쪽 맞춤
 //  - 왼쪽 맞춤 줄은 같은 구간의 이어진 낱말을 한 조각으로 합친다
+//  - 가운데·오른쪽 맞춤(#252): 줄마다 자연 폭(끝 공백 제외)을 재서 남는 폭의 절반·전부만큼 조각을
+//    옮긴다 (호출자는 first_indent 0)
+
+#include "onpdf/core/engine/text_line.h"
 
 #include <functional>
 #include <string>
@@ -44,6 +48,7 @@ struct LaidParagraph {
 [[nodiscard]] LaidParagraph layout_paragraph(
     const std::vector<ParagraphStyleRun>& runs,
     const std::function<double(int source, char32_t c)>& advance,
-    const std::function<double(int source)>& em, double width, double first_indent, bool justified);
+    const std::function<double(int source)>& em, double width, double first_indent,
+    engine::ParagraphAlign align);
 
 }  // namespace onpdf::edit

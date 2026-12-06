@@ -307,6 +307,42 @@ TEST_P(CompatTest, ReflowedParagraph) {
   expect_inserted_text_drawn(saved, "paragraphs");
 }
 
+// #252: 가운데·오른쪽 맞춤 문단 리플로우 + 늘어난 문단이 아래 내용(배율 CTM 안 글·이미지·사각형·
+// Form)을 제자리 수술로 내린 저장본 — 다른 엔진도 같은 그림·같은 글
+TEST_P(CompatTest, AlignedAndPushedParagraphs) {
+  auto doc = PdfiumDocument::open(testdata("text-paragraphs-flow.pdf"));
+  ASSERT_TRUE(doc);
+  auto paragraph = [&](const char* needle) -> std::shared_ptr<const engine::TextParagraphInfo> {
+    for (const auto& l : *doc->text_lines(0))
+      if (l.text.find(needle) != std::string::npos) return l.paragraph;
+    return nullptr;
+  };
+  const auto run = [&](const char* needle, const std::string& extra, bool push) {
+    auto para = paragraph(needle);
+    ASSERT_NE(para, nullptr) << needle;
+    edit::ReplaceParagraphCommand cmd(
+        0, para->id, para->text + extra, std::nullopt, std::nullopt, korean_font(),
+        std::vector<std::shared_ptr<const edit::FontFace>>(para->runs.size(), korean_font()), !push,
+        push);
+    auto r = cmd.execute(*doc);
+    ASSERT_TRUE(r) << needle << ": " << r.error().message;
+  };
+  run("the lazy dog when", " over the lazy dog", false);
+  run("and ends.", " over the lazy dog", false);
+  run("quick brown fox jumps over", " while the paragraph wraps to the same width", true);
+  const auto saved = out("text-paragraphs-flow.pdf");
+  ASSERT_TRUE(save_document_safely(*doc, saved, {}));
+  std::string text = text_of(saved, 1);
+  for (char& c : text)
+    if (c == '\n' || c == '\r') c = ' ';
+  for (const char* expected : {"Helvetica line below the paragraph", "and its second line",
+                               "Form text below", "Right column first line"})
+    EXPECT_TRUE(contains(text, expected)) << expected << "\n" << text;
+  expect_no_new_syntax_problems(testdata("text-paragraphs-flow.pdf"), saved);
+  expect_same_rendering(saved, "paragraphs-flow");
+  expect_inserted_text_drawn(saved, "paragraphs-flow");
+}
+
 // E-2: 한글+영문 텍스트 상자(번들 글꼴 서브셋) — 회전 쪽 포함. 추출이 한글(ToUnicode), 글꼴 임베딩
 TEST_P(CompatTest, AddedKoreanText) {
   auto doc = PdfiumDocument::open(testdata("simple.pdf"));

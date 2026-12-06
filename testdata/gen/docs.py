@@ -1258,6 +1258,79 @@ def make_text_paragraphs() -> bytes:
     return w.write(root=root, info=info, file_id=g.file_id_for("text-paragraphs.pdf"))
 
 
+def make_text_paragraphs_flow() -> bytes:
+    """문단 리플로우 2차(#252): 가운데·오른쪽 맞춤 문단과 아래 내용 내리기. 임베딩 NotoSansKR 서브셋(/F0)과
+    비임베딩 Helvetica(/F2). 1) 왼쪽 문단 A(3줄, y 740~) 바로 아래 같은 단에 — 배율 0.5 CTM 안의 BT 하나로
+    된 Helvetica 두 줄(Td 로 이어짐), 이미지 XObject, 칠한 사각형, 글이 든 Form XObject — 옆 단(x 360~)에
+    두 줄. 아래 내용은 붙어 있고 그 밑은 큰 빈칸(내리기는 거기서 멈춘다) 2) 가운데 정렬 3줄 3) 오른쪽 정렬 3줄 4) 아래에 Text 주석이 있는 문단 C(사각형이 바짝 붙음) 5) 쪽
+    아래 끝 문단 D + 바로 아래 쪽 끝 사각형(내리면 쪽 밖) 6) 오른쪽 정렬 숫자 열(공백 없음 — 문단 아님)."""
+    meta = _load_font_meta()
+    size = 11
+
+    def width(text: str) -> float:
+        return sum(meta["glyphs"][ch]["width"] for ch in text) * size / 1000.0
+
+    used: set[int] = set()
+    ops: list[str] = []
+
+    def show(x: float, y: float, text: str) -> None:
+        hexs, gids = _cid_text(meta, text)
+        used.update(gids)
+        ops.append(f"BT /F0 {size} Tf {x:.3f} {y} Td {hexs} Tj ET")
+
+    left = 72.0
+    # 1) 문단 A + 같은 단의 아래 내용 + 옆 단
+    for i, text in enumerate(["The quick brown fox jumps over the lazy dog", "while the paragraph wraps to the width",
+                              "when text is added or removed."]):
+        show(left, 740 - 15 * i, text)
+    ops.append("q 0.5 0 0 0.5 0 0 cm BT /F2 22 Tf 144 1380 Td (Helvetica line below the paragraph) Tj "
+               "0 -30 Td (and its second line) Tj ET Q")
+    ops.append("q 60 0 0 20 72 640 cm /Im1 Do Q")
+    ops.append("0.8 0.2 0.2 rg 150 645 120 12 re f 0 g")
+    ops.append("q 1 0 0 1 72 618 cm /Fm1 Do Q")
+    for i, text in enumerate(["Right column first line", "right column second"]):
+        show(360, 740 - 15 * i, text)
+    # 2) 가운데 정렬
+    for i, text in enumerate(["The quick brown fox jumps over", "the lazy dog when text is", "added"]):
+        show(306 - width(text) / 2, 520 - 15 * i, text)
+    # 3) 오른쪽 정렬 (오른쪽 끝 540)
+    for i, text in enumerate(["The quick brown fox", "jumps over the lazy dog", "and ends."]):
+        show(540 - width(text), 450 - 15 * i, text)
+    # 4) 아래에 주석이 있는 문단 C
+    for i, text in enumerate(["Paragraph with a note", "placed below it"]):
+        show(left, 360 - 15 * i, text)
+    ops.append("0.85 g 72 334 200 4 re f 0 g")
+    # 5) 쪽 아래 끝 문단 D + 바로 아래 쪽 끝 사각형 (내리면 쪽 밖)
+    for i, text in enumerate(["Paragraph at the bottom", "of this page"]):
+        show(left, 50 - 15 * i, text)
+    ops.append("0.85 g 72 10 200 10 re f 0 g")
+    # 6) 숫자 열 (오른쪽 정렬, 공백 없음)
+    for i, text in enumerate(["1,234", "56,789", "0"]):
+        ops.append(f"BT /F2 {size} Tf {560 - len(text) * 6.1:.3f} {250 - 15 * i} Td ({text}) Tj ET")
+
+    w = PdfWriter()
+    pages = w.reserve()
+    regular = _embed_cid_font(w, meta, used, "MNOPQR", meta["family"])
+    helv = g.simple_font(w)
+    pix = bytes((x * 16 + y * 8) % 256 for y in range(8) for x in range(16))
+    img = w.stream("/Type /XObject /Subtype /Image /Width 16 /Height 8 /ColorSpace /DeviceGray "
+                   "/BitsPerComponent 8", pix)
+    form = w.stream(b"/Type /XObject /Subtype /Form /BBox [0 0 200 20] /Resources << /Font << /F2 %d 0 R >> >>" % helv,
+                    content("BT /F2 9 Tf 2 6 Td (Form text below) Tj ET"))
+    # 외형(AP)을 넣어 엔진마다 다른 기본 메모 아이콘을 그리지 않게 한다 (호환 렌더 비교)
+    note_ap = w.stream(b"/Type /XObject /Subtype /Form /BBox [0 0 20 20]", content("1 0.85 0.2 rg 0 0 20 20 re f"))
+    note = w.add(b"<< /Type /Annot /Subtype /Text /Rect [72 300 92 320] /Contents (note) /NM (note-1) /F 4 "
+                 b"/AP << /N %d 0 R >> >>" % note_ap)
+    c = w.stream(b"", content(*ops))
+    p = g.page(w, pages, g.LETTER, c,
+               b"<< /Font << /F0 %d 0 R /F2 %d 0 R >> /XObject << /Im1 %d 0 R /Fm1 %d 0 R >> >>"
+               % (regular, helv, img, form), annots=[note])
+    g.pages_tree(w, pages, [p])
+    root = g.catalog(w, pages)
+    info = g.info_dict(w, "Paragraphs for reflow (alignment, push below)")
+    return w.write(root=root, info=info, file_id=g.file_id_for("text-paragraphs-flow.pdf"))
+
+
 def make_text_lines_split() -> bytes:
     """줄 폭·수술(#81): /Contents 배열이 피연산자와 연산자 사이에서 나뉜다 (Word·LiveCycle 식). 1쪽 3 스트림:
     A 는 `(Split operands line)` 로 끝나고 B 가 `Tj ET` 로 시작, B 는 `[(Arr) -200 (ay split)]` 로 끝나고 C 가 `TJ ET` 로 시작."""

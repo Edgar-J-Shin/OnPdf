@@ -143,6 +143,8 @@ class PdfiumDocument final : public EditableDocument {
 
   // ---- 기존 텍스트 줄 수정 (#65) ----
   [[nodiscard]] Result<std::vector<TextLineInfo>> text_lines(int page_index) const override;
+  // 테스트용 (#252): 쪽의 텍스트 객체 가운데 한 번 훑기 글이 FPDFTextObj_GetText 와 다른 객체 수
+  [[nodiscard]] Result<int> debug_check_object_texts(int page_index) const;
   [[nodiscard]] Result<bool> line_font_covers(int page_index, std::string_view line_id,
                                               std::string_view utf8) const override;
   [[nodiscard]] Result<TextParagraphInfo> text_paragraph(int page_index,

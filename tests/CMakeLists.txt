@@ -226,6 +226,10 @@ if(ONPDF_BUILD_SPIKES)
   onpdf_set_runtime_rpath(onpdf_spike_font_subst)
 
   # Spike (#75): 코퍼스 줄 수정 측정 — 제품 파이프라인(core+edit)만
+  add_executable(onpdf_spike_paragraph_timing spike/paragraph_timing_spike.cpp)
+  target_link_libraries(onpdf_spike_paragraph_timing PRIVATE onpdf::core)
+  onpdf_set_warnings(onpdf_spike_paragraph_timing)
+  onpdf_set_runtime_rpath(onpdf_spike_paragraph_timing)
   add_executable(onpdf_spike_line_edit_measure spike/line_edit_measure_spike.cpp)
   target_link_libraries(onpdf_spike_line_edit_measure PRIVATE onpdf::core onpdf::edit)
   target_compile_definitions(onpdf_spike_line_edit_measure PRIVATE ONPDF_TESTDATA_DIR="${ONPDF_TESTDATA_DIR}")

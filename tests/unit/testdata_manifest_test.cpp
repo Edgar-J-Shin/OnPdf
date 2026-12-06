@@ -42,6 +42,12 @@ void expect_opened(const ManifestEntry& e, const Result<PdfiumDocument>& doc) {
     auto text = doc->load_text(0);
     ASSERT_TRUE(text) << e.file << ": " << text.error().message;
     if (e.chars >= 0) EXPECT_EQ(text->char_count(), e.chars) << e.file;
+    // 줄 분석의 객체 글(한 번 훑기, #252) = 옛 방식(FPDFTextObj_GetText)
+    for (int page = 0; page < doc->page_count(); ++page) {
+      auto mismatches = doc->debug_check_object_texts(page);
+      ASSERT_TRUE(mismatches) << e.file << " p" << page;
+      EXPECT_EQ(*mismatches, 0) << e.file << " p" << page;
+    }
   }
 }
 

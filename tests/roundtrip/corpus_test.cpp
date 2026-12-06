@@ -8,6 +8,7 @@
 #include "../manifest.h"
 #include "../test_support.h"
 #include "roundtrip_checks.h"
+#include <algorithm>
 #include <cctype>
 #include <cstdint>
 #include <cstdlib>
@@ -125,6 +126,20 @@ TEST_P(CorpusRoundtrip, SaveAndReopenMatches) {
     EXPECT_EQ(without.error().code, ErrorCode::kPasswordRequired) << label << " stage=open";
   }
   onpdf::test::expect_roundtrip(file, e.password, label);
+}
+
+// 줄 분석의 객체 글(한 번 훑기, #252)이 옛 방식(FPDFTextObj_GetText)과 같다 — 쪽 앞 30쪽
+TEST_P(CorpusRoundtrip, ObjectTextsMatchReference) {
+  const CorpusEntry& e = GetParam();
+  const auto file = corpus_file(e);
+  if (!std::filesystem::is_regular_file(file) || e.expect == "invalid") GTEST_SKIP();
+  auto doc = PdfiumDocument::open(file, e.password);
+  ASSERT_TRUE(doc) << e.name;
+  for (int page = 0; page < std::min(doc->page_count(), 30); ++page) {
+    auto mismatches = doc->debug_check_object_texts(page);
+    ASSERT_TRUE(mismatches) << e.name << " p" << page << ": " << mismatches.error().message;
+    EXPECT_EQ(*mismatches, 0) << e.name << " p" << page;
+  }
 }
 
 INSTANTIATE_TEST_SUITE_P(Corpus, CorpusRoundtrip, ::testing::ValuesIn(corpus().entries),

@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <map>
 #include <set>
+#include <type_traits>
 
 namespace onpdf::engine::detail {
 namespace {
@@ -58,13 +59,97 @@ std::u32string utf16_to_u32(const std::vector<unsigned short>& w) {
   return out;
 }
 
-std::u32string object_text(FPDF_PAGEOBJECT obj, FPDF_TEXTPAGE tp) {
-  const unsigned long bytes = FPDFTextObj_GetText(obj, tp, nullptr, 0);
-  if (bytes == 0) return {};
-  std::vector<unsigned short> buf(bytes / 2 + 1, 0);
-  FPDFTextObj_GetText(obj, tp, reinterpret_cast<FPDF_WCHAR*>(buf.data()), bytes);
-  return utf16_to_u32(buf);
-}
+// 쪽의 모든 텍스트 객체 글을 텍스트 페이지 한 번 훑기로 만든다 (#252). FPDFTextObj_GetText 는
+// 호출마다 쪽 전체 글자를 훑어(CPDF_TextPage::GetTextByObject) 객체 수 × 글자 수 — 글자 16k 쪽에서
+// 881ms 였다. 아래는 GetTextByPredicate 의 상태 기계(posy·IsContainPreChar·IsAddLineFeed)를
+// 객체마다 그대로 돌리되, 두 일치 글자 사이의 비일치 글자들은 "첫 글자가 공백인가"·"공백 아닌
+// 글자가 있는가" 만 영향을 주므로 공백 아닌 글자 누적 개수로 O(1) 에 처리한다
+class ObjectTexts {
+ public:
+  explicit ObjectTexts(FPDF_TEXTPAGE tp) {
+    const int n = tp != nullptr ? FPDFText_CountChars(tp) : 0;
+    if (n <= 0) return;
+    unicode_.resize(static_cast<std::size_t>(n));
+    nonspace_.assign(static_cast<std::size_t>(n) + 1, 0);
+    for (int i = 0; i < n; ++i) {
+      const auto u = static_cast<char32_t>(FPDFText_GetUnicode(tp, i));
+      unicode_[static_cast<std::size_t>(i)] = u;
+      nonspace_[static_cast<std::size_t>(i) + 1] =
+          nonspace_[static_cast<std::size_t>(i)] + (u != U' ' ? 1 : 0);
+    }
+    for (int i = 0; i < n; ++i) {
+      FPDF_PAGEOBJECT obj = FPDFText_GetTextObject(tp, i);
+      if (obj == nullptr) continue;
+      State& s = states_[obj];
+      double ox = 0, oy = 0;
+      FPDFText_GetCharOrigin(tp, i, &ox, &oy);
+      skip_gap(s, s.last + 1, i);
+      // 일치 글자 (PDFium: posy 는 float)
+      const float y = static_cast<float>(oy);
+      if (std::fabs(s.posy - y) > 0 && !s.contain_pre && s.add_line_feed) {
+        s.posy = y;
+        if (!s.text.empty()) s.text += U"\r\n";
+      }
+      s.contain_pre = true;
+      s.add_line_feed = false;
+      const char32_t u = unicode_[static_cast<std::size_t>(i)];
+      if (u != 0) s.text += u;
+      s.last = i;
+    }
+    for (auto& [obj, s] : states_) {
+      skip_gap(s, s.last + 1, n);
+      s.text = join_surrogates(s.text);
+    }
+  }
+
+  [[nodiscard]] std::u32string of(FPDF_PAGEOBJECT obj) const {
+    const auto it = states_.find(obj);
+    return it == states_.end() ? std::u32string{} : it->second.text;
+  }
+
+ private:
+  struct State {
+    float posy = 0;
+    bool contain_pre = false, add_line_feed = false;
+    int last = -1;
+    std::u32string text;
+  };
+
+  // [from, to) 의 비일치 글자들
+  void skip_gap(State& s, int from, int to) const {
+    if (from >= to) return;
+    const auto f = static_cast<std::size_t>(from), e = static_cast<std::size_t>(to);
+    if (s.contain_pre && unicode_[f] == U' ') {
+      s.text += U' ';
+      s.contain_pre = false;
+      s.add_line_feed = nonspace_[e] - nonspace_[f + 1] > 0;
+      return;
+    }
+    s.contain_pre = false;
+    if (nonspace_[e] - nonspace_[f] > 0) s.add_line_feed = true;
+  }
+
+  // Windows 의 wchar_t 는 16비트라 FPDFText_GetUnicode 가 대리 쌍을 반씩 준다
+  static std::u32string join_surrogates(const std::u32string& s) {
+    std::u32string out;
+    out.reserve(s.size());
+    for (std::size_t i = 0; i < s.size(); ++i) {
+      const char32_t c = s[i];
+      if (c >= 0xD800 && c < 0xDC00 && i + 1 < s.size() && s[i + 1] >= 0xDC00 &&
+          s[i + 1] < 0xE000) {
+        out += 0x10000 + ((c - 0xD800) << 10) + (s[i + 1] - 0xDC00);
+        ++i;
+      } else {
+        out += c;
+      }
+    }
+    return out;
+  }
+
+  std::vector<char32_t> unicode_;
+  std::vector<int> nonspace_;  // [k] = 앞 k 글자 중 공백(U+0020) 아닌 글자 수
+  std::map<FPDF_PAGEOBJECT, State> states_;
+};
 
 // 마크 콘텐츠 속성에 대체 문자열(/ActualText·/Alt)이 있는 객체인가
 bool has_alternate_text_mark(FPDF_PAGEOBJECT obj) {
@@ -99,6 +184,7 @@ bool has_onpdf_mark(FPDF_PAGEOBJECT obj) {
 struct Collector {
   FPDF_TEXTPAGE tp = nullptr;
   PageAnalysis& out;
+  const ObjectTexts& texts;
   int form_counter = 0;
 
   void visit(FPDF_PAGEOBJECT obj, int index, FPDF_PAGEOBJECT parent, int container,
@@ -161,7 +247,7 @@ struct Collector {
       t.dir_x = t.matrix[0] / hx;
       t.dir_y = t.matrix[1] / hx;
     }
-    t.text = object_text(obj, tp);
+    t.text = texts.of(obj);
     FPDFPageObj_GetFillColor(obj, &t.r, &t.g, &t.b, &t.a);
     t.render_mode = FPDFTextObj_GetTextRenderMode(obj);
     t.onpdf = has_onpdf_mark(obj);
@@ -261,7 +347,29 @@ struct Extraction {
   std::vector<std::array<double, 4>>
       boxes;  // 글자 상자 l,b,r,t (쪽 사용자 좌표); 공백·생성 글자는 0
   std::vector<bool> has_box;
+  // 객체 → 그 객체 글자의 추출 순번 [처음, 끝]. 줄 단위 훑기를 멤버 글자 범위로 줄인다 (#252 —
+  // 범위 밖은 결과에 영향이 없다: 앞은 글이 비어 있고, 뒤는 대기 공백만 바뀐다)
+  std::map<FPDF_PAGEOBJECT, std::pair<std::size_t, std::size_t>> obj_range;
 };
+
+// 멤버 객체 글자의 추출 순번 범위 [begin, end). 글자가 없으면 빈 범위
+template <typename Members>
+std::pair<std::size_t, std::size_t> char_range(const Extraction& ex, const Members& members) {
+  std::size_t b = ex.chars.size(), e = 0;
+  for (const auto& m : members) {
+    FPDF_PAGEOBJECT o = nullptr;
+    if constexpr (std::is_same_v<std::decay_t<decltype(m)>, FPDF_PAGEOBJECT>) {
+      o = m;
+    } else {
+      o = m.first;
+    }
+    const auto it = ex.obj_range.find(o);
+    if (it == ex.obj_range.end()) continue;
+    b = std::min(b, it->second.first);
+    e = std::max(e, it->second.second + 1);
+  }
+  return b < e ? std::pair{b, e} : std::pair{std::size_t{0}, std::size_t{0}};
+}
 
 Extraction extract(FPDF_TEXTPAGE tp) {
   Extraction ex;
@@ -273,6 +381,11 @@ Extraction extract(FPDF_TEXTPAGE tp) {
     FPDF_PAGEOBJECT o = FPDFText_GetTextObject(tp, i);
     ex.chars.push_back(c);
     ex.char_obj.push_back(o);
+    if (o != nullptr) {
+      const auto idx = static_cast<std::size_t>(i);
+      auto [it, fresh] = ex.obj_range.try_emplace(o, idx, idx);
+      if (!fresh) it->second.second = idx;
+    }
     double l = 0, r = 0, b = 0, t = 0;
     const bool box = o != nullptr && !is_space(c) && c != U'\r' && c != U'\n' &&
                      FPDFText_GetCharBox(tp, i, &l, &r, &b, &t) && r > l;
@@ -295,7 +408,8 @@ Extraction extract(FPDF_TEXTPAGE tp) {
 std::u32string line_text(const Extraction& ex, const std::set<FPDF_PAGEOBJECT>& members) {
   std::u32string out;
   bool pending_space = false;
-  for (std::size_t i = 0; i < ex.chars.size(); ++i) {
+  const auto [from, to] = char_range(ex, members);
+  for (std::size_t i = from; i < to; ++i) {
     const char32_t c = ex.chars[i];
     if (c == U'\r' || c == U'\n') {
       if (!out.empty()) pending_space = true;
@@ -324,7 +438,8 @@ bool fill_run_texts(const Extraction& ex, const std::map<FPDF_PAGEOBJECT, int>& 
   std::vector<Owned> seq;
   bool pending_space = false;
   int last_run = -1;
-  for (std::size_t i = 0; i < ex.chars.size(); ++i) {
+  const auto [from, to] = char_range(ex, run_of);
+  for (std::size_t i = from; i < to; ++i) {
     const char32_t c = ex.chars[i];
     if (c == U'\r' || c == U'\n') {
       if (!seq.empty()) pending_space = true;
@@ -383,9 +498,41 @@ GlyphSig glyph_signature(FPDF_FONT font, char32_t c) {
 
 }  // namespace
 
+std::u32string object_text_reference(FPDF_PAGEOBJECT obj, FPDF_TEXTPAGE tp) {
+  const unsigned long bytes = FPDFTextObj_GetText(obj, tp, nullptr, 0);
+  if (bytes == 0) return {};
+  std::vector<unsigned short> buf(bytes / 2 + 1, 0);
+  FPDFTextObj_GetText(obj, tp, reinterpret_cast<FPDF_WCHAR*>(buf.data()), bytes);
+  return utf16_to_u32(buf);
+}
+
+int count_object_text_mismatches(FPDF_PAGE page, FPDF_TEXTPAGE text_page) {
+  const ObjectTexts texts(text_page);
+  int bad = 0;
+  std::vector<FPDF_PAGEOBJECT> stack;
+  const int n = FPDFPage_CountObjects(page);
+  for (int i = 0; i < n; ++i)
+    if (FPDF_PAGEOBJECT o = FPDFPage_GetObject(page, i)) stack.push_back(o);
+  while (!stack.empty()) {
+    FPDF_PAGEOBJECT o = stack.back();
+    stack.pop_back();
+    const int type = FPDFPageObj_GetType(o);
+    if (type == FPDF_PAGEOBJ_FORM) {
+      const int m = FPDFFormObj_CountObjects(o);
+      for (int k = 0; k < m; ++k)
+        if (FPDF_PAGEOBJECT c = FPDFFormObj_GetObject(o, static_cast<unsigned long>(k)))
+          stack.push_back(c);
+    } else if (type == FPDF_PAGEOBJ_TEXT && texts.of(o) != object_text_reference(o, text_page)) {
+      ++bad;
+    }
+  }
+  return bad;
+}
+
 PageAnalysis analyze_page(FPDF_PAGE page, FPDF_TEXTPAGE text_page) {
   PageAnalysis out;
-  Collector col{text_page, out};
+  const ObjectTexts texts(text_page);
+  Collector col{text_page, out, texts};
   const int n = FPDFPage_CountObjects(page);
   for (int i = 0; i < n; ++i) {
     if (FPDF_PAGEOBJECT o = FPDFPage_GetObject(page, i))
@@ -474,7 +621,8 @@ PageAnalysis analyze_page(FPDF_PAGE page, FPDF_TEXTPAGE text_page) {
         }
       }
       cur.merged_lines = extract_ids.size() > 1;
-      for (std::size_t i = 0; i < ex.chars.size();
+      const auto [ink_from, ink_to] = char_range(ex, members);
+      for (std::size_t i = ink_from; i < ink_to;
            ++i) {  // 잉크 폭: 멤버 객체의 비공백 글자 상자 (#77)
         if (!ex.has_box[i] || !members.count(ex.char_obj[i])) continue;
         cur.ink_left = std::min(cur.ink_left, ex.boxes[i][0]);
@@ -510,7 +658,7 @@ PageAnalysis analyze_page(FPDF_PAGE page, FPDF_TEXTPAGE text_page) {
           run_of[o.handle] = static_cast<int>(cur.runs.size()) - 1;
         }
         cur.runs_consistent = fill_run_texts(ex, run_of, cur.runs);
-        for (std::size_t i = 0; i < ex.chars.size(); ++i) {  // 구간 잉크 폭 (#242)
+        for (std::size_t i = ink_from; i < ink_to; ++i) {  // 구간 잉크 폭 (#242)
           if (!ex.has_box[i]) continue;
           const auto it = run_of.find(ex.char_obj[i]);
           if (it == run_of.end()) continue;
@@ -557,23 +705,18 @@ PageAnalysis analyze_page(FPDF_PAGE page, FPDF_TEXTPAGE text_page) {
   return out;
 }
 
-std::vector<AnalyzedParagraph> find_paragraphs(const PageAnalysis& analysis,
-                                               const std::vector<bool>& eligible) {
-  struct Open {
-    AnalyzedParagraph para;
-    int container = -1;
-    double last_baseline = 0.0, size = 0.0;
-    double lo = 0.0, hi = 0.0;  // 가로 범위 (잉크)
-    bool closed = false;
-  };
+namespace {
+
+bool horizontal_line(const AnalyzedLine& l) {
+  // 가로 줄만 (사용자 좌표 기준). 잉크가 없는 줄은 문단을 끊지도 잇지도 않는다
+  return !l.members.empty() && l.ink_chars > 0 && std::abs(l.dir_y) <= 0.01 && l.dir_x >= 0;
+}
+
+std::vector<int> reading_order(const PageAnalysis& analysis) {
   const auto& lines = analysis.lines;
   std::vector<int> order;
-  for (int i = 0; i < static_cast<int>(lines.size()); ++i) {
-    const auto& l = lines[static_cast<std::size_t>(i)];
-    // 가로 줄만 (사용자 좌표 기준). 잉크가 없는 줄은 문단을 끊지도 잇지도 않는다
-    if (l.members.empty() || l.ink_chars == 0 || std::abs(l.dir_y) > 0.01 || l.dir_x < 0) continue;
-    order.push_back(i);
-  }
+  for (int i = 0; i < static_cast<int>(lines.size()); ++i)
+    if (horizontal_line(lines[static_cast<std::size_t>(i)])) order.push_back(i);
   std::sort(order.begin(), order.end(), [&](int a, int b) {
     const auto& la = lines[static_cast<std::size_t>(a)];
     const auto& lb = lines[static_cast<std::size_t>(b)];
@@ -581,18 +724,35 @@ std::vector<AnalyzedParagraph> find_paragraphs(const PageAnalysis& analysis,
     if (std::abs(la.baseline - lb.baseline) > 1e-6) return la.baseline > lb.baseline;
     return la.ink_left < lb.ink_left;
   });
-  std::vector<Open> open;
+  return order;
+}
+
+struct OpenParagraph {
+  AnalyzedParagraph para;
+  int container = -1;
+  double last_baseline = 0.0, size = 0.0;
+  double lo = 0.0, hi = 0.0;  // 가로 범위 (잉크)
+  double first_right = 0.0, first_center = 0.0;
+  bool aligned = false;  // 둘째 줄에서 정렬을 정했다 (가운데·오른쪽 통과)
+  bool closed = false;
+};
+
+// 1차 통과 (#248): 왼쪽 정렬선
+std::vector<AnalyzedParagraph> find_left_paragraphs(const PageAnalysis& analysis,
+                                                    const std::vector<bool>& eligible) {
+  const auto& lines = analysis.lines;
+  std::vector<OpenParagraph> open;
   std::vector<AnalyzedParagraph> out;
-  const auto close = [&](Open& p) {
+  const auto close = [&](OpenParagraph& p) {
     if (p.closed) return;
     p.closed = true;
     if (p.para.lines.size() >= 2) out.push_back(p.para);
   };
-  for (const int i : order) {
+  for (const int i : reading_order(analysis)) {
     const auto& l = lines[static_cast<std::size_t>(i)];
     const bool ok = i < static_cast<int>(eligible.size()) && eligible[static_cast<std::size_t>(i)];
     const double em = std::max(l.size, 1.0);
-    Open* taken = nullptr;
+    OpenParagraph* taken = nullptr;
     for (auto& p : open) {
       if (p.closed || p.container != l.container) continue;
       const bool overlaps = l.ink_left < p.hi && l.ink_right > p.lo;
@@ -638,7 +798,7 @@ std::vector<AnalyzedParagraph> find_paragraphs(const PageAnalysis& analysis,
       continue;
     }
     if (!ok) continue;
-    Open p;
+    OpenParagraph p;
     p.para.lines = {i};
     p.para.first_left = p.para.left = l.ink_left;
     p.para.right = l.ink_right;
@@ -650,6 +810,140 @@ std::vector<AnalyzedParagraph> find_paragraphs(const PageAnalysis& analysis,
     open.push_back(std::move(p));
   }
   for (auto& p : open) close(p);
+  return out;
+}
+
+// 2차 통과 (#252): 왼쪽 문단에 들지 않은 줄을 오른쪽 끝선(우선) 또는 가운데선으로. 정렬은 둘째
+// 줄에서 정하고 이후 줄은 첫 줄의 그 선 ±0.5em. 왼쪽 문단 줄은 끼어든 "다른 줄" 로만 쓰인다.
+// 산문 확인: 마지막 줄을 뺀 모든 줄에 공백이 있어야 하고(숫자 열·표 칸), 그 줄들은 "꽉 찬" 줄이어야
+// 한다 — 다음 줄 첫 낱말이 그 줄 끝에 들어갈 수 없을 만큼 (줄바꿈으로 생긴 문단의 성질. 제목 + 다음
+// 줄, 표 머리 같은 우연한 가운데 정렬을 거른다)
+std::vector<AnalyzedParagraph> find_aligned_paragraphs(const PageAnalysis& analysis,
+                                                       const std::vector<bool>& eligible,
+                                                       const std::vector<bool>& in_left) {
+  const auto& lines = analysis.lines;
+  std::vector<OpenParagraph> open;
+  std::vector<AnalyzedParagraph> out;
+  const auto prose = [&](const AnalyzedParagraph& para) {
+    const double width = para.right - para.left;
+    for (std::size_t k = 0; k + 1 < para.lines.size(); ++k) {
+      const auto& line = lines[static_cast<std::size_t>(para.lines[k])];
+      if (line.text.find(U' ') == std::u32string::npos) return false;
+      const auto& next = lines[static_cast<std::size_t>(para.lines[k + 1])];
+      const std::size_t word = std::min(next.text.find(U' '), next.text.size());
+      const double next_width = next.ink_right - next.ink_left;
+      const double first_word = next.text.empty() ? 0.0
+                                                  : next_width * static_cast<double>(word) /
+                                                        static_cast<double>(next.text.size());
+      const double em = std::max(line.size, 1.0);
+      if ((line.ink_right - line.ink_left) + 0.25 * em + first_word < width - 0.5 * em)
+        return false;
+    }
+    return true;
+  };
+  const auto close = [&](OpenParagraph& p) {
+    if (p.closed) return;
+    p.closed = true;
+    if (p.para.lines.size() >= 2 && prose(p.para)) out.push_back(p.para);
+  };
+  const auto at = [](const std::vector<bool>& v, int i) {
+    return i < static_cast<int>(v.size()) && v[static_cast<std::size_t>(i)];
+  };
+  for (const int i : reading_order(analysis)) {
+    const auto& l = lines[static_cast<std::size_t>(i)];
+    const bool ok = at(eligible, i) && !at(in_left, i);
+    const double em = std::max(l.size, 1.0);
+    const double center = 0.5 * (l.ink_left + l.ink_right);
+    OpenParagraph* taken = nullptr;
+    AnalyzedAlign chosen = AnalyzedAlign::kLeft;
+    for (auto& p : open) {
+      if (p.closed || p.container != l.container) continue;
+      const bool overlaps = l.ink_left < p.hi && l.ink_right > p.lo;
+      const double delta = p.last_baseline - l.baseline;
+      if (delta > 2.5 * std::max(p.size, em)) {
+        close(p);
+        continue;
+      }
+      bool fits = ok && taken == nullptr && delta > 0.0 && overlaps &&
+                  std::abs(l.size - p.size) <= 0.1 * p.size;
+      AnalyzedAlign align = p.para.align;
+      if (fits) {
+        const bool right_ok = std::abs(l.ink_right - p.first_right) <= 0.5 * em;
+        const bool center_ok = std::abs(center - p.first_center) <= 0.5 * em;
+        if (!p.aligned) {
+          fits = delta >= 1.0 * p.size && (right_ok || center_ok);
+          align = right_ok ? AnalyzedAlign::kRight : AnalyzedAlign::kCenter;
+        } else {
+          fits = std::abs(delta - p.para.leading) <= 0.1 * p.para.leading &&
+                 (p.para.align == AnalyzedAlign::kRight ? right_ok : center_ok);
+        }
+      }
+      if (fits) {
+        taken = &p;
+        chosen = align;
+      } else if (overlaps && delta > 0.0) {
+        close(p);
+      }
+    }
+    if (taken != nullptr) {
+      auto& p = *taken;
+      const double delta = p.last_baseline - l.baseline;
+      const std::size_t n = p.para.lines.size();
+      p.para.leading =
+          n == 1 ? delta
+                 : (p.para.leading * static_cast<double>(n - 1) + delta) / static_cast<double>(n);
+      p.para.align = chosen;
+      p.aligned = true;
+      p.para.lines.push_back(i);
+      p.para.left = std::min(p.para.left, l.ink_left);
+      p.para.first_left = p.para.left;
+      p.para.right = std::max(p.para.right, l.ink_right);
+      p.last_baseline = l.baseline;
+      p.lo = std::min(p.lo, l.ink_left);
+      p.hi = std::max(p.hi, l.ink_right);
+      continue;
+    }
+    if (!ok) continue;
+    OpenParagraph p;
+    p.para.lines = {i};
+    p.para.first_left = p.para.left = l.ink_left;
+    p.para.right = l.ink_right;
+    p.container = l.container;
+    p.last_baseline = l.baseline;
+    p.size = l.size;
+    p.lo = l.ink_left;
+    p.hi = l.ink_right;
+    p.first_right = l.ink_right;
+    p.first_center = center;
+    open.push_back(std::move(p));
+  }
+  for (auto& p : open) close(p);
+  return out;
+}
+
+}  // namespace
+
+std::vector<AnalyzedParagraph> find_paragraphs(const PageAnalysis& analysis,
+                                               const std::vector<bool>& eligible) {
+  std::vector<AnalyzedParagraph> out = find_left_paragraphs(analysis, eligible);
+  // 두 줄인데 첫 줄이 들어가 있고 두 줄의 오른쪽 끝이 같으면 들여쓴 왼쪽 문단이 아니라 오른쪽
+  // 맞춤의 앞 두 줄이다 (오른쪽 맞춤 셋째 줄은 왼쪽이 달라 1차에서 끊긴다) — 2차 통과에 넘긴다. 세
+  // 줄 이상은 마지막 줄이 우연히 오른쪽 끝에 닿은 양쪽 맞춤일 수 있어 그대로 둔다
+  std::erase_if(out, [&](const AnalyzedParagraph& para) {
+    if (para.lines.size() != 2) return false;
+    const auto& first = analysis.lines[static_cast<std::size_t>(para.lines.front())];
+    const double em = std::max(first.size, 1.0);
+    if (para.first_left - para.left <= 0.5 * em) return false;
+    for (const int i : para.lines)
+      if (std::abs(analysis.lines[static_cast<std::size_t>(i)].ink_right - para.right) > 0.5 * em)
+        return false;
+    return true;
+  });
+  std::vector<bool> in_left(analysis.lines.size(), false);
+  for (const auto& para : out)
+    for (const int i : para.lines) in_left[static_cast<std::size_t>(i)] = true;
+  for (auto& para : find_aligned_paragraphs(analysis, eligible, in_left))
+    out.push_back(std::move(para));
   std::sort(out.begin(), out.end(),
             [&](const auto& a, const auto& b) { return a.lines.front() < b.lines.front(); });
   return out;
