@@ -20,8 +20,10 @@
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPlainTextEdit>
+#include <QPushButton>
 #include <QStatusBar>
 #include <QTimer>
+#include <cmath>
 #include <filesystem>
 #include <gtest/gtest.h>
 
@@ -387,6 +389,28 @@ TEST_F(TextLineToolTest, TripleClickSelectsParagraphAndEditReflows) {
   ASSERT_TRUE(wait_text_contains(0, QStringLiteral("Again.")));
 }
 
+// 겹침 확인 창(#248·#252)의 단추: push = "아래 내용 내리기"(objectName paragraph_push_below),
+// 아니면 "그래도 넣기"(내리기가 아닌 AcceptRole). 내리기 단추가 켜져 있었는지 enabled 에 담는다
+void answer_overlap(bool push, bool* answered, bool* push_enabled = nullptr, bool* seen = nullptr) {
+  when_dialog("paragraph_overlap_confirm", [push, answered, push_enabled, seen](QWidget* w) {
+    auto* box = qobject_cast<QMessageBox*>(w);
+    if (box == nullptr) return;
+    if (seen != nullptr) *seen = true;
+    auto* push_button = box->findChild<QPushButton*>(QStringLiteral("paragraph_push_below"));
+    if (push_enabled != nullptr) *push_enabled = push_button != nullptr && push_button->isEnabled();
+    for (QAbstractButton* button : box->buttons()) {
+      const bool is_push = button == push_button;
+      if (push ? !is_push : (is_push || box->buttonRole(button) != QMessageBox::AcceptRole))
+        continue;
+      if (!button->isEnabled()) break;
+      if (answered != nullptr) *answered = true;
+      button->click();
+      return;
+    }
+    box->reject();  // 누를 단추가 없다 (내리기가 꺼져 있다) — 테스트가 answered 로 실패를 본다
+  });
+}
+
 // 늘어난 문단이 아래 사각형과 겹치면 묻는다: 취소 = 그대로, 그래도 넣기 = 적용
 TEST_F(TextLineToolTest, ParagraphOverlapAsksBeforePlacing) {
   using onpdf::test::answer_message_box;
@@ -425,11 +449,65 @@ TEST_F(TextLineToolTest, ParagraphOverlapAsksBeforePlacing) {
   ASSERT_TRUE(view()->selected_line().has_value());
   asked = false;
   answer_text();
-  answer_message_box("paragraph_overlap_confirm", QMessageBox::AcceptRole, &asked);
+  answer_overlap(false, &asked);
   QKeyEvent again(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
   QApplication::sendEvent(view(), &again);
   ASSERT_TRUE(spin_until([&] { return asked; }));
   ASSERT_TRUE(spin_until([&] { return idle() && window_.edit_controller()->can_undo(); }));
+}
+
+// #252: 겹침 확인 창의 "아래 내용 내리기" → 같은 단의 아래 글이 내려가고, 실행 취소 한 번에
+// 원래대로. 아래에 주석이 있는 문단은 단추가 꺼져 있다
+TEST_F(TextLineToolTest, ParagraphOverlapOffersPushBelow) {
+  open_copy("text-paragraphs-flow.pdf");
+  ASSERT_TRUE(wait_lines(0));
+  ASSERT_TRUE(spin_until([&] { return view()->text_index(0) != nullptr; }));
+  const auto below_y = [&]() -> double {
+    const engine::TextLineInfo* l = line_containing(0, QStringLiteral("Helvetica line below"));
+    return l != nullptr ? l->bbox.y : -1.0;
+  };
+  const double before = below_y();
+  ASSERT_GT(before, 0.0);
+  const auto edit_paragraph = [&](const QString& needle, const QString& extra, bool push,
+                                  bool* push_enabled) {
+    const engine::TextLineInfo* found = line_containing(0, needle);
+    ASSERT_NE(found, nullptr) << needle.toStdString();
+    const engine::TextLineInfo line = *found;
+    window_.tool_action(AnnotationTool::kText)->trigger();
+    click(center_of(0, line));
+    ASSERT_TRUE(view()->selected_line().has_value());
+    window_.findChild<QAction*>(QStringLiteral("select_paragraph"))->trigger();
+    ASSERT_TRUE(view()->selected_line()->paragraph);
+    const QString longer = QString::fromStdString(line.paragraph->text) + extra;
+    when_dialog("text_input", [&](QWidget* w) {
+      auto* edit = w->findChild<QPlainTextEdit*>(QStringLiteral("note_text"));
+      ASSERT_NE(edit, nullptr);
+      edit->setPlainText(longer);
+      static_cast<AnnotationDialog*>(w)->accept();
+    });
+    bool seen = false;
+    answer_overlap(push, nullptr, push_enabled, &seen);
+    QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+    QApplication::sendEvent(view(), &enter);
+    ASSERT_TRUE(spin_until([&] { return seen; }));
+    ASSERT_TRUE(wait_idle());
+  };
+  bool enabled = false;
+  edit_paragraph(QStringLiteral("quick brown fox jumps over"),
+                 QStringLiteral(" while the paragraph wraps to the same width"), true, &enabled);
+  EXPECT_TRUE(enabled);
+  ASSERT_TRUE(spin_until([&] { return idle() && window_.edit_controller()->can_undo(); }));
+  EXPECT_TRUE(spin_until([&] { return idle() && below_y() > before + 10.0; }))
+      << "아래 글이 내려갔다";
+  window_.edit_controller()->undo();
+  EXPECT_TRUE(spin_until([&] { return idle() && std::abs(below_y() - before) < 0.01; }))
+      << "실행 취소 한 번에 원래대로";
+  // 아래에 주석: 단추가 꺼져 있다
+  enabled = true;
+  edit_paragraph(QStringLiteral("Paragraph with a note"),
+                 QStringLiteral(" and the quick brown fox jumps over the lazy dog"), true,
+                 &enabled);
+  EXPECT_FALSE(enabled);
 }
 
 // #73: 카탈로그에 원본 글꼴과 같은 이름이 있으면 그 글꼴(CFF 포함)로, 없으면 번들로

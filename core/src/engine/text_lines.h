@@ -86,8 +86,11 @@ struct AnalyzedImage {
 };
 
 // 문단 (#248): 같은 컨테이너의 가로 줄 2개 이상 — 왼쪽 정렬선(첫 줄 들여쓰기 허용)·일정한 행간·
-// 비슷한 크기. 좌표는 쪽 사용자 좌표 (진행 방향 = x)
+// 비슷한 크기. 왼쪽 문단에 들지 않은 줄은 오른쪽 끝선 또는 가운데선으로도 묶는다(#252, 들여쓰기
+// 없음). 좌표는 쪽 사용자 좌표 (진행 방향 = x)
+enum class AnalyzedAlign { kLeft, kCenter, kRight };
 struct AnalyzedParagraph {
+  AnalyzedAlign align = AnalyzedAlign::kLeft;
   std::vector<int> lines;   // PageAnalysis::lines index (위 → 아래)
   double left = 0.0;        // 둘째 줄부터의 왼쪽 (잉크)
   double first_left = 0.0;  // 첫 줄 왼쪽 (잉크)
@@ -109,6 +112,12 @@ struct PageAnalysis {
 // 문단 찾기 (#248). eligible[i] 가 false 인 줄은 문단이 되지 않고 사이에 끼면 문단을 끊는다
 std::vector<AnalyzedParagraph> find_paragraphs(const PageAnalysis& analysis,
                                                const std::vector<bool>& eligible);
+
+// 객체 글의 옛 방식(FPDFTextObj_GetText — 호출마다 쪽 전체 글자를 훑는다). 분석은 한 번 훑기
+// (ObjectTexts, #252)를 쓰고, 이것은 둘이 같은지 보는 검사에만 쓴다
+std::u32string object_text_reference(FPDF_PAGEOBJECT obj, FPDF_TEXTPAGE text_page);
+// 쪽의 모든 텍스트 객체(Form 안 포함)에서 한 번 훑기 글 ≠ 옛 방식 글인 객체 수 (테스트용)
+int count_object_text_mismatches(FPDF_PAGE page, FPDF_TEXTPAGE text_page);
 
 // 쪽 전체 분석. text_page 는 호출자가 연 FPDFText 페이지
 PageAnalysis analyze_page(FPDF_PAGE page, FPDF_TEXTPAGE text_page);

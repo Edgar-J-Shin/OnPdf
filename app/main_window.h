@@ -307,7 +307,8 @@ class MainWindow : public QMainWindow {
   bool run_paragraph_replace(int page, const std::string& id, std::optional<QString> text,
                              std::optional<double> size, std::optional<engine::Color> color,
                              const std::vector<engine::TextRunInfo>& runs, const QString& probe,
-                             bool allow_overlap = false);
+                             bool allow_overlap = false, bool push_below = false);
+  [[nodiscard]] static QString push_refusal_text(std::string_view reason);
   bool edit_paragraph_text(int page, const std::string& id, const QString& current,
                            const std::vector<engine::TextRunInfo>& runs);
   struct PendingParagraph {  // 겹침으로 거절된 문단 수정을 확인 뒤 다시 실행 (#248)

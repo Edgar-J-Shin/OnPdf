@@ -310,7 +310,7 @@ void ReplaceTextLineCommand::discard(engine::EditableDocument& doc) noexcept {
 ReplaceParagraphCommand::ReplaceParagraphCommand(
     int page, std::string paragraph_id, std::optional<std::string> utf8, std::optional<double> size,
     std::optional<engine::Color> color, std::shared_ptr<const FontFace> fallback_face,
-    std::vector<std::shared_ptr<const FontFace>> run_faces, bool allow_overlap)
+    std::vector<std::shared_ptr<const FontFace>> run_faces, bool allow_overlap, bool push_below)
     : page_(page),
       id_(std::move(paragraph_id)),
       utf8_(std::move(utf8)),
@@ -318,7 +318,8 @@ ReplaceParagraphCommand::ReplaceParagraphCommand(
       color_(color),
       face_(std::move(fallback_face)),
       run_faces_(std::move(run_faces)),
-      allow_overlap_(allow_overlap) {
+      allow_overlap_(allow_overlap),
+      push_below_(push_below) {
   if (color_) color_->a = 255;
 }
 
@@ -412,7 +413,7 @@ Result<engine::ChangeSet> ReplaceParagraphCommand::execute(engine::EditableDocum
         return it == table.end() ? 0.0 : it->second;
       },
       [&](int source) { return runs[static_cast<std::size_t>(source)].font_size * ratio; },
-      info->width, info->first_indent, info->justified);
+      info->width, info->first_indent, info->alignment);
   if (laid.pieces.empty()) return make_error(ErrorCode::kInvalidArgument, "empty text");
   engine::ParagraphReplacement replacement;
   replacement.line_count = laid.lines;
@@ -420,6 +421,7 @@ Result<engine::ChangeSet> ReplaceParagraphCommand::execute(engine::EditableDocum
   replacement.size = size_;
   replacement.color = color_;
   replacement.allow_overlap = allow_overlap_;
+  replacement.push_below = push_below_;
   replacement.text = utf8_ ? *utf8_ : info->text;
   std::map<int, std::vector<std::size_t>> fallback_pieces;
   for (const LaidPiece& p : laid.pieces) {
@@ -491,6 +493,10 @@ bool ReplaceParagraphCommand::merge_with(const Command& next) {
   if (other->page_ != page_ || box_.empty() || other->id_ != box_) return false;
   if (other->size_) size_ = other->size_;
   if (other->color_) color_ = other->color_;
+  // 다시 실행은 첫 명령의 수술 전 상태에서 합친 값으로 한 번에 — 뒤 명령이 겹침을 허락했거나 아래
+  // 내용을 내렸으면 같이 (#252)
+  allow_overlap_ = allow_overlap_ || other->allow_overlap_;
+  push_below_ = push_below_ || other->push_below_;
   box_ = other->box_;
   used_fallback_ = other->used_fallback_;
   fallback_runs_ = other->fallback_runs_;

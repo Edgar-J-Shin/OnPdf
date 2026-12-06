@@ -14,6 +14,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace onpdf::engine {
@@ -63,8 +64,12 @@ struct TextLineInfo {
   std::shared_ptr<const TextParagraphInfo> paragraph;
 };
 
-// 문단 (#248): 왼쪽 정렬선·일정한 행간·비슷한 크기로 이어진 2줄 이상의 가로 줄. 글을 고치면 문단
-// 폭 안에서 다시 줄바꿈한다. 거리는 쪽 포인트(진행 방향·직각 방향)
+// 문단 정렬 (#248 왼쪽·양쪽, #252 가운데·오른쪽). 마크 align = l|j|c|r
+enum class ParagraphAlign { kLeft, kJustified, kCenter, kRight };
+
+// 문단 (#248): 정렬선(왼쪽 — 첫 줄 들여쓰기 허용 — 또는 오른쪽·가운데, #252)·일정한 행간·비슷한
+// 크기로 이어진 2줄 이상의 가로 줄. 글을 고치면 문단 폭 안에서 다시 줄바꿈해 같은 정렬로 놓는다.
+// 거리는 쪽 포인트(진행 방향·직각 방향)
 struct TextParagraphInfo {
   std::string
       id;  // "q:<첫 줄 id>/<줄 수>" 또는 문단으로 고친 OnPdf 상자 id (같은 문서 바이트에서만)
@@ -72,10 +77,10 @@ struct TextParagraphInfo {
   Rect bbox;                      // 쪽 포인트
   std::string text;               // 줄을 공백으로 이은 글 (강제 줄바꿈은 '\n' — 고친 상자만)
   std::vector<TextRunInfo> runs;  // 문단 구간 (줄 경계에서 같은 서식이면 하나로)
-  double width = 0.0;             // 문단 폭 (왼쪽 → 가장 긴 줄의 잉크 끝)
-  double first_indent = 0.0;      // 첫 줄 들여쓰기 (음수 없음)
+  double width = 0.0;             // 문단 폭 (가장 왼쪽 → 가장 긴 줄의 잉크 끝)
+  double first_indent = 0.0;      // 첫 줄 들여쓰기 (음수 없음, 왼쪽·양쪽 맞춤만)
   double leading = 0.0;           // 행간 (기준선 사이)
-  bool justified = false;         // 양쪽 맞춤
+  ParagraphAlign alignment = ParagraphAlign::kLeft;
   int line_count = 0;
   std::string font_name;  // 첫 구간 (콤보·안내용)
   double font_size = 0.0;
@@ -125,9 +130,32 @@ struct ParagraphReplacement {
   std::optional<double> size;   // 첫 구간 기준 유효 크기 (모든 구간에 같은 비율)
   std::optional<Color> color;   // RGB (모든 구간)
   bool allow_overlap =
-      false;         // false 면 새로 늘어난 영역이 다른 내용과 겹칠 때 "paragraph-overlaps"
+      false;  // false 면 새로 늘어난 영역이 다른 내용과 겹칠 때 kParagraphOverlaps (아래 참고)
+  // 문단이 아래로 늘어난 만큼 같은 단의 아래 내용(쪽 직속 글·이미지·Form·경로·셰이딩)을 함께
+  // 내린다 (#252). 원본 콘텐츠는 제자리 수술(Td 보정·q cm Q 감싸기)이라 그대로 그려진다. 못 하면
+  // kUnsupported "paragraph-push:<사유>"
+  bool push_below = false;
   std::string text;  // 문단 전체 글 (box_text)
 };
+
+// 문단 겹침 오류 (kInvalidState): "paragraph-overlaps" 이면 아래 내용 내리기(push_below)가
+// 가능하고, "paragraph-overlaps:<사유>" 이면 불가 (#252). 사유: push-no-growth(아래로 늘지 않았다)
+// · push-overflows-page · push-annotations(옮길 띠에 주석·폼 칸) · push-collides(옮긴 내용이 다른
+// 내용과 새로 겹친다) · push-unsupported(옮길 수 없는 콘텐츠)
+inline constexpr std::string_view kParagraphOverlaps = "paragraph-overlaps";
+inline constexpr std::string_view kParagraphPushPrefix = "paragraph-push:";
+struct ParagraphOverlap {
+  bool push_possible = false;
+  std::string push_refusal;  // push_possible 이 false 일 때
+};
+[[nodiscard]] inline std::optional<ParagraphOverlap> parse_paragraph_overlap(
+    std::string_view message) {
+  if (!message.starts_with(kParagraphOverlaps)) return std::nullopt;
+  const std::string_view rest = message.substr(kParagraphOverlaps.size());
+  if (rest.empty()) return ParagraphOverlap{true, {}};
+  if (rest.front() != ':') return std::nullopt;
+  return ParagraphOverlap{false, std::string(rest.substr(1))};
+}
 
 using DocumentStateId = std::uint64_t;  // 0 = 없음. 수술 전 문서 바이트를 가리킨다
 

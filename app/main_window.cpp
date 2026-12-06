@@ -931,18 +931,36 @@ void MainWindow::on_edit_failed(onpdf::ErrorCode code, const QString& message) {
   if (pending_paragraph_) {  // 문단 리플로우 (#248)
     PendingParagraph pending = std::move(*pending_paragraph_);
     pending_paragraph_.reset();
-    if (message == QLatin1String("paragraph-overlaps")) {
+    const std::string text = message.toStdString();
+    if (auto overlap = engine::parse_paragraph_overlap(text)) {
       QMessageBox box(QMessageBox::Question, tr("Edit Paragraph"),
                       tr("The edited paragraph is longer and overlaps the content below it."),
                       QMessageBox::NoButton, this);
       box.setObjectName(QStringLiteral("paragraph_overlap_confirm"));
+      // 아래 내용 내리기 (#252): 못 하면 단추를 끄고 이유를 보인다
+      QPushButton* push = box.addButton(tr("Move Content Down"), QMessageBox::AcceptRole);
+      push->setObjectName(QStringLiteral("paragraph_push_below"));
       QPushButton* go = box.addButton(tr("Place Anyway"), QMessageBox::AcceptRole);
       QPushButton* cancel = box.addButton(tr("Cancel"), QMessageBox::RejectRole);
-      box.setDefaultButton(cancel);
+      if (overlap->push_possible) {
+        box.setInformativeText(
+            tr("Move Content Down shifts the text and images below the paragraph in the same "
+               "column by the added height."));
+        box.setDefaultButton(push);
+      } else {
+        push->setEnabled(false);
+        box.setInformativeText(push_refusal_text(overlap->push_refusal));
+        box.setDefaultButton(cancel);
+      }
       box.exec();
-      if (box.clickedButton() == go)
+      if (box.clickedButton() == push || box.clickedButton() == go)
         run_paragraph_replace(pending.page, pending.id, pending.text, pending.size, pending.color,
-                              pending.runs, pending.probe, true);
+                              pending.runs, pending.probe, box.clickedButton() == go,
+                              box.clickedButton() == push);
+      return;
+    }
+    if (text.starts_with(engine::kParagraphPushPrefix)) {
+      show_transient(push_refusal_text(text.substr(engine::kParagraphPushPrefix.size())));
       return;
     }
     if (message == QLatin1String("paragraph-overflows-page")) {
@@ -2037,7 +2055,19 @@ void MainWindow::on_text_line_selected(bool has, int, const engine::TextLineInfo
     const auto& para = *info.paragraph;
     QStringList parts;
     parts << tr("Paragraph") << tr("%n line(s)", nullptr, para.line_count);
-    if (para.justified) parts << tr("justified");
+    switch (para.alignment) {  // #252
+      case engine::ParagraphAlign::kJustified:
+        parts << tr("justified");
+        break;
+      case engine::ParagraphAlign::kCenter:
+        parts << tr("centered");
+        break;
+      case engine::ParagraphAlign::kRight:
+        parts << tr("right-aligned");
+        break;
+      case engine::ParagraphAlign::kLeft:
+        break;
+    }
     if (para.runs.size() > 1)
       parts << tr("%n style run(s)", nullptr, static_cast<int>(para.runs.size()));
     parts << QString::fromStdString(para.text).left(60);
@@ -2172,20 +2202,34 @@ void MainWindow::announce_line_edit() {
     show_transient(std::exchange(pending_line_notice_, QString()));
 }
 
+// 아래 내용 내리기를 할 수 없는 이유 (#252, engine::parse_paragraph_overlap 의 사유)
+QString MainWindow::push_refusal_text(std::string_view reason) {
+  if (reason == "push-overflows-page")
+    return tr("Moving the content below down would push it off the page.");
+  if (reason == "push-annotations")
+    return tr("Comments or form fields below the paragraph cannot be moved with it.");
+  if (reason == "push-collides")
+    return tr("The moved content would overlap other content on the page.");
+  if (reason == "push-no-growth")
+    return tr("The paragraph overlaps content beside it, not below it.");
+  return tr("Some of the content below the paragraph cannot be moved.");
+}
+
 bool MainWindow::run_paragraph_replace(int page, const std::string& id, std::optional<QString> text,
                                        std::optional<double> size,
                                        std::optional<engine::Color> color,
                                        const std::vector<engine::TextRunInfo>& runs,
-                                       const QString& probe, bool allow_overlap) {
+                                       const QString& probe, bool allow_overlap, bool push_below) {
   if (!text_edits_allowed_ || text_font_ == nullptr) return false;
   if (!warn_signature_once()) return false;
   RunFonts fonts = run_fonts_for(runs, probe);
-  if (!allow_overlap && !confirm_run_fonts(fonts.missing)) return false;
+  // 겹침 확인 뒤 다시 실행할 때는 글꼴 확인을 다시 묻지 않는다
+  if (!allow_overlap && !push_below && !confirm_run_fonts(fonts.missing)) return false;
   std::optional<std::string> utf8;
   if (text) utf8 = text->toUtf8().toStdString();
   if (color) color->a = 255;
   auto command = std::make_shared<edit::ReplaceParagraphCommand>(
-      page, id, utf8, size, color, text_font_, std::move(fonts.faces), allow_overlap);
+      page, id, utf8, size, color, text_font_, std::move(fonts.faces), allow_overlap, push_below);
   pending_paragraph_ = PendingParagraph{page, id, text, size, color, runs, probe};
   pending_line_edit_ = command;
   if (!edit_->run(command)) {

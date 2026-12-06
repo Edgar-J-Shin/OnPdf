@@ -476,6 +476,54 @@ TEST(RenderRegression, ParagraphReflowedAndSavedPage) {
   onpdf::test::expect_bitmap_matches_png(*actual, expected_path, "text-paragraphs-p0-reflowed.png");
 }
 
+// 문단 리플로우 2차 (#252): 가운데·오른쪽 맞춤 문단을 고치고, 늘어난 왼쪽 문단이 아래 내용을 내린다
+TEST(RenderRegression, AlignedAndPushedParagraphsAfterSave) {
+  auto doc = PdfiumDocument::open(testdata("text-paragraphs-flow.pdf"));
+  ASSERT_TRUE(doc) << doc.error().message;
+  auto face = edit::FontFace::load(testdata("fonts") / "NotoSansKR-subset.ttf");
+  ASSERT_TRUE(face);
+  auto paragraph = [&](const char* needle) -> std::shared_ptr<const engine::TextParagraphInfo> {
+    auto lines = doc->text_lines(0);
+    EXPECT_TRUE(lines);
+    for (const auto& l : *lines)
+      if (l.text.find(needle) != std::string::npos) return l.paragraph;
+    return nullptr;
+  };
+  auto faces = [&](const engine::TextParagraphInfo& p) {
+    return std::vector<std::shared_ptr<const edit::FontFace>>(p.runs.size(), *face);
+  };
+  std::vector<std::unique_ptr<edit::ReplaceParagraphCommand>> done;
+  const auto run = [&](const char* needle, const std::string& extra, bool push) {
+    const auto p = paragraph(needle);
+    ASSERT_NE(p, nullptr) << needle;
+    auto cmd = std::make_unique<edit::ReplaceParagraphCommand>(
+        0, p->id, p->text + extra, std::nullopt, std::nullopt, *face, faces(*p), !push, push);
+    auto r = cmd->execute(*doc);
+    ASSERT_TRUE(r) << needle << ": " << r.error().message;
+    done.push_back(std::move(cmd));
+  };
+  run("the lazy dog when", " over the lazy dog", false);
+  run("and ends.", " over the lazy dog", false);
+  run("quick brown fox jumps over", " while the paragraph wraps to the same width again", true);
+  onpdf::test::ScopedTempDir dir;
+  const auto saved_path = dir / "flow.pdf";
+  ASSERT_TRUE(engine::save_document_safely(*doc, saved_path, {}));
+  auto reopened = PdfiumDocument::open(saved_path);
+  ASSERT_TRUE(reopened) << reopened.error().message;
+  RenderOptions options;
+  options.scale = 1.0f;
+  auto actual = reopened->render_page(0, options);
+  ASSERT_TRUE(actual) << actual.error().message;
+  const auto expected_path = testdata("expected") / "text-paragraphs-flow-p0-edited.png";
+  if (update_references()) {
+    ASSERT_TRUE(image::write_png(*actual, expected_path));
+    GTEST_SKIP() << "reference updated: " << expected_path;
+  }
+  onpdf::test::expect_bitmap_matches_png(*actual, expected_path,
+                                         "text-paragraphs-flow-p0-edited.png");
+  for (auto& cmd : done) cmd->discard(*doc);
+}
+
 // 이미지(#49): 투명 PNG(파란 사각형 위) + JPEG → 이동·크기 조절 → 저장 → 다시 열어 렌더
 TEST(RenderRegression, ImageAddedAndSavedPage) {
   auto doc = PdfiumDocument::open(testdata("simple.pdf"));

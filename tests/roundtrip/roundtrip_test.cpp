@@ -605,6 +605,54 @@ TEST(Roundtrip, ReflowedParagraphsSurviveSave) {
   }
 }
 
+// #252: 늘어난 문단이 아래 내용(배율 CTM 안 글·이미지·사각형·Form)을 내린 뒤 저장 → 렌더 동일, qpdf
+// 경고 없음, 내린 글의 줄을 다시 고칠 수 있다
+TEST(Roundtrip, PushedParagraphSurvivesSave) {
+  auto face = edit::FontFace::load(testdata("fonts") / "NotoSansKR-subset.ttf");
+  ASSERT_TRUE(face);
+  auto doc = PdfiumDocument::open(testdata("text-paragraphs-flow.pdf"));
+  ASSERT_TRUE(doc);
+  std::shared_ptr<const engine::TextParagraphInfo> para;
+  for (const auto& l : *doc->text_lines(0))
+    if (l.text.find("quick brown fox jumps over") != std::string::npos) para = l.paragraph;
+  ASSERT_NE(para, nullptr);
+  const std::vector<std::shared_ptr<const edit::FontFace>> faces(para->runs.size(), *face);
+  edit::ReplaceParagraphCommand cmd(0, para->id,
+                                    para->text + " while the paragraph wraps to the same width",
+                                    std::nullopt, std::nullopt, *face, faces, false, true);
+  auto done = cmd.execute(*doc);
+  ASSERT_TRUE(done) << done.error().message;
+  RenderOptions render;
+  render.scale = 1.0f;
+  auto before = doc->render_page(0, render);
+  ASSERT_TRUE(before);
+  ScopedTempDir dir;
+  const auto target_path = dir / "pushed.pdf";
+  auto saved = save_document_safely(*doc, target_path, {});
+  ASSERT_TRUE(saved) << saved.error().message;
+  auto check = engine::QpdfTools::check(target_path);
+  ASSERT_TRUE(check);
+  EXPECT_TRUE(check->warnings.empty());
+  auto reopened = PdfiumDocument::open(target_path);
+  ASSERT_TRUE(reopened);
+  auto after = reopened->render_page(0, render);
+  ASSERT_TRUE(after);
+  EXPECT_EQ(after->pixels, before->pixels);
+  const engine::TextLineInfo* moved = nullptr;
+  auto lines = reopened->text_lines(0);
+  ASSERT_TRUE(lines);
+  for (const auto& l : *lines)
+    if (l.text.starts_with("Helvetica line below")) moved = &l;
+  ASSERT_NE(moved, nullptr);
+  ASSERT_TRUE(moved->editable) << moved->reason;
+  edit::ReplaceTextLineCommand line(0, moved->id, std::string("Helvetica line moved down"),
+                                    std::nullopt, std::nullopt, *face);
+  auto edited = line.execute(*reopened);
+  ASSERT_TRUE(edited) << edited.error().message;
+  line.discard(*reopened);
+  cmd.discard(*doc);
+}
+
 // #73: 비임베딩 줄을 CFF 대체 글꼴로 고쳐 저장 → 규격(FontFile3) 변환 뒤에도 렌더·추출 동일, 다시
 // 열어 원본 글꼴로 재수정
 TEST(Roundtrip, CffLinesSurviveSave) {

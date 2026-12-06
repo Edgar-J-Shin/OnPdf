@@ -42,7 +42,8 @@ struct Line {
 LaidParagraph layout_paragraph(const std::vector<ParagraphStyleRun>& runs,
                                const std::function<double(int source, char32_t c)>& advance,
                                const std::function<double(int source)>& em, double width,
-                               double first_indent, bool justified) {
+                               double first_indent, engine::ParagraphAlign align) {
+  const bool justified = align == engine::ParagraphAlign::kJustified;
   // 1. 낱말로 나눈다
   std::vector<Word> words;
   bool pending_break = false;
@@ -144,6 +145,7 @@ LaidParagraph layout_paragraph(const std::vector<ParagraphStyleRun>& runs,
     double x = 0.0;
     int spaces_before = 0;
     bool first_piece = true;
+    const std::size_t line_begin = out.pieces.size();
     for (const Word& word : line.words) {
       for (std::size_t g = 0; g < word.glyphs.size(); ++g) {
         const Glyph& glyph = word.glyphs[g];
@@ -170,6 +172,13 @@ LaidParagraph layout_paragraph(const std::vector<ParagraphStyleRun>& runs,
         x += glyph.advance + out.line_tc[li];
         if (glyph.c == U' ') ++spaces_before;
       }
+    }
+    // 가운데·오른쪽 맞춤 (#252): 줄의 자연 폭(끝 공백 제외)을 남는 폭 안에서 옮긴다. 한 글자가
+    // 폭보다 넓어 넘치면 0
+    if (align == engine::ParagraphAlign::kCenter || align == engine::ParagraphAlign::kRight) {
+      const double slack = std::max(0.0, avail(li) - natural);
+      const double shift = align == engine::ParagraphAlign::kCenter ? slack / 2.0 : slack;
+      for (std::size_t k = line_begin; k < out.pieces.size(); ++k) out.pieces[k].x += shift;
     }
   }
   return out;

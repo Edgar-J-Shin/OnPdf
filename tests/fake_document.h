@@ -343,7 +343,8 @@ class FakeDocument final : public engine::EditableDocument {
     paragraphs_[page].push_back(std::move(info));
   }
   std::vector<engine::ParagraphReplacement> paragraph_edits;  // replace_paragraph 호출 기록
-  bool refuse_overlap = false;  // true 면 allow_overlap 없는 문단 교체를 "paragraph-overlaps" 로
+  bool refuse_overlap =
+      false;  // true 면 allow_overlap·push_below 없는 문단 교체를 "paragraph-overlaps" 로
   [[nodiscard]] Result<engine::TextParagraphInfo> text_paragraph(
       int page, std::string_view id) const override {
     if (auto it = paragraphs_.find(page); it != paragraphs_.end())
@@ -361,7 +362,7 @@ class FakeDocument final : public engine::EditableDocument {
   [[nodiscard]] Result<engine::LineEditResult> replace_paragraph(
       int page, std::string_view id, const engine::ParagraphReplacement& r) override {
     if (!valid(page)) return make_error(ErrorCode::kPageNotFound, "page");
-    if (refuse_overlap && !r.allow_overlap)
+    if (refuse_overlap && !r.allow_overlap && !r.push_below)
       return make_error(ErrorCode::kInvalidState, "paragraph-overlaps");
     auto found = text_paragraph(page, id);
     if (!found) return std::unexpected(found.error());
