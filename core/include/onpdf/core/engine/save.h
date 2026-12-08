@@ -53,6 +53,7 @@ struct SaveResult {
   bool fonts_converted = false;   // qpdf 재작성으로 CFF 글꼴을 규격대로 바꿨다 (#73)
   int form_appearances = 0;       // 임베딩 글꼴로 다시 그린 폼 위젯 수 (#163)
   bool security_changed = false;  // 출력 보안을 적용했다 (#181)
+  bool outline_written = false;   // 편집한 목차를 다시 썼다 (#256)
 };
 
 [[nodiscard]] Result<SaveResult> save_document_safely(const PdfiumDocument& doc,

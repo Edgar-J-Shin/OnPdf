@@ -1635,3 +1635,40 @@ def make_text_lines_type3() -> bytes:
     root = g.catalog(w, pages)
     info = g.info_dict(w, "Type3 and Korean CID lines")
     return w.write(root=root, info=info, file_id=g.file_id_for("text-lines-type3.pdf"))
+
+
+# ----------------------------------------------------------------- outline-edit (#256)
+
+
+def make_outline_edit(page_count: int = 4) -> bytes:
+    """목차 편집 픽스처: 원본 키 보존(색·굵게·사용자 키·이름 있는 목적지·GoTo·URI 액션)·닫힌 항목·한글 제목"""
+    w = PdfWriter()
+    pages = w.reserve()
+    helv = g.simple_font(w)
+    kids = []
+    for i in range(page_count):
+        c = w.stream(b"", content(_label(72, 720, 20, f"Outline edit - page {i + 1} of {page_count}"),
+                                  _border(*g.LETTER)))
+        kids.append(g.page(w, pages, g.LETTER, c, _helv_resources(helv)))
+    g.pages_tree(w, pages, kids)
+
+    outlines = w.reserve()
+    ch1, s11, s12, ch2, s21, link = (w.reserve() for _ in range(6))
+    w.set(ch1, b"<< /Title " + text_string("제 1 장 시작") + b" /Parent %d 0 R /First %d 0 R /Last %d 0 R"
+          b" /Count 2 /Next %d 0 R /Dest [%d 0 R /XYZ 0 792 null] /C [1 0 0] /F 2 >>"
+          % (outlines, s11, s12, ch2, kids[0]))
+    w.set(s11, b"<< /Title (1.1 Named destination) /Parent %d 0 R /Next %d 0 R /Dest (sec11) >>" % (ch1, s12))
+    w.set(s12, b"<< /Title (1.2 GoTo action) /Parent %d 0 R /Prev %d 0 R"
+          b" /A << /S /GoTo /D [%d 0 R /FitH 700] >> >>" % (ch1, s11, kids[2]))
+    w.set(ch2, b"<< /Title (Chapter 2) /Parent %d 0 R /Prev %d 0 R /Next %d 0 R /First %d 0 R /Last %d 0 R"
+          b" /Count -1 /Dest [%d 0 R /XYZ 0 792 null] /OnPdfTest (keep) >>"
+          % (outlines, ch1, link, s21, s21, kids[2]))
+    w.set(s21, b"<< /Title (2.1 Last page) /Parent %d 0 R /Dest [%d 0 R /XYZ 0 400 null] >>" % (ch2, kids[3]))
+    w.set(link, b"<< /Title (Link) /Parent %d 0 R /Prev %d 0 R /A << /S /URI /URI (https://example.com/) >> >>"
+          % (outlines, ch2))
+    # 보이는 항목: 장 1(열림) + 절 2 + 장 2(닫힘) + 링크 = 5
+    w.set(outlines, b"<< /Type /Outlines /First %d 0 R /Last %d 0 R /Count 5 >>" % (ch1, link))
+    names = w.add(b"<< /Dests << /Names [(sec11) [%d 0 R /XYZ 0 500 null]] >> >>" % kids[1])
+    root = g.catalog(w, pages, b" /Outlines %d 0 R /Names %d 0 R /PageMode /UseOutlines" % (outlines, names))
+    info = g.info_dict(w, "목차 편집 테스트")
+    return w.write(root=root, info=info, file_id=g.file_id_for("outline-edit.pdf"))

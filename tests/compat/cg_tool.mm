@@ -20,6 +20,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <string>
 #include <type_traits>
 #include <utility>
 
@@ -35,7 +36,7 @@ using CFPtr = std::unique_ptr<std::remove_pointer_t<T>, CFDeleter>;
 
 int usage() {
   std::fprintf(stderr, "usage: onpdf_cg_tool --version | render <pdf> <page> <dpi> <out.png> | "
-                       "text <pdf> <page> | info <pdf>  [--password P]\n");
+                       "text <pdf> <page> | info <pdf> | outline <pdf>  [--password P]\n");
   return 1;
 }
 
@@ -122,6 +123,30 @@ int info(const char* pdf, const char* password) {
   return 0;
 }
 
+// 목차 (#256): 전위 순서 "깊이|제목|쪽(1부터, 대상 없음 -)" — 제목의 개행·탭은 공백으로
+void print_outline(PDFDocument* doc, PDFOutline* parent, int depth) {
+  for (NSUInteger i = 0; i < parent.numberOfChildren; ++i) {
+    PDFOutline* child = [parent childAtIndex:i];
+    PDFPage* page = child.destination.page;
+    if (page == nil && [child.action isKindOfClass:[PDFActionGoTo class]])
+      page = static_cast<PDFActionGoTo*>(child.action).destination.page;
+    std::string title = child.label != nil ? child.label.UTF8String : "";
+    for (char& c : title)
+      if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+    const std::string where =
+        page == nil ? std::string("-") : std::to_string([doc indexForPage:page] + 1);
+    std::printf("%d|%s|%s\n", depth, title.c_str(), where.c_str());
+    print_outline(doc, child, depth + 1);
+  }
+}
+
+int outline_command(const char* pdf, const char* password) {
+  PDFDocument* doc = open_document(pdf, password);
+  if (doc == nil) return 2;
+  if (doc.outlineRoot != nil) print_outline(doc, doc.outlineRoot, 0);
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -142,6 +167,8 @@ int main(int argc, char** argv) {
     if (argc == 4 && std::strcmp(argv[1], "text") == 0)
       return text(argv[2], std::atoi(argv[3]), password);
     if (argc == 3 && std::strcmp(argv[1], "info") == 0) return info(argv[2], password);
+    if (argc == 3 && std::strcmp(argv[1], "outline") == 0)
+      return outline_command(argv[2], password);
     return usage();
   }
 }

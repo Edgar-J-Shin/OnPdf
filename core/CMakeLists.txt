@@ -14,6 +14,7 @@ add_library(onpdf_core STATIC
   src/engine/structure.cpp
   src/engine/qpdf_tools.cpp
   src/engine/cff_charset.cpp
+  src/engine/outline_overlay.cpp
   src/page_ranges.cpp
   src/image/png_io.cpp
   src/platform/fs_sync.cpp

@@ -499,6 +499,10 @@ void DocumentHandle::apply_change(const ChangeSet& change) {
   // 렌더 자식 재동기화 (#137): 세대를 먼저 올려 이후 타일 요청을 보류시키고, 워커가 현재 바이트를
   // 만들면 자식에 넘긴다. 바이트를 못 만들면 워커 렌더로 돌아간다
   if (!uses_render_process()) return;
+  // 목차만 바뀐 편집(#256)은 메모리 문서의 바이트를 바꾸지 않는다 — 자식에 다시 보낼 것이 없다
+  if (change.outline_changed && !change.structural && change.pages.empty() &&
+      change.new_sizes.empty())
+    return;
   const std::uint64_t generation = state_->render->begin_resync();
   std::weak_ptr<State> weak = state_;
   DocumentHandleAccess::post_document_task<std::vector<std::uint8_t>>(

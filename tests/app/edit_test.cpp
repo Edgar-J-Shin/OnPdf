@@ -609,12 +609,15 @@ TEST_F(PageOpsTest, OutlineReloadedAfterDeleteKeepsTab) {
   ASSERT_TRUE(
       spin_until([&] { return outline->outline() != nullptr && outline->row_count() > 0; }));
   const int rows_before = outline->row_count();
+  const view::Outline* before = outline->outline();
   window_.sidebar()->setCurrentWidget(thumbs());
   ASSERT_TRUE(window_.delete_pages({0}));
   ASSERT_TRUE(wait_idle());
-  // 재로드가 끝나면 새 스냅샷이 들어온다 (이전 스냅샷은 set_outline(nullptr) 로 비워진다)
-  ASSERT_TRUE(
-      spin_until([&] { return outline->outline() != nullptr && outline->row_count() > 0; }));
+  // 재로드가 끝나면 새 스냅샷이 들어온다 (편집 뒤 재로드는 옛 트리를 둔 채 바꿔 끼운다, #256)
+  ASSERT_TRUE(spin_until([&] {
+    return outline->outline() != nullptr && outline->outline() != before &&
+           outline->row_count() > 0;
+  }));
   EXPECT_EQ(outline->row_count(), rows_before);
   for (const auto& item : outline->outline()->items) {
     if (item.target && item.target->kind == view::LinkKind::kPage)

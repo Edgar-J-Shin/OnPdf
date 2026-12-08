@@ -692,6 +692,165 @@ int embed_form_appearances(QPDF& q, const std::vector<std::string>& fields,
 
 }  // namespace
 
+namespace {
+
+// ---------------------------------------------------------------- 목차 (#256)
+
+// PDFium CPDF_Dictionary::GetDictFor: 참조를 풀고 사전이면(스트림이면 그 사전) 돌려준다
+QPDFObjectHandle outline_dict_for(QPDFObjectHandle holder, const char* key) {
+  QPDFObjectHandle dict = holder.isStream() ? holder.getDict() : holder;
+  if (!dict.isDictionary()) return QPDFObjectHandle::newNull();
+  QPDFObjectHandle value = dict.getKey(key);
+  return value.isDictionary() || value.isStream() ? value : QPDFObjectHandle::newNull();
+}
+
+QPDFObjectHandle outline_item_dict(QPDFObjectHandle node) {
+  return node.isStream() ? node.getDict() : node;
+}
+
+// PDFium CPDF_Bookmark::GetTitle: ' ' 이하 코드는 공백
+std::string pdfium_outline_title(QPDFObjectHandle node) {
+  QPDFObjectHandle title = outline_item_dict(node).getKey("/Title");
+  if (!title.isString()) return {};
+  std::string text = title.getUTF8Value();
+  for (char& ch : text) {
+    const auto byte = static_cast<unsigned char>(ch);
+    if (byte < 0x80 && byte <= 0x20) ch = ' ';
+  }
+  return text;
+}
+
+// PDFium load_outline 과 같은 전위 순회. 순번 → 항목 핸들
+std::vector<QPDFObjectHandle> collect_outline(QPDF& q) {
+  std::vector<QPDFObjectHandle> items;
+  QPDFObjectHandle outlines = outline_dict_for(q.getRoot(), "/Outlines");
+  if (outlines.isNull()) return items;
+  struct Frame {
+    QPDFObjectHandle next;
+    int depth;
+  };
+  std::vector<Frame> stack;
+  std::set<QPDFObjGen> visited;
+  stack.push_back({outline_dict_for(outlines, "/First"), 0});
+  while (!stack.empty()) {
+    const std::size_t top = stack.size() - 1;
+    QPDFObjectHandle node = stack[top].next;
+    if (node.isNull()) {
+      stack.pop_back();
+      continue;
+    }
+    const QPDFObjGen og = node.getObjGen();
+    if (og.isIndirect() && !visited.insert(og).second) {  // 순환: 이 체인을 끊는다
+      stack.pop_back();
+      continue;
+    }
+    if (items.size() >= 100'000) break;
+    const int depth = stack[top].depth;
+    QPDFObjectHandle next = outline_dict_for(node, "/Next");
+    if (og.isIndirect() && next.isIndirect() && next.getObjGen() == og)
+      next = QPDFObjectHandle::newNull();
+    stack[top].next = next;
+    items.push_back(node);
+    QPDFObjectHandle child = outline_dict_for(node, "/First");
+    if (!child.isNull() && depth + 1 < 32) stack.push_back({child, depth + 1});
+  }
+  return items;
+}
+
+// 보이는 자손 수 (열린 하위는 그 아래까지)
+int visible_outline_items(const OutlinePlan& plan, int index) {
+  int count = 0;
+  for (int c : plan.items[static_cast<std::size_t>(index)].children) {
+    count += 1;
+    if (plan.items[static_cast<std::size_t>(c)].open) count += visible_outline_items(plan, c);
+  }
+  return count;
+}
+
+// 계획대로 /Outlines 를 다시 엮는다. 다시 쓴 항목 수
+int rewrite_outline(QPDF& q, const OutlinePlan& plan) {
+  const std::vector<QPDFObjectHandle> sources = collect_outline(q);
+  if (sources.size() != plan.source_titles.size())
+    throw std::runtime_error("outline mismatch: " + std::to_string(sources.size()) + " items, " +
+                             std::to_string(plan.source_titles.size()) + " expected");
+  for (std::size_t i = 0; i < sources.size(); ++i) {
+    if (pdfium_outline_title(sources[i]) != plan.source_titles[i])
+      throw std::runtime_error("outline mismatch at item " + std::to_string(i));
+  }
+  QPDFObjectHandle root = q.getRoot();
+  if (plan.roots.empty()) {
+    root.removeKey("/Outlines");
+    return 0;
+  }
+  const std::vector<QPDFPageObjectHelper> pages = QPDFPageDocumentHelper(q).getAllPages();
+  QPDFObjectHandle outlines = outline_dict_for(root, "/Outlines");
+  if (outlines.isNull() || !outlines.isIndirect() || outlines.isStream()) {
+    outlines = q.makeIndirectObject(QPDFObjectHandle::parse("<< /Type /Outlines >>"));
+    root.replaceKey("/Outlines", outlines);
+  }
+  std::vector<QPDFObjectHandle> made(plan.items.size());
+  for (std::size_t i = 0; i < plan.items.size(); ++i) {
+    const OutlinePlanItem& item = plan.items[i];
+    QPDFObjectHandle dict;
+    if (item.source >= 0) {
+      QPDFObjectHandle source = sources.at(static_cast<std::size_t>(item.source));
+      // 직접 사전·스트림 항목은 간접 사전 사본으로 (링크는 간접 참조여야 한다)
+      dict = source.isIndirect() && source.isDictionary()
+                 ? source
+                 : q.makeIndirectObject(outline_item_dict(source).shallowCopy());
+    } else {
+      dict = q.makeIndirectObject(QPDFObjectHandle::newDictionary());
+    }
+    if (item.title) dict.replaceKey("/Title", QPDFObjectHandle::newUnicodeString(*item.title));
+    if (item.dest) {
+      if (item.dest->page < 0 || item.dest->page >= static_cast<int>(pages.size()))
+        throw std::runtime_error("outline destination page out of range");
+      QPDFObjectHandle dest = QPDFObjectHandle::newArray();
+      dest.appendItem(pages[static_cast<std::size_t>(item.dest->page)].getObjectHandle());
+      dest.appendItem(QPDFObjectHandle::newName("/XYZ"));
+      dest.appendItem(QPDFObjectHandle::newReal(item.dest->left, 2, true));
+      dest.appendItem(QPDFObjectHandle::newReal(item.dest->top, 2, true));
+      dest.appendItem(QPDFObjectHandle::newNull());
+      dict.replaceKey("/Dest", dest);
+      dict.removeKey("/A");
+    } else if (item.clear_target) {
+      dict.removeKey("/Dest");
+      dict.removeKey("/A");
+    }
+    for (const char* key : {"/Parent", "/First", "/Last", "/Next", "/Prev", "/Count"})
+      dict.removeKey(key);
+    made[i] = dict;
+  }
+  auto link = [&](QPDFObjectHandle parent, const std::vector<int>& children) {
+    for (std::size_t k = 0; k < children.size(); ++k) {
+      QPDFObjectHandle child = made[static_cast<std::size_t>(children[k])];
+      child.replaceKey("/Parent", parent);
+      if (k > 0) child.replaceKey("/Prev", made[static_cast<std::size_t>(children[k - 1])]);
+      if (k + 1 < children.size())
+        child.replaceKey("/Next", made[static_cast<std::size_t>(children[k + 1])]);
+    }
+    parent.replaceKey("/First", made[static_cast<std::size_t>(children.front())]);
+    parent.replaceKey("/Last", made[static_cast<std::size_t>(children.back())]);
+  };
+  for (std::size_t i = 0; i < plan.items.size(); ++i) {
+    const OutlinePlanItem& item = plan.items[i];
+    if (item.children.empty()) continue;
+    link(made[i], item.children);
+    const int visible = visible_outline_items(plan, static_cast<int>(i));
+    made[i].replaceKey("/Count", QPDFObjectHandle::newInteger(item.open ? visible : -visible));
+  }
+  link(outlines, plan.roots);
+  int top_visible = 0;
+  for (int r : plan.roots) {
+    top_visible += 1;
+    if (plan.items[static_cast<std::size_t>(r)].open) top_visible += visible_outline_items(plan, r);
+  }
+  outlines.replaceKey("/Count", QPDFObjectHandle::newInteger(top_visible));
+  return static_cast<int>(plan.items.size());
+}
+
+}  // namespace
+
 Result<JobReport> QpdfTools::rewrite(const std::filesystem::path& input,
                                      const std::filesystem::path& output, std::string_view password,
                                      const RewriteOptions& options) {
@@ -702,7 +861,7 @@ Result<JobReport> QpdfTools::rewrite(const std::filesystem::path& input,
     return make_error(ErrorCode::kInvalidArgument, "output must differ from input");
   }
   const bool embed_forms = options.form_builder != nullptr && !options.form_fields.empty();
-  if (!options.convert_cff_keys.empty() || embed_forms || options.security) {
+  if (!options.convert_cff_keys.empty() || embed_forms || options.security || options.outline) {
     // 객체 모델 경로: 글꼴 사전을 고친 뒤 쓴다. QPDFWriter 는 트레일러에서 닿는 객체만 쓰므로
     // 미참조 폐기는 같다
     try {
@@ -716,6 +875,7 @@ Result<JobReport> QpdfTools::rewrite(const std::filesystem::path& input,
       if (embed_forms)
         report.form_appearances =
             embed_form_appearances(q, options.form_fields, *options.form_builder);
+      if (options.outline) report.outline_items = rewrite_outline(q, *options.outline);  // (#256)
       QPDFWriter w(q, path_to_utf8(output).c_str());
       w.setObjectStreamMode(qpdf_o_preserve);
       w.setPreserveEncryption(!options.security);
@@ -2330,6 +2490,16 @@ Result<SignatureScan> QpdfTools::scan_signatures(const std::vector<std::uint8_t>
   return with_memory_document(bytes, password, signatures_of);
 }
 
+Result<std::vector<std::string>> QpdfTools::outline_titles(const std::vector<std::uint8_t>& bytes,
+                                                           std::string_view password) {
+  return with_memory_document(bytes, password, [](QPDF& q) {
+    (void)QPDFPageDocumentHelper(q).getAllPages();  // 쪽 트리를 못 읽으면 재작성도 못 한다
+    std::vector<std::string> titles;
+    for (const auto& node : collect_outline(q)) titles.push_back(pdfium_outline_title(node));
+    return titles;
+  });
+}
+
 Result<DocumentScan> QpdfTools::scan_document(const std::vector<std::uint8_t>& bytes,
                                               std::string_view password) {
   return with_memory_document(bytes, password, [](QPDF& q) {
@@ -2343,6 +2513,13 @@ Result<DocumentScan> QpdfTools::scan_document(const std::vector<std::uint8_t>& b
     } catch (const std::exception&) {  // 호출자가 보수적으로(PDFium 원시 개수)
     }
     out.owner_password_matched = q.ownerPasswordMatched();  // (#185) 같은 파싱
+    try {  // (#256) 같은 파싱 — 못 읽으면 목차를 다시 쓸 수 없다
+      (void)QPDFPageDocumentHelper(q).getAllPages();
+      std::vector<std::string> titles;
+      for (const auto& node : collect_outline(q)) titles.push_back(pdfium_outline_title(node));
+      out.outline_titles = std::move(titles);
+    } catch (const std::exception&) {
+    }
     return out;
   });
 }
