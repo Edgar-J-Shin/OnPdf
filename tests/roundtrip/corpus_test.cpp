@@ -4,6 +4,7 @@
 // 0건". 파일이 없으면 SKIP, ONPDF_CORPUS_REQUIRED 가 설정돼 있으면(CI) FAIL.
 
 #include "onpdf/core/engine/pdfium_document.h"
+#include "onpdf/core/engine/save.h"
 
 #include "../manifest.h"
 #include "../test_support.h"
@@ -139,6 +140,44 @@ TEST_P(CorpusRoundtrip, ObjectTextsMatchReference) {
     auto mismatches = doc->debug_check_object_texts(page);
     ASSERT_TRUE(mismatches) << e.name << " p" << page << ": " << mismatches.error().message;
     EXPECT_EQ(*mismatches, 0) << e.name << " p" << page;
+  }
+}
+
+// 목차 편집(#256): 편집 가능한 문서마다 첫 항목 이름 바꾸기 + 최상위 항목 추가 → 저장 → 다시
+// 연 목차가 편집 결과와 같다 (원본 순번 대응·재작성·검증 경로 전체)
+TEST_P(CorpusRoundtrip, OutlineEditSurvivesSave) {
+  const CorpusEntry& e = GetParam();
+  const auto file = corpus_file(e);
+  if (!std::filesystem::is_regular_file(file) || e.expect == "invalid") GTEST_SKIP();
+  auto doc = PdfiumDocument::open(file, e.password);
+  ASSERT_TRUE(doc) << e.name;
+  auto before = doc->load_outline();
+  ASSERT_TRUE(before) << e.name;
+  if (!before->editable) GTEST_SKIP() << "outline not editable: " << before->edit_block;
+  if (!before->empty()) {
+    auto renamed = doc->set_outline_title(before->items.front().id, "편집됨 #256");
+    ASSERT_TRUE(renamed) << e.name << ": " << renamed.error().message;
+  }
+  OutlineInsert spec;
+  spec.title = "Added by OnPdf";
+  spec.target = OutlineTarget{doc->page_count() - 1, {0, 0}};
+  auto added = doc->add_outline_item(spec);
+  ASSERT_TRUE(added) << e.name << ": " << added.error().message;
+  auto expected = doc->load_outline();
+  ASSERT_TRUE(expected);
+  onpdf::test::ScopedTempDir dir;
+  const auto out = dir / "outline.pdf";
+  auto saved = save_document_safely(*doc, out, {});
+  ASSERT_TRUE(saved) << e.name << ": " << saved.error().message;
+  EXPECT_TRUE(saved->outline_written);
+  auto reopened = PdfiumDocument::open(out, e.password);
+  ASSERT_TRUE(reopened) << e.name;
+  auto actual = reopened->load_outline();
+  ASSERT_TRUE(actual);
+  ASSERT_EQ(actual->items.size(), expected->items.size()) << e.name;
+  for (std::size_t i = 0; i < actual->items.size(); ++i) {
+    EXPECT_EQ(actual->items[i].title, expected->items[i].title) << e.name << " #" << i;
+    EXPECT_EQ(actual->items[i].depth, expected->items[i].depth) << e.name << " #" << i;
   }
 }
 

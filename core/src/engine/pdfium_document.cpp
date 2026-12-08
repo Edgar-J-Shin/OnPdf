@@ -17,6 +17,7 @@
 
 #include "dest.h"
 #include "form_env.h"
+#include "outline_overlay.h"
 #include "text_lines.h"
 #include <algorithm>
 #include <cassert>
@@ -169,6 +170,12 @@ PdfiumDocument& PdfiumDocument::operator=(PdfiumDocument&& other) noexcept {
   owner_matched_ = other.owner_matched_;
   owner_checked_ = other.owner_checked_;
   ap_pending_ = std::move(other.ap_pending_);
+  outline_ = std::move(other.outline_);
+  outline_block_ = std::move(other.outline_block_);
+  scanned_outline_titles_ = std::move(other.scanned_outline_titles_);
+  outline_scanned_ = other.outline_scanned_;
+  page_ids_ = std::move(other.page_ids_);
+  next_page_id_ = other.next_page_id_;
   return *this;
 }
 
@@ -293,7 +300,8 @@ Result<void> PdfiumDocument::delete_pages(const std::vector<int>& pages) {
   if (auto ok = check_page_list(pages, count, "delete"); !ok) return ok;
   const int n = static_cast<int>(pages.size());
   if (count - n < 1) return make_error(ErrorCode::kInvalidArgument, "cannot delete all pages");
-  ensure_hazards();  // 쪽 번호가 바뀌기 전에 현재 바이트로 검사해 둔다 (#121)
+  ensure_hazards();   // 쪽 번호가 바뀌기 전에 현재 바이트로 검사해 둔다 (#121)
+  ensure_page_ids();  // (#256)
   // 내림차순으로 지워야 앞쪽 번호가 밀리지 않는다. FPDFPage_Delete 는 반환값이 없어 쪽 수로
   // 확인한다
   for (auto it = pages.rbegin(); it != pages.rend(); ++it) FPDFPage_Delete(doc_.get(), *it);
@@ -306,6 +314,8 @@ Result<void> PdfiumDocument::delete_pages(const std::vector<int>& pages) {
       new_index[static_cast<std::size_t>(old)] = next++;
   }
   remap_detached_pages(new_index);
+  for (auto it = pages.rbegin(); it != pages.rend(); ++it)  // (#256) 지운 쪽의 id 를 뺀다
+    page_ids_.erase(page_ids_.begin() + *it);
   return {};
 }
 
@@ -322,7 +332,8 @@ Result<void> PdfiumDocument::move_pages(const std::vector<int>& pages, int dest)
     return make_error(ErrorCode::kInvalidArgument,
                       "move: destination out of range: " + std::to_string(dest));
   }
-  ensure_hazards();  // (#121)
+  ensure_hazards();   // (#121)
+  ensure_page_ids();  // (#256)
   // 여기까지 검증했으므로 실패하면 PDFium 내부 문제다 (실패 시 문서가 불확정일 수 있다고 문서화되어
   // 있다)
   if (!FPDF_MovePages(doc_.get(), pages.data(), static_cast<unsigned long>(pages.size()), dest)) {
@@ -339,6 +350,11 @@ Result<void> PdfiumDocument::move_pages(const std::vector<int>& pages, int dest)
   for (int pos = 0; pos < count; ++pos)
     new_index[static_cast<std::size_t>(order[static_cast<std::size_t>(pos)])] = pos;
   remap_detached_pages(new_index);
+  std::vector<std::uint64_t> ids(page_ids_.size());  // (#256) 쪽 id 도 같은 순서로
+  for (int pos = 0; pos < count; ++pos)
+    ids[static_cast<std::size_t>(pos)] =
+        page_ids_[static_cast<std::size_t>(order[static_cast<std::size_t>(pos)])];
+  page_ids_ = std::move(ids);
   return {};
 }
 
@@ -363,8 +379,15 @@ Result<SnapshotId> PdfiumDocument::copy_pages_to_snapshot(const std::vector<int>
     const RenderHazard* h = hazard_for(p);
     hazards.emplace_back(h ? std::optional<RenderHazard>(*h) : std::nullopt);
   }
+  ensure_page_ids();  // (#256) 원래 쪽의 정체성을 담는다 — 삭제 취소가 되찾는다
+  std::vector<std::uint64_t> ids;
+  ids.reserve(pages.size());
+  for (int p : pages) ids.push_back(page_ids_[static_cast<std::size_t>(p)]);
   auto id = store_snapshot({}, std::move(snapshot));
-  if (id) snapshots_[*id].hazards = std::move(hazards);
+  if (id) {
+    snapshots_[*id].hazards = std::move(hazards);
+    snapshots_[*id].page_ids = std::move(ids);
+  }
   return id;
 }
 
@@ -384,15 +407,20 @@ Result<SnapshotId> PdfiumDocument::open_snapshot(const std::filesystem::path& fi
         hazards[static_cast<std::size_t>(h.page)] = std::move(h);
     }
   }
+  std::vector<std::uint64_t> ids(hazards.size());  // (#256) 새 쪽 정체성 — 삽입 다시 실행도 같다
+  for (auto& page_id : ids) page_id = next_page_id_++;
   auto id = store_snapshot(std::move(*data), std::move(*doc));
-  if (id) snapshots_[*id].hazards = std::move(hazards);
+  if (id) {
+    snapshots_[*id].hazards = std::move(hazards);
+    snapshots_[*id].page_ids = std::move(ids);
+  }
   return id;
 }
 
 Result<SnapshotId> PdfiumDocument::store_snapshot(std::vector<std::uint8_t> data,
                                                   ScopedDocument doc) {
   const SnapshotId id = next_snapshot_++;
-  snapshots_.emplace(id, Snapshot{std::move(data), std::move(doc), {}});
+  snapshots_.emplace(id, Snapshot{std::move(data), std::move(doc), {}, {}});
   return id;
 }
 
@@ -425,7 +453,8 @@ Result<void> PdfiumDocument::insert_from_snapshot(SnapshotId id, const std::vect
     n = static_cast<int>(src_pages.size());
   }
   if (n == 0) return make_error(ErrorCode::kInvalidArgument, "insert: source has no pages");
-  ensure_hazards();  // (#121)
+  ensure_hazards();   // (#121)
+  ensure_page_ids();  // (#256)
   const FPDF_BOOL ok =
       src_pages.empty() ? FPDF_ImportPagesByIndex(doc_.get(), source, nullptr, 0, at)
                         : FPDF_ImportPagesByIndex(doc_.get(), source, src_pages.data(),
@@ -438,6 +467,26 @@ Result<void> PdfiumDocument::insert_from_snapshot(SnapshotId id, const std::vect
   for (int old = 0; old < count; ++old)
     new_index[static_cast<std::size_t>(old)] = old < at ? old : old + n;
   remap_detached_pages(new_index);
+  // 쪽 id (#256): 스냅샷이 기억한 id 가 문서에 없으면 그대로 (삭제 취소·삽입 다시 실행), 있으면
+  // 새로
+  {
+    const auto& src_ids = it->second.page_ids;
+    std::vector<std::uint64_t> inserted;
+    inserted.reserve(static_cast<std::size_t>(n));
+    for (int k = 0; k < n; ++k) {
+      const int src = src_pages.empty() ? k : src_pages[static_cast<std::size_t>(k)];
+      std::uint64_t page_id = 0;
+      if (src >= 0 && src < static_cast<int>(src_ids.size())) {
+        const std::uint64_t remembered = src_ids[static_cast<std::size_t>(src)];
+        const bool present =
+            std::find(page_ids_.begin(), page_ids_.end(), remembered) != page_ids_.end() ||
+            std::find(inserted.begin(), inserted.end(), remembered) != inserted.end();
+        if (!present) page_id = remembered;
+      }
+      inserted.push_back(page_id != 0 ? page_id : next_page_id_++);
+    }
+    page_ids_.insert(page_ids_.begin() + at, inserted.begin(), inserted.end());
+  }
   // 끼운 쪽의 렌더 위험을 스냅샷에서 이식한다 (#121)
   const auto& src_hazards = it->second.hazards;
   for (int k = 0; k < n; ++k) {
@@ -1856,9 +1905,11 @@ int PdfiumDocument::signature_count() const {
       if (both->hazards)
         for (auto& h : *both->hazards) map.emplace(h.page, std::move(h));
       scan = both->signatures;
-      owner_matched_ = both->owner_password_matched;  // (#185) 같은 파싱
+      owner_matched_ = both->owner_password_matched;              // (#185) 같은 파싱
+      scanned_outline_titles_ = std::move(both->outline_titles);  // (#256) 같은 파싱
     }
-    owner_checked_ = true;  // qpdf 가 못 열었어도 다시 시도하지 않는다
+    outline_scanned_ = true;  // qpdf 가 못 열었으면 값 없음 = unwritable
+    owner_checked_ = true;    // qpdf 가 못 열었어도 다시 시도하지 않는다
     hazards_ = std::move(map);
   } else if (auto only = QpdfTools::scan_signatures(data_, password_)) {
     scan = *only;
@@ -2083,7 +2134,7 @@ Result<view::PageTextIndex> PdfiumDocument::load_text(int page_index) const {
   return text_page->extract(doc_.get(), page->get(), page_index);
 }
 
-Result<view::Outline> PdfiumDocument::load_outline() const {
+Result<view::Outline> PdfiumDocument::base_outline() const {
   PdfiumLibrary::assert_current_thread();
   view::Outline outline;
   FPDF_DOCUMENT doc = doc_.get();
@@ -2122,6 +2173,7 @@ Result<view::Outline> PdfiumDocument::load_outline() const {
     stack[top].next = FPDFBookmark_GetNextSibling(doc, node);
 
     view::OutlineItem item;
+    item.id = "s" + std::to_string(outline.size());  // (#256) 원본 전위 순번
     item.depth = depth;
     item.parent = parent;
     item.open = FPDFBookmark_GetCount(node) > 0;
@@ -2178,6 +2230,286 @@ Result<view::Outline> PdfiumDocument::load_outline() const {
   }
   outline.build_position_index();
   return outline;
+}
+
+// ---------------------------------------------------------------- 목차 편집 (#256)
+
+void PdfiumDocument::ensure_page_ids() const {
+  const auto count = static_cast<std::size_t>(std::max(0, FPDF_GetPageCount(doc_.get())));
+  if (page_ids_.size() == count) return;
+  page_ids_.resize(count);
+  for (auto& id : page_ids_) id = next_page_id_++;
+}
+
+std::uint64_t PdfiumDocument::page_id(int page_index) const {
+  PdfiumLibrary::assert_current_thread();
+  ensure_page_ids();
+  if (page_index < 0 || page_index >= static_cast<int>(page_ids_.size())) return 0;
+  return page_ids_[static_cast<std::size_t>(page_index)];
+}
+
+int PdfiumDocument::page_index_of_id(std::uint64_t id) const {
+  ensure_page_ids();
+  const auto it = std::find(page_ids_.begin(), page_ids_.end(), id);
+  return it == page_ids_.end() ? -1 : static_cast<int>(it - page_ids_.begin());
+}
+
+std::string PdfiumDocument::outline_block() const {
+  if (outline_block_) return *outline_block_;
+  std::string block;
+  if (signature_count() > 0) {
+    block = "signed";  // 증분 저장만 — 재작성이 서명을 깨뜨린다
+  } else if (auto base = base_outline(); !base || base->truncated || base->cycle_detected) {
+    block = "damaged";  // 원본을 그대로 다시 쓸 수 없다
+  } else {
+    // qpdf 가 이 바이트를 열고 같은 순회로 같은 항목을 읽는지 (재작성이 원본 사전을 찾을 수
+    // 있는지). 열기의 서명 판정(signature_count) 이 같은 파싱으로 읽어 두었으면 그것을 쓴다 (리뷰
+    // W1)
+    std::optional<std::vector<std::string>> titles;
+    if (outline_scanned_) {
+      titles = scanned_outline_titles_;
+    } else if (auto read = QpdfTools::outline_titles(data_, password_)) {
+      titles = std::move(*read);
+    }
+    std::vector<std::string> expected;
+    expected.reserve(base->items.size());
+    for (const auto& item : base->items) expected.push_back(item.title);
+    if (!titles || *titles != expected) block = "unwritable";
+  }
+  outline_block_ = block;
+  return block;
+}
+
+Result<detail::OutlineOverlay*> PdfiumDocument::outline_for_edit() {
+  PdfiumLibrary::assert_current_thread();
+  if (const std::string block = outline_block(); !block.empty())
+    return make_error(ErrorCode::kUnsupported, "outline: " + block);
+  if (!edit_permissions().assemble)
+    return make_error(ErrorCode::kPermissionDenied, "outline: assembly not allowed");
+  if (!outline_) {
+    auto base = base_outline();
+    if (!base) return std::unexpected(base.error());
+    outline_ = std::make_unique<detail::OutlineOverlay>(*base);
+  }
+  return outline_.get();
+}
+
+Result<std::pair<std::uint64_t, Point>> PdfiumDocument::outline_target_of(
+    const OutlineTarget& target) const {
+  auto page = load_page(target.page);
+  if (!page) return std::unexpected(page.error());
+  const Point user = detail::PageSpace::of(page->get()).to_user(target.at_pt);
+  return std::pair{page_id(target.page), user};
+}
+
+Result<std::string> PdfiumDocument::add_outline_item(const OutlineInsert& spec) {
+  auto overlay = outline_for_edit();
+  if (!overlay) return std::unexpected(overlay.error());
+  auto target = outline_target_of(spec.target);
+  if (!target) return std::unexpected(target.error());
+  std::string id = spec.id.empty() ? make_outline_item_id() : spec.id;
+  // 대상 x 는 쪽 왼쪽 끝(0) — 가로로 밀리지 않게 (Acrobat 관례)
+  auto added = (*overlay)->add(spec.parent_id, spec.index, id, sanitize_outline_title(spec.title),
+                               detail::OverlayTarget{target->first, 0.0, target->second.y});
+  if (!added) return std::unexpected(added.error());
+  return id;
+}
+
+Result<std::vector<OutlinePosition>> PdfiumDocument::detach_outline_items(
+    const std::vector<std::string>& ids) {
+  auto overlay = outline_for_edit();
+  if (!overlay) return std::unexpected(overlay.error());
+  return (*overlay)->detach(ids);
+}
+
+Result<void> PdfiumDocument::reattach_outline_items(const std::vector<OutlinePosition>& positions) {
+  auto overlay = outline_for_edit();
+  if (!overlay) return std::unexpected(overlay.error());
+  return (*overlay)->reattach(positions);
+}
+
+Result<OutlinePosition> PdfiumDocument::move_outline_item(std::string_view id,
+                                                          std::string_view parent_id, int index) {
+  auto overlay = outline_for_edit();
+  if (!overlay) return std::unexpected(overlay.error());
+  return (*overlay)->move(id, parent_id, index);
+}
+
+Result<void> PdfiumDocument::set_outline_title(std::string_view id, std::string title) {
+  auto overlay = outline_for_edit();
+  if (!overlay) return std::unexpected(overlay.error());
+  return (*overlay)->set_title(id, sanitize_outline_title(title));
+}
+
+Result<void> PdfiumDocument::restore_outline_title(std::string_view id) {
+  auto overlay = outline_for_edit();
+  if (!overlay) return std::unexpected(overlay.error());
+  return (*overlay)->restore_title(id);
+}
+
+Result<OutlineTargetToken> PdfiumDocument::set_outline_target(std::string_view id,
+                                                              std::optional<OutlineTarget> target) {
+  auto overlay = outline_for_edit();
+  if (!overlay) return std::unexpected(overlay.error());
+  std::optional<detail::OverlayTarget> next;
+  if (target) {
+    auto resolved = outline_target_of(*target);
+    if (!resolved) return std::unexpected(resolved.error());
+    next = detail::OverlayTarget{resolved->first, 0.0, resolved->second.y};
+  }
+  auto previous = (*overlay)->set_target(id, next);
+  if (!previous) return std::unexpected(previous.error());
+  OutlineTargetToken token;
+  if (*previous) token = {true, (*previous)->page_id, (*previous)->user_x, (*previous)->user_y};
+  return token;
+}
+
+Result<void> PdfiumDocument::restore_outline_target(std::string_view id,
+                                                    const OutlineTargetToken& previous) {
+  auto overlay = outline_for_edit();
+  if (!overlay) return std::unexpected(overlay.error());
+  std::optional<detail::OverlayTarget> value;
+  if (previous.overridden)
+    value = detail::OverlayTarget{previous.page_id, previous.user_x, previous.user_y};
+  auto restored = (*overlay)->set_target(id, value);
+  if (!restored) return std::unexpected(restored.error());
+  return {};
+}
+
+Result<OutlineItemState> PdfiumDocument::outline_item(std::string_view id) const {
+  PdfiumLibrary::assert_current_thread();
+  OutlineItemState state;
+  if (!outline_) {  // 편집 전: 원본 항목만
+    auto base = base_outline();
+    if (!base) return std::unexpected(base.error());
+    for (std::size_t i = 0; i < base->items.size(); ++i) {
+      const auto& item = base->items[i];
+      if (item.id != id) continue;
+      state.title = item.title;
+      state.position.id = item.id;
+      state.position.parent_id =
+          item.parent < 0 ? std::string() : base->items[static_cast<std::size_t>(item.parent)].id;
+      const auto& list = item.parent < 0
+                             ? base->roots
+                             : base->items[static_cast<std::size_t>(item.parent)].children;
+      state.position.index =
+          static_cast<int>(std::find(list.begin(), list.end(), static_cast<int>(i)) - list.begin());
+      return state;
+    }
+    return make_error(ErrorCode::kInvalidArgument, "unknown outline item");
+  }
+  const int index = outline_->find(id);
+  if (index < 0 || !outline_->attached(index))
+    return make_error(ErrorCode::kInvalidArgument, "unknown outline item");
+  const detail::OverlayNode& node = outline_->node(index);
+  state.position = outline_->position(index);
+  state.title_overridden = node.title.has_value();
+  state.title =
+      node.title ? *node.title : outline_->source_titles()[static_cast<std::size_t>(node.source)];
+  if (node.target) {
+    const int page = page_index_of_id(node.target->page_id);
+    if (page < 0) {
+      state.target_lost = true;
+    } else {
+      auto loaded = load_page(page);
+      if (!loaded) return std::unexpected(loaded.error());
+      state.target_override = OutlineTarget{
+          page,
+          detail::PageSpace::of(loaded->get()).to_pt(node.target->user_x, node.target->user_y)};
+    }
+  }
+  return state;
+}
+
+Result<view::Outline> PdfiumDocument::load_outline() const {
+  PdfiumLibrary::assert_current_thread();
+  auto base = base_outline();
+  if (!base) return base;
+  const std::string block = outline_block();
+  auto fill_editable = [&](view::Outline& outline) {
+    outline.edit_block = !block.empty()                 ? block
+                         : !edit_permissions().assemble ? std::string("permission")
+                                                        : std::string();
+    outline.editable = outline.edit_block.empty();
+  };
+  if (!outline_) {
+    fill_editable(*base);
+    return base;
+  }
+  view::Outline outline;
+  FPDF_DOCUMENT doc = doc_.get();
+  std::unordered_map<int, int> out_of;  // 오버레이 노드 → 결과 index (부모 찾기)
+  outline_->for_each([&](int n, int depth) {
+    const detail::OverlayNode& node = outline_->node(n);
+    view::OutlineItem item;
+    if (node.source >= 0) item = base->items[static_cast<std::size_t>(node.source)];
+    item.id = node.id;
+    item.depth = depth;
+    // 열림은 하위가 있을 때만 뜻이 있다: 하위가 없으면 저장본에 /Count 가 없어 닫힌 것으로 읽힌다
+    // (리뷰 W2 — 펼친 장의 하위를 모두 지운 뒤 저장 검증이 어긋나지 않게)
+    item.open = node.open && !node.children.empty();
+    item.children.clear();
+    if (node.title) item.title = *node.title;
+    if (node.target) {
+      item.target.reset();
+      item.approx_y = 0.0;
+      const int page = page_index_of_id(node.target->page_id);
+      if (page >= 0) {
+        view::Link link;
+        link.kind = view::LinkKind::kPage;
+        link.page = page;
+        link.user_location = Point{node.target->user_x, node.target->user_y};
+        FS_SIZEF size{};
+        if (FPDF_GetPageSizeByIndexF(doc, page, &size)) {
+          item.approx_y = std::clamp(static_cast<double>(size.height) - node.target->user_y, 0.0,
+                                     static_cast<double>(size.height));
+        }
+        item.target = std::move(link);
+      }
+    }
+    item.parent = node.parent < 0 ? -1 : out_of.at(node.parent);
+    const int index = outline.size();
+    out_of.emplace(n, index);
+    outline.items.push_back(std::move(item));
+    if (outline.items.back().parent < 0)
+      outline.roots.push_back(index);
+    else
+      outline.items[static_cast<std::size_t>(outline.items.back().parent)].children.push_back(
+          index);
+  });
+  fill_editable(outline);
+  outline.build_position_index();
+  return outline;
+}
+
+std::optional<OutlinePlan> PdfiumDocument::outline_plan() const {
+  PdfiumLibrary::assert_current_thread();
+  if (!outline_) return std::nullopt;
+  OutlinePlan plan;
+  plan.source_titles = outline_->source_titles();
+  std::unordered_map<int, int> out_of;
+  outline_->for_each([&](int n, int) {
+    const detail::OverlayNode& node = outline_->node(n);
+    OutlinePlanItem item;
+    item.source = node.source;
+    item.title = node.title;
+    item.open = node.open && !node.children.empty();  // (리뷰 W2)
+    if (node.target) {
+      const int page = page_index_of_id(node.target->page_id);
+      if (page >= 0)
+        item.dest = OutlinePlanDest{page, node.target->user_x, node.target->user_y};
+      else
+        item.clear_target = true;  // 가리키던 쪽을 지웠다
+    }
+    const int index = static_cast<int>(plan.items.size());
+    out_of.emplace(n, index);
+    plan.items.push_back(std::move(item));
+    if (node.parent < 0)
+      plan.roots.push_back(index);
+    else
+      plan.items[static_cast<std::size_t>(out_of.at(node.parent))].children.push_back(index);
+  });
+  return plan;
 }
 
 Result<Point> PdfiumDocument::resolve_location(int page_index, Point user_pt) const {
@@ -5244,6 +5576,8 @@ Result<void> PdfiumDocument::replace_bytes(std::vector<std::uint8_t> bytes) {
   for (auto& [id, d] : detached_) d.objects.clear();  // 혹시 남은 것은 옛 문서와 함께 버린다
   // 렌더 위험 캐시(#121): OnPdf 는 패턴을 만들지 않으므로 쪽 수가 같으면 유지, 다르면 다시 검사
   if (hazards_ && FPDF_GetPageCount(doc->get()) != page_count()) hazards_.reset();
+  if (FPDF_GetPageCount(doc->get()) != page_count())
+    page_ids_.clear();  // (#256) 방어 — 쪽 수가 같다
   doc_.reset();
   data_ = std::move(bytes);
   doc_ = std::move(*doc);

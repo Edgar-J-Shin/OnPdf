@@ -212,6 +212,10 @@ void paint_glyph(QPainter& painter, const QRectF& rect, Glyph glyph, const QColo
       painter.drawPath(polygon_path({{12.5, 17.5}, {15.5, 20.5}, {21, 14.5}}, false));
       break;
     }
+    case Glyph::kAdd:  // 더하기
+      painter.drawLine(QPointF(12, 5), QPointF(12, 19));
+      painter.drawLine(QPointF(5, 12), QPointF(19, 12));
+      break;
     case Glyph::kDelete:  // 휴지통
       painter.drawLine(QPointF(4, 7), QPointF(20, 7));
       painter.drawPath(polygon_path({{9.5, 7}, {9.5, 4.5}, {14.5, 4.5}, {14.5, 7}}, false));

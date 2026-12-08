@@ -13,6 +13,8 @@
 namespace onpdf::view {
 
 struct OutlineItem {
+  // 편집용 정체성 (#256): 원본 항목은 "s<원본 전위 순번>", 새 항목은 "onpdf-bm-<16진 16자>"
+  std::string id;
   std::string title;  // UTF-8. 비어 있으면 UI 가 "(제목 없음)"
   std::optional<Link>
       target;         // kPage(page + user_location) / kUri. 대상 없음·미지원 액션은 nullopt
@@ -31,6 +33,11 @@ struct Outline {
   std::vector<int> roots;
   bool truncated = false;       // 깊이·노드 수 제한에 걸림
   bool cycle_detected = false;  // 순환 참조를 끊음
+  // 목차 편집 가능 여부 (#256). 막히면 edit_block 이 사유:
+  // "signed"(서명 문서 — 증분 저장만), "damaged"(잘리거나 순환), "unwritable"(qpdf 가 다시 쓸 수
+  // 없음), "permission"(쪽 조립 권한 없음)
+  bool editable = false;
+  std::string edit_block;
 
   [[nodiscard]] bool empty() const noexcept { return items.empty(); }
   [[nodiscard]] int size() const noexcept { return static_cast<int>(items.size()); }

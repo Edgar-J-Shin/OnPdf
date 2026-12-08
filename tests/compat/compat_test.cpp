@@ -343,6 +343,41 @@ TEST_P(CompatTest, AlignedAndPushedParagraphs) {
   expect_inserted_text_drawn(saved, "paragraphs-flow");
 }
 
+// E-11 목차 편집 (#256): 이름 바꾸기(한글·이모지)·새 하위 항목·순서 바꾸기·닫힌 장을 저장한 목차를
+// 다른 엔진이 PDFium 과 같은 트리·대상 쪽으로 읽는다 (원본의 이름 있는 목적지·GoTo 액션 포함)
+TEST_P(CompatTest, OutlineEdits) {
+  auto doc = PdfiumDocument::open(testdata("outline-edit.pdf"));
+  ASSERT_TRUE(doc);
+  ASSERT_TRUE(doc->set_outline_title("s0", "바뀐 첫 장 😀"));
+  engine::OutlineInsert spec;
+  spec.parent_id = "s0";
+  spec.title = "새 하위 책갈피";
+  spec.target = engine::OutlineTarget{3, {0, 200}};
+  ASSERT_TRUE(doc->add_outline_item(spec));
+  ASSERT_TRUE(doc->move_outline_item("s5", "", 0));
+  const auto saved = out("outline-edit.pdf");
+  ASSERT_TRUE(save_document_safely(*doc, saved, {}));
+  auto reopened = PdfiumDocument::open(saved);
+  ASSERT_TRUE(reopened);
+  std::vector<std::string> expected;
+  for (const auto& item : reopened->load_outline()->items) {
+    std::string page = "-";
+    if (item.target && item.target->kind == view::LinkKind::kPage)
+      page = std::to_string(item.target->page + 1);
+    expected.push_back(std::to_string(item.depth) + "|" + item.title + "|" + page);
+  }
+  ASSERT_EQ(expected.size(), 7u);
+  pp::Result result;
+  auto actual = engine().outline(saved, scratch_.path(), &result);
+  ASSERT_TRUE(result.ok) << engine().name() << ": " << result.stderr_text;
+  // URI 항목은 엔진마다 쪽 표기가 다르다 — 쪽 칸만 지운다
+  for (auto* list : {&expected, &actual})
+    for (auto& line : *list)
+      if (line.starts_with("0|Link|")) line = "0|Link|*";
+  EXPECT_EQ(actual, expected) << engine().name();
+  expect_no_new_syntax_problems(testdata("outline-edit.pdf"), saved);
+}
+
 // E-2: 한글+영문 텍스트 상자(번들 글꼴 서브셋) — 회전 쪽 포함. 추출이 한글(ToUnicode), 글꼴 임베딩
 TEST_P(CompatTest, AddedKoreanText) {
   auto doc = PdfiumDocument::open(testdata("simple.pdf"));

@@ -6,9 +6,13 @@
 // 엔진만 SKIP, 엔진의 필수 환경 변수가 1 이면 실패
 
 #include "poppler.h"
+#include <algorithm>
+#include <cstring>
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 #ifndef ONPDF_CG_TOOL
 #define ONPDF_CG_TOOL ""  // macOS 밖에서는 CoreGraphics 엔진이 없다 (tests/CMakeLists.txt)
@@ -53,6 +57,9 @@ class Engine {
   [[nodiscard]] virtual EnginePermissions permissions(const Path& pdf, std::string_view password,
                                                       const Path& scratch) const = 0;
   [[nodiscard]] virtual Limits limits() const = 0;
+  // 목차 (#256): 전위 순서 "깊이|제목|쪽(1부터, 대상 없음 -)". 실패면 result.ok = false
+  [[nodiscard]] virtual std::vector<std::string> outline(const Path& pdf, const Path& scratch,
+                                                         pp::Result* result) const = 0;
   // 글꼴 목록(pdffonts)·문법 경고를 낼 수 있는가 (Poppler 만)
   [[nodiscard]] virtual bool lists_fonts() const { return false; }
   // 자간(Tc)을 넓힌 줄을 글자마다 띄어 추출하는가 — PDFKit 은 원본 파일도 "C h a r s p a c e d" 로
@@ -100,6 +107,55 @@ class PopplerEngine final : public Engine {
   }
   // 정상 저장본 측정 최대: 평균 0.96·최대 50.7 (#173 03-qa)
   Limits limits() const override { return {2.0, 80.0}; }
+  // pdftohtml -xml 의 <outline> 중첩 = 깊이, <item page="N">제목</item>
+  std::vector<std::string> outline(const Path& pdf, const Path& scratch,
+                                   pp::Result* result) const override {
+    const bool ok = pp::run("pdftohtml -xml -i -stdout -q " + pp::quoted(pdf), scratch / "pp.xml",
+                            scratch / "pp.err");
+    if (result) *result = {ok, pp::read_text(scratch / "pp.err")};
+    std::vector<std::string> out;
+    const std::string xml = pp::read_text(scratch / "pp.xml");
+    int depth = -1;
+    for (std::size_t at = xml.find("<outline"); at != std::string::npos;) {
+      if (xml.compare(at, 9, "<outline>") == 0) {
+        ++depth;
+        at += 9;
+      } else if (xml.compare(at, 10, "</outline>") == 0) {
+        --depth;
+        at += 10;
+      } else if (xml.compare(at, 5, "<item") == 0) {
+        const auto close = xml.find('>', at);
+        const auto end = xml.find("</item>", close);
+        if (close == std::string::npos || end == std::string::npos) break;
+        const std::string tag = xml.substr(at, close - at);
+        std::string page = "-";
+        if (const auto p = tag.find("page=\""); p != std::string::npos)
+          page = tag.substr(p + 6, tag.find('"', p + 6) - (p + 6));
+        out.push_back(std::to_string(depth) + "|" +
+                      unescape(xml.substr(close + 1, end - close - 1)) + "|" + page);
+        at = end + 7;
+      } else {
+        ++at;
+      }
+      const auto next =
+          std::min({xml.find("<outline", at), xml.find("</outline>", at), xml.find("<item", at)});
+      at = next;
+    }
+    return out;
+  }
+
+ private:
+  static std::string unescape(std::string s) {
+    const std::pair<const char*, const char*> entities[] = {{"&lt;", "<"},    {"&gt;", ">"},
+                                                            {"&quot;", "\""}, {"&#39;", "'"},
+                                                            {"&apos;", "'"},  {"&amp;", "&"}};
+    for (const auto& [from, to] : entities)
+      for (auto at = s.find(from); at != std::string::npos; at = s.find(from, at + 1))
+        s.replace(at, std::strlen(from), to);
+    return s;
+  }
+
+ public:
   bool lists_fonts() const override { return true; }
 };
 
@@ -162,6 +218,21 @@ class CoreGraphicsEngine final : public Engine {
   Limits limits() const override { return {2.0, 90.0}; }
   bool splits_spaced_letters() const override { return true; }
   bool opens_non_ascii_passwords() const override { return false; }
+  std::vector<std::string> outline(const Path& pdf, const Path& scratch,
+                                   pp::Result* result) const override {
+    const bool ok = pp::run(pp::quoted(tool()) + " outline " + pp::quoted(pdf),
+                            scratch / "cg.outline", scratch / "cg.err");
+    if (result) *result = {ok, pp::read_text(scratch / "cg.err")};
+    std::vector<std::string> out;
+    const std::string text = pp::read_text(scratch / "cg.outline");
+    for (std::size_t at = 0; at < text.size();) {
+      const auto end = text.find('\n', at);
+      if (end == std::string::npos) break;
+      out.push_back(text.substr(at, end - at));
+      at = end + 1;
+    }
+    return out;
+  }
 
  private:
   static Path tool() { return Path(ONPDF_CG_TOOL); }

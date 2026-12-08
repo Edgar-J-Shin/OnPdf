@@ -6,8 +6,10 @@
 #include "onpdf/core/engine/editable_document.h"
 #include "onpdf/core/platform/path.h"
 
+#include "outline_overlay.h"  // core/src/engine (#256) — 목차는 실제 오버레이로 흉내 낸다
 #include <algorithm>
 #include <map>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -874,7 +876,114 @@ class FakeDocument final : public engine::EditableDocument {
     for (auto& a : annots_[page]) a.has_ap = true;
   }
 
+  // ---- 목차 (#256): 실제 오버레이에 쪽 label + 1 을 쪽 id 로 쓴다 ----
+  void seed_outline(const view::Outline& base) {
+    outline_ = std::make_unique<engine::detail::OutlineOverlay>(base);
+  }
+  // "깊이|제목|쪽(1부터, 대상 없음 -, 원래 대상 o)" 전위 순서
+  [[nodiscard]] std::vector<std::string> outline_dump() const {
+    std::vector<std::string> out;
+    if (!outline_) return out;
+    outline_->for_each([&](int n, int depth) {
+      const auto& node = outline_->node(n);
+      std::string page = "o";
+      if (node.target) {
+        const int index = page_of_label(static_cast<int>(node.target->page_id) - 1);
+        page = index < 0 ? "-" : std::to_string(index + 1);
+      }
+      const std::string title =
+          node.title ? *node.title
+                     : outline_->source_titles()[static_cast<std::size_t>(node.source)];
+      out.push_back(std::to_string(depth) + "|" + title + "|" + page);
+    });
+    return out;
+  }
+  [[nodiscard]] Result<std::string> add_outline_item(const engine::OutlineInsert& spec) override {
+    ensure_outline();
+    if (spec.target.page < 0 || spec.target.page >= page_count())
+      return make_error(ErrorCode::kPageNotFound, "page");
+    std::string id = spec.id.empty() ? engine::make_outline_item_id() : spec.id;
+    engine::detail::OverlayTarget target{
+        static_cast<std::uint64_t>(pages_[static_cast<std::size_t>(spec.target.page)].label) + 1,
+        0.0, spec.target.at_pt.y};
+    auto added = outline_->add(spec.parent_id, spec.index, id,
+                               engine::sanitize_outline_title(spec.title), target);
+    if (!added) return std::unexpected(added.error());
+    return id;
+  }
+  [[nodiscard]] Result<std::vector<engine::OutlinePosition>> detach_outline_items(
+      const std::vector<std::string>& ids) override {
+    ensure_outline();
+    return outline_->detach(ids);
+  }
+  [[nodiscard]] Result<void> reattach_outline_items(
+      const std::vector<engine::OutlinePosition>& positions) override {
+    ensure_outline();
+    return outline_->reattach(positions);
+  }
+  [[nodiscard]] Result<engine::OutlinePosition> move_outline_item(std::string_view id,
+                                                                  std::string_view parent_id,
+                                                                  int index) override {
+    ensure_outline();
+    return outline_->move(id, parent_id, index);
+  }
+  [[nodiscard]] Result<void> set_outline_title(std::string_view id, std::string title) override {
+    ensure_outline();
+    return outline_->set_title(id, engine::sanitize_outline_title(title));
+  }
+  [[nodiscard]] Result<void> restore_outline_title(std::string_view id) override {
+    ensure_outline();
+    return outline_->restore_title(id);
+  }
+  [[nodiscard]] Result<engine::OutlineTargetToken> set_outline_target(
+      std::string_view id, std::optional<engine::OutlineTarget> target) override {
+    ensure_outline();
+    std::optional<engine::detail::OverlayTarget> next;
+    if (target)
+      next = engine::detail::OverlayTarget{
+          static_cast<std::uint64_t>(pages_.at(static_cast<std::size_t>(target->page)).label) + 1,
+          0.0, target->at_pt.y};
+    auto previous = outline_->set_target(id, next);
+    if (!previous) return std::unexpected(previous.error());
+    engine::OutlineTargetToken token;
+    if (*previous) token = {true, (*previous)->page_id, (*previous)->user_x, (*previous)->user_y};
+    return token;
+  }
+  [[nodiscard]] Result<void> restore_outline_target(
+      std::string_view id, const engine::OutlineTargetToken& previous) override {
+    ensure_outline();
+    std::optional<engine::detail::OverlayTarget> value;
+    if (previous.overridden)
+      value = engine::detail::OverlayTarget{previous.page_id, previous.user_x, previous.user_y};
+    auto restored = outline_->set_target(id, value);
+    if (!restored) return std::unexpected(restored.error());
+    return {};
+  }
+  [[nodiscard]] Result<engine::OutlineItemState> outline_item(std::string_view id) const override {
+    if (!outline_) return make_error(ErrorCode::kInvalidArgument, "no outline");
+    const int index = outline_->find(id);
+    if (index < 0 || !outline_->attached(index))
+      return make_error(ErrorCode::kInvalidArgument, "unknown outline item");
+    const auto& node = outline_->node(index);
+    engine::OutlineItemState state;
+    state.position = outline_->position(index);
+    state.title_overridden = node.title.has_value();
+    state.title =
+        node.title ? *node.title : outline_->source_titles()[static_cast<std::size_t>(node.source)];
+    return state;
+  }
+
  private:
+  void ensure_outline() {
+    if (!outline_) outline_ = std::make_unique<engine::detail::OutlineOverlay>(view::Outline{});
+  }
+  [[nodiscard]] int page_of_label(int label) const {
+    for (std::size_t i = 0; i < pages_.size(); ++i)
+      if (pages_[i].label == label) return static_cast<int>(i);
+    return -1;
+  }
+  std::unique_ptr<engine::detail::OutlineOverlay> outline_;
+
   Result<engine::FormWidgetInfo*> mutable_widget(int page, const engine::FieldRef& ref) {
     if (fail_form) return make_error(ErrorCode::kInvalidState, "form failure");
     if (!valid(page)) return make_error(ErrorCode::kPageNotFound, "page");

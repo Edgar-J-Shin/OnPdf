@@ -6,6 +6,7 @@
 
 #include "onpdf/core/engine/document_security.h"
 #include "onpdf/core/engine/form_appearance.h"
+#include "onpdf/core/engine/outline_edit.h"
 #include "onpdf/core/engine/render_hazard.h"
 #include "onpdf/core/error.h"
 #include "onpdf/core/page_ranges.h"
@@ -68,6 +69,7 @@ struct JobReport {
   int converted_fonts = 0;            // rewrite 가 CFF 규격으로 바꾼 글꼴 수 (#73)
   int form_appearances = 0;           // rewrite 가 임베딩 글꼴로 다시 그린 폼 위젯 수 (#163)
   bool security_applied = false;      // rewrite 가 RewriteOptions::security 를 적용했다 (#181)
+  int outline_items = -1;             // rewrite 가 다시 쓴 목차 항목 수 (#256), -1 = 하지 않음
 };
 
 // rewrite 옵션 (#73): OnPdf 가 FPDFText_LoadCidType2Font 로 넣은 OTF(CFF) 서브셋은 /FontFile2 안의
@@ -84,6 +86,11 @@ struct RewriteOptions {
   // 출력 보안 (#181): 비면 입력의 암호화 유지. 있으면 입력을 password 로 풀고 이 설정으로 쓴다 —
   // 두 암호가 비면 평문, 아니면 AES-256(R6)·메타데이터 암호화
   std::optional<DocumentSecurity> security;
+  // 목차 재작성 (#256): 저장본의 /Outlines 를 PDFium 과 같은 전위 순회로 읽어 원본 제목 목록과
+  // 대조한 뒤(다르면 실패) 계획대로 다시 엮는다. 원본 항목 사전은 링크 키(/Parent /First /Last
+  // /Next /Prev /Count)만 바꾸고 나머지(대상·액션·색·굵게·알 수 없는 키)는 그대로. 새 항목은 /Title
+  // /Dest [쪽 /XYZ left top null]. 계획이 비면 /Outlines 를 지운다
+  std::optional<OutlinePlan> outline;
 };
 
 // 글꼴 통계 (테스트·검증용)
@@ -121,6 +128,9 @@ struct DocumentScan {
   // 입력 암호가 소유자(권한) 키에 맞았다 — 암호화 문서에서만 의미 (#185). PDFium 은 "소유자로
   // 열었음" 과 "권한을 전부 허용한 문서를 사용자로 열었음" 을 구별하지 못한다
   std::optional<bool> owner_password_matched;
+  // 목차 원본 제목 (#256, outline_titles 와 같은 순회). 쪽 트리·목차를 읽지 못하면 nullopt — 열기
+  // 때 한 파싱으로 목차 편집 가능 여부(unwritable)까지 정한다 (리뷰 W1: 따로 열면 파싱이 두 번)
+  std::optional<std::vector<std::string>> outline_titles;
 };
 
 using ProgressFn = std::function<void(int percent)>;  // 작업 스레드에서 호출된다
@@ -288,6 +298,11 @@ class QpdfTools {
   // kPasswordRequired, 평문 문서는 거짓
   [[nodiscard]] static Result<bool> owner_password_matches(const std::vector<std::uint8_t>& bytes,
                                                            std::string_view password);
+  // 목차 원본 제목 (#256): PDFium load_outline 과 같은 규칙(GetDictFor·자기 /Next 끊기·방문 집합·
+  // 깊이 32·10만 개, 제목의 ' ' 이하 코드는 공백)의 전위 순회. 쪽 트리도 읽어 본다(재작성이 새
+  // 대상의 쪽을 찾을 수 있는지). 열지 못하면 kPasswordRequired/kInvalidFormat
+  [[nodiscard]] static Result<std::vector<std::string>> outline_titles(
+      const std::vector<std::uint8_t>& bytes, std::string_view password = {});
   // scan_render_hazards + scan_signatures 를 한 번 열어서
   [[nodiscard]] static Result<DocumentScan> scan_document(const std::vector<std::uint8_t>& bytes,
                                                           std::string_view password = {});

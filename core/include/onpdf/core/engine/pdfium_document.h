@@ -31,8 +31,9 @@
 namespace onpdf::engine {
 
 namespace detail {
+class OutlineOverlay;
 struct FormEnvironment;
-}
+}  // namespace detail
 
 // 열린 PDF 문서. 이동만 가능하며 PDFium 워커 스레드에서만 사용한다.
 // 파일 내용은 메모리에 통째로 올린다 (M1 에서 FPDF_LoadCustomDocument 로 전환 예정).
@@ -226,8 +227,30 @@ class PdfiumDocument final : public EditableDocument {
                                              const Rect& region_px) const;
   // 쪽의 텍스트 인덱스(글자·줄·링크). 좌표는 쪽 포인트(좌상단 원점, 회전 반영)
   [[nodiscard]] Result<view::PageTextIndex> load_text(int page_index) const;
-  // 문서 목차. 순환·깊이(32)·노드 수(10만) 제한. 대상 위치는 사용자 좌표(user_location)로만 보관
+  // 문서 목차. 순환·깊이(32)·노드 수(10만) 제한. 대상 위치는 사용자 좌표(user_location)로만 보관.
+  // 목차를 편집했으면(#256) 오버레이를 적용한 트리. editable·edit_block 을 채운다
   [[nodiscard]] Result<view::Outline> load_outline() const;
+
+  // ---- 목차 편집 (#256): EditableDocument 참고 ----
+  [[nodiscard]] Result<std::string> add_outline_item(const OutlineInsert& spec) override;
+  [[nodiscard]] Result<std::vector<OutlinePosition>> detach_outline_items(
+      const std::vector<std::string>& ids) override;
+  [[nodiscard]] Result<void> reattach_outline_items(
+      const std::vector<OutlinePosition>& positions) override;
+  [[nodiscard]] Result<OutlinePosition> move_outline_item(std::string_view id,
+                                                          std::string_view parent_id,
+                                                          int index) override;
+  [[nodiscard]] Result<void> set_outline_title(std::string_view id, std::string title) override;
+  [[nodiscard]] Result<void> restore_outline_title(std::string_view id) override;
+  [[nodiscard]] Result<OutlineTargetToken> set_outline_target(
+      std::string_view id, std::optional<OutlineTarget> target) override;
+  [[nodiscard]] Result<void> restore_outline_target(std::string_view id,
+                                                    const OutlineTargetToken& previous) override;
+  [[nodiscard]] Result<OutlineItemState> outline_item(std::string_view id) const override;
+  // 저장 재작성 계획: 목차를 편집했을 때만 값이 있다 (오버레이가 없으면 nullopt — 재작성하지 않음)
+  [[nodiscard]] std::optional<OutlinePlan> outline_plan() const;
+  // 쪽 id (#256): 쪽 구조 편집과 그 취소를 따라가는 쪽 정체성 (테스트·진단용)
+  [[nodiscard]] std::uint64_t page_id(int page_index) const;
   // 인쇄 권한(FPDF_GetDocPermissions)과 문서가 정한 인쇄 기본값(/ViewerPreferences)
   [[nodiscard]] Result<view::PrintPreferences> print_preferences() const;
   // 쪽의 사용자 좌표 → 쪽 포인트(좌상단 원점, 회전 반영)
@@ -295,7 +318,31 @@ class PdfiumDocument final : public EditableDocument {
     std::vector<std::uint8_t> data;
     ScopedDocument doc;
     std::vector<std::optional<RenderHazard>> hazards;
+    // 스냅샷 쪽의 쪽 id (#256): 쪽 사본은 원래 쪽의 id, 파일은 새 id. 삽입할 때 문서에 없는 id 면
+    // 그대로 써서 삭제 취소·삽입 다시 실행이 같은 쪽 정체성을 되찾는다
+    std::vector<std::uint64_t> page_ids;
   };
+  // ---- 목차 편집 (#256) ----
+  // 원본 목차 (PDFium 전위 순회, id "s<n>") — 오버레이와 무관
+  [[nodiscard]] Result<view::Outline> base_outline() const;
+  // 편집을 막는 사유 ("signed"·"damaged"·"unwritable"), 빈 값 = 편집 가능. 권한은 따로 (permission)
+  [[nodiscard]] std::string outline_block() const;
+  // 쓰기 전 공통: 막힘·권한 확인 후 오버레이를 만든다
+  [[nodiscard]] Result<detail::OutlineOverlay*> outline_for_edit();
+  // 쪽 포인트 → 덮어쓸 대상 (쪽 id + 사용자 좌표)
+  [[nodiscard]] Result<std::pair<std::uint64_t, Point>> outline_target_of(
+      const OutlineTarget& target) const;
+  [[nodiscard]] int page_index_of_id(std::uint64_t id) const;  // 없으면 -1
+  void ensure_page_ids() const;
+  std::unique_ptr<detail::OutlineOverlay> outline_;
+  mutable std::optional<std::string> outline_block_;  // 판정 캐시 (빈 값 = 가능)
+  // 열 때 scan_document 가 읽은 qpdf 목차 제목 (리뷰 W1). outline_scanned_ 이 거짓이면 아직 안 읽음
+  // — outline_block 이 따로 읽는다. 참인데 값이 없으면 qpdf 가 읽지 못했다
+  mutable std::optional<std::vector<std::string>> scanned_outline_titles_;
+  mutable bool outline_scanned_ = false;
+  mutable std::vector<std::uint64_t> page_ids_;  // 쪽 순서대로 (비면 처음 쓸 때 1..N)
+  mutable std::uint64_t next_page_id_ = 1;
+
   // 렌더 위험 캐시 (#121). nullopt = 아직 검사 안 함. 렌더는 const 라 mutable
   void ensure_hazards() const;
   [[nodiscard]] const RenderHazard* hazard_for(int page_index) const;

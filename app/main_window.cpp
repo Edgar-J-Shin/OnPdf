@@ -14,6 +14,7 @@
 #include "onpdf/edit/insert_pages.h"
 #include "onpdf/edit/move_pages.h"
 #include "onpdf/edit/object_commands.h"
+#include "onpdf/edit/outline_commands.h"
 #include "onpdf/edit/page_ops.h"
 #include "onpdf/edit/redaction_commands.h"
 #include "onpdf/edit/rotate_page.h"
@@ -277,6 +278,11 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   connect(thumbnail_panel_, &ThumbnailPanel::context_menu_requested, this,
           &MainWindow::on_thumbnail_context_menu);
   connect(outline_panel_, &OutlinePanel::item_activated, this, &MainWindow::on_outline_item);
+  connect(outline_panel_, &OutlinePanel::add_requested, this, &MainWindow::add_bookmark);
+  connect(outline_panel_, &OutlinePanel::remove_requested, this, &MainWindow::remove_bookmarks);
+  connect(outline_panel_, &OutlinePanel::rename_requested, this, &MainWindow::rename_bookmark);
+  connect(outline_panel_, &OutlinePanel::move_requested, this, &MainWindow::move_bookmarks);
+  connect(outline_panel_, &OutlinePanel::retarget_requested, this, &MainWindow::retarget_bookmark);
   connect(view_->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
     // 스로틀: 진행 중이면 다시 시작하지 않는다 → 연속(관성) 스크롤 중에도 100ms 마다 갱신
     if (sidebar_->isVisible() && sidebar_->currentWidget() == outline_panel_ &&
@@ -362,6 +368,13 @@ void MainWindow::build_menus() {
       show_transient(tr("Select a line that belongs to a paragraph with the text tool first"));
   });
   select_paragraph_action_->setObjectName(QStringLiteral("select_paragraph"));
+  edit->addSeparator();
+  // 책갈피 추가 (#256): 지금 보는 자리 — 목차에서 고른 항목의 다음 형제, 없으면 최상위 끝
+  add_bookmark_action_ =
+      edit->addAction(tr("Add &Bookmark"), this, [this] { outline_panel_->add_at_selection(); });
+  add_bookmark_action_->setObjectName(QStringLiteral("add_bookmark"));
+  add_bookmark_action_->setShortcut(design::shortcut(design::Shortcut::kAddBookmark));
+  add_bookmark_action_->setEnabled(false);
   edit->addSeparator();
   edit->addAction(tr("&Find..."), QKeySequence::Find, this, &MainWindow::open_find);
   find_next_action_ =
@@ -642,6 +655,11 @@ QString MainWindow::command_label(std::string_view id) const {
   if (id == "set_annotation_color") return tr("Change Annotation Color");
   if (id == "set_annotation_contents") return tr("Edit Note");
   if (id == "redact") return tr("Redact");
+  if (id == "add_bookmark") return tr("Add Bookmark");  // (#256)
+  if (id == "remove_bookmarks") return tr("Delete Bookmarks");
+  if (id == "rename_bookmark") return tr("Rename Bookmark");
+  if (id == "move_bookmarks") return tr("Move Bookmarks");
+  if (id == "retarget_bookmark") return tr("Change Bookmark Destination");
   return QString::fromUtf8(id.data(), static_cast<qsizetype>(id.size()));
 }
 
@@ -690,6 +708,7 @@ void MainWindow::update_edit_actions() {
     action->setStatusTip(assemble_tip);
   }
   thumbnail_panel_->set_editable(idle && can_assemble);
+  update_outline_editing();  // (#256)
   const bool can_annotate = has_pages && session_.handle().info().permissions.annotate;
   const QString annotate_tip =
       has_pages && !can_annotate ? tr("This document does not allow annotations") : QString();
@@ -2780,6 +2799,15 @@ void MainWindow::on_thumbnail_context_menu(const QPoint& global_pos,
 
 void MainWindow::on_document_changed(const onpdf::engine::ChangeSet& change) {
   pending_insert_.reset();
+  if (change.outline_changed && !change.structural && change.pages.empty()) {
+    // 목차만 바뀌었다 (#256): 쪽·검색은 그대로, 목차만 다시 읽는다 (펼침·선택 유지)
+    if (last_bookmark_add_ && !last_bookmark_add_->item_id().empty())
+      outline_panel_->select_after_reload(QString::fromStdString(last_bookmark_add_->item_id()),
+                                          true);
+    last_bookmark_add_.reset();
+    load_outline(false);
+    return;
+  }
   if (change.structural) {
     // 쪽 수·순서가 바뀌었다: 뷰·썸네일을 새 쪽 목록으로 다시 세우고(현재 쪽은 새 범위로 클램프), 쪽
     // 번호·목차를 갱신한다
@@ -3417,7 +3445,8 @@ void MainWindow::on_print_finished(PrintJob::Outcome outcome) {
 void MainWindow::load_outline(bool switch_tab) {
   outline_task_.cancel();  // 이전 문서의 목차 순회가 아직 대기 중이면 워커를 점유하지 않게
   const int generation = ++outline_generation_;
-  outline_panel_->set_outline(nullptr);
+  // 편집 뒤 재로드(#256)는 옛 트리를 둔 채 바꿔 끼운다 — 펼침·선택·스크롤을 이어 받는다
+  if (switch_tab) outline_panel_->set_outline(nullptr);
   if (switch_tab) sidebar_->setCurrentWidget(thumbnail_panel_);
   UiDispatcher* dispatcher = &dispatcher_;
   QPointer<MainWindow> self(this);
@@ -3434,7 +3463,8 @@ void MainWindow::load_outline(bool switch_tab) {
           } else if (shared->error().code != ErrorCode::kCancelled) {
             window->show_transient(MainWindow::tr("Could not read the outline"));
           }
-          window->outline_panel_->set_outline(outline);
+          window->outline_panel_->set_outline(outline, !switch_tab);
+          window->update_outline_editing();
           // 문서를 열 때: 목차가 있으면 목차 탭, 없으면 썸네일 탭. 편집 뒤 재로드는 탭을 그대로
           // 둔다
           if (switch_tab) {
@@ -3445,6 +3475,85 @@ void MainWindow::load_outline(bool switch_tab) {
           window->update_outline_highlight();
         });
       });
+}
+
+// ---------------------------------------------------------------- 목차 편집 (#256)
+
+QString MainWindow::outline_block_text(const std::string& block) const {
+  if (block == "signed") return tr("Bookmarks cannot be edited in a signed document");
+  if (block == "damaged") return tr("The outline is damaged, so bookmarks cannot be edited");
+  if (block == "unwritable")
+    return tr("This file's structure cannot be rewritten, so bookmarks cannot be edited");
+  if (block == "permission") return tr("This document does not allow editing bookmarks");
+  return {};
+}
+
+void MainWindow::update_outline_editing() {
+  const bool has_pages = session_.has_document() && session_.handle().valid() &&
+                         session_.handle().info().page_count > 0;
+  const bool printing = print_job_ && print_job_->active();
+  const bool idle = has_pages && !edit_->busy() && !saving_ && !printing;
+  const view::Outline* outline = outline_panel_->outline();
+  const bool editable = idle && outline != nullptr && outline->editable;
+  const QString reason = outline != nullptr ? outline_block_text(outline->edit_block) : QString();
+  outline_panel_->set_editable(editable, reason);
+  add_bookmark_action_->setEnabled(editable);
+  add_bookmark_action_->setStatusTip(reason);
+}
+
+std::optional<engine::OutlineTarget> MainWindow::bookmark_target() const {
+  const auto position = view_->reading_position();
+  if (!position) return std::nullopt;
+  // 화면 맨 위가 앞 쪽이어도(문서 끝·짧은 쪽에서 쪽으로 이동하면 스크롤할 수 없다) 현재 쪽 표시가
+  // 다른 쪽이면 그 쪽 맨 위로 — 사용자는 쪽 번호 칸의 쪽을 보고 있다고 여긴다
+  if (const int current = view_->current_page(); current >= 0 && current != position->first)
+    return engine::OutlineTarget{current, {0.0, 0.0}};
+  return engine::OutlineTarget{position->first, position->second};
+}
+
+void MainWindow::add_bookmark(const QString& parent_id, int index) {
+  if (!add_bookmark_action_->isEnabled()) return;
+  const auto target = bookmark_target();
+  if (!target) return;
+  engine::OutlineInsert spec;
+  spec.parent_id = parent_id.toStdString();
+  spec.index = index;
+  spec.title = tr("Untitled").toStdString();
+  spec.target = *target;
+  auto command = std::make_shared<edit::AddOutlineItemCommand>(std::move(spec));
+  last_bookmark_add_ = command;
+  // 사이드바가 닫혀 있거나 다른 탭이면 목차를 보여 준다 (바로 이름을 입력하게)
+  if (!sidebar_->isVisible()) sidebar_action_->trigger();
+  sidebar_->setCurrentWidget(outline_panel_);
+  if (!edit_->run(command)) last_bookmark_add_.reset();
+}
+
+void MainWindow::remove_bookmarks(const QStringList& ids) {
+  if (ids.isEmpty() || !add_bookmark_action_->isEnabled()) return;
+  std::vector<std::string> list;
+  for (const QString& id : ids) list.push_back(id.toStdString());
+  edit_->run(std::make_shared<edit::RemoveOutlineItemsCommand>(std::move(list)));
+}
+
+void MainWindow::rename_bookmark(const QString& id, const QString& title) {
+  if (!add_bookmark_action_->isEnabled()) return;
+  edit_->run(std::make_shared<edit::RenameOutlineItemCommand>(
+      id.toStdString(), title.normalized(QString::NormalizationForm_C).toStdString()));
+}
+
+void MainWindow::move_bookmarks(const QStringList& ids, const QString& parent_id, int index) {
+  if (ids.isEmpty() || !add_bookmark_action_->isEnabled()) return;
+  std::vector<std::string> list;
+  for (const QString& id : ids) list.push_back(id.toStdString());
+  edit_->run(std::make_shared<edit::MoveOutlineItemsCommand>(std::move(list),
+                                                             parent_id.toStdString(), index));
+}
+
+void MainWindow::retarget_bookmark(const QString& id) {
+  if (!add_bookmark_action_->isEnabled()) return;
+  const auto target = bookmark_target();
+  if (!target) return;
+  edit_->run(std::make_shared<edit::SetOutlineTargetCommand>(id.toStdString(), *target));
 }
 
 void MainWindow::on_outline_item(const onpdf::view::Link& target) {

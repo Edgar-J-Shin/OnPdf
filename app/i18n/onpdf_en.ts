@@ -130,6 +130,16 @@ Other pages, search, editing and saving work as usual.</numerusform>
     </message>
 </context>
 <context>
+    <name>onpdf::app::OutlinePanel</name>
+    <message numerus="yes">
+        <source>Delete %n Bookmark(s)</source>
+        <translation>
+            <numerusform>Delete %n Bookmark</numerusform>
+            <numerusform>Delete %n Bookmarks</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
     <name>onpdf::app::PrintPreviewDialog</name>
     <message numerus="yes">
         <source>%n sheet(s)</source>

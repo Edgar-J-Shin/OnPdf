@@ -74,6 +74,28 @@ Error verify_error(const std::string& what) {
   return Error{ErrorCode::kSaveVerifyFailed, what};
 }
 
+// 목차 비교 (#256): 제목·깊이·부모·열림·대상(종류·쪽·URI, 사용자 위치 ±0.5pt). id 는 보지 않는다
+// (다시 연 문서는 전부 원본 순번)
+bool same_outline(const view::Outline& a, const view::Outline& b) {
+  if (a.items.size() != b.items.size()) return false;
+  for (std::size_t i = 0; i < a.items.size(); ++i) {
+    const auto& x = a.items[i];
+    const auto& y = b.items[i];
+    if (x.title != y.title || x.depth != y.depth || x.parent != y.parent || x.open != y.open)
+      return false;
+    if (x.target.has_value() != y.target.has_value()) return false;
+    if (!x.target) continue;
+    if (x.target->kind != y.target->kind || x.target->page != y.target->page ||
+        x.target->uri != y.target->uri)
+      return false;
+    if (x.target->user_location.has_value() != y.target->user_location.has_value()) return false;
+    if (x.target->user_location &&
+        std::abs(x.target->user_location->y - y.target->user_location->y) > 0.5)
+      return false;
+  }
+  return true;
+}
+
 // 저장 결과 검증: password(보통 같은 암호, 보안을 바꿨으면 새 권한 암호)로 열림, 쪽 수·크기 같음,
 // 모든 쪽 로드, (증분이면) 원본 바이트가 앞부분과 같음
 Result<void> verify_saved(const PdfiumDocument& source, const std::filesystem::path& saved,
@@ -161,6 +183,13 @@ Result<void> verify_saved(const PdfiumDocument& source, const std::filesystem::p
       return std::unexpected(verify_error("cannot read form field values"));
     if (*before_values != *after_values)
       return std::unexpected(verify_error("form field values changed"));
+  }
+  // 목차를 편집했으면(#256) 다시 연 문서의 목차가 편집 결과와 같아야 한다
+  if (source.outline_plan()) {
+    auto expected = source.load_outline();
+    auto actual = reopened->load_outline();
+    if (!expected || !actual) return std::unexpected(verify_error("cannot read the outline"));
+    if (!same_outline(*expected, *actual)) return std::unexpected(verify_error("outline differs"));
   }
   if (incremental) {
     const auto& original = source.original_bytes();
@@ -334,11 +363,16 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
   }
   if (options.incremental && doc.has_redactions())  // (#207) 증분 저장은 지운 내용을 남긴다
     return make_error(ErrorCode::kUnsupported, "redacted content cannot be saved incrementally");
+  // (#256) 목차 편집은 재작성으로만 저장된다 — 서명 문서는 편집 자체를 막는다(방어)
+  std::optional<OutlinePlan> outline_plan = doc.outline_plan();
+  if (options.incremental && outline_plan)
+    return make_error(ErrorCode::kUnsupported, "outline edits require a full save");
   SafeWriteHooks hooks;
   bool fonts_cleaned = false;
   bool security_changed = false;
   bool fonts_converted = false;
   int form_appearances = 0;
+  bool outline_written = false;
   hooks.write = [&](const std::vector<std::filesystem::path>& temps) -> Result<void> {
     const std::filesystem::path& temp = temps.front();
     if (auto written = doc.save_to(temp, options.incremental); !written) return written;
@@ -360,14 +394,17 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
       if (!rewrite_options.form_fields.empty())
         rewrite_options.form_builder = options.form_appearances.get();
     }
-    rewrite_options.security = options.security;  // (#181)
+    rewrite_options.security = options.security;                       // (#181)
+    if (!options.incremental) rewrite_options.outline = outline_plan;  // (#256)
+    const bool outline = rewrite_options.outline.has_value();
     if (clean || !rewrite_options.convert_cff_keys.empty() ||
-        rewrite_options.form_builder != nullptr || options.security) {
+        rewrite_options.form_builder != nullptr || options.security || outline) {
       TempFile rewritten(temp_path_in(temp.parent_path().empty() ? std::filesystem::path(".")
                                                                  : temp.parent_path()));
       int converted = 0;
       int appearances = 0;
       bool secured = false;
+      int outline_items = -1;
       Result<void> ok =
           options.rewrite_for_testing
               ? options.rewrite_for_testing(temp, rewritten.path(), doc.password(), rewrite_options)
@@ -376,15 +413,21 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
                       converted = r.converted_fonts;
                       appearances = r.form_appearances;
                       secured = r.security_applied;
+                      outline_items = r.outline_items;
                     });
       // 보안은 최선 노력이 아니다: 재작성이 실패하면 원래 암호화 그대로 저장하지 않고 실패한다
       if (options.security && !ok) return ok;
       if (options.security && !options.rewrite_for_testing && !secured)
         return make_error(ErrorCode::kJobFailed, "security was not applied");
+      // 목차도 최선 노력이 아니다 (#256): 편집이 사라진 채 저장하지 않는다
+      if (outline && !ok) return ok;
+      if (outline && !options.rewrite_for_testing &&
+          outline_items != static_cast<int>(rewrite_options.outline->items.size()))
+        return make_error(ErrorCode::kJobFailed, "outline was not rewritten");
       std::error_code ec;
       // 한 일이 없으면(취소로 사라진 CFF 키만 있을 때) PDFium 산출물을 둔다 — 불필요한 구조 변경
       // 회피 (리뷰 W3). 테스트 훅은 변환 수를 모르므로 한 것으로 본다
-      const bool useful = clean || converted > 0 || appearances > 0 || secured ||
+      const bool useful = clean || converted > 0 || appearances > 0 || secured || outline ||
                           static_cast<bool>(options.rewrite_for_testing);
       if (ok && useful && std::filesystem::is_regular_file(rewritten.path(), ec)) {
         std::filesystem::rename(rewritten.path(), temp,
@@ -395,7 +438,8 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
           fonts_converted = converted > 0;
           form_appearances = appearances;
           security_changed = options.security.has_value();
-        } else if (options.security) {
+          outline_written = outline;
+        } else if (options.security || outline) {
           return make_error(ErrorCode::kIoError,
                             "cannot replace the temporary file: " + ec.message());
         }
@@ -420,6 +464,7 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
   result.fonts_converted = fonts_converted;
   result.form_appearances = form_appearances;
   result.security_changed = security_changed;
+  result.outline_written = outline_written;
   return result;
 }
 
