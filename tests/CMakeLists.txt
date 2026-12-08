@@ -66,6 +66,7 @@ onpdf_add_test(onpdf_unit_tests
   unit/structure_test.cpp
   unit/redaction_test.cpp
   unit/redaction_commands_test.cpp
+  unit/outline_edit_test.cpp
   unit/fs_sync_test.cpp
 )
 target_compile_definitions(onpdf_unit_tests PRIVATE ONPDF_TEST_GLOBAL_PDFIUM=1)
@@ -154,6 +155,7 @@ if(ONPDF_BUILD_APP)
     app/render_process_test.cpp
     app/design_test.cpp
     app/redaction_tool_test.cpp
+    app/outline_edit_test.cpp
   )
   target_link_libraries(onpdf_app_tests PRIVATE onpdf_app_lib)
   # 느린 Windows 러너에서 70~120초 걸린다(0.7.1 에서 120초 초과로 실패) → 상한 300초
@@ -235,4 +237,10 @@ if(ONPDF_BUILD_SPIKES)
   target_compile_definitions(onpdf_spike_line_edit_measure PRIVATE ONPDF_TESTDATA_DIR="${ONPDF_TESTDATA_DIR}")
   onpdf_set_warnings(onpdf_spike_line_edit_measure)
   onpdf_set_runtime_rpath(onpdf_spike_line_edit_measure)
+  # Spike (#256): 목차 편집 — PDFium·qpdf 목차 순번 일치
+  add_executable(onpdf_spike_outline spike/outline_spike.cpp)
+  target_include_directories(onpdf_spike_outline PRIVATE ${_spike_qpdf_inc})
+  target_link_libraries(onpdf_spike_outline PRIVATE onpdf::core)
+  onpdf_set_warnings(onpdf_spike_outline)
+  onpdf_set_runtime_rpath(onpdf_spike_outline)
 endif()

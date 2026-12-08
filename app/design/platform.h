@@ -42,6 +42,7 @@ enum class Shortcut {
   kFitWidth,       // 공통 Ctrl/⌘+1
   kFitPage,        // 공통 Ctrl/⌘+2
   kActualSize,     // 공통 Ctrl/⌘+0
+  kAddBookmark,    // Win: Ctrl+B (Acrobat)                  mac: ⌘D (미리보기 "책갈피 추가") — #256
 };
 
 [[nodiscard]] QKeySequence shortcut(Shortcut which, Platform platform = host_platform());

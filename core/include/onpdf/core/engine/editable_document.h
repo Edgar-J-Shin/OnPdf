@@ -5,6 +5,7 @@
 
 #include "onpdf/core/engine/annotation.h"
 #include "onpdf/core/engine/form.h"
+#include "onpdf/core/engine/outline_edit.h"
 #include "onpdf/core/engine/page_object.h"
 #include "onpdf/core/engine/redaction.h"
 #include "onpdf/core/engine/render_types.h"
@@ -13,6 +14,8 @@
 #include "onpdf/core/error.h"
 
 #include <filesystem>
+#include <optional>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -29,7 +32,8 @@ struct ChangeSet {
       -1;  // 구조 변경 뒤 보여 줄 쪽 (옮긴 블록·삽입 자리·지운 자리). -1 = 현재 쪽 유지
   std::vector<int>
       selected_pages;  // 구조 변경 뒤 썸네일에서 선택할 쪽 (옮긴·넣은·되살린 쪽). 비면 선택 없음
-  bool spacing_lost = false;  // 자간 재적용 실패(#87): 편집은 됐고 고친 줄이 자연 폭으로 남았다
+  bool spacing_lost = false;     // 자간 재적용 실패(#87): 편집은 됐고 고친 줄이 자연 폭으로 남았다
+  bool outline_changed = false;  // 목차만 바뀌었다 (#256): 쪽·그림은 그대로 — 목차만 다시 읽는다
 };
 
 // settle_letter_spacing 결과 (#87)
@@ -227,6 +231,56 @@ class EditableDocument {
   // 마크 ls 로 되살린다. Command 실행·취소 뒤 한 번 부른다 (편집 중 기록한 쪽만 본다). 실패는 편집
   // 실패가 아니다 ----
   [[nodiscard]] virtual SpacingSettleResult settle_letter_spacing() noexcept { return {}; }
+
+  // ---- 목차(책갈피) 편집 (#256). 메모리 문서는 바꾸지 않고 오버레이에 쌓는다 — 비증분 저장이
+  // /Outlines 를 다시 쓴다. 서명·손상·qpdf 불가 문서는 kUnsupported, 쪽 조립 권한이 없으면
+  // kPermissionDenied. 기본 구현은 지원하지 않음 ----
+  [[nodiscard]] virtual Result<std::string> add_outline_item(const OutlineInsert& spec) {
+    (void)spec;
+    return make_error(ErrorCode::kUnsupported, "outline editing");
+  }
+  // 조상이 함께 선택된 항목은 뺀다. 돌려준 순서 그대로 reattach_outline_items 에 넘긴다
+  [[nodiscard]] virtual Result<std::vector<OutlinePosition>> detach_outline_items(
+      const std::vector<std::string>& ids) {
+    (void)ids;
+    return make_error(ErrorCode::kUnsupported, "outline editing");
+  }
+  [[nodiscard]] virtual Result<void> reattach_outline_items(
+      const std::vector<OutlinePosition>& positions) {
+    (void)positions;
+    return make_error(ErrorCode::kUnsupported, "outline editing");
+  }
+  // index = 옮긴 뒤 새 부모의 자식 목록(자신 제외)에서의 자리, -1 = 끝. 이전 자리를 돌려준다
+  [[nodiscard]] virtual Result<OutlinePosition> move_outline_item(std::string_view id,
+                                                                  std::string_view parent_id,
+                                                                  int index) {
+    (void)id, (void)parent_id, (void)index;
+    return make_error(ErrorCode::kUnsupported, "outline editing");
+  }
+  [[nodiscard]] virtual Result<void> set_outline_title(std::string_view id, std::string title) {
+    (void)id, (void)title;
+    return make_error(ErrorCode::kUnsupported, "outline editing");
+  }
+  // 덮어쓴 제목을 지워 원본 제목으로 (원본 항목만)
+  [[nodiscard]] virtual Result<void> restore_outline_title(std::string_view id) {
+    (void)id;
+    return make_error(ErrorCode::kUnsupported, "outline editing");
+  }
+  // nullopt = 원래 대상으로 (원본 항목만). 이전 값을 돌려준다
+  [[nodiscard]] virtual Result<OutlineTargetToken> set_outline_target(
+      std::string_view id, std::optional<OutlineTarget> target) {
+    (void)id, (void)target;
+    return make_error(ErrorCode::kUnsupported, "outline editing");
+  }
+  [[nodiscard]] virtual Result<void> restore_outline_target(std::string_view id,
+                                                            const OutlineTargetToken& previous) {
+    (void)id, (void)previous;
+    return make_error(ErrorCode::kUnsupported, "outline editing");
+  }
+  [[nodiscard]] virtual Result<OutlineItemState> outline_item(std::string_view id) const {
+    (void)id;
+    return make_error(ErrorCode::kUnsupported, "outline editing");
+  }
 };
 
 }  // namespace onpdf::engine

@@ -10,6 +10,7 @@
 #include "onpdf/edit/font_face.h"
 #include "onpdf/edit/form_commands.h"
 #include "onpdf/edit/object_commands.h"
+#include "onpdf/edit/outline_commands.h"
 #include "onpdf/edit/redaction_commands.h"
 
 #include "document_session.h"
@@ -240,6 +241,17 @@ class MainWindow : public QMainWindow {
   void update_search_status();
   void on_current_page_changed(int page);
   void load_outline(bool switch_tab);  // switch_tab: 목차가 있으면 목차 탭으로 (문서를 열 때만)
+  // ---- 목차 편집 (#256) ----
+  void update_outline_editing();
+  [[nodiscard]] QString outline_block_text(const std::string& block) const;
+  void add_bookmark(const QString& parent_id, int index);
+  void remove_bookmarks(const QStringList& ids);
+  void rename_bookmark(const QString& id, const QString& title);
+  void move_bookmarks(const QStringList& ids, const QString& parent_id, int index);
+  void retarget_bookmark(const QString& id);
+  [[nodiscard]] std::optional<engine::OutlineTarget> bookmark_target() const;
+  QAction* add_bookmark_action_ = nullptr;
+  std::shared_ptr<edit::AddOutlineItemCommand> last_bookmark_add_;
   // ---- 편집·저장 ----
   void update_edit_actions();
   void update_title();

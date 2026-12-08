@@ -1053,8 +1053,32 @@ Editing it applies the style of its first part (%1, %2 pt) to the whole line.</s
         <translation>문단 수정</translation>
     </message>
     <message>
+        <source>Add &amp;Bookmark</source>
+        <translation>책갈피 추가(&amp;B)</translation>
+    </message>
+    <message>
         <source>Format Paragraph</source>
         <translation>문단 서식 변경</translation>
+    </message>
+    <message>
+        <source>Add Bookmark</source>
+        <translation>책갈피 추가</translation>
+    </message>
+    <message>
+        <source>Delete Bookmarks</source>
+        <translation>책갈피 삭제</translation>
+    </message>
+    <message>
+        <source>Rename Bookmark</source>
+        <translation>책갈피 이름 바꾸기</translation>
+    </message>
+    <message>
+        <source>Move Bookmarks</source>
+        <translation>책갈피 옮기기</translation>
+    </message>
+    <message>
+        <source>Change Bookmark Destination</source>
+        <translation>책갈피 대상 바꾸기</translation>
     </message>
     <message>
         <source>The edited paragraph is longer and overlaps the content below it.</source>
@@ -1421,6 +1445,26 @@ If you know its permissions (owner) password, you can unlock printing.</source>
         <translation>이 문서는 인쇄가 허용되지 않습니다</translation>
     </message>
     <message>
+        <source>Bookmarks cannot be edited in a signed document</source>
+        <translation>서명된 문서에서는 책갈피를 편집할 수 없습니다</translation>
+    </message>
+    <message>
+        <source>The outline is damaged, so bookmarks cannot be edited</source>
+        <translation>목차가 손상되어 책갈피를 편집할 수 없습니다</translation>
+    </message>
+    <message>
+        <source>This file&apos;s structure cannot be rewritten, so bookmarks cannot be edited</source>
+        <translation>이 파일의 구조를 다시 쓸 수 없어 책갈피를 편집할 수 없습니다</translation>
+    </message>
+    <message>
+        <source>This document does not allow editing bookmarks</source>
+        <translation>이 문서는 책갈피 편집을 허용하지 않습니다</translation>
+    </message>
+    <message>
+        <source>Untitled</source>
+        <translation>제목 없음</translation>
+    </message>
+    <message>
         <source>Settings cannot be saved</source>
         <translation>설정을 저장할 수 없습니다</translation>
     </message>
@@ -1776,8 +1820,38 @@ Other pages, search, editing and saving work as usual.</source>
         <translation>목차가 손상되었거나 너무 커서 일부만 표시합니다</translation>
     </message>
     <message>
+        <source>Add Bookmark</source>
+        <translation>책갈피 추가</translation>
+    </message>
+    <message>
+        <source>Delete Bookmark</source>
+        <translation>책갈피 삭제</translation>
+    </message>
+    <message>
+        <source>No bookmarks yet. Click + to bookmark the current position.</source>
+        <translation>책갈피가 없습니다. +를 눌러 지금 보는 자리를 책갈피로 추가하세요.</translation>
+    </message>
+    <message>
         <source>(Untitled)</source>
         <translation>(제목 없음)</translation>
+    </message>
+    <message>
+        <source>Add Child Bookmark</source>
+        <translation>하위 책갈피 추가</translation>
+    </message>
+    <message>
+        <source>Rename</source>
+        <translation>이름 바꾸기</translation>
+    </message>
+    <message>
+        <source>Set Destination to Current Position</source>
+        <translation>현재 위치로 대상 설정</translation>
+    </message>
+    <message numerus="yes">
+        <source>Delete %n Bookmark(s)</source>
+        <translation>
+            <numerusform>책갈피 %n개 삭제</numerusform>
+        </translation>
     </message>
 </context>
 <context>
