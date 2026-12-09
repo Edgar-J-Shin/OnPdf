@@ -75,15 +75,19 @@ TEST_F(PageDecorationsTest, ApplyUndoReopenAndClear) {
     apply->click();
   });
   action()->trigger();
-  ASSERT_TRUE(spin_until([&] { return seen && idle(); }));
-  ASSERT_TRUE(spin_until([&] { return decorated_pages() == 4; }));
+  // 대화상자가 닫힌 뒤 Command 가 실행 취소 스택에 올라갈 때까지 (워커의 꾸밈 수만 보면 메인
+  // 스레드가 결과를 받기 전이라 실행 취소가 아무것도 하지 않는다 — CI 에서 실패)
+  ASSERT_TRUE(spin_until([&] { return seen && idle() && window_.undo_action()->isEnabled(); }));
+  ASSERT_EQ(decorated_pages(), 4);
   EXPECT_TRUE(window_.isWindowModified());
   EXPECT_TRUE(window_.undo_action()->text().contains(QStringLiteral("쪽 꾸밈")));
 
   window_.undo_action()->trigger();
   ASSERT_TRUE(spin_until([&] { return idle() && decorated_pages() == 0; }));
+  ASSERT_TRUE(spin_until([&] { return window_.redo_action()->isEnabled(); }));
   window_.redo_action()->trigger();
   ASSERT_TRUE(spin_until([&] { return idle() && decorated_pages() == 4; }));
+  ASSERT_TRUE(spin_until([&] { return window_.undo_action()->isEnabled(); }));
 
   // 다시 열면 설정이 채워져 있고 [모두 지우기]가 있다
   bool cleared = false;
