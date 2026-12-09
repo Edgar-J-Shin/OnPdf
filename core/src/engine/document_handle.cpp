@@ -293,6 +293,38 @@ std::future<Result<std::vector<AnnotationInfo>>> DocumentHandle::load_annotation
       });
 }
 
+TaskHandle DocumentHandle::load_page_decorations(
+    Priority priority, std::function<void(Result<PageDecorationsInfo>)> on_done) const {
+  return DocumentHandleAccess::post_document_task<PageDecorationsInfo>(
+      *this, priority, TaskKind::kQuery, -1,
+      [](PdfiumDocument& doc) -> Result<PageDecorationsInfo> {
+        PageDecorationsInfo info;
+        for (int page = 0; page < doc.page_count(); ++page) {
+          auto objects = doc.page_decorations(page);
+          if (!objects) return std::unexpected(objects.error());
+          if (objects->empty()) continue;
+          ++info.pages;
+          if (info.config.empty()) {
+            for (const auto& o : *objects)
+              if (!o.config.empty()) {
+                info.config = o.config;
+                break;
+              }
+          }
+        }
+        return info;
+      },
+      std::move(on_done));
+}
+
+std::future<Result<PageDecorationsInfo>> DocumentHandle::load_page_decorations(
+    Priority priority) const {
+  return DocumentHandleAccess::to_future<PageDecorationsInfo>(
+      [=, this](std::function<void(Result<PageDecorationsInfo>)> cb) {
+        return load_page_decorations(priority, std::move(cb));
+      });
+}
+
 TaskHandle DocumentHandle::load_text_objects(
     int page_index, Priority priority,
     std::function<void(Result<std::vector<TextObjectInfo>>)> on_done) const {

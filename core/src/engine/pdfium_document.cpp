@@ -20,6 +20,7 @@
 #include "outline_overlay.h"
 #include "text_lines.h"
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <charconv>
 #include <cmath>
@@ -1254,7 +1255,9 @@ Result<TextObjectsResult> PdfiumDocument::add_text_objects(int page_index,
 Result<TextObjectsResult> PdfiumDocument::add_text_objects_to(FPDF_PAGE raw_page,
                                                               const TextObjectsSpec& spec) {
   if (spec.lines.empty()) return make_error(ErrorCode::kInvalidArgument, "no text lines");
-  if (spec.font.key.empty() || spec.font.ttf.empty())
+  // 여러 쪽이 함께 쓰는 서브셋 (#260) — 있으면 그것
+  const EmbeddedFontSpec& font_spec = spec.shared_font ? *spec.shared_font : spec.font;
+  if (font_spec.key.empty() || font_spec.ttf.empty())
     return make_error(ErrorCode::kInvalidArgument, "font spec incomplete");
   if (!spec.ids.empty() && spec.ids.size() != spec.lines.size())
     return make_error(ErrorCode::kInvalidArgument, "ids/lines mismatch");
@@ -1270,18 +1273,18 @@ Result<TextObjectsResult> PdfiumDocument::add_text_objects_to(FPDF_PAGE raw_page
   const PageRef* page = &page_ref;
   // 폰트: 같은 서브셋은 문서당 한 번만 임베딩한다 (두 번 로드 = 두 번 임베딩, #43)
   FPDF_FONT font = nullptr;
-  if (auto it = fonts_.find(spec.font.key); it != fonts_.end()) {
+  if (auto it = fonts_.find(font_spec.key); it != fonts_.end()) {
     font = it->second.font.get();
   } else {
     ScopedFont loaded(FPDFText_LoadCidType2Font(
-        doc_.get(), spec.font.ttf.data(), static_cast<uint32_t>(spec.font.ttf.size()),
-        spec.font.to_unicode_cmap.c_str(), spec.font.cid_to_gid.data(),
-        static_cast<uint32_t>(spec.font.cid_to_gid.size())));
+        doc_.get(), font_spec.ttf.data(), static_cast<uint32_t>(font_spec.ttf.size()),
+        font_spec.to_unicode_cmap.c_str(), font_spec.cid_to_gid.data(),
+        static_cast<uint32_t>(font_spec.cid_to_gid.size())));
     if (!loaded) return make_error(ErrorCode::kInvalidState, "FPDFText_LoadCidType2Font failed");
     font = loaded.get();
-    const bool cff = spec.font.ttf.size() >= 4 && std::memcmp(spec.font.ttf.data(), "OTTO", 4) == 0;
-    if (cff) cff_keys_.insert(spec.font.key);
-    fonts_.emplace(spec.font.key, LoadedFont{std::move(loaded), cff});
+    const bool cff = font_spec.ttf.size() >= 4 && std::memcmp(font_spec.ttf.data(), "OTTO", 4) == 0;
+    if (cff) cff_keys_.insert(font_spec.key);
+    fonts_.emplace(font_spec.key, LoadedFont{std::move(loaded), cff});
   }
   const detail::PageSpace space = detail::PageSpace::of(page->get());
   std::vector<std::string> ids;
@@ -1301,9 +1304,24 @@ Result<TextObjectsResult> PdfiumDocument::add_text_objects_to(FPDF_PAGE raw_page
     if (!obj) return fail("FPDFPageObj_CreateTextObj failed");
     if (!FPDFText_SetCharcodes(obj.get(), line.cids.data(), line.cids.size()))
       return fail("FPDFText_SetCharcodes failed");
-    if (!FPDFPageObj_SetFillColor(obj.get(), line.color.r, line.color.g, line.color.b, 255))
+    // 알파: OnPdf 텍스트 상자는 늘 255, 꾸밈 워터마크(#260)는 불투명도 — PDFium 이 ExtGState /ca 로
+    if (!FPDFPageObj_SetFillColor(obj.get(), line.color.r, line.color.g, line.color.b,
+                                  line.color.a))
       return fail("FPDFPageObj_SetFillColor failed");
-    const auto m = space.user_matrix_at(line.origin);
+    auto m = space.user_matrix_at(line.origin);
+    if (std::abs(line.angle) > 1e-9) {
+      // 글 공간에서 먼저 반시계 회전 R(θ), 그다음 보이는 쪽 기저 m (행 벡터: [x y 1]·R·m)
+      constexpr double kPi = 3.14159265358979323846;
+      const double c = std::cos(line.angle * kPi / 180.0);
+      const double s = std::sin(line.angle * kPi / 180.0);
+      const std::array<double, 6> r{c * m[0] + s * m[2],
+                                    c * m[1] + s * m[3],
+                                    -s * m[0] + c * m[2],
+                                    -s * m[1] + c * m[3],
+                                    m[4],
+                                    m[5]};
+      m = r;
+    }
     const FS_MATRIX matrix{static_cast<float>(m[0]), static_cast<float>(m[1]),
                            static_cast<float>(m[2]), static_cast<float>(m[3]),
                            static_cast<float>(m[4]), static_cast<float>(m[5])};
@@ -1313,6 +1331,23 @@ Result<TextObjectsResult> PdfiumDocument::add_text_objects_to(FPDF_PAGE raw_page
     if (mark == nullptr) return fail("FPDFPageObj_AddMark failed");
     if (!FPDFPageObjMark_SetStringParam(doc_.get(), obj.get(), mark, "id", id.c_str()))
       return fail("cannot set mark id");
+    if (spec.decoration) {  // 쪽 꾸밈 (#260): 상자가 아니다
+      const DecorationMark& deco = *spec.decoration;
+      const std::string role = i < deco.roles.size() ? deco.roles[i] : std::string();
+      if (!FPDFPageObjMark_SetStringParam(doc_.get(), obj.get(), mark, "deco", deco.set.c_str()) ||
+          !FPDFPageObjMark_SetStringParam(doc_.get(), obj.get(), mark, "role", role.c_str()))
+        return fail("cannot set decoration mark");
+      if (i == 0 && !deco.config.empty() &&
+          !FPDFPageObjMark_SetBlobParam(doc_.get(), obj.get(), mark, "config",
+                                        reinterpret_cast<const unsigned char*>(deco.config.data()),
+                                        static_cast<unsigned long>(deco.config.size())))
+        return fail("cannot set decoration config");
+      FPDF_PAGEOBJECT raw = obj.release();
+      FPDFPage_InsertObject(page->get(), raw);  // 소유권 이전
+      inserted.push_back(raw);
+      ids.push_back(id);
+      continue;
+    }
     if (spec.write_box &&
         !FPDFPageObjMark_SetStringParam(doc_.get(), obj.get(), mark, "box", box.c_str()))
       return fail("cannot set mark box");
@@ -1395,6 +1430,7 @@ Result<std::vector<TextObjectInfo>> PdfiumDocument::text_objects(int page_index)
     FPDF_PAGEOBJECTMARK mark = onpdf_mark_of(obj);
     std::string id = mark_string(mark, "id");
     if (id.empty()) continue;
+    if (!mark_string(mark, "deco").empty()) continue;  // 쪽 꾸밈(#260)은 상자가 아니다
     TextObjectInfo info;
     info.box = mark_string(mark, "box");
     if (info.box.empty()) info.box = id;  // #47 이전 객체: 줄 하나가 상자 하나
@@ -2230,6 +2266,34 @@ Result<view::Outline> PdfiumDocument::base_outline() const {
   }
   outline.build_position_index();
   return outline;
+}
+
+// ---------------------------------------------------------------- 쪽 꾸밈 (#260)
+
+Result<std::vector<DecorationObjectInfo>> PdfiumDocument::page_decorations(int page_index) const {
+  PdfiumLibrary::assert_current_thread();
+  auto page = load_page(page_index);
+  if (!page) return std::unexpected(page.error());
+  std::vector<DecorationObjectInfo> out;
+  const int count = FPDFPage_CountObjects(page->get());
+  for (int i = 0; i < count; ++i) {
+    FPDF_PAGEOBJECT obj = FPDFPage_GetObject(page->get(), i);
+    if (obj == nullptr || FPDFPageObj_GetType(obj) != FPDF_PAGEOBJ_TEXT) continue;
+    FPDF_PAGEOBJECTMARK mark = onpdf_mark_of(obj);
+    DecorationObjectInfo info;
+    info.set = mark_string(mark, "deco");
+    if (info.set.empty()) continue;
+    info.id = mark_string(mark, "id");
+    info.role = mark_string(mark, "role");
+    info.config = mark_blob(mark, "config");
+    if (!info.id.empty()) out.push_back(std::move(info));
+  }
+  return out;
+}
+
+bool PdfiumDocument::render_refused(int page_index) const {
+  PdfiumLibrary::assert_current_thread();
+  return hazard_for(page_index) != nullptr;
 }
 
 // ---------------------------------------------------------------- 목차 편집 (#256)

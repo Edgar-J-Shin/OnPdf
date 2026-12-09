@@ -1672,3 +1672,27 @@ def make_outline_edit(page_count: int = 4) -> bytes:
     root = g.catalog(w, pages, b" /Outlines %d 0 R /Names %d 0 R /PageMode /UseOutlines" % (outlines, names))
     info = g.info_dict(w, "목차 편집 테스트")
     return w.write(root=root, info=info, file_id=g.file_id_for("outline-edit.pdf"))
+
+
+# ----------------------------------------------------------------- deco-pages (#260)
+
+
+def make_deco_pages() -> bytes:
+    """쪽 꾸밈 픽스처: 세로 쪽, /Rotate 90 쪽, 가로 쪽, CropBox 가 MediaBox 안쪽으로 어긋난 쪽"""
+    w = PdfWriter()
+    pages = w.reserve()
+    helv = g.simple_font(w)
+    kids = []
+    specs = [
+        ((612, 792), 0, b"", "Portrait page"),
+        ((612, 792), 90, b"", "Rotated 90 page"),
+        ((792, 612), 0, b"", "Landscape page"),
+        ((612, 792), 0, b" /CropBox [50 60 562 742]", "Cropped page"),
+    ]
+    for size, rotate, extra, label in specs:
+        c = w.stream(b"", content(_label(80, size[1] - 150, 18, label), _border(*size)))
+        kids.append(g.page(w, pages, size, c, _helv_resources(helv), rotate=rotate, extra=extra))
+    g.pages_tree(w, pages, kids)
+    root = g.catalog(w, pages)
+    info = g.info_dict(w, "Page decorations test")
+    return w.write(root=root, info=info, file_id=g.file_id_for("deco-pages.pdf"))

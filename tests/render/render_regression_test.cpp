@@ -9,6 +9,7 @@
 #include "onpdf/core/image/png_io.h"
 #include "onpdf/edit/add_text_command.h"
 #include "onpdf/edit/object_commands.h"
+#include "onpdf/edit/page_decoration_command.h"
 #include "onpdf/edit/text_box_commands.h"
 #include "onpdf/edit/text_line_commands.h"
 
@@ -621,6 +622,43 @@ TEST(RenderRegression, RotatedPageTextAdded) {
     GTEST_SKIP() << "reference updated: " << expected_path;
   }
   onpdf::test::expect_bitmap_matches_png(*actual, expected_path, "rotated-p0-text-added.png");
+}
+
+// 쪽 꾸밈 (#260): 쪽 번호·머리말·꼬리말·반투명 45° 워터마크를 세로·회전·가로·CropBox 쪽에 넣고
+// 저장 → 다시 연 렌더 (보이는 쪽 기준 자리, 알파 ExtGState)
+TEST(RenderRegression, PageDecorationsAfterSave) {
+  auto doc = PdfiumDocument::open(testdata("deco-pages.pdf"));
+  ASSERT_TRUE(doc) << doc.error().message;
+  auto face = edit::FontFace::load(testdata("fonts") / "NotoSansKR-subset.ttf");
+  ASSERT_TRUE(face);
+  edit::PageDecorationSpec spec;
+  spec.number = true;
+  spec.number_format = "- {page} -";
+  spec.texts[0] = "한글 제목";
+  spec.texts[5] = "{page} / {pages}";
+  spec.watermark = "DRAFT";
+  spec.watermark_color = {255, 0, 0, 64};
+  edit::ApplyPageDecorationsCommand apply(spec, *face, {});
+  ASSERT_TRUE(apply.execute(*doc));
+  onpdf::test::ScopedTempDir dir;
+  const auto saved = dir / "deco.pdf";
+  ASSERT_TRUE(engine::save_document_safely(*doc, saved, {}));
+  auto reopened = PdfiumDocument::open(saved);
+  ASSERT_TRUE(reopened);
+  RenderOptions options;
+  options.scale = 1.0f;
+  for (int page = 0; page < reopened->page_count(); ++page) {
+    auto actual = reopened->render_page(page, options);
+    ASSERT_TRUE(actual) << actual.error().message;
+    const std::string name = "deco-pages-p" + std::to_string(page) + "-decorated.png";
+    const auto expected_path = testdata("expected") / name;
+    if (update_references()) {
+      ASSERT_TRUE(image::write_png(*actual, expected_path));
+      continue;
+    }
+    expect_bitmap_matches_png(*actual, expected_path, name.c_str());
+  }
+  apply.discard(*doc);
 }
 
 // 회전(90°)된 쪽의 하이라이트: 글자 위에 정확히 놓인다

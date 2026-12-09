@@ -36,6 +36,7 @@ add_library(onpdf_app_lib STATIC
   document_security_dialog.h document_security_dialog.cpp
   structure_options_dialog.h structure_options_dialog.cpp
   redaction_dialog.h redaction_dialog.cpp
+  page_decorations_dialog.h page_decorations_dialog.cpp
   main_window.h main_window.cpp
   file_open_filter.h
   i18n.h i18n.cpp

@@ -32,6 +32,27 @@
         </translation>
     </message>
     <message numerus="yes">
+        <source>Added page decorations to %n page(s)</source>
+        <translation>
+            <numerusform>Added page decorations to %n page</numerusform>
+            <numerusform>Added page decorations to %n pages</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Removed page decorations from %n page(s)</source>
+        <translation>
+            <numerusform>Removed page decorations from %n page</numerusform>
+            <numerusform>Removed page decorations from %n pages</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n page(s) that cannot be displayed were skipped</source>
+        <translation>
+            <numerusform>%n page that cannot be displayed was skipped</numerusform>
+            <numerusform>%n pages that cannot be displayed were skipped</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
         <source>Redacted %n glyph(s)</source>
         <translation>
             <numerusform>Redacted %n glyph</numerusform>
@@ -136,6 +157,16 @@ Other pages, search, editing and saving work as usual.</numerusform>
         <translation>
             <numerusform>Delete %n Bookmark</numerusform>
             <numerusform>Delete %n Bookmarks</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::PageDecorationsDialog</name>
+    <message numerus="yes">
+        <source>Remove All (%n page(s))</source>
+        <translation>
+            <numerusform>Remove All (%n page)</numerusform>
+            <numerusform>Remove All (%n pages)</numerusform>
         </translation>
     </message>
 </context>

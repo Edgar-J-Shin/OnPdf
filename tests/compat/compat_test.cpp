@@ -16,6 +16,7 @@
 #include "onpdf/edit/insert_pages.h"
 #include "onpdf/edit/move_pages.h"
 #include "onpdf/edit/object_commands.h"
+#include "onpdf/edit/page_decoration_command.h"
 #include "onpdf/edit/redaction_commands.h"
 #include "onpdf/edit/text_line_commands.h"
 
@@ -341,6 +342,36 @@ TEST_P(CompatTest, AlignedAndPushedParagraphs) {
   expect_no_new_syntax_problems(testdata("text-paragraphs-flow.pdf"), saved);
   expect_same_rendering(saved, "paragraphs-flow");
   expect_inserted_text_drawn(saved, "paragraphs-flow");
+}
+
+// 쪽 꾸밈 (#260): 쪽 번호·머리말·꼬리말·반투명 45° 워터마크(ExtGState /ca)를 세로·회전·가로·
+// CropBox 쪽에 넣은 저장본을 다른 엔진도 같은 자리·투명도로 그리고 번호·머리말을 추출한다
+TEST_P(CompatTest, PageDecorations) {
+  auto doc = PdfiumDocument::open(testdata("deco-pages.pdf"));
+  ASSERT_TRUE(doc);
+  edit::PageDecorationSpec spec;
+  spec.number = true;
+  spec.number_format = "- {page} -";
+  spec.texts[0] = "한글 제목";
+  spec.texts[5] = "{page} / {pages}";
+  spec.watermark = "DRAFT";
+  spec.watermark_color = {255, 0, 0, 64};
+  edit::ApplyPageDecorationsCommand apply(spec, korean_font(), {});
+  ASSERT_TRUE(apply.execute(*doc));
+  const auto saved = out("deco-pages.pdf");
+  ASSERT_TRUE(save_document_safely(*doc, saved, {}));
+  for (int page = 1; page <= 4; ++page) {
+    const std::string text = text_of(saved, page);
+    // Poppler 는 하이픈·빗금 옆 좁은 공백을 빼고 "-1-" 로 낸다 — 공백을 지우고 본다
+    std::string compact = text;
+    std::erase(compact, ' ');
+    EXPECT_TRUE(contains(compact, "-" + std::to_string(page) + "-")) << page << "\n" << text;
+    EXPECT_TRUE(contains(compact, std::to_string(page) + "/4")) << page << "\n" << text;
+    EXPECT_TRUE(contains(text, "한글 제목")) << page << "\n" << text;
+  }
+  expect_no_new_syntax_problems(testdata("deco-pages.pdf"), saved);
+  expect_same_rendering(saved, "page-decorations");
+  apply.discard(*doc);
 }
 
 // E-11 목차 편집 (#256): 이름 바꾸기(한글·이모지)·새 하위 항목·순서 바꾸기·닫힌 장을 저장한 목차를

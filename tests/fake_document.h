@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -69,6 +70,7 @@ class FakeDocument final : public engine::EditableDocument {
     double width = 0.0;    // 첫 줄에만
     engine::TextLineSpec line;
     std::string font_key;
+    std::string deco, role, config;  // 쪽 꾸밈 (#260)
   };
   int fail_add_text_on_page = -1;
   int fail_next_add_text = 0;  // 다음 n 번의 add_text_objects 가 실패 (수정 보상 테스트)
@@ -87,11 +89,12 @@ class FakeDocument final : public engine::EditableDocument {
       --fail_next_add_text;
       return make_error(ErrorCode::kInvalidState, "injected add failure");
     }
-    if (spec.lines.empty() || spec.font.key.empty())
+    const engine::EmbeddedFontSpec& font = spec.shared_font ? *spec.shared_font : spec.font;
+    if (spec.lines.empty() || font.key.empty())
       return make_error(ErrorCode::kInvalidArgument, "spec");
     if (!spec.ids.empty() && spec.ids.size() != spec.lines.size())
       return make_error(ErrorCode::kInvalidArgument, "ids");
-    font_keys_[spec.font.key] = spec.font.ttf.size();
+    font_keys_[font.key] = font.ttf.size();
     engine::TextObjectsResult result;
     result.box = spec.box.empty() ? "fake-box-" + std::to_string(next_text_++) : spec.box;
     for (std::size_t i = 0; i < spec.lines.size(); ++i) {
@@ -102,7 +105,12 @@ class FakeDocument final : public engine::EditableDocument {
       if (spec.write_box && i == 0) t.box_text = spec.box_text;
       if (spec.write_box && i == 0) t.width = spec.width;
       if (!spec.write_box) t.line.text.clear();
-      t.font_key = spec.font.key;
+      t.font_key = font.key;
+      if (spec.decoration) {  // 쪽 꾸밈 (#260)
+        t.deco = spec.decoration->set;
+        t.role = i < spec.decoration->roles.size() ? spec.decoration->roles[i] : "";
+        if (i == 0) t.config = spec.decoration->config;
+      }
       texts_[page].push_back(std::move(t));
       result.ids.push_back(texts_[page].back().id);
     }
@@ -304,6 +312,7 @@ class FakeDocument final : public engine::EditableDocument {
     if (!valid(page)) return make_error(ErrorCode::kPageNotFound, "page");
     std::vector<engine::TextObjectInfo> out;
     for (const auto& t : text_objects_on(page)) {
+      if (!t.deco.empty()) continue;  // 쪽 꾸밈(#260)은 상자가 아니다
       engine::TextObjectInfo info;
       info.id = t.id;
       info.box = t.box;
@@ -874,6 +883,27 @@ class FakeDocument final : public engine::EditableDocument {
   // 테스트용: 렌더를 흉내 내 AP 를 만든다 (색 변경이 AP 를 지우는지 확인)
   void fake_render(int page) {
     for (auto& a : annots_[page]) a.has_ap = true;
+  }
+
+  // ---- 쪽 꾸밈 (#260) ----
+  std::set<int> refused_pages;  // render_refused 가 참인 쪽
+  [[nodiscard]] Result<std::vector<engine::DecorationObjectInfo>> page_decorations(
+      int page) const override {
+    if (!valid(page)) return make_error(ErrorCode::kPageNotFound, "page");
+    std::vector<engine::DecorationObjectInfo> out;
+    for (const auto& t : text_objects_on(page))
+      if (!t.deco.empty()) out.push_back({t.id, t.deco, t.role, t.config});
+    return out;
+  }
+  [[nodiscard]] bool render_refused(int page) const override {
+    return refused_pages.count(page) > 0;
+  }
+  // "role:글" 목록 (쪽의 꾸밈 객체 순서)
+  [[nodiscard]] std::vector<std::string> decoration_dump(int page) const {
+    std::vector<std::string> out;
+    for (const auto& t : text_objects_on(page))
+      if (!t.deco.empty()) out.push_back(t.role + ":" + t.line.text);
+    return out;
   }
 
   // ---- 목차 (#256): 실제 오버레이에 쪽 label + 1 을 쪽 id 로 쓴다 ----
