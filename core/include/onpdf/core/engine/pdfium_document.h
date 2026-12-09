@@ -231,6 +231,11 @@ class PdfiumDocument final : public EditableDocument {
   // 목차를 편집했으면(#256) 오버레이를 적용한 트리. editable·edit_block 을 채운다
   [[nodiscard]] Result<view::Outline> load_outline() const;
 
+  // ---- 쪽 꾸밈 (#260) ----
+  [[nodiscard]] Result<std::vector<DecorationObjectInfo>> page_decorations(
+      int page_index) const override;
+  [[nodiscard]] bool render_refused(int page_index) const override;
+
   // ---- 목차 편집 (#256): EditableDocument 참고 ----
   [[nodiscard]] Result<std::string> add_outline_item(const OutlineInsert& spec) override;
   [[nodiscard]] Result<std::vector<OutlinePosition>> detach_outline_items(

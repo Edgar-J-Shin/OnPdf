@@ -32,9 +32,11 @@
 #include "form_field_editor.h"
 #include "image_import.h"
 #include "outline_panel.h"
+#include "page_decorations_dialog.h"
 #include "palette.h"
 #include "password_prep.h"
 #include "print_preview_dialog.h"
+#include "qt_image.h"
 #include "redaction_dialog.h"
 #include "search_bar.h"
 #include "settings_dialog.h"
@@ -48,6 +50,7 @@
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QDate>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
@@ -57,6 +60,7 @@
 #include <QEventLoop>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFontDatabase>
 #include <QInputDialog>
 #include <QKeySequence>
 #include <QLabel>
@@ -409,6 +413,12 @@ void MainWindow::build_menus() {
   page->addSeparator();
   insert_pages_action_ =
       page->addAction(tr("&Insert Pages from File..."), this, &MainWindow::on_insert_pages_action);
+  page->addSeparator();
+  // 쪽 꾸밈 (#260): 쪽 번호·머리말·꼬리말·워터마크
+  page_decorations_action_ = page->addAction(tr("Page Numbers, Headers && &Watermark..."), this,
+                                             &MainWindow::open_page_decorations);
+  page_decorations_action_->setObjectName(QStringLiteral("page_decorations_action"));
+  page_decorations_action_->setEnabled(false);
 
   QMenu* view = menuBar()->addMenu(tr("&View"));
   view->addAction(tr("Fit &Width"), design::shortcut(design::Shortcut::kFitWidth), this,
@@ -655,7 +665,8 @@ QString MainWindow::command_label(std::string_view id) const {
   if (id == "set_annotation_color") return tr("Change Annotation Color");
   if (id == "set_annotation_contents") return tr("Edit Note");
   if (id == "redact") return tr("Redact");
-  if (id == "add_bookmark") return tr("Add Bookmark");  // (#256)
+  if (id == "page_decorations") return tr("Page Decorations");  // (#260)
+  if (id == "add_bookmark") return tr("Add Bookmark");          // (#256)
   if (id == "remove_bookmarks") return tr("Delete Bookmarks");
   if (id == "rename_bookmark") return tr("Rename Bookmark");
   if (id == "move_bookmarks") return tr("Move Bookmarks");
@@ -749,6 +760,13 @@ void MainWindow::update_edit_actions() {
         has_pages && session_.handle().info().permissions.modify_contents;
     const bool text_ok = can_edit_contents && text_font_ != nullptr;
     text_edits_allowed_ = idle && text_ok;
+    // 쪽 꾸밈 (#260): 텍스트 추가와 같은 조건
+    page_decorations_action_->setEnabled(idle && text_ok);
+    page_decorations_action_->setStatusTip(
+        !has_pages              ? QString()
+        : !can_edit_contents    ? tr("This document does not allow content changes")
+        : text_font_ == nullptr ? tr("The bundled font is missing, so text cannot be added")
+                                : QString());
     content_edits_allowed_ = idle && can_edit_contents;
     if (paste_action_ != nullptr) paste_action_->setEnabled(can_edit_contents);
     view_->set_text_editable(content_edits_allowed_);  // 이동·크기 조절 (글꼴과 무관)
@@ -947,7 +965,8 @@ bool MainWindow::insert_pages_with(const QString& path, int at, QStringList cand
 }
 
 void MainWindow::on_edit_failed(onpdf::ErrorCode code, const QString& message) {
-  if (pending_paragraph_) {  // 문단 리플로우 (#248)
+  last_decoration_command_.reset();  // (#260) 결과 안내는 성공했을 때만
+  if (pending_paragraph_) {          // 문단 리플로우 (#248)
     PendingParagraph pending = std::move(*pending_paragraph_);
     pending_paragraph_.reset();
     const std::string text = message.toStdString();
@@ -2799,6 +2818,17 @@ void MainWindow::on_thumbnail_context_menu(const QPoint& global_pos,
 
 void MainWindow::on_document_changed(const onpdf::engine::ChangeSet& change) {
   pending_insert_.reset();
+  if (last_decoration_command_) {  // 쪽 꾸밈 적용 결과 (#260)
+    const auto command = std::move(last_decoration_command_);
+    QString text =
+        command->decorated_pages() > 0
+            ? tr("Added page decorations to %n page(s)", nullptr, command->decorated_pages())
+            : tr("Removed page decorations from %n page(s)", nullptr, command->removed_pages());
+    if (command->skipped_pages() > 0)
+      text += QLatin1String(". ") + tr("%n page(s) that cannot be displayed were skipped", nullptr,
+                                       command->skipped_pages());
+    statusBar()->showMessage(text, 6000);
+  }
   if (change.outline_changed && !change.structural && change.pages.empty()) {
     // 목차만 바뀌었다 (#256): 쪽·검색은 그대로, 목차만 다시 읽는다 (펼침·선택 유지)
     if (last_bookmark_add_ && !last_bookmark_add_->item_id().empty())
@@ -3475,6 +3505,82 @@ void MainWindow::load_outline(bool switch_tab) {
           window->update_outline_highlight();
         });
       });
+}
+
+// ---------------------------------------------------------------- 쪽 꾸밈 (#260)
+
+QString MainWindow::decoration_font_family() {
+  if (decoration_font_family_.isEmpty() && !text_font_path_.isEmpty()) {
+    const int id = QFontDatabase::addApplicationFont(text_font_path_);
+    const QStringList families =
+        id >= 0 ? QFontDatabase::applicationFontFamilies(id) : QStringList();
+    if (!families.isEmpty()) decoration_font_family_ = families.front();
+  }
+  return decoration_font_family_;
+}
+
+void MainWindow::open_page_decorations() {
+  if (!page_decorations_action_->isEnabled()) return;
+  statusBar()->showMessage(tr("Reading page decorations..."));
+  const int generation = document_generation_;
+  UiDispatcher* dispatcher = &dispatcher_;
+  QPointer<MainWindow> self(this);
+  (void)session_.handle().load_page_decorations(
+      engine::Priority::kHigh,
+      // 워커 스레드: 메인으로 넘기기만
+      [dispatcher, self, generation](onpdf::Result<engine::PageDecorationsInfo> result) {
+        auto shared =
+            std::make_shared<onpdf::Result<engine::PageDecorationsInfo>>(std::move(result));
+        dispatcher->post_to(self, [generation, shared](MainWindow* window) {
+          if (generation != window->document_generation_) return;  // 그 사이 다른 문서를 열었다
+          window->show_page_decorations_dialog(*shared);
+        });
+      });
+}
+
+void MainWindow::show_page_decorations_dialog(
+    const onpdf::Result<engine::PageDecorationsInfo>& info) {
+  statusBar()->clearMessage();
+  if (!page_decorations_action_->isEnabled() || text_font_ == nullptr) return;
+  edit::PageDecorationSpec initial;
+  int decorated = 0;
+  if (info) {
+    decorated = info->pages;
+    if (!info->config.empty()) {
+      if (auto parsed = edit::parse_decorations(info->config)) initial = *parsed;
+    }
+  }
+  const auto& doc_info = session_.handle().info();
+  const int page = std::clamp(view_->current_page(), 0, std::max(0, doc_info.page_count - 1));
+  const engine::PageSize size = doc_info.page_sizes.at(static_cast<std::size_t>(page));
+  edit::DecorationContext context;
+  context.date = QLocale().toString(QDate::currentDate(), QLocale::ShortFormat).toStdString();
+  context.file = QFileInfo(session_.path()).fileName().toStdString();
+  PageDecorationsDialog dialog(initial, decorated, doc_info.page_count, page, size, text_font_,
+                               decoration_font_family(), context, this);
+  // 미리보기용 현재 쪽 그림 (늦게 오면 그때 넣는다)
+  QPointer<PageDecorationsDialog> target(&dialog);
+  UiDispatcher* dispatcher = &dispatcher_;
+  engine::RenderOptions options;
+  options.scale =
+      static_cast<float>(280.0 / std::max(size.width, size.height) * devicePixelRatioF());
+  const qreal dpr = devicePixelRatioF();
+  (void)session_.handle().render_page(page, options, engine::Priority::kHigh,
+                                      [dispatcher, target, dpr](onpdf::Result<Bitmap> bitmap) {
+                                        if (!bitmap) return;
+                                        auto shared = std::make_shared<Bitmap>(std::move(*bitmap));
+                                        dispatcher->post_to(
+                                            target, [shared, dpr](PageDecorationsDialog* d) {
+                                              d->set_page_image(to_qimage(std::move(*shared), dpr));
+                                            });
+                                      });
+  if (dialog.exec() != QDialog::Accepted) return;
+  std::optional<edit::PageDecorationSpec> spec;
+  if (dialog.outcome() == PageDecorationsDialog::Outcome::kApply) spec = dialog.spec();
+  auto command = std::make_shared<edit::ApplyPageDecorationsCommand>(spec, text_font_, context);
+  last_decoration_command_ = command;
+  statusBar()->showMessage(tr("Applying page decorations..."));
+  if (!edit_->run(command)) last_decoration_command_.reset();
 }
 
 // ---------------------------------------------------------------- 목차 편집 (#256)
