@@ -249,6 +249,10 @@ class MainWindow : public QMainWindow {
   QAction* page_decorations_action_ = nullptr;
   std::shared_ptr<edit::ApplyPageDecorationsCommand> last_decoration_command_;
   QString decoration_font_family_;  // 미리보기용으로 등록한 번들 글꼴 (한 번)
+  // 이 문서(세대)에 꾸밈이 없다고 확인했다 (#264): 다음 대화상자는 쪽을 훑지 않는다. 편집하면
+  // 지운다
+  std::optional<int> decorations_absent_for_;
+  void warn_if_numbers_stale();
   // ---- 목차 편집 (#256) ----
   void update_outline_editing();
   [[nodiscard]] QString outline_block_text(const std::string& block) const;
@@ -259,6 +263,9 @@ class MainWindow : public QMainWindow {
   void retarget_bookmark(const QString& id);
   [[nodiscard]] std::optional<engine::OutlineTarget> bookmark_target() const;
   QAction* add_bookmark_action_ = nullptr;
+  // 바쁠 때 확정한 이름 (#264): 버리지 않고 편집이 끝나면 차례로 (폼 칸 대기열과 같다)
+  std::deque<std::pair<QString, QString>> pending_bookmark_renames_;
+  void flush_bookmark_renames();
   std::shared_ptr<edit::AddOutlineItemCommand> last_bookmark_add_;
   // ---- 편집·저장 ----
   void update_edit_actions();

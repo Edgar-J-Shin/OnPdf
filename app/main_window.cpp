@@ -228,6 +228,7 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
     flush_pending_nudge();
     if (!edit_->busy()) form_in_flight_ = false;
     flush_form_commands();
+    flush_bookmark_renames();  // (#264)
   });
   connect(edit_, &EditController::failed, this, &MainWindow::on_edit_failed);
 
@@ -2818,6 +2819,8 @@ void MainWindow::on_thumbnail_context_menu(const QPoint& global_pos,
 
 void MainWindow::on_document_changed(const onpdf::engine::ChangeSet& change) {
   pending_insert_.reset();
+  if (!change.outline_changed) decorations_absent_for_.reset();  // (#264) 내용이 바뀌었다
+  if (change.structural) warn_if_numbers_stale();
   if (last_decoration_command_) {  // 쪽 꾸밈 적용 결과 (#260)
     const auto command = std::move(last_decoration_command_);
     QString text =
@@ -3509,6 +3512,32 @@ void MainWindow::load_outline(bool switch_tab) {
 
 // ---------------------------------------------------------------- 쪽 꾸밈 (#260)
 
+// 쪽 구조 편집 뒤 (#264): 쪽 번호가 든 꾸밈이 있으면 번호가 어긋났을 수 있다고 알린다 (고정 글)
+void MainWindow::warn_if_numbers_stale() {
+  const int generation = document_generation_;
+  UiDispatcher* dispatcher = &dispatcher_;
+  QPointer<MainWindow> self(this);
+  (void)session_.handle().load_page_decorations(
+      engine::Priority::kLow,
+      // 워커 스레드: 메인으로 넘기기만
+      [dispatcher, self, generation](onpdf::Result<engine::PageDecorationsInfo> result) {
+        if (!result || result->config.empty()) return;
+        auto spec = edit::parse_decorations(result->config);
+        if (!spec) return;
+        bool numbered = spec->number;
+        for (const auto& text : spec->texts)
+          numbered = numbered || text.find("{page") != std::string::npos;
+        if (!numbered) return;
+        dispatcher->post_to(self, [generation](MainWindow* window) {
+          if (generation != window->document_generation_) return;
+          window->statusBar()->showMessage(
+              MainWindow::tr("Page numbers may no longer match the page order — apply page "
+                             "decorations again to renumber"),
+              8000);
+        });
+      });
+}
+
 QString MainWindow::decoration_font_family() {
   if (decoration_font_family_.isEmpty() && !text_font_path_.isEmpty()) {
     const int id = QFontDatabase::addApplicationFont(text_font_path_);
@@ -3521,6 +3550,10 @@ QString MainWindow::decoration_font_family() {
 
 void MainWindow::open_page_decorations() {
   if (!page_decorations_action_->isEnabled()) return;
+  if (decorations_absent_for_ == document_generation_) {  // (#264) 꾸밈이 없다고 이미 확인했다
+    show_page_decorations_dialog(engine::PageDecorationsInfo{});
+    return;
+  }
   statusBar()->showMessage(tr("Reading page decorations..."));
   const int generation = document_generation_;
   UiDispatcher* dispatcher = &dispatcher_;
@@ -3546,6 +3579,7 @@ void MainWindow::show_page_decorations_dialog(
   int decorated = 0;
   if (info) {
     decorated = info->pages;
+    if (decorated == 0) decorations_absent_for_ = document_generation_;
     if (!info->config.empty()) {
       if (auto parsed = edit::parse_decorations(info->config)) initial = *parsed;
     }
@@ -3642,9 +3676,25 @@ void MainWindow::remove_bookmarks(const QStringList& ids) {
 }
 
 void MainWindow::rename_bookmark(const QString& id, const QString& title) {
-  if (!add_bookmark_action_->isEnabled()) return;
+  // 이름 편집기는 다른 편집이 도는 동안에도 확정될 수 있다 (#264): 문서가 목차 편집을 허용하면
+  // 바쁜 동안은 모아 두었다가 편집이 끝나면 실행한다 (예전에는 조용히 버렸다)
+  const view::Outline* outline = outline_panel_->outline();
+  if (outline == nullptr || !outline->editable) return;
+  const bool printing = print_job_ && print_job_->active();
+  if (edit_->busy() || saving_ || printing) {
+    pending_bookmark_renames_.emplace_back(id, title);
+    return;
+  }
   edit_->run(std::make_shared<edit::RenameOutlineItemCommand>(
       id.toStdString(), title.normalized(QString::NormalizationForm_C).toStdString()));
+}
+
+void MainWindow::flush_bookmark_renames() {
+  const bool printing = print_job_ && print_job_->active();
+  if (pending_bookmark_renames_.empty() || edit_->busy() || saving_ || printing) return;
+  auto [id, title] = std::move(pending_bookmark_renames_.front());
+  pending_bookmark_renames_.pop_front();
+  rename_bookmark(id, title);
 }
 
 void MainWindow::move_bookmarks(const QStringList& ids, const QString& parent_id, int index) {

@@ -172,6 +172,13 @@ def make_encrypted_rc4_user() -> bytes:
                        file_id_name="encrypted-rc4-user.pdf")
 
 
+def make_encrypted_rc4_latin() -> bytes:
+    # 비ASCII 열기 암호의 RC4 R3 (#264): 암호 바이트는 PDFDocEncoding(Latin-1) — UTF-8 로 입력한 "hôtel" 을
+    # qpdf 가 바꿔 시도해야 열린다 (PDFium 은 바꿔 준다)
+    return make_simple(encrypt=g.Encryption("hôtel", "owner"), title="Encrypted RC4 Latin password",
+                       file_id_name="encrypted-rc4-latin.pdf")
+
+
 def make_encrypted_owner_only() -> bytes:
     # 사용자 암호 없음, 소유자 암호만. 인쇄·수정·복사 금지 (P = -3904)
     return make_simple(encrypt=g.Encryption("", "owner", permissions=-3904), title="Encrypted owner only",

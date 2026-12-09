@@ -161,16 +161,6 @@ Other pages, search, editing and saving work as usual.</numerusform>
     </message>
 </context>
 <context>
-    <name>onpdf::app::PageDecorationsDialog</name>
-    <message numerus="yes">
-        <source>Remove All (%n page(s))</source>
-        <translation>
-            <numerusform>Remove All (%n page)</numerusform>
-            <numerusform>Remove All (%n pages)</numerusform>
-        </translation>
-    </message>
-</context>
-<context>
     <name>onpdf::app::PrintPreviewDialog</name>
     <message numerus="yes">
         <source>%n sheet(s)</source>
