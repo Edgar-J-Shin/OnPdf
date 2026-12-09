@@ -232,6 +232,18 @@ class EditableDocument {
   // 실패가 아니다 ----
   [[nodiscard]] virtual SpacingSettleResult settle_letter_spacing() noexcept { return {}; }
 
+  // ---- 쪽 꾸밈 (#260): 이 쪽의 꾸밈 객체(마크 deco). 기본은 없음 ----
+  [[nodiscard]] virtual Result<std::vector<DecorationObjectInfo>> page_decorations(
+      int page_index) const {
+    (void)page_index;
+    return std::vector<DecorationObjectInfo>{};
+  }
+  // 렌더 위험(#121)으로 그리지 않는 쪽 — 꾸밈을 넣지 않는다
+  [[nodiscard]] virtual bool render_refused(int page_index) const {
+    (void)page_index;
+    return false;
+  }
+
   // ---- 목차(책갈피) 편집 (#256). 메모리 문서는 바꾸지 않고 오버레이에 쌓는다 — 비증분 저장이
   // /Outlines 를 다시 쓴다. 서명·손상·qpdf 불가 문서는 kUnsupported, 쪽 조립 권한이 없으면
   // kPermissionDenied. 기본 구현은 지원하지 않음 ----

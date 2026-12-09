@@ -1057,8 +1057,16 @@ Editing it applies the style of its first part (%1, %2 pt) to the whole line.</s
         <translation>책갈피 추가(&amp;B)</translation>
     </message>
     <message>
+        <source>Page Numbers, Headers &amp;&amp; &amp;Watermark...</source>
+        <translation>쪽 번호·머리말·워터마크(&amp;W)...</translation>
+    </message>
+    <message>
         <source>Format Paragraph</source>
         <translation>문단 서식 변경</translation>
+    </message>
+    <message>
+        <source>Page Decorations</source>
+        <translation>쪽 꾸밈</translation>
     </message>
     <message>
         <source>Add Bookmark</source>
@@ -1079,6 +1087,10 @@ Editing it applies the style of its first part (%1, %2 pt) to the whole line.</s
     <message>
         <source>Change Bookmark Destination</source>
         <translation>책갈피 대상 바꾸기</translation>
+    </message>
+    <message>
+        <source>The bundled font is missing, so text cannot be added</source>
+        <translation>번들 글꼴이 없어 글을 넣을 수 없습니다</translation>
     </message>
     <message>
         <source>The edited paragraph is longer and overlaps the content below it.</source>
@@ -1235,6 +1247,24 @@ No files were created.</source>
     <message>
         <source>Insert Pages from File (After)...</source>
         <translation>파일에서 쪽 삽입 (뒤에)...</translation>
+    </message>
+    <message numerus="yes">
+        <source>Added page decorations to %n page(s)</source>
+        <translation>
+            <numerusform>%n쪽에 쪽 꾸밈을 넣었습니다</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Removed page decorations from %n page(s)</source>
+        <translation>
+            <numerusform>%n쪽에서 쪽 꾸밈을 지웠습니다</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n page(s) that cannot be displayed were skipped</source>
+        <translation>
+            <numerusform>표시할 수 없는 %n쪽은 건너뛰었습니다</numerusform>
+        </translation>
     </message>
     <message>
         <source>Redaction marks were cleared because pages changed</source>
@@ -1443,6 +1473,14 @@ If you know its permissions (owner) password, you can unlock printing.</source>
     <message>
         <source>This document does not allow printing</source>
         <translation>이 문서는 인쇄가 허용되지 않습니다</translation>
+    </message>
+    <message>
+        <source>Reading page decorations...</source>
+        <translation>쪽 꾸밈을 읽는 중...</translation>
+    </message>
+    <message>
+        <source>Applying page decorations...</source>
+        <translation>쪽 꾸밈을 넣는 중...</translation>
     </message>
     <message>
         <source>Bookmarks cannot be edited in a signed document</source>
@@ -1852,6 +1890,207 @@ Other pages, search, editing and saving work as usual.</source>
         <translation>
             <numerusform>책갈피 %n개 삭제</numerusform>
         </translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::PageDecorationsDialog</name>
+    <message>
+        <source>Top left</source>
+        <translation>위 왼쪽</translation>
+    </message>
+    <message>
+        <source>Top center</source>
+        <translation>위 가운데</translation>
+    </message>
+    <message>
+        <source>Top right</source>
+        <translation>위 오른쪽</translation>
+    </message>
+    <message>
+        <source>Bottom left</source>
+        <translation>아래 왼쪽</translation>
+    </message>
+    <message>
+        <source>Bottom center</source>
+        <translation>아래 가운데</translation>
+    </message>
+    <message>
+        <source>Bottom right</source>
+        <translation>아래 오른쪽</translation>
+    </message>
+    <message>
+        <source>Page Decorations</source>
+        <translation>쪽 꾸밈</translation>
+    </message>
+    <message>
+        <source>Add page numbers</source>
+        <translation>쪽 번호 넣기</translation>
+    </message>
+    <message>
+        <source>Page {page} of {pages}</source>
+        <translation>{page}쪽 / 전체 {pages}쪽</translation>
+    </message>
+    <message>
+        <source>Format:</source>
+        <translation>형식:</translation>
+    </message>
+    <message>
+        <source>Start at:</source>
+        <translation>시작 번호:</translation>
+    </message>
+    <message>
+        <source>Position:</source>
+        <translation>위치:</translation>
+    </message>
+    <message>
+        <source>Page numbers are fixed text — apply again after moving or deleting pages.</source>
+        <translation>쪽 번호는 고정된 글입니다 — 쪽을 옮기거나 지운 뒤에는 다시 적용하세요.</translation>
+    </message>
+    <message>
+        <source>Page Numbers</source>
+        <translation>쪽 번호</translation>
+    </message>
+    <message>
+        <source>Left</source>
+        <translation>왼쪽</translation>
+    </message>
+    <message>
+        <source>Center</source>
+        <translation>가운데</translation>
+    </message>
+    <message>
+        <source>Right</source>
+        <translation>오른쪽</translation>
+    </message>
+    <message>
+        <source>Header:</source>
+        <translation>머리말:</translation>
+    </message>
+    <message>
+        <source>Footer:</source>
+        <translation>꼬리말:</translation>
+    </message>
+    <message>
+        <source>Placeholders: {page} page number, {pages} last page number, {date} today, {file} file name</source>
+        <translation>자리표시: {page} 쪽 번호, {pages} 마지막 쪽 번호, {date} 오늘 날짜, {file} 파일 이름</translation>
+    </message>
+    <message>
+        <source>Header &amp;&amp; Footer</source>
+        <translation>머리말·꼬리말</translation>
+    </message>
+    <message>
+        <source>Watermark text (empty = none)</source>
+        <translation>워터마크 글 (비우면 없음)</translation>
+    </message>
+    <message>
+        <source>Text:</source>
+        <translation>글:</translation>
+    </message>
+    <message>
+        <source>Auto</source>
+        <translation>자동</translation>
+    </message>
+    <message>
+        <source>Size:</source>
+        <translation>크기:</translation>
+    </message>
+    <message>
+        <source>Angle:</source>
+        <translation>각도:</translation>
+    </message>
+    <message>
+        <source>Color:</source>
+        <translation>색:</translation>
+    </message>
+    <message>
+        <source>Opacity:</source>
+        <translation>불투명도:</translation>
+    </message>
+    <message>
+        <source>Watermark</source>
+        <translation>워터마크</translation>
+    </message>
+    <message>
+        <source>Text and pages</source>
+        <translation>글과 쪽</translation>
+    </message>
+    <message>
+        <source>Text size:</source>
+        <translation>글 크기:</translation>
+    </message>
+    <message>
+        <source>Text color:</source>
+        <translation>글 색:</translation>
+    </message>
+    <message>
+        <source>Margin:</source>
+        <translation>여백:</translation>
+    </message>
+    <message>
+        <source>All</source>
+        <translation>전체</translation>
+    </message>
+    <message>
+        <source>Pages:</source>
+        <translation>쪽:</translation>
+    </message>
+    <message>
+        <source>e.g. 2-10, 12</source>
+        <translation>예: 2-10, 12</translation>
+    </message>
+    <message>
+        <source>Odd</source>
+        <translation>홀수 쪽</translation>
+    </message>
+    <message>
+        <source>Even</source>
+        <translation>짝수 쪽</translation>
+    </message>
+    <message>
+        <source>Apply to:</source>
+        <translation>적용할 쪽:</translation>
+    </message>
+    <message numerus="yes">
+        <source>Remove All (%n page(s))</source>
+        <translation>
+            <numerusform>모두 지우기 (%n쪽)</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Apply</source>
+        <translation>적용</translation>
+    </message>
+    <message>
+        <source>Black</source>
+        <translation>검정</translation>
+    </message>
+    <message>
+        <source>Gray</source>
+        <translation>회색</translation>
+    </message>
+    <message>
+        <source>The page range is not valid</source>
+        <translation>쪽 범위가 올바르지 않습니다</translation>
+    </message>
+    <message>
+        <source>No pages match the selection</source>
+        <translation>고른 조건에 맞는 쪽이 없습니다</translation>
+    </message>
+    <message>
+        <source>Turn on page numbers or enter a header, footer or watermark</source>
+        <translation>쪽 번호를 켜거나 머리말·꼬리말·워터마크를 입력하세요</translation>
+    </message>
+    <message>
+        <source>The bundled font has no glyphs for: %1</source>
+        <translation>번들 글꼴에 없는 글자: %1</translation>
+    </message>
+    <message>
+        <source>Preview of page %1</source>
+        <translation>%1쪽 미리보기</translation>
+    </message>
+    <message>
+        <source>Page %1 is not included</source>
+        <translation>%1쪽은 대상이 아닙니다</translation>
     </message>
 </context>
 <context>

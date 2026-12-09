@@ -106,6 +106,11 @@ class DocumentHandle {
       std::function<void(Result<std::vector<TextObjectInfo>>)> on_done) const;
   [[nodiscard]] std::future<Result<std::vector<TextObjectInfo>>> load_text_objects(
       int page_index, Priority priority = Priority::kLow) const;
+  // 쪽 꾸밈 설정 (#260): 모든 쪽을 훑어 첫 설정 원문·꾸민 쪽 수 (대화상자를 열 때)
+  TaskHandle load_page_decorations(Priority priority,
+                                   std::function<void(Result<PageDecorationsInfo>)> on_done) const;
+  [[nodiscard]] std::future<Result<PageDecorationsInfo>> load_page_decorations(
+      Priority priority = Priority::kNormal) const;
   // 기존 텍스트 줄 목록 (뷰 hover·선택용 스냅샷, #65). 계약은 load_annotations 와 같다
   TaskHandle load_text_lines(int page_index, Priority priority,
                              std::function<void(Result<std::vector<TextLineInfo>>)> on_done) const;

@@ -22,6 +22,8 @@ add_library(onpdf_edit STATIC
   src/paragraph_layout.cpp
   src/redaction_commands.cpp
   src/outline_commands.cpp
+  src/page_decorations.cpp
+  src/page_decoration_command.cpp
   src/font_catalog.cpp
 )
 add_library(onpdf::edit ALIAS onpdf_edit)

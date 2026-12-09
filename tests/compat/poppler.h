@@ -164,10 +164,10 @@ inline Bitmap render(const std::filesystem::path& pdf, int page, int dpi,
   const auto prefix = scratch / "page";
   std::filesystem::remove(scratch / "page.png");
   const std::string p = std::to_string(page);
-  const bool ok =
-      run("pdftoppm -png -singlefile" + user_password_arg(password) + " -r " + std::to_string(dpi) +
-              " -f " + p + " -l " + p + " " + quoted(pdf) + " " + quoted(prefix),
-          scratch / "ppm.out", scratch / "ppm.err");
+  const bool ok = run("pdftoppm -png -singlefile -cropbox" + user_password_arg(password) + " -r " +
+                          std::to_string(dpi) + " -f " + p + " -l " + p + " " + quoted(pdf) + " " +
+                          quoted(prefix),
+                      scratch / "ppm.out", scratch / "ppm.err");
   if (result) *result = {ok, read_text(scratch / "ppm.err")};
   if (!ok) return {};
   auto png = image::read_png(scratch / "page.png");

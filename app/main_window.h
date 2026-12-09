@@ -11,6 +11,7 @@
 #include "onpdf/edit/form_commands.h"
 #include "onpdf/edit/object_commands.h"
 #include "onpdf/edit/outline_commands.h"
+#include "onpdf/edit/page_decoration_command.h"
 #include "onpdf/edit/redaction_commands.h"
 
 #include "document_session.h"
@@ -241,6 +242,13 @@ class MainWindow : public QMainWindow {
   void update_search_status();
   void on_current_page_changed(int page);
   void load_outline(bool switch_tab);  // switch_tab: 목차가 있으면 목차 탭으로 (문서를 열 때만)
+  // ---- 쪽 꾸밈 (#260) ----
+  void open_page_decorations();
+  void show_page_decorations_dialog(const onpdf::Result<engine::PageDecorationsInfo>& info);
+  [[nodiscard]] QString decoration_font_family();
+  QAction* page_decorations_action_ = nullptr;
+  std::shared_ptr<edit::ApplyPageDecorationsCommand> last_decoration_command_;
+  QString decoration_font_family_;  // 미리보기용으로 등록한 번들 글꼴 (한 번)
   // ---- 목차 편집 (#256) ----
   void update_outline_editing();
   [[nodiscard]] QString outline_block_text(const std::string& block) const;

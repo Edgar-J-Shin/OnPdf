@@ -10,6 +10,8 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <memory>
+#include <optional>
 #include <random>
 #include <string>
 #include <vector>
@@ -33,6 +35,31 @@ struct TextLineSpec {
   Color color{0, 0, 0, 255};
   std::string
       text;  // 줄 원문(UTF-8) — 마크 블롭 "text" 로 보관해 수정 때 되읽는다 (#47). 비면 쓰지 않는다
+  // 기준선 원점을 중심으로 반시계 회전(°, 보이는 쪽 방향 기준 — #260 워터마크). color.a < 255 면
+  // 채움 알파(PDFium 이 ExtGState /ca 로 쓴다)
+  double angle = 0.0;
+};
+
+// 쪽 꾸밈 표시 (#260): 쪽 번호·머리말·꼬리말·워터마크 객체의 마크. 있으면 box 계열 마크 대신
+// "deco"(묶음 id)·"role" 을, 첫 객체에는 설정 원문 블롭 "config" 를 쓴다. 꾸밈은 텍스트 상자로
+// 고르거나 옮기지 않는다 (text_objects·page_objects 에서 빠진다)
+struct DecorationMark {
+  std::string set;                 // "onpdf-deco-<16진 16자>"
+  std::vector<std::string> roles;  // 줄마다 "number" | "header" | "footer" | "watermark"
+  std::string config;              // 첫 객체만 (비면 쓰지 않는다)
+};
+
+// 문서 전체의 쪽 꾸밈 (#260, 대화상자를 채울 때): 첫 설정 원문과 꾸밈이 있는 쪽 수
+struct PageDecorationsInfo {
+  std::string config;
+  int pages = 0;
+};
+
+struct DecorationObjectInfo {
+  std::string id;
+  std::string set;
+  std::string role;
+  std::string config;  // 블롭이 있는 객체만
 };
 
 struct TextObjectsSpec {
@@ -46,6 +73,10 @@ struct TextObjectsSpec {
   double width = 0.0;    // 상자 폭(pt, 0 = 줄바꿈 없음) — 첫 줄 마크 "width" (#49)
   bool write_box = true;  // 테스트용: false 면 box·box_text 마크를 쓰지 않는다 (#47 이전 파일 흉내)
   double letter_spacing = 0.0;  // 원 줄 자간(pt) — 첫 줄 마크 "ls" (#77, 재수정 때 같은 자간)
+  // 여러 쪽이 함께 쓰는 서브셋 (#260): 있으면 font 대신 이것 — 1,000쪽에 같은 바이트를 복사하지
+  // 않는다
+  std::shared_ptr<const EmbeddedFontSpec> shared_font;
+  std::optional<DecorationMark> decoration;  // (#260)
 };
 
 struct TextObjectsResult {
@@ -67,6 +98,9 @@ struct TextObjectsResult {
 }
 [[nodiscard]] inline std::string make_text_box_id() {
   return make_onpdf_id("onpdf-box-");
+}
+[[nodiscard]] inline std::string make_decoration_set_id() {  // (#260)
+  return make_onpdf_id("onpdf-deco-");
 }
 
 // 조회용: OnPdf 가 만든(마크가 있는) 텍스트 객체

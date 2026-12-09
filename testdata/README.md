@@ -62,6 +62,7 @@
 | `text-paragraphs.pdf` | ok |  | 1 | gen | Apache-2.0 | 문단 리플로우(#248): 영문 왼쪽 맞춤(들여쓰기·굵은 낱말)·한글 양쪽 맞춤(공백 뒤 TJ)·한글 왼쪽 맞춤 + 아래 사각형·Helvetica 문단·가운데 정렬 줄(문단 아님)·두 단 |
 | `text-paragraphs-flow.pdf` | ok |  | 1 | gen | Apache-2.0 | 문단 리플로우 2차(#252): 왼쪽 문단 아래 같은 단의 글(배율 CTM 안 BT)·이미지·사각형·Form + 옆 단, 가운데·오른쪽 맞춤 문단, 아래 주석이 있는 문단, 쪽 끝 문단 + 쪽 끝 사각형, 숫자 열(문단 아님) |
 | `outline-edit.pdf` | ok |  | 4 | gen | Apache-2.0 | 목차 편집(#256): 한글·색·굵게 장, 이름 있는 목적지·GoTo 액션 절, 닫힌 장(사용자 키), URI 항목, 4쪽 |
+| `deco-pages.pdf` | ok |  | 4 | gen | Apache-2.0 | 쪽 꾸밈(#260): 세로 쪽, /Rotate 90 쪽, 가로 쪽, CropBox 가 안쪽으로 어긋난 쪽 |
 | `pattern-bomb.pdf` | ok |  | 4 | gen | Apache-2.0 | 렌더 위험(#121): 1쪽 정상(36pt 스텝 패턴), 2쪽 /XStep 0.001 타일링 패턴 폭탄, 3쪽 Form XObject 안 폭탄, 4쪽 Square 주석 AP 안 폭탄 — 2~4쪽 렌더는 kRenderRefused |
 | `redact-ocr.pdf` | ok |  | 1 | gen | Apache-2.0 | 리댁션(#207): 쪽 절반 회색 이미지 + 보이지 않는 3 Tr OCR 줄 2개 + 보이는 줄 — 숨은 글 제거, 이미지 통째 제거(whole_images) |
 | `redact-image.pdf` | ok |  | 2 | gen | Apache-2.0 | 리댁션(#207) 이미지: /Im1(2쪽과 공유)·/Im2·인라인 BI…EI·Form 1단계 안 /Im3 + 줄 — 비공유 /XObject 정리, 공유는 유지 |

@@ -67,6 +67,7 @@ onpdf_add_test(onpdf_unit_tests
   unit/redaction_test.cpp
   unit/redaction_commands_test.cpp
   unit/outline_edit_test.cpp
+  unit/page_decorations_test.cpp
   unit/fs_sync_test.cpp
 )
 target_compile_definitions(onpdf_unit_tests PRIVATE ONPDF_TEST_GLOBAL_PDFIUM=1)
@@ -156,6 +157,7 @@ if(ONPDF_BUILD_APP)
     app/design_test.cpp
     app/redaction_tool_test.cpp
     app/outline_edit_test.cpp
+    app/page_decorations_test.cpp
   )
   target_link_libraries(onpdf_app_tests PRIVATE onpdf_app_lib)
   # 느린 Windows 러너에서 70~120초 걸린다(0.7.1 에서 120초 초과로 실패) → 상한 300초
@@ -243,4 +245,9 @@ if(ONPDF_BUILD_SPIKES)
   target_link_libraries(onpdf_spike_outline PRIVATE onpdf::core)
   onpdf_set_warnings(onpdf_spike_outline)
   onpdf_set_runtime_rpath(onpdf_spike_outline)
+  # Spike (#260): 쪽 꾸밈 — 대용량 적용 시간·크기, 텍스트 알파·Artifact 마크
+  add_executable(onpdf_spike_page_deco spike/page_deco_spike.cpp)
+  target_link_libraries(onpdf_spike_page_deco PRIVATE onpdf::core onpdf::edit pdfium)
+  onpdf_set_warnings(onpdf_spike_page_deco)
+  onpdf_set_runtime_rpath(onpdf_spike_page_deco)
 endif()
