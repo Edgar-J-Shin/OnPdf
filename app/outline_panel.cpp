@@ -6,6 +6,7 @@
 #include <QHeaderView>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMimeData>
 #include <QScopedValueRollback>
@@ -14,6 +15,7 @@
 #include <QSignalBlocker>
 #include <QStackedWidget>
 #include <QStandardItemModel>
+#include <QStyledItemDelegate>
 #include <QToolButton>
 #include <QTreeView>
 #include <QVBoxLayout>
@@ -23,9 +25,10 @@
 namespace onpdf::app {
 namespace {
 
-constexpr int kItemRole = Qt::UserRole + 1;   // Outline::items 인덱스
-constexpr int kIdRole = Qt::UserRole + 2;     // 항목 id (#256)
-constexpr int kTitleRole = Qt::UserRole + 3;  // 원래 제목 (이름 편집 비교·되돌리기)
+constexpr int kItemRole = Qt::UserRole + 1;  // Outline::items 인덱스
+constexpr int kIdRole = Qt::UserRole + 2;    // 항목 id (#256)
+constexpr int kTitleRole =
+    Qt::UserRole + 3;  // 원래 제목 (빈 제목은 빈 값 — 이름 편집기·비교, #264)
 const char* const kMime = "application/x-onpdf-outline-ids";
 
 std::size_t to_size(int value) {
@@ -33,6 +36,19 @@ std::size_t to_size(int value) {
 }
 
 }  // namespace
+
+// 이름 편집기는 표시 글("(제목 없음)")이 아니라 원래 제목으로 시작한다 (#264)
+class OutlineTitleDelegate final : public QStyledItemDelegate {
+ public:
+  using QStyledItemDelegate::QStyledItemDelegate;
+  void setEditorData(QWidget* editor, const QModelIndex& index) const override {
+    if (auto* line = qobject_cast<QLineEdit*>(editor)) {
+      line->setText(index.data(kTitleRole).toString());
+      return;
+    }
+    QStyledItemDelegate::setEditorData(editor, index);
+  }
+};
 
 // 끌어 놓기 (#256): 행을 옮기지 않고 요청만 낸다 (dropMimeData 는 항상 false)
 class OutlineModel final : public QStandardItemModel {
@@ -108,6 +124,7 @@ OutlinePanel::OutlinePanel(QWidget* parent) : QWidget(parent) {
   tree_ = new QTreeView(stack_);
   model_ = new OutlineModel(this);
   tree_->setModel(model_);
+  tree_->setItemDelegate(new OutlineTitleDelegate(tree_));
   tree_->setHeaderHidden(true);
   tree_->setIndentation(
       16);  // 기본 20px 보다 좁혀 폭 200px 사이드바에서 더 깊은 단계까지 제목이 보이게
@@ -213,12 +230,12 @@ void OutlinePanel::set_outline(std::shared_ptr<const view::Outline> outline, boo
       const auto& item = outline_->items[to_size(i)];
       const QString raw =
           QString::fromUtf8(item.title.data(), static_cast<qsizetype>(item.title.size()));
-      QString title = raw.simplified();
-      if (title.isEmpty()) title = tr("(Untitled)");
+      const QString plain = raw.simplified();
+      const QString title = plain.isEmpty() ? tr("(Untitled)") : plain;
       auto* row = new QStandardItem(title);
       row->setData(i, kItemRole);
       row->setData(QString::fromStdString(item.id), kIdRole);
-      row->setData(title, kTitleRole);
+      row->setData(plain, kTitleRole);
       row->setToolTip(title);
       row->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsEditable |
                     Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled);
@@ -358,13 +375,14 @@ void OutlinePanel::show_context_menu(const QPoint& pos) {
 void OutlinePanel::on_item_changed(QStandardItem* item) {
   // 이름 편집기가 확정했다: 요청만 내고 표시는 원래 제목으로 (결과는 다음 스냅샷으로 온다)
   if (rebuilding_) return;
-  const QString original = item->data(kTitleRole).toString();
+  const QString original = item->data(kTitleRole).toString();  // 빈 제목은 빈 값
   const QString edited = item->text();
   {
     const QScopedValueRollback guard(rebuilding_, true);
-    item->setText(original);
+    item->setText(original.isEmpty() ? tr("(Untitled)") : original);
   }
-  if (!editable_ || edited == original) return;
+  // 바쁜 동안(editable_ 이 잠시 꺼짐) 확정한 이름도 보낸다 — MainWindow 가 모았다가 실행한다 (#264)
+  if (edited == original) return;
   const QString id = item->data(kIdRole).toString();
   if (!id.isEmpty()) emit rename_requested(id, edited);
 }

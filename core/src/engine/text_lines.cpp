@@ -705,6 +705,19 @@ PageAnalysis analyze_page(FPDF_PAGE page, FPDF_TEXTPAGE text_page) {
   return out;
 }
 
+bool ends_with_number(const std::u32string& text) {
+  std::size_t end = text.size();
+  while (end > 0 && (text[end - 1] == U' ' || text[end - 1] == U'.' || text[end - 1] == U'\u00B7' ||
+                     text[end - 1] == U'\u2026'))
+    --end;
+  std::size_t begin = end;
+  while (begin > 0 && text[begin - 1] >= U'0' && text[begin - 1] <= U'9') --begin;
+  // 숫자만 있고 바로 앞이 낱말 경계(공백·점·줄 시작)여야 쪽 번호다 ("v2" 같은 낱말 끝 숫자는
+  // 아니다)
+  return begin < end && (begin == 0 || text[begin - 1] == U' ' || text[begin - 1] == U'.' ||
+                         text[begin - 1] == U'\u00B7' || text[begin - 1] == U'\u2026');
+}
+
 namespace {
 
 bool horizontal_line(const AnalyzedLine& l) {
@@ -825,6 +838,11 @@ std::vector<AnalyzedParagraph> find_aligned_paragraphs(const PageAnalysis& analy
   std::vector<OpenParagraph> open;
   std::vector<AnalyzedParagraph> out;
   const auto prose = [&](const AnalyzedParagraph& para) {
+    // 목차·쪽 번호 열 (#264): 모든 줄이 숫자로 끝나면 줄바꿈으로 생긴 문단이 아니다
+    if (std::all_of(para.lines.begin(), para.lines.end(), [&](int i) {
+          return ends_with_number(lines[static_cast<std::size_t>(i)].text);
+        }))
+      return false;
     const double width = para.right - para.left;
     for (std::size_t k = 0; k + 1 < para.lines.size(); ++k) {
       const auto& line = lines[static_cast<std::size_t>(para.lines[k])];

@@ -49,7 +49,8 @@ struct DecorationMark {
   std::string config;              // 첫 객체만 (비면 쓰지 않는다)
 };
 
-// 문서 전체의 쪽 꾸밈 (#260, 대화상자를 채울 때): 첫 설정 원문과 꾸밈이 있는 쪽 수
+// 문서의 쪽 꾸밈 (#260, 대화상자를 채울 때): 첫 설정 원문. 설정을 찾으면 더 훑지 않는다 (#264 — 큰
+// 문서에서 대화상자가 늦게 열렸다). pages 는 그때까지 본 꾸밈 쪽 수 — 0 이면 꾸밈 없음
 struct PageDecorationsInfo {
   std::string config;
   int pages = 0;

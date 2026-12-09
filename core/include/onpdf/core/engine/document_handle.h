@@ -106,7 +106,7 @@ class DocumentHandle {
       std::function<void(Result<std::vector<TextObjectInfo>>)> on_done) const;
   [[nodiscard]] std::future<Result<std::vector<TextObjectInfo>>> load_text_objects(
       int page_index, Priority priority = Priority::kLow) const;
-  // 쪽 꾸밈 설정 (#260): 모든 쪽을 훑어 첫 설정 원문·꾸민 쪽 수 (대화상자를 열 때)
+  // 쪽 꾸밈 설정 (#260): 앞쪽부터 훑어 첫 설정 원문을 찾으면 멈춘다 (#264). 꾸밈이 없으면 모든 쪽
   TaskHandle load_page_decorations(Priority priority,
                                    std::function<void(Result<PageDecorationsInfo>)> on_done) const;
   [[nodiscard]] std::future<Result<PageDecorationsInfo>> load_page_decorations(

@@ -5,6 +5,7 @@ korean-embedded.pdf	ok			1	595.276	841.89	1	gen	Apache-2.0	한글 CIDFontType2 �
 korean-system-font.pdf	ok			1	595.276	841.89	0	gen	Apache-2.0	비임베딩 한글 CID(Adobe-Korea1, UniKS-UCS2-H) → 시스템 폰트 대체	120
 encrypted-rc4-user.pdf	password	user	owner	2	612	792	0	gen	Apache-2.0	표준 보안 핸들러 R3 RC4-128, 사용자 암호	56
 encrypted-owner-only.pdf	ok		owner	2	612	792	0	gen	Apache-2.0	소유자 암호만(P=-3904), 암호 없이 열림	56
+encrypted-rc4-latin.pdf	password	hôtel	owner	2	612	792	0	gen	Apache-2.0	비ASCII 열기 암호 "hôtel" 의 RC4 R3(#264): qpdf 가 PDFDocEncoding 으로 다시 시도해야 열린다	56
 perm-modify-only.pdf	ok		owner	2	612	792	0	gen	Apache-2.0	내용 수정(비트 4)만 허용(P=-3896) — 텍스트 도구 켜짐, 주석 꺼짐 (#45)	56
 encrypted-aes256.pdf	password	user	owner	2	612	792	0	gen+qpdf	Apache-2.0	AESV3 R6 256-bit (qpdf)	56
 scanned.pdf	ok			3	612	792	1	gen	Apache-2.0	이미지 전용 3쪽(8-bit Gray, Flate), 텍스트 없음	0

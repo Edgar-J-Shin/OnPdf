@@ -371,6 +371,35 @@ TEST(OutlineSave, EncryptedDocumentStaysEncrypted) {
   EXPECT_EQ(dump(*reopened).back(), "0|secret bookmark|1");
 }
 
+// #264: 비ASCII 열기 암호의 RC4(R3) — 암호 바이트가 PDFDocEncoding 이라 UTF-8 그대로는 qpdf 가 못
+// 열었다 ("unwritable" 로 목차 편집이 막히고 저장 후처리도 실패). PDFDoc 으로 다시 시도한다
+TEST(OutlineSave, NonAsciiRc4PasswordIsWritable) {
+  const auto file = testdata("encrypted-rc4-latin.pdf");
+  auto pages = engine::QpdfTools::page_count(file, "hôtel");
+  ASSERT_TRUE(pages.has_value()) << pages.error().message;
+  EXPECT_EQ(*pages, 2);
+  auto titles = engine::QpdfTools::outline_titles(test::read_bytes(file), "hôtel");
+  ASSERT_TRUE(titles.has_value()) << titles.error().message;
+  EXPECT_FALSE(engine::QpdfTools::page_count(file, "wrong").has_value());
+
+  auto doc = PdfiumDocument::open(file, "hôtel");
+  ASSERT_TRUE(doc.has_value());
+  auto outline = doc->load_outline();
+  ASSERT_TRUE(outline.has_value());
+  EXPECT_TRUE(outline->editable) << outline->edit_block;
+  OutlineInsert spec;
+  spec.title = "Latin password";
+  ASSERT_TRUE(doc->add_outline_item(spec).has_value());
+  ScopedTempDir dir;
+  const auto out = dir / "latin.pdf";
+  auto saved = save_copy(*doc, out);
+  ASSERT_TRUE(saved.has_value()) << saved.error().message;
+  EXPECT_TRUE(saved->outline_written);
+  auto reopened = PdfiumDocument::open(out, "hôtel");
+  ASSERT_TRUE(reopened.has_value());
+  EXPECT_EQ(dump(*reopened), (std::vector<std::string>{"0|Latin password|1"}));
+}
+
 TEST(OutlineSave, RewriteRefusesWhenOriginalItemsDoNotMatch) {
   ScopedTempDir dir;
   engine::RewriteOptions options;
