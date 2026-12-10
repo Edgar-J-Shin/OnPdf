@@ -657,6 +657,21 @@ std::string text_object_id_of(FPDF_PAGEOBJECT obj) {
 constexpr std::string_view kObjIndexPrefix = "#obj";
 
 // 마크 id 또는 "#obj<쪽 객체 index>" 로 객체를 찾는다 (#49). 못 찾으면 {nullptr, -1}
+// 보이는 쪽 기저 m 앞에 글(객체) 공간 반시계 회전 R(θ) 을 곱한다 (행 벡터: [x y 1]·R·m) — 꾸밈 글
+// (#260)·이미지(#268) 공용
+std::array<double, 6> rotated_basis(const std::array<double, 6>& m, double angle_deg) {
+  if (std::abs(angle_deg) <= 1e-9) return m;
+  constexpr double kPi = 3.14159265358979323846;
+  const double c = std::cos(angle_deg * kPi / 180.0);
+  const double s = std::sin(angle_deg * kPi / 180.0);
+  return {c * m[0] + s * m[2],
+          c * m[1] + s * m[3],
+          -s * m[0] + c * m[2],
+          -s * m[1] + c * m[3],
+          m[4],
+          m[5]};
+}
+
 std::pair<FPDF_PAGEOBJECT, int> find_page_object(FPDF_PAGE page, std::string_view id) {
   const int count = FPDFPage_CountObjects(page);
   if (id.starts_with(kObjIndexPrefix)) {
@@ -700,6 +715,48 @@ struct MemoryFileAccess {
     };
   }
 };
+
+// 이미지 객체에 픽셀(BGRA, SetBitmap) 또는 JPEG 원본(LoadJpegFileInline)을 넣는다 (#49, #268 공용)
+Result<void> fill_image_object(FPDF_PAGE page, FPDF_PAGEOBJECT obj,
+                               const std::variant<ImagePixels, JpegBytes>& source) {
+  FPDF_PAGE raw_page = page;
+  if (const auto* pixels = std::get_if<ImagePixels>(&source)) {
+    if (pixels->width <= 0 || pixels->height <= 0)
+      return make_error(ErrorCode::kInvalidArgument, "empty image");
+    if (static_cast<std::int64_t>(pixels->width) * pixels->height > kMaxImagePixels) {
+      return make_error(ErrorCode::kInvalidArgument, "image is too large");
+    }
+    if (pixels->bgra.size() !=
+        static_cast<std::size_t>(pixels->width) * static_cast<std::size_t>(pixels->height) * 4) {
+      return make_error(ErrorCode::kInvalidArgument, "pixel buffer size mismatch");
+    }
+    // 외부 버퍼를 감싸기만 한다 — SetBitmap 이 복사하므로 PDFium 이 이 버퍼에 쓰지 않는다 (프로브
+    // A)
+    ScopedFPDFBitmap bitmap(FPDFBitmap_CreateEx(pixels->width, pixels->height, FPDFBitmap_BGRA,
+                                                const_cast<std::uint8_t*>(pixels->bgra.data()),
+                                                pixels->width * 4));
+    if (!bitmap) return make_error(ErrorCode::kInvalidState, "FPDFBitmap_CreateEx failed");
+    if (!FPDFImageObj_SetBitmap(&raw_page, 1, obj, bitmap.get()))
+      return make_error(ErrorCode::kInvalidState, "FPDFImageObj_SetBitmap failed");
+    return {};
+  }
+  const auto& jpeg = std::get<JpegBytes>(source);
+  // SOI(FFD8) 로 시작해야 한다: LoadJpegFileInline 은 헤더가 깨져도 성공을 돌려줄 수 있다
+  if (jpeg.bytes.size() < 4 || jpeg.bytes[0] != 0xFF || jpeg.bytes[1] != 0xD8) {
+    return make_error(ErrorCode::kInvalidFormat, "not a JPEG");
+  }
+  MemoryFileAccess access(jpeg.bytes);
+  if (!FPDFImageObj_LoadJpegFileInline(&raw_page, 1, obj, &access.access)) {
+    return make_error(ErrorCode::kInvalidFormat, "FPDFImageObj_LoadJpegFileInline failed");
+  }
+  unsigned int pw = 0, ph = 0;
+  if (!FPDFImageObj_GetImagePixelSize(obj, &pw, &ph) || pw == 0 || ph == 0) {
+    return make_error(ErrorCode::kInvalidFormat, "unreadable JPEG header");
+  }
+  if (static_cast<std::int64_t>(pw) * ph > kMaxImagePixels)
+    return make_error(ErrorCode::kInvalidArgument, "image is too large");
+  return {};
+}
 
 // 마크의 포인트 값 (폭): 로캘과 무관하게 "123.456" 으로 쓰고 읽는다 — printf/strtod 는 LC_NUMERIC
 // 을 따른다 (리뷰 W1)
@@ -1308,20 +1365,7 @@ Result<TextObjectsResult> PdfiumDocument::add_text_objects_to(FPDF_PAGE raw_page
     if (!FPDFPageObj_SetFillColor(obj.get(), line.color.r, line.color.g, line.color.b,
                                   line.color.a))
       return fail("FPDFPageObj_SetFillColor failed");
-    auto m = space.user_matrix_at(line.origin);
-    if (std::abs(line.angle) > 1e-9) {
-      // 글 공간에서 먼저 반시계 회전 R(θ), 그다음 보이는 쪽 기저 m (행 벡터: [x y 1]·R·m)
-      constexpr double kPi = 3.14159265358979323846;
-      const double c = std::cos(line.angle * kPi / 180.0);
-      const double s = std::sin(line.angle * kPi / 180.0);
-      const std::array<double, 6> r{c * m[0] + s * m[2],
-                                    c * m[1] + s * m[3],
-                                    -s * m[0] + c * m[2],
-                                    -s * m[1] + c * m[3],
-                                    m[4],
-                                    m[5]};
-      m = r;
-    }
+    const auto m = rotated_basis(space.user_matrix_at(line.origin), line.angle);
     const FS_MATRIX matrix{static_cast<float>(m[0]), static_cast<float>(m[1]),
                            static_cast<float>(m[2]), static_cast<float>(m[3]),
                            static_cast<float>(m[4]), static_cast<float>(m[5])};
@@ -1546,41 +1590,8 @@ Result<std::string> PdfiumDocument::add_image_object(int page_index, const Image
   ScopedFPDFPageObject obj(FPDFPageObj_NewImageObj(doc_.get()));
   if (!obj) return make_error(ErrorCode::kInvalidState, "FPDFPageObj_NewImageObj failed");
   FPDF_PAGE raw_page = page->get();
-  if (const auto* pixels = std::get_if<ImagePixels>(&spec.source)) {
-    if (pixels->width <= 0 || pixels->height <= 0)
-      return make_error(ErrorCode::kInvalidArgument, "empty image");
-    if (static_cast<std::int64_t>(pixels->width) * pixels->height > kMaxImagePixels) {
-      return make_error(ErrorCode::kInvalidArgument, "image is too large");
-    }
-    if (pixels->bgra.size() !=
-        static_cast<std::size_t>(pixels->width) * static_cast<std::size_t>(pixels->height) * 4) {
-      return make_error(ErrorCode::kInvalidArgument, "pixel buffer size mismatch");
-    }
-    // 외부 버퍼를 감싸기만 한다 — SetBitmap 이 복사하므로 PDFium 이 이 버퍼에 쓰지 않는다 (프로브
-    // A)
-    ScopedFPDFBitmap bitmap(FPDFBitmap_CreateEx(pixels->width, pixels->height, FPDFBitmap_BGRA,
-                                                const_cast<std::uint8_t*>(pixels->bgra.data()),
-                                                pixels->width * 4));
-    if (!bitmap) return make_error(ErrorCode::kInvalidState, "FPDFBitmap_CreateEx failed");
-    if (!FPDFImageObj_SetBitmap(&raw_page, 1, obj.get(), bitmap.get()))
-      return make_error(ErrorCode::kInvalidState, "FPDFImageObj_SetBitmap failed");
-  } else {
-    const auto& jpeg = std::get<JpegBytes>(spec.source);
-    // SOI(FFD8) 로 시작해야 한다: LoadJpegFileInline 은 헤더가 깨져도 성공을 돌려줄 수 있다
-    if (jpeg.bytes.size() < 4 || jpeg.bytes[0] != 0xFF || jpeg.bytes[1] != 0xD8) {
-      return make_error(ErrorCode::kInvalidFormat, "not a JPEG");
-    }
-    MemoryFileAccess access(jpeg.bytes);
-    if (!FPDFImageObj_LoadJpegFileInline(&raw_page, 1, obj.get(), &access.access)) {
-      return make_error(ErrorCode::kInvalidFormat, "FPDFImageObj_LoadJpegFileInline failed");
-    }
-    unsigned int pw = 0, ph = 0;
-    if (!FPDFImageObj_GetImagePixelSize(obj.get(), &pw, &ph) || pw == 0 || ph == 0) {
-      return make_error(ErrorCode::kInvalidFormat, "unreadable JPEG header");
-    }
-    if (static_cast<std::int64_t>(pw) * ph > kMaxImagePixels)
-      return make_error(ErrorCode::kInvalidArgument, "image is too large");
-  }
+  if (auto filled = fill_image_object(raw_page, obj.get(), spec.source); !filled)
+    return std::unexpected(filled.error());
   const detail::PageSpace space = detail::PageSpace::of(raw_page);
   const FS_MATRIX matrix = image_matrix_for(space, spec.rect);
   if (!FPDFPageObj_SetMatrix(obj.get(), &matrix))
@@ -2278,7 +2289,10 @@ Result<std::vector<DecorationObjectInfo>> PdfiumDocument::page_decorations(int p
   const int count = FPDFPage_CountObjects(page->get());
   for (int i = 0; i < count; ++i) {
     FPDF_PAGEOBJECT obj = FPDFPage_GetObject(page->get(), i);
-    if (obj == nullptr || FPDFPageObj_GetType(obj) != FPDF_PAGEOBJ_TEXT) continue;
+    // 글 꾸밈은 텍스트 객체, 이미지 워터마크(#268)는 공유 Form 을 참조하는 Form 객체
+    if (obj == nullptr || (FPDFPageObj_GetType(obj) != FPDF_PAGEOBJ_TEXT &&
+                           FPDFPageObj_GetType(obj) != FPDF_PAGEOBJ_FORM))
+      continue;
     FPDF_PAGEOBJECTMARK mark = onpdf_mark_of(obj);
     DecorationObjectInfo info;
     info.set = mark_string(mark, "deco");
@@ -2289,6 +2303,98 @@ Result<std::vector<DecorationObjectInfo>> PdfiumDocument::page_decorations(int p
     if (!info.id.empty()) out.push_back(std::move(info));
   }
   return out;
+}
+
+Result<std::vector<std::string>> PdfiumDocument::add_decoration_images(
+    const DecorationImageSpec& image, const std::vector<DecorationImagePlacement>& placements,
+    const DecorationMark& mark) {
+  PdfiumLibrary::assert_current_thread();
+  if (placements.empty()) return std::vector<std::string>{};
+  for (const auto& p : placements) {
+    if (!(p.width > 0.0) || !(p.height > 0.0))
+      return make_error(ErrorCode::kInvalidArgument, "image size must be positive");
+    if (p.page < 0 || p.page >= page_count())
+      return make_error(ErrorCode::kPageNotFound, "decoration image page");
+  }
+  // 1) 이미지 한 장을 담은 임시 문서 (쪽 = 이미지 픽셀 크기 pt, 알파는 여기 — 바깥 알파는 Form 안의
+  // /ca 1 이 덮는다, 스파이크 #268)
+  int px_w = 0, px_h = 0;
+  if (const auto* pixels = std::get_if<ImagePixels>(&image.source)) {
+    px_w = pixels->width;
+    px_h = pixels->height;
+  } else {
+    px_w = std::get<JpegBytes>(image.source).width;
+    px_h = std::get<JpegBytes>(image.source).height;
+  }
+  if (px_w <= 0 || px_h <= 0) return make_error(ErrorCode::kInvalidArgument, "empty image");
+  ScopedDocument tmp(FPDF_CreateNewDocument());
+  if (!tmp) return make_error(ErrorCode::kInvalidState, "FPDF_CreateNewDocument failed");
+  {
+    ScopedPage tmp_page(FPDFPage_New(tmp.get(), 0, px_w, px_h));
+    if (!tmp_page) return make_error(ErrorCode::kInvalidState, "FPDFPage_New failed");
+    ScopedFPDFPageObject obj(FPDFPageObj_NewImageObj(tmp.get()));
+    if (!obj) return make_error(ErrorCode::kInvalidState, "FPDFPageObj_NewImageObj failed");
+    if (auto filled = fill_image_object(tmp_page.get(), obj.get(), image.source); !filled)
+      return std::unexpected(filled.error());
+    const FS_MATRIX full{static_cast<float>(px_w), 0, 0, static_cast<float>(px_h), 0, 0};
+    if (!FPDFPageObj_SetMatrix(obj.get(), &full) ||
+        !FPDFPageObj_SetFillColor(obj.get(), 0, 0, 0, image.alpha))
+      return make_error(ErrorCode::kInvalidState, "cannot set decoration image state");
+    FPDFPage_InsertObject(tmp_page.get(), obj.release());  // 소유권 이전
+    if (!FPDFPage_GenerateContent(tmp_page.get()))
+      return make_error(ErrorCode::kInvalidState, "FPDFPage_GenerateContent failed");
+  }
+  // 2) Form XObject 하나 → 자리마다 참조 객체
+  ScopedXObject xobject(FPDF_NewXObjectFromPage(doc_.get(), tmp.get(), 0));
+  if (!xobject) return make_error(ErrorCode::kInvalidState, "FPDF_NewXObjectFromPage failed");
+  std::vector<std::string> ids;
+  std::vector<std::pair<int, std::string>> inserted;  // 보상용 (쪽, id)
+  const auto fail = [&](Error error) -> Result<std::vector<std::string>> {
+    for (auto it = inserted.rbegin(); it != inserted.rend(); ++it) {
+      auto page = load_page(it->first);
+      if (!page) continue;
+      if (auto [obj, index] = find_page_object(page->get(), it->second); obj != nullptr) {
+        if (FPDFPage_RemoveObject(page->get(), obj)) FPDFPageObj_Destroy(obj);
+        (void)FPDFPage_GenerateContent(page->get());
+      }
+    }
+    return std::unexpected(std::move(error));
+  };
+  for (std::size_t i = 0; i < placements.size(); ++i) {
+    const DecorationImagePlacement& p = placements[i];
+    note_regenerated(p.page);  // 자간 재적용 후보 (#87)
+    auto page = load_page(p.page);
+    if (!page) return fail(page.error());
+    ScopedFPDFPageObject obj(FPDF_NewFormObjectFromXObject(xobject.get()));
+    if (!obj) return fail(Error{ErrorCode::kInvalidState, "FPDF_NewFormObjectFromXObject failed"});
+    // Form 공간(이미지 픽셀 pt) → 크기 → 회전 → 보이는 쪽 기저
+    const detail::PageSpace space = detail::PageSpace::of(page->get());
+    const auto m = rotated_basis(space.user_matrix_at(p.origin), p.angle);
+    const double sx = p.width / px_w, sy = p.height / px_h;
+    const FS_MATRIX matrix{static_cast<float>(sx * m[0]), static_cast<float>(sx * m[1]),
+                           static_cast<float>(sy * m[2]), static_cast<float>(sy * m[3]),
+                           static_cast<float>(m[4]),      static_cast<float>(m[5])};
+    if (!FPDFPageObj_SetMatrix(obj.get(), &matrix))
+      return fail(Error{ErrorCode::kInvalidState, "FPDFPageObj_SetMatrix failed"});
+    const std::string id = make_onpdf_id("onpdf-deco-image-");
+    FPDF_PAGEOBJECTMARK onpdf = FPDFPageObj_AddMark(obj.get(), "OnPdf");
+    if (onpdf == nullptr ||
+        !FPDFPageObjMark_SetStringParam(doc_.get(), obj.get(), onpdf, "id", id.c_str()) ||
+        !FPDFPageObjMark_SetStringParam(doc_.get(), obj.get(), onpdf, "deco", mark.set.c_str()) ||
+        !FPDFPageObjMark_SetStringParam(doc_.get(), obj.get(), onpdf, "role", "image"))
+      return fail(Error{ErrorCode::kInvalidState, "cannot set decoration image mark"});
+    if (!mark.config.empty() &&
+        !FPDFPageObjMark_SetBlobParam(doc_.get(), obj.get(), onpdf, "config",
+                                      reinterpret_cast<const unsigned char*>(mark.config.data()),
+                                      static_cast<unsigned long>(mark.config.size())))
+      return fail(Error{ErrorCode::kInvalidState, "cannot set decoration config"});
+    FPDFPage_InsertObject(page->get(), obj.release());  // 소유권 이전
+    inserted.emplace_back(p.page, id);
+    if (!FPDFPage_GenerateContent(page->get()))
+      return fail(Error{ErrorCode::kInvalidState, "FPDFPage_GenerateContent failed"});
+    ids.push_back(id);
+  }
+  return ids;
 }
 
 bool PdfiumDocument::render_refused(int page_index) const {
@@ -5114,7 +5220,8 @@ Result<void> PdfiumDocument::redact_impl(const std::vector<RedactionMark>& marks
       if (options.remove_images) {
         for (std::size_t k = 0; k < analysis.images.size(); ++k) {
           const auto& im = analysis.images[k];
-          if (!im.has_bounds) continue;
+          if (!im.has_bounds || im.decoration)
+            continue;  // 워터마크 이미지는 덮개 아래에 둔다 (#268)
           const Rect box = user_box_to_rect(space, im.left, im.bottom, im.right, im.top);
           if (!box.intersects(rect)) continue;
           if (im.nested) {  // 2단계 이상 Form 안 — 수술 범위 밖이라 덮개 아래에 남는다
@@ -5367,7 +5474,7 @@ Result<void> PdfiumDocument::redact_impl(const std::vector<RedactionMark>& marks
     // ② 이미지 잔존
     if (options.remove_images) {
       for (const auto& im : analysis.images) {
-        if (!im.has_bounds) continue;
+        if (!im.has_bounds || im.decoration) continue;
         const Rect box = user_box_to_rect(space, im.left, im.bottom, im.right, im.top);
         for (const Rect& cover : w.covers)
           if (box.intersects(cover)) return std::unexpected(verify_error("image remains"));

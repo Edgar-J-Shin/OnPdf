@@ -374,6 +374,52 @@ TEST_P(CompatTest, PageDecorations) {
   apply.discard(*doc);
 }
 
+// 이미지 워터마크 + 로마 숫자 (#268): 공유 Form XObject 안 반투명 이미지를 다른 엔진도 같은
+// 자리·투명도로 그리고, 로마 숫자 쪽 번호를 추출한다
+TEST_P(CompatTest, ImageWatermark) {
+  auto doc = PdfiumDocument::open(testdata("deco-pages.pdf"));
+  ASSERT_TRUE(doc);
+  engine::ImagePixels px;
+  px.width = 120;
+  px.height = 80;
+  px.bgra.resize(120 * 80 * 4);
+  for (int y = 0; y < 80; ++y)
+    for (int x = 0; x < 120; ++x) {
+      std::uint8_t* p = &px.bgra[static_cast<std::size_t>((y * 120 + x) * 4)];
+      p[0] = 200;
+      p[1] = static_cast<std::uint8_t>(y * 3);
+      p[2] = 30;
+      p[3] = (x / 20 + y / 20) % 2 == 0 ? 255 : 0;  // 체크 무늬 투명
+    }
+  auto source = std::make_shared<const edit::DecorationImageSource>(std::move(px));
+  edit::PageDecorationSpec spec;
+  spec.number = true;
+  spec.number_format = "- {page:roman} -";
+  edit::DecorationImageRef ref;
+  ref.fingerprint = edit::image_fingerprint(*source);
+  ref.width_px = 120;
+  ref.height_px = 80;
+  ref.angle = 15;
+  ref.opacity = 50;
+  spec.image = ref;
+  edit::DecorationApplyOptions options;
+  options.image_source = source;
+  edit::ApplyPageDecorationsCommand apply(spec, korean_font(), {}, options);
+  ASSERT_TRUE(apply.execute(*doc));
+  const auto saved = out("deco-image.pdf");
+  ASSERT_TRUE(save_document_safely(*doc, saved, {}));
+  const char* romans[] = {"i", "ii", "iii", "iv"};
+  for (int page = 1; page <= 4; ++page) {
+    std::string compact = text_of(saved, page);
+    std::erase(compact, ' ');
+    EXPECT_TRUE(contains(compact, std::string("-") + romans[page - 1] + "-")) << page << "\n"
+                                                                              << compact;
+  }
+  expect_no_new_syntax_problems(testdata("deco-pages.pdf"), saved);
+  expect_same_rendering(saved, "image-watermark");
+  apply.discard(*doc);
+}
+
 // E-11 목차 편집 (#256): 이름 바꾸기(한글·이모지)·새 하위 항목·순서 바꾸기·닫힌 장을 저장한 목차를
 // 다른 엔진이 PDFium 과 같은 트리·대상 쪽으로 읽는다 (원본의 이름 있는 목적지·GoTo 액션 포함)
 TEST_P(CompatTest, OutlineEdits) {

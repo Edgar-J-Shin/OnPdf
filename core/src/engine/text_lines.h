@@ -83,6 +83,9 @@ struct AnalyzedImage {
   double left = 0, bottom = 0, right = 0, top = 0;  // 경계 (쪽 사용자 좌표)
   bool has_bounds = false;
   bool nested = false;  // 2단계 이상 Form 안 (수술 범위 밖 — 순번 없음, container = -2)
+  // OnPdf 쪽 꾸밈 Form(이미지 워터마크, #268) 안 — 리댁션이 지우지 않는다: 사용자가 넣은 워터마크라
+  // 가릴 내용이 아니고, 모든 쪽이 공유하는 Form 이라 지우려면 거절("shared-form")밖에 없다
+  bool decoration = false;
 };
 
 // 문단 (#248): 같은 컨테이너의 가로 줄 2개 이상 — 왼쪽 정렬선(첫 줄 들여쓰기 허용)·일정한 행간·

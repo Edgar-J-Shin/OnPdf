@@ -294,21 +294,36 @@ std::future<Result<std::vector<AnnotationInfo>>> DocumentHandle::load_annotation
 }
 
 TaskHandle DocumentHandle::load_page_decorations(
-    Priority priority, std::function<void(Result<PageDecorationsInfo>)> on_done) const {
+    Priority priority, std::function<void(Result<PageDecorationsInfo>)> on_done,
+    int preferred_page) const {
   return DocumentHandleAccess::post_document_task<PageDecorationsInfo>(
       *this, priority, TaskKind::kQuery, -1,
-      [](PdfiumDocument& doc) -> Result<PageDecorationsInfo> {
+      [preferred_page](PdfiumDocument& doc) -> Result<PageDecorationsInfo> {
         PageDecorationsInfo info;
+        // 원하는 쪽 묶음의 설정이 먼저 (#268), 없으면 앞쪽부터 첫 설정에서 멈춘다 (#264)
+        // 한 쪽의 설정은 마지막 것 — 가장 최근 적용 (이미지 유지(#268)로 남은 객체는 앞에 있다)
+        const auto newest = [](const std::vector<DecorationObjectInfo>& objects) {
+          for (auto it = objects.rbegin(); it != objects.rend(); ++it)
+            if (!it->config.empty()) return it->config;
+          return std::string();
+        };
+        if (preferred_page >= 0 && preferred_page < doc.page_count()) {
+          auto objects = doc.page_decorations(preferred_page);
+          if (!objects) return std::unexpected(objects.error());
+          if (std::string config = newest(*objects); !config.empty()) {
+            info.config = std::move(config);
+            info.pages = 1;
+            return info;
+          }
+        }
         for (int page = 0; page < doc.page_count(); ++page) {
           auto objects = doc.page_decorations(page);
           if (!objects) return std::unexpected(objects.error());
           if (objects->empty()) continue;
           ++info.pages;
-          for (const auto& o : *objects) {
-            if (!o.config.empty()) {
-              info.config = o.config;
-              return info;  // 설정을 찾았다 — 나머지 쪽은 훑지 않는다 (#264)
-            }
+          if (std::string config = newest(*objects); !config.empty()) {
+            info.config = std::move(config);
+            return info;  // 설정을 찾았다 — 나머지 쪽은 훑지 않는다 (#264)
           }
         }
         return info;
@@ -317,10 +332,10 @@ TaskHandle DocumentHandle::load_page_decorations(
 }
 
 std::future<Result<PageDecorationsInfo>> DocumentHandle::load_page_decorations(
-    Priority priority) const {
+    Priority priority, int preferred_page) const {
   return DocumentHandleAccess::to_future<PageDecorationsInfo>(
       [=, this](std::function<void(Result<PageDecorationsInfo>)> cb) {
-        return load_page_decorations(priority, std::move(cb));
+        return load_page_decorations(priority, std::move(cb), preferred_page);
       });
 }
 

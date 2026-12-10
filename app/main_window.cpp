@@ -3550,6 +3550,11 @@ QString MainWindow::decoration_font_family() {
 
 void MainWindow::open_page_decorations() {
   if (!page_decorations_action_->isEnabled()) return;
+  if (decoration_images_generation_ !=
+      document_generation_) {  // (#268) 다른 문서의 이미지는 버린다
+    decoration_images_.clear();
+    decoration_images_generation_ = document_generation_;
+  }
   if (decorations_absent_for_ == document_generation_) {  // (#264) 꾸밈이 없다고 이미 확인했다
     show_page_decorations_dialog(engine::PageDecorationsInfo{});
     return;
@@ -3568,7 +3573,8 @@ void MainWindow::open_page_decorations() {
           if (generation != window->document_generation_) return;  // 그 사이 다른 문서를 열었다
           window->show_page_decorations_dialog(*shared);
         });
-      });
+      },
+      std::max(0, view_->current_page()));  // 지금 쪽 묶음의 설정을 먼저 (#268)
 }
 
 void MainWindow::show_page_decorations_dialog(
@@ -3590,8 +3596,14 @@ void MainWindow::show_page_decorations_dialog(
   edit::DecorationContext context;
   context.date = QLocale().toString(QDate::currentDate(), QLocale::ShortFormat).toStdString();
   context.file = QFileInfo(session_.path()).fileName().toStdString();
+  std::shared_ptr<const edit::DecorationImageSource> cached;
+  if (initial.image) {
+    if (auto it = decoration_images_.find(initial.image->fingerprint);
+        it != decoration_images_.end())
+      cached = it->second;
+  }
   PageDecorationsDialog dialog(initial, decorated, doc_info.page_count, page, size, text_font_,
-                               decoration_font_family(), context, this);
+                               decoration_font_family(), context, cached, this);
   // 미리보기용 현재 쪽 그림 (늦게 오면 그때 넣는다)
   QPointer<PageDecorationsDialog> target(&dialog);
   UiDispatcher* dispatcher = &dispatcher_;
@@ -3610,8 +3622,19 @@ void MainWindow::show_page_decorations_dialog(
                                       });
   if (dialog.exec() != QDialog::Accepted) return;
   std::optional<edit::PageDecorationSpec> spec;
-  if (dialog.outcome() == PageDecorationsDialog::Outcome::kApply) spec = dialog.spec();
-  auto command = std::make_shared<edit::ApplyPageDecorationsCommand>(spec, text_font_, context);
+  edit::DecorationApplyOptions apply_options;
+  if (dialog.outcome() == PageDecorationsDialog::Outcome::kApply) {
+    spec = dialog.spec();
+    apply_options.replace_only_targets = dialog.only_targets();  // (#268)
+    // 이미지 원본: 바뀐 이미지면 넘기고 이 세션에 기억한다. 문서에 있던 그대로면 넘기지 않아 문서
+    // 안 이미지를 둔다 (다시 만들지 않는다)
+    if (spec->image && dialog.image_source() && spec->image != initial.image) {
+      apply_options.image_source = dialog.image_source();
+      decoration_images_[spec->image->fingerprint] = dialog.image_source();
+    }
+  }
+  auto command =
+      std::make_shared<edit::ApplyPageDecorationsCommand>(spec, text_font_, context, apply_options);
   last_decoration_command_ = command;
   statusBar()->showMessage(tr("Applying page decorations..."));
   if (!edit_->run(command)) last_decoration_command_.reset();

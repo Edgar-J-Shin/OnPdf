@@ -2,16 +2,20 @@
 
 #include "design/components.h"
 #include "design/tokens.h"
+#include "image_import.h"
 #include "palette.h"
 #include <QCheckBox>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QImageReader>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
@@ -51,12 +55,11 @@ QString from_utf8(const std::string& s) {
 
 }  // namespace
 
-PageDecorationsDialog::PageDecorationsDialog(const edit::PageDecorationSpec& initial,
-                                             int decorated_pages, int page_count, int current_page,
-                                             engine::PageSize current_size,
-                                             std::shared_ptr<const edit::FontFace> face,
-                                             QString font_family, edit::DecorationContext context,
-                                             QWidget* parent)
+PageDecorationsDialog::PageDecorationsDialog(
+    const edit::PageDecorationSpec& initial, int decorated_pages, int page_count, int current_page,
+    engine::PageSize current_size, std::shared_ptr<const edit::FontFace> face, QString font_family,
+    edit::DecorationContext context,
+    std::shared_ptr<const edit::DecorationImageSource> cached_image, QWidget* parent)
     : QDialog(parent),
       face_(std::move(face)),
       font_family_(std::move(font_family)),
@@ -65,7 +68,21 @@ PageDecorationsDialog::PageDecorationsDialog(const edit::PageDecorationSpec& ini
       current_page_(current_page),
       current_size_(current_size),
       color_(initial.color),
-      watermark_color_(initial.watermark_color) {
+      watermark_color_(initial.watermark_color),
+      initial_image_(initial.image),
+      image_(initial.image) {
+  // 이 세션이 기억한 같은 이미지면 원본으로 쓴다 — 이미지 설정을 바꿔도 다시 고르지 않아도 된다
+  if (image_ && cached_image && edit::image_fingerprint(*cached_image) == image_->fingerprint) {
+    image_source_ = cached_image;
+    if (const auto* px = std::get_if<engine::ImagePixels>(cached_image.get())) {
+      image_preview_ =
+          QImage(px->bgra.data(), px->width, px->height, px->width * 4, QImage::Format_ARGB32)
+              .copy();
+    } else {
+      const auto& jpeg = std::get<engine::JpegBytes>(*cached_image);
+      image_preview_.loadFromData(jpeg.bytes.data(), static_cast<int>(jpeg.bytes.size()));
+    }
+  }
   setObjectName(QStringLiteral("page_decorations"));
   setWindowTitle(tr("Page Decorations"));
   auto* root = new QHBoxLayout(this);
@@ -86,7 +103,9 @@ PageDecorationsDialog::PageDecorationsDialog(const edit::PageDecorationSpec& ini
   number_format_->setObjectName(QStringLiteral("page_decorations_number_format"));
   number_format_->setEditable(true);
   number_format_->addItems({QStringLiteral("{page}"), QStringLiteral("- {page} -"),
-                            QStringLiteral("{page} / {pages}"), tr("Page {page} of {pages}")});
+                            QStringLiteral("{page} / {pages}"), tr("Page {page} of {pages}"),
+                            QStringLiteral("{page:roman}"), QStringLiteral("- {page:roman} -"),
+                            QStringLiteral("{page:ROMAN}")});  // 로마 숫자 (#268)
   number_format_->setEditText(from_utf8(initial.number_format));
   number_form->addRow(tr("Format:"), number_format_);
   start_ = new QSpinBox(number_page);
@@ -120,7 +139,7 @@ PageDecorationsDialog::PageDecorationsDialog(const edit::PageDecorationSpec& ini
   }
   auto* placeholders = new QLabel(
       tr("Placeholders: {page} page number, {pages} last page number, {date} today, {file} file "
-         "name"),
+         "name. Add :roman or :ROMAN for roman numerals, e.g. {page:roman}"),
       header_page);
   placeholders->setWordWrap(true);
   placeholders->setEnabled(false);
@@ -155,6 +174,49 @@ PageDecorationsDialog::PageDecorationsDialog(const edit::PageDecorationSpec& ini
   opacity_->setSuffix(QStringLiteral("%"));
   opacity_->setValue(static_cast<int>(std::lround(initial.watermark_color.a * 100.0 / 255.0)));
   mark_form->addRow(tr("Opacity:"), opacity_);
+  // 이미지 워터마크 (#268)
+  auto* image_row = new QHBoxLayout();
+  auto* image_pick = new QPushButton(tr("Choose Image..."), mark_page);
+  image_pick->setObjectName(QStringLiteral("page_decorations_image_pick"));
+  image_label_ = new QLabel(mark_page);
+  image_label_->setObjectName(QStringLiteral("page_decorations_image_name"));
+  image_clear_ = new QPushButton(tr("Remove Image"), mark_page);
+  image_clear_->setObjectName(QStringLiteral("page_decorations_image_clear"));
+  image_row->addWidget(image_pick);
+  image_row->addWidget(image_label_, 1);
+  image_row->addWidget(image_clear_);
+  mark_form->addRow(tr("Image:"), image_row);
+  image_size_ = new QDoubleSpinBox(mark_page);
+  image_size_->setRange(0, 100);
+  image_size_->setSuffix(QStringLiteral("%"));
+  image_size_->setSpecialValueText(tr("Auto"));
+  image_size_->setValue(initial.image ? initial.image->size_percent : 0.0);
+  mark_form->addRow(tr("Image width:"), image_size_);
+  image_angle_ = new QDoubleSpinBox(mark_page);
+  image_angle_->setRange(-180, 180);
+  image_angle_->setSuffix(QStringLiteral("°"));
+  image_angle_->setValue(initial.image ? initial.image->angle : 0.0);
+  mark_form->addRow(tr("Image angle:"), image_angle_);
+  image_opacity_ = new QSpinBox(mark_page);
+  image_opacity_->setObjectName(QStringLiteral("page_decorations_image_opacity"));
+  image_opacity_->setRange(10, 100);
+  image_opacity_->setSuffix(QStringLiteral("%"));
+  image_opacity_->setValue(initial.image ? initial.image->opacity : 30);
+  mark_form->addRow(tr("Image opacity:"), image_opacity_);
+  connect(image_pick, &QPushButton::clicked, this, [this] {
+    const QString path =
+        QFileDialog::getOpenFileName(this, tr("Choose Image"), QString(), image_file_filter());
+    if (!path.isEmpty()) set_image_file(path);
+  });
+  connect(image_clear_, &QPushButton::clicked, this, [this] {
+    image_.reset();
+    image_source_.reset();
+    image_preview_ = QImage();
+    image_name_.clear();
+    update_image_label();
+    update_state();
+  });
+  update_image_label();
   tabs->addTab(mark_page, tr("Watermark"));
 
   // ---- 공통: 글 크기·색·여백, 쪽
@@ -193,6 +255,10 @@ PageDecorationsDialog::PageDecorationsDialog(const edit::PageDecorationSpec& ini
     even_pages_->setChecked(true);
   else
     all_pages_->setChecked(true);
+  only_targets_ =
+      new QCheckBox(tr("Replace only on these pages (keep other pages' decorations)"), common);
+  only_targets_->setObjectName(QStringLiteral("page_decorations_only_targets"));
+  common_form->addRow(only_targets_);
   left->addWidget(common);
 
   problem_ = new QLabel(this);
@@ -247,6 +313,10 @@ PageDecorationsDialog::PageDecorationsDialog(const edit::PageDecorationSpec& ini
   connect(watermark_size_, &QDoubleSpinBox::valueChanged, this, changed);
   connect(watermark_angle_, &QDoubleSpinBox::valueChanged, this, changed);
   connect(opacity_, &QSpinBox::valueChanged, this, changed);
+  connect(image_size_, &QDoubleSpinBox::valueChanged, this, changed);
+  connect(image_angle_, &QDoubleSpinBox::valueChanged, this, changed);
+  connect(image_opacity_, &QSpinBox::valueChanged, this, changed);
+  connect(only_targets_, &QCheckBox::toggled, this, changed);
   connect(size_, &QDoubleSpinBox::valueChanged, this, changed);
   connect(margin_, &QDoubleSpinBox::valueChanged, this, changed);
   for (QRadioButton* r : {all_pages_, range_pages_, odd_pages_, even_pages_})
@@ -305,7 +375,54 @@ edit::PageDecorationSpec PageDecorationsDialog::spec() const {
   if (range_pages_->isChecked()) s.ranges = ranges_->text().trimmed().toStdString();
   if (odd_pages_->isChecked()) s.subset = edit::PageSubset::kOdd;
   if (even_pages_->isChecked()) s.subset = edit::PageSubset::kEven;
+  if (image_) {
+    s.image = *image_;
+    s.image->size_percent = image_size_->value();
+    s.image->angle = image_angle_->value();
+    s.image->opacity = image_opacity_->value();
+  }
   return s;
+}
+
+bool PageDecorationsDialog::only_targets() const {
+  return only_targets_->isChecked();
+}
+
+bool PageDecorationsDialog::set_image_file(const QString& path) {
+  auto imported = import_image_file(path);
+  if (!imported) {
+    problem_->setText(
+        tr("Cannot use this image: %1").arg(QString::fromStdString(imported.error().message)));
+    problem_->setVisible(true);
+    return false;
+  }
+  auto source = std::make_shared<const edit::DecorationImageSource>(imported->spec.source);
+  edit::DecorationImageRef ref;
+  ref.fingerprint = edit::image_fingerprint(*source);
+  ref.width_px = imported->pixel_width;
+  ref.height_px = imported->pixel_height;
+  image_ = ref;
+  image_source_ = std::move(source);
+  QImageReader reader(path);
+  reader.setAutoTransform(true);
+  image_preview_ = reader.read();
+  image_name_ = QFileInfo(path).fileName();
+  update_image_label();
+  update_state();
+  return true;
+}
+
+void PageDecorationsDialog::update_image_label() {
+  if (!image_) {
+    image_label_->setText(tr("None"));
+  } else if (!image_name_.isEmpty()) {
+    image_label_->setText(
+        tr("%1 (%2 × %3)").arg(image_name_).arg(image_->width_px).arg(image_->height_px));
+  } else {
+    image_label_->setText(
+        tr("Image in the document (%1 × %2)").arg(image_->width_px).arg(image_->height_px));
+  }
+  image_clear_->setEnabled(image_.has_value());
 }
 
 void PageDecorationsDialog::set_page_image(QImage image) {
@@ -325,6 +442,9 @@ void PageDecorationsDialog::update_state() {
     problem = tr("No pages match the selection");
   } else if (s.empty()) {
     problem = tr("Turn on page numbers or enter a header, footer or watermark");
+  } else if (s.image && !image_source_ && s.image != initial_image_) {
+    // 다른 세션에서 연 문서: 원본이 없어 문서 안 이미지를 그대로 둘 수만 있다 (#268)
+    problem = tr("To change the image width, angle or opacity, choose the image again");
   } else if (face_) {
     // 글꼴에 없는 글자 (번호는 숫자만이라 자리표시를 펼쳐 본다)
     std::string all = edit::expand_placeholders(s.number_format, 1234567890, 1234567890, context_);
@@ -368,6 +488,18 @@ void PageDecorationsDialog::render_preview() {
   if (pages) {
     const auto it = std::find(pages->begin(), pages->end(), current_page_);
     if (it != pages->end()) ordinal = static_cast<int>(it - pages->begin());
+  }
+  if (ordinal >= 0 && s.image && !image_preview_.isNull()) {  // 이미지 워터마크 (#268)
+    const auto placed = edit::layout_page_image(*s.image, current_size_);
+    painter.save();
+    painter.translate(origin + QPointF(placed.origin.x * scale, placed.origin.y * scale));
+    painter.rotate(-placed.angle);
+    painter.setOpacity(s.image->opacity / 100.0);
+    // 원점은 보이는 방향의 왼쪽 아래 — 위로 높이만큼
+    painter.drawImage(
+        QRectF(0, -placed.height * scale, placed.width * scale, placed.height * scale),
+        image_preview_);
+    painter.restore();
   }
   if (ordinal >= 0 && face_) {
     const int last = s.start + static_cast<int>(pages->size()) - 1;

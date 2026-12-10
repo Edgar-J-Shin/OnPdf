@@ -252,6 +252,10 @@ class MainWindow : public QMainWindow {
   // 이 문서(세대)에 꾸밈이 없다고 확인했다 (#264): 다음 대화상자는 쪽을 훑지 않는다. 편집하면
   // 지운다
   std::optional<int> decorations_absent_for_;
+  // 이 문서(세대)에서 고른 워터마크 이미지 (#268): 지문 → 원본. 다시 열어 이미지 설정만 바꿀 때
+  // 다시 고르지 않아도 된다. 원본 파일 경로는 남기지 않는다
+  int decoration_images_generation_ = -1;
+  std::map<std::string, std::shared_ptr<const edit::DecorationImageSource>> decoration_images_;
   void warn_if_numbers_stale();
   // ---- 목차 편집 (#256) ----
   void update_outline_editing();

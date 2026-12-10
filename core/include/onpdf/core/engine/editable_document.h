@@ -238,6 +238,14 @@ class EditableDocument {
     (void)page_index;
     return std::vector<DecorationObjectInfo>{};
   }
+  // 이미지 워터마크 (#268): 자리마다 같은 이미지를 참조하는 객체를 넣는다(마크 deco·role "image",
+  // 첫 객체에 config). 돌려주는 id 는 placements 순서. 중간 실패면 넣은 것을 지운다
+  [[nodiscard]] virtual Result<std::vector<std::string>> add_decoration_images(
+      const DecorationImageSpec& image, const std::vector<DecorationImagePlacement>& placements,
+      const DecorationMark& mark) {
+    (void)image, (void)placements, (void)mark;
+    return make_error(ErrorCode::kUnsupported, "decoration images");
+  }
   // 렌더 위험(#121)으로 그리지 않는 쪽 — 꾸밈을 넣지 않는다
   [[nodiscard]] virtual bool render_refused(int page_index) const {
     (void)page_index;
