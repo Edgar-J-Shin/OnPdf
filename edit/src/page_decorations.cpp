@@ -1,5 +1,6 @@
 #include "onpdf/edit/page_decorations.h"
 
+#include "onpdf/core/fnv.h"
 #include "onpdf/core/page_ranges.h"
 
 #include <algorithm>
@@ -8,6 +9,7 @@
 #include <cstdio>
 #include <map>
 #include <set>
+#include <span>
 
 namespace onpdf::edit {
 
@@ -133,6 +135,33 @@ std::pair<double, double> ink_center(const ShapedText& shaped, double size, cons
 
 }  // namespace
 
+std::string image_fingerprint(const DecorationImageSource& source) {
+  if (const auto* pixels = std::get_if<engine::ImagePixels>(&source)) {
+    return fnv1a_hex(std::span<const std::uint8_t>(pixels->bgra)) + ":" +
+           std::to_string(pixels->width) + "x" + std::to_string(pixels->height);
+  }
+  const auto& jpeg = std::get<engine::JpegBytes>(source);
+  return fnv1a_hex(std::span<const std::uint8_t>(jpeg.bytes)) + ":" + std::to_string(jpeg.width) +
+         "x" + std::to_string(jpeg.height);
+}
+
+std::string to_roman(int value, bool upper) {
+  if (value < 1 || value > 3999) return std::to_string(value);
+  static constexpr std::pair<int, const char*> kTable[] = {
+      {1000, "m"}, {900, "cm"}, {500, "d"}, {400, "cd"}, {100, "c"}, {90, "xc"}, {50, "l"},
+      {40, "xl"},  {10, "x"},   {9, "ix"},  {5, "v"},    {4, "iv"},  {1, "i"}};
+  std::string out;
+  for (const auto& [n, s] : kTable) {
+    while (value >= n) {
+      out += s;
+      value -= n;
+    }
+  }
+  if (upper)
+    for (char& c : out) c = static_cast<char>(c - 'a' + 'A');
+  return out;
+}
+
 bool PageDecorationSpec::empty() const {
   // 공백·줄바꿈만인 글은 넣을 것이 없다 (리뷰 W1 — 적용하면 "바꿀 것 없음" 오류였다)
   const auto blank = [](const std::string& s) {
@@ -140,12 +169,13 @@ bool PageDecorationSpec::empty() const {
                        [](char c) { return c == ' ' || c == '\n' || c == '\t'; });
   };
   if (number && !blank(number_format)) return false;
+  if (image) return false;
   if (!blank(watermark)) return false;
   return std::all_of(texts.begin(), texts.end(), blank);
 }
 
 std::string serialize_decorations(const PageDecorationSpec& s) {
-  std::string out = "v=1\n";
+  std::string out = "v=2\n";
   auto put = [&](const char* key, const std::string& value) {
     out += key;
     out += '=';
@@ -169,12 +199,19 @@ std::string serialize_decorations(const PageDecorationSpec& s) {
   put("wsize", number_text(s.watermark_size));
   put("wangle", number_text(s.watermark_angle));
   put("wcolor", color_text(s.watermark_color));
+  if (s.image) {  // (#268) 지문만 — 바이트·경로는 넣지 않는다
+    put("img", s.image->fingerprint);
+    put("isize", number_text(s.image->size_percent));
+    put("iangle", number_text(s.image->angle));
+    put("iop", std::to_string(s.image->opacity));
+  }
   return out;
 }
 
 Result<PageDecorationSpec> parse_decorations(std::string_view text) {
   PageDecorationSpec s;
   bool versioned = false;
+  std::map<std::string, std::string> pending_image;  // img 보다 먼저 와도 되게
   auto bad = [](std::string_view key) {
     return make_error(ErrorCode::kInvalidFormat, "decoration config: bad " + std::string(key));
   };
@@ -188,7 +225,8 @@ Result<PageDecorationSpec> parse_decorations(std::string_view text) {
     const std::string_view key = line.substr(0, eq);
     const std::string value = unescape(line.substr(eq + 1));
     if (key == "v") {
-      if (value != "1") return make_error(ErrorCode::kInvalidFormat, "decoration config version");
+      if (value != "1" && value != "2")  // v=1(#260)도 읽는다
+        return make_error(ErrorCode::kInvalidFormat, "decoration config version");
       versioned = true;
     } else if (key == "ranges") {
       s.ranges = value;
@@ -223,9 +261,35 @@ Result<PageDecorationSpec> parse_decorations(std::string_view text) {
       if (!parse_double(value, s.watermark_angle)) return bad(key);
     } else if (key == "wcolor") {
       if (!parse_color(value, s.watermark_color)) return bad(key);
+    } else if (key == "img") {
+      if (!value.empty()) {
+        DecorationImageRef ref;
+        ref.fingerprint = value;
+        const auto colon = value.rfind(':');
+        const auto x = value.rfind('x');
+        if (colon == std::string::npos || x == std::string::npos || x < colon) return bad(key);
+        if (!parse_int(std::string_view(value).substr(colon + 1, x - colon - 1), ref.width_px) ||
+            !parse_int(std::string_view(value).substr(x + 1), ref.height_px) || ref.width_px <= 0 ||
+            ref.height_px <= 0)
+          return bad(key);
+        s.image = ref;
+      }
+    } else if (key == "isize" || key == "iangle" || key == "iop") {
+      pending_image[std::string(key)] = value;
     }  // 모르는 키는 무시 (뒤 판의 설정)
   }
   if (!versioned) return make_error(ErrorCode::kInvalidFormat, "decoration config: no version");
+  if (s.image) {
+    for (const auto& [key, value] : pending_image) {
+      if (key == "isize" &&
+          (!parse_double(value, s.image->size_percent) || s.image->size_percent < 0))
+        return bad(key);
+      if (key == "iangle" && !parse_double(value, s.image->angle)) return bad(key);
+      if (key == "iop" &&
+          (!parse_int(value, s.image->opacity) || s.image->opacity < 1 || s.image->opacity > 100))
+        return bad(key);
+    }
+  }
   return s;
 }
 
@@ -261,6 +325,10 @@ std::string expand_placeholders(std::string_view text, int page_number, int last
           out += std::to_string(page_number);
         } else if (name == "pages") {
           out += std::to_string(last_number);
+        } else if (name == "page:roman" || name == "page:ROMAN") {  // (#268)
+          out += to_roman(page_number, name == "page:ROMAN");
+        } else if (name == "pages:roman" || name == "pages:ROMAN") {
+          out += to_roman(last_number, name == "pages:ROMAN");
         } else if (name == "date") {
           out += context.date;
         } else if (name == "file") {
@@ -362,6 +430,25 @@ std::vector<DecoratedLine> layout_page_decorations(const PageDecorationSpec& spe
   return lines;
 }
 
+engine::DecorationImagePlacement layout_page_image(const DecorationImageRef& image,
+                                                   engine::PageSize page) {
+  engine::DecorationImagePlacement out;
+  const double aspect =
+      image.width_px > 0 ? static_cast<double>(image.height_px) / image.width_px : 1.0;
+  double width = image.size_percent > 0.0 ? page.width * image.size_percent / 100.0
+                                          : std::min(page.width, page.height) * 0.5;
+  out.width = width;
+  out.height = width * aspect;
+  out.angle = image.angle;
+  const double theta = image.angle * kPi / 180.0;
+  const double ux = std::cos(theta), uy = -std::sin(theta);   // 가로 방향 (쪽 포인트, y 아래)
+  const double vx = -std::sin(theta), vy = -std::cos(theta);  // 위 방향
+  const double cx = page.width / 2.0, cy = page.height / 2.0;
+  out.origin = Point{cx - ux * out.width / 2.0 - vx * out.height / 2.0,
+                     cy - uy * out.width / 2.0 - vy * out.height / 2.0};
+  return out;
+}
+
 Result<DecorationPlan> plan_decorations(
     const PageDecorationSpec& spec, int page_count,
     const std::function<Result<engine::PageSize>(int)>& page_size,
@@ -371,6 +458,7 @@ Result<DecorationPlan> plan_decorations(
   if (!pages) return std::unexpected(pages.error());
   DecorationPlan plan;
   plan.set = engine::make_decoration_set_id();
+  plan.targets = *pages;
   if (spec.empty() || pages->empty()) return plan;
   const int last_number = spec.start + static_cast<int>(pages->size()) - 1;
   // 1) 쪽마다 줄 배치 (번호는 대상 쪽 순서 — 건너뛴 위험 쪽도 번호는 센다)
@@ -384,6 +472,11 @@ Result<DecorationPlan> plan_decorations(
     }
     auto size = page_size(p);
     if (!size) return std::unexpected(size.error());
+    if (spec.image) {  // 이미지 워터마크 자리 (#268)
+      auto placement = layout_page_image(*spec.image, *size);
+      placement.page = p;
+      plan.images.push_back(placement);
+    }
     auto lines = layout_page_decorations(spec, *size, spec.start + static_cast<int>(k), last_number,
                                          context, face);
     for (const auto& line : lines)

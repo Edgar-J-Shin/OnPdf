@@ -15,11 +15,22 @@
 
 namespace onpdf::edit {
 
+struct DecorationApplyOptions {
+  // 이미지 워터마크 원본 (#268). spec.image 가 있는데 비어 있으면 문서 안의 같은 이미지
+  // 워터마크(지문· 크기·각도·불투명도가 같은 것)를 떼지 않고 둔다 — 다른 세션에서 다시 열어 글만
+  // 고칠 때
+  std::shared_ptr<const DecorationImageSource> image_source;
+  // 대상 쪽의 옛 꾸밈만 바꾼다 (#268 — 앞부분 로마 숫자 + 본문 아라비아처럼 범위마다 다른 꾸밈).
+  // 거짓이면 모든 쪽의 옛 꾸밈을 지운다(#260)
+  bool replace_only_targets = false;
+};
+
 class ApplyPageDecorationsCommand final : public Command {
  public:
-  // spec 이 nullopt 면 모두 지우기
+  // spec 이 nullopt 면 모두 지우기 (options 무시)
   ApplyPageDecorationsCommand(std::optional<PageDecorationSpec> spec,
-                              std::shared_ptr<const FontFace> face, DecorationContext context);
+                              std::shared_ptr<const FontFace> face, DecorationContext context,
+                              DecorationApplyOptions options = {});
   [[nodiscard]] std::string_view id() const noexcept override { return "page_decorations"; }
   Result<engine::ChangeSet> execute(engine::EditableDocument& doc) override;
   Result<engine::ChangeSet> undo(engine::EditableDocument& doc) override;
@@ -35,6 +46,7 @@ class ApplyPageDecorationsCommand final : public Command {
   std::optional<PageDecorationSpec> spec_;
   std::shared_ptr<const FontFace> face_;
   DecorationContext context_;
+  DecorationApplyOptions options_;
   bool done_ = false;                                // 한 번 실행했다 (다시 실행은 떼고 붙이기만)
   bool applied_ = false;                             // 지금 문서에 새 꾸밈이 붙어 있다
   std::map<int, std::vector<std::string>> old_ids_;  // 쪽 → 옛 꾸밈 객체 id

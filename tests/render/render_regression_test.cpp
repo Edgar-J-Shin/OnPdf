@@ -661,6 +661,62 @@ TEST(RenderRegression, PageDecorationsAfterSave) {
   apply.discard(*doc);
 }
 
+// 이미지 워터마크 + 로마 숫자 (#268): 투명 타원 이미지(공유 Form XObject, 40%, 20°)와 "- iv -"
+// 꼬리말을 세로·회전·가로·CropBox 쪽에 넣고 저장 → 다시 연 렌더
+TEST(RenderRegression, ImageWatermarkAfterSave) {
+  auto doc = PdfiumDocument::open(testdata("deco-pages.pdf"));
+  ASSERT_TRUE(doc) << doc.error().message;
+  auto face = edit::FontFace::load(testdata("fonts") / "NotoSansKR-subset.ttf");
+  ASSERT_TRUE(face);
+  engine::ImagePixels px;
+  px.width = 100;
+  px.height = 60;
+  px.bgra.resize(100 * 60 * 4);
+  for (int y = 0; y < 60; ++y)
+    for (int x = 0; x < 100; ++x) {
+      const double dx = (x - 49.5) / 50.0, dy = (y - 29.5) / 30.0;
+      std::uint8_t* p = &px.bgra[static_cast<std::size_t>((y * 100 + x) * 4)];
+      p[0] = static_cast<std::uint8_t>(x * 2);
+      p[1] = 0;
+      p[2] = 230;
+      p[3] = dx * dx + dy * dy < 1.0 ? 255 : 0;
+    }
+  auto source = std::make_shared<const edit::DecorationImageSource>(std::move(px));
+  edit::PageDecorationSpec spec;
+  spec.number = true;
+  spec.number_format = "- {page:roman} -";
+  edit::DecorationImageRef ref;
+  ref.fingerprint = edit::image_fingerprint(*source);
+  ref.width_px = 100;
+  ref.height_px = 60;
+  ref.angle = 20;
+  ref.opacity = 40;
+  spec.image = ref;
+  edit::DecorationApplyOptions options;
+  options.image_source = source;
+  edit::ApplyPageDecorationsCommand apply(spec, *face, {}, options);
+  ASSERT_TRUE(apply.execute(*doc));
+  onpdf::test::ScopedTempDir dir;
+  const auto saved = dir / "image.pdf";
+  ASSERT_TRUE(engine::save_document_safely(*doc, saved, {}));
+  auto reopened = PdfiumDocument::open(saved);
+  ASSERT_TRUE(reopened);
+  RenderOptions options1;
+  options1.scale = 1.0f;
+  for (int page = 0; page < reopened->page_count(); ++page) {
+    auto actual = reopened->render_page(page, options1);
+    ASSERT_TRUE(actual) << actual.error().message;
+    const std::string name = "deco-pages-p" + std::to_string(page) + "-image.png";
+    const auto expected_path = testdata("expected") / name;
+    if (update_references()) {
+      ASSERT_TRUE(image::write_png(*actual, expected_path));
+      continue;
+    }
+    expect_bitmap_matches_png(*actual, expected_path, name.c_str());
+  }
+  apply.discard(*doc);
+}
+
 // 회전(90°)된 쪽의 하이라이트: 글자 위에 정확히 놓인다
 TEST(RenderRegression, RotatedPageHighlight) {
   auto doc = PdfiumDocument::open(testdata("simple.pdf"));

@@ -1975,8 +1975,8 @@ Other pages, search, editing and saving work as usual.</source>
         <translation>꼬리말:</translation>
     </message>
     <message>
-        <source>Placeholders: {page} page number, {pages} last page number, {date} today, {file} file name</source>
-        <translation>자리표시: {page} 쪽 번호, {pages} 마지막 쪽 번호, {date} 오늘 날짜, {file} 파일 이름</translation>
+        <source>Placeholders: {page} page number, {pages} last page number, {date} today, {file} file name. Add :roman or :ROMAN for roman numerals, e.g. {page:roman}</source>
+        <translation>자리표시: {page} 쪽 번호, {pages} 마지막 쪽 번호, {date} 오늘 날짜, {file} 파일 이름. 로마 숫자는 :roman 또는 :ROMAN 을 붙인다 (예: {page:roman})</translation>
     </message>
     <message>
         <source>Header &amp;&amp; Footer</source>
@@ -2009,6 +2009,34 @@ Other pages, search, editing and saving work as usual.</source>
     <message>
         <source>Opacity:</source>
         <translation>불투명도:</translation>
+    </message>
+    <message>
+        <source>Choose Image...</source>
+        <translation>이미지 고르기...</translation>
+    </message>
+    <message>
+        <source>Remove Image</source>
+        <translation>이미지 빼기</translation>
+    </message>
+    <message>
+        <source>Image:</source>
+        <translation>이미지:</translation>
+    </message>
+    <message>
+        <source>Image width:</source>
+        <translation>이미지 폭:</translation>
+    </message>
+    <message>
+        <source>Image angle:</source>
+        <translation>이미지 각도:</translation>
+    </message>
+    <message>
+        <source>Image opacity:</source>
+        <translation>이미지 불투명도:</translation>
+    </message>
+    <message>
+        <source>Choose Image</source>
+        <translation>이미지 고르기</translation>
     </message>
     <message>
         <source>Watermark</source>
@@ -2055,6 +2083,10 @@ Other pages, search, editing and saving work as usual.</source>
         <translation>적용할 쪽:</translation>
     </message>
     <message>
+        <source>Replace only on these pages (keep other pages&apos; decorations)</source>
+        <translation>이 쪽들만 바꾸기 (다른 쪽의 꾸밈은 그대로)</translation>
+    </message>
+    <message>
         <source>Remove All</source>
         <translation>모두 지우기</translation>
     </message>
@@ -2071,6 +2103,22 @@ Other pages, search, editing and saving work as usual.</source>
         <translation>회색</translation>
     </message>
     <message>
+        <source>Cannot use this image: %1</source>
+        <translation>이 이미지를 쓸 수 없습니다: %1</translation>
+    </message>
+    <message>
+        <source>None</source>
+        <translation>없음</translation>
+    </message>
+    <message>
+        <source>%1 (%2 × %3)</source>
+        <translation>%1 (%2 × %3)</translation>
+    </message>
+    <message>
+        <source>Image in the document (%1 × %2)</source>
+        <translation>문서 안 이미지 (%1 × %2)</translation>
+    </message>
+    <message>
         <source>The page range is not valid</source>
         <translation>쪽 범위가 올바르지 않습니다</translation>
     </message>
@@ -2081,6 +2129,10 @@ Other pages, search, editing and saving work as usual.</source>
     <message>
         <source>Turn on page numbers or enter a header, footer or watermark</source>
         <translation>쪽 번호를 켜거나 머리말·꼬리말·워터마크를 입력하세요</translation>
+    </message>
+    <message>
+        <source>To change the image width, angle or opacity, choose the image again</source>
+        <translation>이미지 폭·각도·불투명도를 바꾸려면 이미지를 다시 고르세요</translation>
     </message>
     <message>
         <source>The bundled font has no glyphs for: %1</source>
