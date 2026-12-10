@@ -16,5 +16,6 @@ using ScopedBitmap = ScopedFPDFBitmap;
 using ScopedFormHandle = ScopedFPDFFormHandle;
 using ScopedFont = ScopedFPDFFont;
 using ScopedAnnotation = ScopedFPDFAnnotation;
+using ScopedXObject = ScopedFPDFXObject;
 
 }  // namespace onpdf::engine

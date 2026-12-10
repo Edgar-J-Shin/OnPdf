@@ -895,6 +895,28 @@ class FakeDocument final : public engine::EditableDocument {
       if (!t.deco.empty()) out.push_back({t.id, t.deco, t.role, t.config});
     return out;
   }
+  // 이미지 워터마크 (#268): 자리마다 role "image" 객체 하나 (글은 "<image>")
+  int image_xobjects = 0;  // add_decoration_images 호출 수 (공유 XObject 하나씩)
+  [[nodiscard]] Result<std::vector<std::string>> add_decoration_images(
+      const engine::DecorationImageSpec& image,
+      const std::vector<engine::DecorationImagePlacement>& placements,
+      const engine::DecorationMark& mark) override {
+    (void)image;
+    ++image_xobjects;
+    std::vector<std::string> ids;
+    for (const auto& p : placements) {
+      if (!valid(p.page)) return make_error(ErrorCode::kPageNotFound, "page");
+      FakeTextObject t;
+      t.id = "fake-image-" + std::to_string(next_text_++);
+      t.deco = mark.set;
+      t.role = "image";
+      t.config = mark.config;
+      t.line.text = "<image>";
+      texts_[p.page].push_back(t);
+      ids.push_back(t.id);
+    }
+    return ids;
+  }
   [[nodiscard]] bool render_refused(int page) const override {
     return refused_pages.count(page) > 0;
   }

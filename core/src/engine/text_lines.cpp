@@ -181,11 +181,23 @@ bool has_onpdf_mark(FPDF_PAGEOBJECT obj) {
   return false;
 }
 
+// OnPdf 마크에 "deco" 파라미터가 있다 (쪽 꾸밈, #260·#268)
+bool has_decoration_mark(FPDF_PAGEOBJECT obj) {
+  const int marks = FPDFPageObj_CountMarks(obj);
+  for (int m = 0; m < marks; ++m) {
+    FPDF_PAGEOBJECTMARK mark = FPDFPageObj_GetMark(obj, static_cast<unsigned long>(m));
+    if (mark == nullptr) continue;
+    if (FPDFPageObjMark_GetParamValueType(mark, "deco") == FPDF_OBJECT_STRING) return true;
+  }
+  return false;
+}
+
 struct Collector {
   FPDF_TEXTPAGE tp = nullptr;
   PageAnalysis& out;
   const ObjectTexts& texts;
   int form_counter = 0;
+  bool in_decoration = false;  // 꾸밈 Form 안을 도는 중 (#268)
 
   void visit(FPDF_PAGEOBJECT obj, int index, FPDF_PAGEOBJECT parent, int container,
              const Mat& container_matrix, int depth) {
@@ -200,16 +212,20 @@ struct Collector {
         return;
       }
       const Mat inner = mul(matrix_of(obj), container_matrix);
+      const bool decoration = depth == 0 && has_decoration_mark(obj);
+      if (decoration) in_decoration = true;
       const int n = FPDFFormObj_CountObjects(obj);
       for (int i = 0; i < n; ++i) {
         if (FPDF_PAGEOBJECT child = FPDFFormObj_GetObject(obj, static_cast<unsigned long>(i))) {
           visit(child, i, obj, my_container, inner, depth + 1);
         }
       }
+      if (decoration) in_decoration = false;
       return;
     }
     if (type == FPDF_PAGEOBJ_IMAGE) {
       out.images.push_back(image_of(obj, container, index, container_matrix, false));
+      out.images.back().decoration = in_decoration;
       return;
     }
     if (type != FPDF_PAGEOBJ_TEXT) return;

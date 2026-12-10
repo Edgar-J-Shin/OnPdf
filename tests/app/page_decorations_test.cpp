@@ -1,5 +1,7 @@
 // 쪽 꾸밈 앱 흐름 (#260): 대화상자 → 쪽 번호·워터마크 적용 → 실행 취소 → 다시 적용 → 다시 열면
 // 설정이 채워짐 → 모두 지우기, 권한 없는 문서의 메뉴
+#include "onpdf/edit/page_decorations.h"
+
 #include "onpdf/core/engine/document_handle.h"
 #include "onpdf/core/engine/pdfium_worker.h"
 #include "onpdf/core/platform/path.h"
@@ -8,13 +10,17 @@
 #include "dialog_helpers.h"
 #include "document_view.h"
 #include "main_window.h"
+#include "page_decorations_dialog.h"
 #include "ui_dispatcher.h"
 #include <QAction>
 #include <QCheckBox>
+#include <QImage>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPainter>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QSpinBox>
 #include <QStatusBar>
 #include <filesystem>
 #include <gtest/gtest.h>
@@ -51,6 +57,13 @@ class PageDecorationsTest : public ::testing::Test {
     return window_.findChild<QAction*>(QStringLiteral("page_decorations_action"));
   }
   bool idle() { return !window_.edit_controller()->busy() && !window_.saving(); }
+  std::optional<edit::PageDecorationSpec> current_spec() {
+    auto info = window_.session().handle().load_page_decorations().get();
+    if (!info || info->config.empty()) return std::nullopt;
+    auto spec = edit::parse_decorations(info->config);
+    if (!spec) return std::nullopt;
+    return *spec;
+  }
   int decorated_pages() {
     auto info = window_.session().handle().load_page_decorations().get();
     return info ? info->pages : -1;
@@ -122,6 +135,66 @@ TEST_F(PageDecorationsTest, StructuralEditWarnsAboutNumbers) {
   ASSERT_TRUE(spin_until([&] {
     return idle() && window_.statusBar()->currentMessage().contains(QStringLiteral("쪽 번호"));
   })) << window_.statusBar()->currentMessage().toStdString();
+}
+
+// #268: 이미지 워터마크 — 고른 이미지로 적용, 다시 열면 문서 안 이미지가 채워지고 글만 바꿔
+// 적용해도 이미지가 남는다 (원본 파일 없이)
+TEST_F(PageDecorationsTest, ImageWatermarkAppliesAndSurvivesTextChange) {
+  open_copy("deco-pages.pdf");
+  ASSERT_TRUE(spin_until([&] { return action()->isEnabled(); }));
+  QImage logo(80, 50, QImage::Format_ARGB32);
+  logo.fill(Qt::transparent);
+  {
+    QPainter painter(&logo);
+    painter.setBrush(Qt::red);
+    painter.setPen(Qt::NoPen);
+    painter.drawEllipse(logo.rect());
+  }
+  const auto png = dir_ / "logo.png";
+  const QString png_path = QString::fromStdString(onpdf::path_to_utf8(png));
+  ASSERT_TRUE(logo.save(png_path));
+
+  bool seen = false;
+  when_dialog("page_decorations", [&](QWidget* widget) {
+    auto* dialog = qobject_cast<PageDecorationsDialog*>(widget);
+    ASSERT_NE(dialog, nullptr);
+    ASSERT_TRUE(dialog->set_image_file(png_path));
+    dialog->findChild<QSpinBox*>(QStringLiteral("page_decorations_image_opacity"))->setValue(40);
+    auto* apply = dialog->findChild<QPushButton*>(QStringLiteral("page_decorations_apply"));
+    ASSERT_TRUE(apply->isEnabled());
+    seen = true;
+    apply->click();
+  });
+  action()->trigger();
+  ASSERT_TRUE(spin_until([&] { return seen && idle() && window_.undo_action()->isEnabled(); }));
+  auto spec = current_spec();
+  ASSERT_TRUE(spec && spec->image);
+  EXPECT_EQ(spec->image->opacity, 40);
+  EXPECT_EQ(spec->image->width_px, 80);
+  const std::string fingerprint = spec->image->fingerprint;
+
+  // 다시 열기: 문서 안 이미지가 채워져 있다. 글 워터마크만 더해 적용 — 이미지 원본 없이 유지
+  bool reopened = false;
+  when_dialog("page_decorations", [&](QWidget* widget) {
+    auto* dialog = qobject_cast<PageDecorationsDialog*>(widget);
+    ASSERT_NE(dialog, nullptr);
+    EXPECT_TRUE(dialog->spec().image.has_value());
+    dialog->findChild<QPlainTextEdit*>(QStringLiteral("page_decorations_watermark"))
+        ->setPlainText(QStringLiteral("DRAFT"));
+    auto* apply = dialog->findChild<QPushButton*>(QStringLiteral("page_decorations_apply"));
+    ASSERT_TRUE(apply->isEnabled());
+    reopened = true;
+    apply->click();
+  });
+  action()->trigger();
+  ASSERT_TRUE(spin_until([&] {
+    if (!reopened || !idle()) return false;
+    auto now = current_spec();
+    return now && now->watermark == "DRAFT";
+  }));
+  spec = current_spec();
+  ASSERT_TRUE(spec && spec->image);
+  EXPECT_EQ(spec->image->fingerprint, fingerprint);
 }
 
 TEST_F(PageDecorationsTest, InvalidRangeDisablesApply) {

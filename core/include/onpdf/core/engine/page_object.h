@@ -37,6 +37,23 @@ struct ImageSpec {
   std::string id;  // 비면 엔진이 만든다 (재실행·복원은 같은 id)
 };
 
+// 쪽 꾸밈 이미지 워터마크 (#268): 이미지 하나를 Form XObject 로 만들어 모든 자리가 참조한다(쪽마다
+// 사본을 쓰지 않는다 — 1,000쪽 288MB → 0.7MB). 불투명도는 Form 안 이미지의 채움 알파(바깥 알파는
+// Form 안의 /ca 1 이 덮는다)
+struct DecorationImageSpec {
+  std::variant<ImagePixels, JpegBytes> source;
+  std::uint8_t alpha = 255;
+};
+
+// 한 자리: 보이는 방향 기준 왼쪽 아래 원점(쪽 포인트)에서 폭·높이, 반시계 각도(°)
+struct DecorationImagePlacement {
+  int page = 0;
+  Point origin;
+  double width = 0.0;
+  double height = 0.0;
+  double angle = 0.0;
+};
+
 // 디코딩 상한 (픽셀 수). 넘으면 거절한다
 inline constexpr std::int64_t kMaxImagePixels = 64LL * 1000 * 1000;
 
