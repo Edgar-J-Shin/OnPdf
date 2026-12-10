@@ -156,6 +156,17 @@ v1.0 게이트 #117 의 두 번째 조건 "실기기·타 뷰어 수동 QA" 를 
 
 ### 진행 기록
 
+#### 0.18.0 — 2026-12-10, macOS 26.7.3 Apple Silicon
+
+앱은 **GitHub Release `v0.18.0` 의 `OnPdf-0.18.0-macos-arm64.dmg`**(배포물 그대로, ad-hoc 서명·미공증)를 읽기 전용으로 마운트해 꺼낸 것. `/Applications` 에는 설치하지 않았다(개발 빌드와 겹치지 않게).
+
+| ID | macOS Apple Silicon | 비고 |
+|---|---|---|
+| B-1 (일부) | 통과 | `SHA256SUMS.txt` 와 체크섬 일치(`51efc608…ed67`). DMG 안 `OnPdf.app`·Applications 바로가기·README, `CFBundleShortVersionString` 0.18.0, `LSMinimumSystemVersion` 13.0, 실행 파일 minos 13.0, `codesign --verify --deep --strict` 통과. `--self-test`(한글 경로) `ok: OnPdf 0.18.0`. 쪽 > 쪽 번호·머리말·워터마크… 메뉴가 있다 |
+| B-3 | 보류(미공증) | `spctl` 거절 — 서명·공증 빌드가 아니라 예상한 결과(#117) |
+| C-18 · C-19 · C-20 | 보류 | 화면 조작으로 하려 했으나 사용자가 다른 앱을 쓰는 중이라 중단 — 다음 판에서. 같은 동작은 세 플랫폼 CI 앱 테스트(문단·목차·쪽 꾸밈)가 확인한다 |
+| E-11 · E-12 · E-13 | 보류 | 저장본은 compat 테스트로 만들었고 Poppler·CoreGraphics 자동 비교는 통과. Reader·Chrome·Edge 화면 확인은 사용자 몫(Chrome 내장 뷰어는 브라우저 자동화로 화면을 잡을 수 없다) |
+
 #### 0.14.0 — 2026-12-05, macOS 26.7.3 Apple Silicon (#246)
 
 환경: 다크 모드·한국어 UI. 앱은 **GitHub Release `v0.14.0` 의 `OnPdf-0.14.0-macos-arm64.dmg`**(배포물 그대로, ad-hoc 서명·미공증). 조작은 System Events·cliclick 자동화, 입력 직전마다 맨 앞 앱을 확인했다.
