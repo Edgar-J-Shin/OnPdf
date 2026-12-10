@@ -109,6 +109,10 @@ struct PageAnalysis {
   std::vector<int> form_image_objects;
 };
 
+// 줄이 숫자(쪽 번호)로 끝나는가 — 끝 공백·점·가운뎃점을 빼고 마지막 낱말이 숫자 (#264: 목차의 "제목
+// …… 273" 두 줄을 오른쪽 맞춤 문단으로 잡았다)
+[[nodiscard]] bool ends_with_number(const std::u32string& text);
+
 // 문단 찾기 (#248). eligible[i] 가 false 인 줄은 문단이 되지 않고 사이에 끼면 문단을 끊는다
 std::vector<AnalyzedParagraph> find_paragraphs(const PageAnalysis& analysis,
                                                const std::vector<bool>& eligible);

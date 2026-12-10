@@ -204,8 +204,7 @@ PageDecorationsDialog::PageDecorationsDialog(const edit::PageDecorationSpec& ini
 
   auto* buttons = new QDialogButtonBox(this);
   if (decorated_pages > 0) {
-    QPushButton* clear = buttons->addButton(tr("Remove All (%n page(s))", nullptr, decorated_pages),
-                                            QDialogButtonBox::DestructiveRole);
+    QPushButton* clear = buttons->addButton(tr("Remove All"), QDialogButtonBox::DestructiveRole);
     clear->setObjectName(QStringLiteral("page_decorations_clear"));
     connect(clear, &QPushButton::clicked, this, [this] {
       outcome_ = Outcome::kClear;

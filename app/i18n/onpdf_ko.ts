@@ -1475,6 +1475,10 @@ If you know its permissions (owner) password, you can unlock printing.</source>
         <translation>이 문서는 인쇄가 허용되지 않습니다</translation>
     </message>
     <message>
+        <source>Page numbers may no longer match the page order — apply page decorations again to renumber</source>
+        <translation>쪽 번호가 쪽 순서와 맞지 않을 수 있습니다 — 쪽 꾸밈을 다시 적용해 번호를 다시 매기세요</translation>
+    </message>
+    <message>
         <source>Reading page decorations...</source>
         <translation>쪽 꾸밈을 읽는 중...</translation>
     </message>
@@ -2050,11 +2054,9 @@ Other pages, search, editing and saving work as usual.</source>
         <source>Apply to:</source>
         <translation>적용할 쪽:</translation>
     </message>
-    <message numerus="yes">
-        <source>Remove All (%n page(s))</source>
-        <translation>
-            <numerusform>모두 지우기 (%n쪽)</numerusform>
-        </translation>
+    <message>
+        <source>Remove All</source>
+        <translation>모두 지우기</translation>
     </message>
     <message>
         <source>Apply</source>

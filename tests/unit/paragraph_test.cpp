@@ -9,6 +9,7 @@
 
 #include "../fake_document.h"
 #include "../test_support.h"
+#include "text_lines.h"
 #include <cmath>
 #include <filesystem>
 #include <gtest/gtest.h>
@@ -127,6 +128,18 @@ const TextLineInfo* find_line(const std::vector<TextLineInfo>& lines, const std:
   for (const auto& l : lines)
     if (l.text.find(needle) != std::string::npos) return &l;
   return nullptr;
+}
+
+// #264: 목차 줄 (제목 …… 쪽 번호) — 모든 줄이 숫자로 끝나면 가운데·오른쪽 문단이 아니다
+TEST(Paragraphs, TocLinesEndWithNumbers) {
+  using engine::detail::ends_with_number;
+  EXPECT_TRUE(ends_with_number(U"AFTERWORD 273"));
+  EXPECT_TRUE(ends_with_number(U"Us, Now 276 "));
+  EXPECT_TRUE(ends_with_number(U"1장 시작 …… 12"));
+  EXPECT_TRUE(ends_with_number(U"Introduction.........5"));
+  EXPECT_FALSE(ends_with_number(U"the lazy dog when text is"));
+  EXPECT_FALSE(ends_with_number(U"version v2"));
+  EXPECT_FALSE(ends_with_number(U""));
 }
 
 TEST(Paragraphs, DetectsLeftJustifiedAndColumnsButNotTitleLines) {

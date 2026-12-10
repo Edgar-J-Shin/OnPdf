@@ -24,6 +24,7 @@
 #include <qpdf/QPDFPageDocumentHelper.hh>
 #include <qpdf/QPDFPageObjectHelper.hh>
 #include <qpdf/QPDFWriter.hh>
+#include <qpdf/QUtil.hh>
 #if defined(__clang__) || defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
@@ -153,6 +154,50 @@ bool is_password_error(const std::string& text) {
   return false;
 }
 
+// 비ASCII 암호의 다른 바이트 표현 (#264): 보안 처리기 R2~R4(RC4·AES-128)의 암호는 PDFDocEncoding
+// 바이트다. PDFium 은 UTF-8 입력을 바꿔 주지만 qpdf 객체 API 는 그대로 써서 "hôtel" 같은 암호가
+// 맞지 않았다 (qpdf 작업 API 는 --password-mode=auto 처럼 둘 다 시도한다)
+std::optional<std::string> pdfdoc_password(const std::string& password) {
+  if (std::all_of(password.begin(), password.end(),
+                  [](char c) { return static_cast<unsigned char>(c) < 0x80; }))
+    return std::nullopt;
+  std::string pdfdoc;
+  if (!QUtil::utf8_to_pdf_doc(password, pdfdoc) || pdfdoc == password) return std::nullopt;
+  return pdfdoc;
+}
+
+// 암호로 연다: UTF-8 그대로 → 암호 오류이고 비ASCII 면 PDFDocEncoding 으로 한 번 더 (새 QPDF —
+// 실패한 객체는 다시 쓸 수 없다). 다른 오류는 그대로 던진다
+template <class Process>
+std::unique_ptr<QPDF> open_qpdf(const std::string& password, Process&& process) {
+  auto attempt = [&](const std::string& pw) {
+    auto q = std::make_unique<QPDF>();
+    q->setSuppressWarnings(true);
+    process(*q, pw.empty() ? nullptr : pw.c_str());
+    return q;
+  };
+  try {
+    return attempt(password);
+  } catch (const std::exception& e) {
+    const auto alternate = pdfdoc_password(password);
+    if (!alternate || !is_password_error(e.what())) throw;
+    return attempt(*alternate);
+  }
+}
+
+std::unique_ptr<QPDF> open_qpdf_file(const std::filesystem::path& file, std::string_view password) {
+  const std::string name = path_to_utf8(file);
+  return open_qpdf(std::string(password),
+                   [&](QPDF& q, const char* pw) { q.processFile(name.c_str(), pw); });
+}
+
+std::unique_ptr<QPDF> open_qpdf_memory(const std::vector<std::uint8_t>& bytes,
+                                       std::string_view password) {
+  return open_qpdf(std::string(password), [&](QPDF& q, const char* pw) {
+    q.processMemoryFile("document", reinterpret_cast<const char*>(bytes.data()), bytes.size(), pw);
+  });
+}
+
 // 오류 텍스트 정리: qpdf 접두("qpdfjob json: ")와 끝 개행 제거 (대화상자에 그대로 보인다)
 std::string tidy_error(std::string text) {
   while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' '))
@@ -193,23 +238,33 @@ Result<JobReport> run_job(const std::string& json, const ProgressFn& progress) {
 
 // 읽기 전용 열기 (쪽 수·권한 조회)
 Result<QpdfHandle> open_for_query(const std::filesystem::path& file, std::string_view password) {
+  const std::string path = path_to_utf8(file);
+  const std::string pw(password);
   QpdfHandle q(qpdf_init());
   if (!q) return make_error(ErrorCode::kJobFailed, "qpdf_init failed");
   qpdf_set_suppress_warnings(q.get(), QPDF_TRUE);
-  const std::string path = path_to_utf8(file);
-  const std::string pw(password);
   qpdf_read(q.get(), path.c_str(), pw.c_str());
-  if (qpdf_has_error(q.get())) {
-    qpdf_error err = qpdf_get_error(q.get());
-    const char* text = qpdf_get_error_full_text(q.get(), err);
-    const std::string message = tidy_error(text != nullptr ? text : "cannot read");
-    if (qpdf_get_error_code(q.get(), err) == qpdf_e_password)
-      return make_error(ErrorCode::kPasswordRequired, message);
-    std::error_code ec;
-    if (!std::filesystem::exists(file, ec)) return make_error(ErrorCode::kFileNotFound, message);
-    return make_error(ErrorCode::kInvalidFormat, message);
+  if (!qpdf_has_error(q.get())) return q;
+  // qpdf_get_error 는 오류를 돌려주고 지운다 — 한 번만 읽는다
+  qpdf_error err = qpdf_get_error(q.get());
+  const bool password_error = qpdf_get_error_code(q.get(), err) == qpdf_e_password;
+  const char* text = qpdf_get_error_full_text(q.get(), err);
+  const std::string message = tidy_error(text != nullptr ? text : "cannot read");
+  if (password_error) {
+    // 비ASCII 암호는 PDFDocEncoding 으로 한 번 더 (#264, open_qpdf 와 같다 — 새 핸들로)
+    if (const auto alternate = pdfdoc_password(pw)) {
+      QpdfHandle retry(qpdf_init());
+      if (retry) {
+        qpdf_set_suppress_warnings(retry.get(), QPDF_TRUE);
+        qpdf_read(retry.get(), path.c_str(), alternate->c_str());
+        if (!qpdf_has_error(retry.get())) return retry;
+      }
+    }
+    return make_error(ErrorCode::kPasswordRequired, message);
   }
-  return q;
+  std::error_code ec;
+  if (!std::filesystem::exists(file, ec)) return make_error(ErrorCode::kFileNotFound, message);
+  return make_error(ErrorCode::kInvalidFormat, message);
 }
 
 std::string page_entry(const StructureInput& input, const std::string& range) {
@@ -865,10 +920,8 @@ Result<JobReport> QpdfTools::rewrite(const std::filesystem::path& input,
     // 객체 모델 경로: 글꼴 사전을 고친 뒤 쓴다. QPDFWriter 는 트레일러에서 닿는 객체만 쓰므로
     // 미참조 폐기는 같다
     try {
-      QPDF q;
-      q.setSuppressWarnings(true);
-      const std::string pw(password);
-      q.processFile(path_to_utf8(input).c_str(), pw.empty() ? nullptr : pw.c_str());
+      const auto owned = open_qpdf_file(input, password);  // (#264)
+      QPDF& q = *owned;
       JobReport report;
       report.converted_fonts = convert_cff_fonts(q, options.convert_cff_keys);
       // 폼 구조 예외는 아래 catch 로 — 일부만 바꾼 재작성본을 쓰지 않고 PDFium 산출물로 저장한다
@@ -910,10 +963,8 @@ Result<JobReport> QpdfTools::rewrite(const std::filesystem::path& input,
 Result<FontCensus> QpdfTools::font_census(const std::filesystem::path& file,
                                           std::string_view password) {
   try {
-    QPDF q;
-    q.setSuppressWarnings(true);
-    const std::string pw(password);
-    q.processFile(path_to_utf8(file).c_str(), pw.empty() ? nullptr : pw.c_str());
+    const auto owned = open_qpdf_file(file, password);  // (#264)
+    QPDF& q = *owned;
     FontCensus census;
     for (auto& oh : q.getAllObjects()) {
       if (!oh.isDictionaryOfType("/Font")) continue;
@@ -1005,10 +1056,8 @@ Result<PasswordAccess> QpdfTools::password_access(const std::filesystem::path& f
   if (!std::filesystem::exists(file, ec))
     return make_error(ErrorCode::kFileNotFound, "file not found: " + path_to_utf8(file));
   try {
-    QPDF q;
-    q.setSuppressWarnings(true);
-    const std::string pw(password);
-    q.processFile(path_to_utf8(file).c_str(), pw.empty() ? nullptr : pw.c_str());
+    const auto owned = open_qpdf_file(file, password);  // (#264)
+    QPDF& q = *owned;
     PasswordAccess access;
     access.encrypted = q.isEncrypted();
     access.owner = !access.encrypted || q.ownerPasswordMatched();
@@ -1483,11 +1532,8 @@ Result<SurgeryReport> QpdfTools::remove_text_show_ops(const std::vector<std::uin
                                                       const ShowOpSurgery& ops) {
   SurgeryReport report;
   try {
-    QPDF q;
-    q.setSuppressWarnings(true);
-    const std::string pw(password);
-    q.processMemoryFile("document", reinterpret_cast<const char*>(in.data()), in.size(),
-                        pw.empty() ? nullptr : pw.c_str());
+    const auto owned = open_qpdf_memory(in, password);  // (#264)
+    QPDF& q = *owned;
     auto pages = QPDFPageDocumentHelper(q).getAllPages();
     if (page_index < 0 || page_index >= static_cast<int>(pages.size())) {
       return make_error(ErrorCode::kInvalidArgument, "page index out of range");
@@ -2044,11 +2090,8 @@ Result<RedactionReport> QpdfTools::redact_content(const std::vector<std::uint8_t
                                                   bool dry_run) {
   RedactionReport report;
   try {
-    QPDF q;
-    q.setSuppressWarnings(true);
-    const std::string pw(password);
-    q.processMemoryFile("document", reinterpret_cast<const char*>(in.data()), in.size(),
-                        pw.empty() ? nullptr : pw.c_str());
+    const auto owned = open_qpdf_memory(in, password);  // (#264)
+    QPDF& q = *owned;
     auto pages = QPDFPageDocumentHelper(q).getAllPages();
     // XObject 의 다른 사용자 수: 모든 쪽의 자원 + 자원을 가진 모든 스트림 (Form·외형·패턴)
     const auto users_of = [&](QPDFObjectHandle object) {
@@ -2247,11 +2290,8 @@ Result<RedactionReport> QpdfTools::redact_content(const std::vector<std::uint8_t
 Result<std::string> QpdfTools::page_content(const std::vector<std::uint8_t>& in,
                                             std::string_view password, int page_index) {
   try {
-    QPDF q;
-    q.setSuppressWarnings(true);
-    const std::string pw(password);
-    q.processMemoryFile("document", reinterpret_cast<const char*>(in.data()), in.size(),
-                        pw.empty() ? nullptr : pw.c_str());
+    const auto owned = open_qpdf_memory(in, password);  // (#264)
+    QPDF& q = *owned;
     auto pages = QPDFPageDocumentHelper(q).getAllPages();
     if (page_index < 0 || page_index >= static_cast<int>(pages.size()))
       return make_error(ErrorCode::kInvalidArgument, "page index out of range");
@@ -2462,11 +2502,8 @@ template <class Fn>
 auto with_memory_document(const std::vector<std::uint8_t>& bytes, std::string_view password,
                           Fn&& fn) -> Result<decltype(fn(std::declval<QPDF&>()))> {
   try {
-    QPDF q;
-    q.setSuppressWarnings(true);
-    const std::string pw(password);
-    q.processMemoryFile("document", reinterpret_cast<const char*>(bytes.data()), bytes.size(),
-                        pw.empty() ? nullptr : pw.c_str());
+    const auto owned = open_qpdf_memory(bytes, password);  // (#264)
+    QPDF& q = *owned;
     return fn(q);
   } catch (const std::exception& e) {
     const std::string what = e.what();

@@ -141,6 +141,43 @@ TEST_F(OutlineEditTest, AddRenameMoveDeleteUndoAndSave) {
   EXPECT_EQ(outline->items[1].target->page, 1);
 }
 
+// #264: 다른 편집이 도는 동안 확정한 이름은 버리지 않고 편집이 끝나면 적용한다
+TEST_F(OutlineEditTest, RenameWhileBusyIsQueued) {
+  open_copy("outline-edit.pdf");
+  ASSERT_TRUE(spin_until([&] { return panel().editable() && idle(); }));
+  add_action()->trigger();  // 워커에서 도는 동안
+  ASSERT_FALSE(idle());
+  emit panel().rename_requested(QStringLiteral("s3"), QStringLiteral("둘째 장"));
+  ASSERT_TRUE(spin_until([&] {
+    if (!idle() || panel().outline() == nullptr) return false;
+    for (const auto& item : panel().outline()->items)
+      if (item.title == "둘째 장") return true;
+    return false;
+  }));
+}
+
+// #264: 제목이 빈 항목의 이름 편집기는 "(제목 없음)" 이 아니라 빈 칸으로 시작한다
+TEST_F(OutlineEditTest, UntitledEditorStartsEmpty) {
+  open_copy("simple.pdf");
+  ASSERT_TRUE(spin_until([&] { return panel().editable(); }));
+  panel().findChild<QToolButton*>(QStringLiteral("outline_add"))->click();
+  ASSERT_TRUE(type_title(QString()));  // 빈 제목으로 확정
+  ASSERT_TRUE(wait_titles({"0|"}));
+  const QModelIndex index = panel().index_of(id_of(0));
+  ASSERT_TRUE(index.isValid());
+  EXPECT_EQ(index.data().toString(), QStringLiteral("(제목 없음)"));
+  panel().tree()->setCurrentIndex(index);
+  panel().tree()->edit(index);
+  QLineEdit* editor = nullptr;
+  ASSERT_TRUE(spin_until([&] {
+    editor = panel().tree()->findChild<QLineEdit*>();
+    return editor != nullptr && editor->isVisible();
+  }));
+  EXPECT_TRUE(editor->text().isEmpty()) << editor->text().toStdString();
+  QKeyEvent esc(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+  QApplication::sendEvent(editor, &esc);
+}
+
 TEST_F(OutlineEditTest, BlockedDocumentDisablesEditingWithReason) {
   open_copy("signed-dummy.pdf");
   ASSERT_TRUE(spin_until([&] { return idle() && panel().outline() != nullptr; }));

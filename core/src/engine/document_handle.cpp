@@ -304,12 +304,11 @@ TaskHandle DocumentHandle::load_page_decorations(
           if (!objects) return std::unexpected(objects.error());
           if (objects->empty()) continue;
           ++info.pages;
-          if (info.config.empty()) {
-            for (const auto& o : *objects)
-              if (!o.config.empty()) {
-                info.config = o.config;
-                break;
-              }
+          for (const auto& o : *objects) {
+            if (!o.config.empty()) {
+              info.config = o.config;
+              return info;  // 설정을 찾았다 — 나머지 쪽은 훑지 않는다 (#264)
+            }
           }
         }
         return info;
