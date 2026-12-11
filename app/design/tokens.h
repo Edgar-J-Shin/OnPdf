@@ -100,7 +100,7 @@ struct ColorRoles {
   // 창 크롬(툴바)과 그 위 아이콘 글리프 (#208). chrome 은 네이티브 스타일이 칠하는 툴바 바탕의
   // 근사값 — 앱은 칠하지 않고 글리프 대비 검사·스페시먼에만 쓴다
   Rgba chrome;
-  Rgba glyph;  // 툴바·메뉴 아이콘 선 (Fluent TextFillColorPrimary / macOS labelColor)
+  Rgba glyph;           // 툴바·메뉴 아이콘 선 (Fluent TextFillColorPrimary / macOS labelColor)
   Rgba glyph_disabled;  // 비활성 아이콘 (Fluent TextFillColorDisabled / macOS tertiaryLabelColor)
   // 컨트롤 장식
   Rgba swatch_border;  // 색 견본 테두리
