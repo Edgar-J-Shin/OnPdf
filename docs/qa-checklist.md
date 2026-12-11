@@ -157,6 +157,16 @@ v1.0 게이트 #117 의 두 번째 조건 "실기기·타 뷰어 수동 QA" 를 
 
 ### 진행 기록
 
+#### 0.19.0 — 2026-12-11, macOS 13.7.8 Intel (x86_64) (#274)
+
+앱은 **GitHub Release `v0.19.0` 의 `OnPdf-0.19.0-macos-x64.dmg`**(배포물 그대로, ad-hoc 서명·미공증)를 읽기 전용으로 마운트해 꺼낸 것. `/Applications` 에는 설치하지 않았다(개발 빌드와 겹치지 않게). 처음으로 **Intel·macOS 13 기기**에서 x64 DMG 를 점검했다 — v1.0 게이트(#117)의 "Intel Mac·macOS 13 기기(DMG)" 대상 기기.
+
+| ID | macOS 13 Intel | 비고 |
+|---|---|---|
+| B-1 (일부) | 통과 | `SHA256SUMS.txt` 와 체크섬 일치(`d18e120b…86f3`). DMG 안 `OnPdf.app`·Applications 바로가기·README, `CFBundleShortVersionString` 0.19.0, `LSMinimumSystemVersion` 13.0, 실행 파일 x86_64·minos 13.0, `codesign --verify --deep --strict` 통과. `--self-test`(한글 경로 + `한글 파일명.pdf`) `ok: OnPdf 0.19.0`. 배포 바이너리에 0.19.0 신기능이 들어 있다(`{page:roman}` 자리표시, 이미지 워터마크 UI 식별자 `page_decorations_image_pick`·`_only_targets`·`_image_opacity`) |
+| B-3 | 보류(미공증) | `spctl` 거절 — 서명·공증 빌드가 아니라 예상한 결과(#117) |
+| C(화면 조작) | 보류 | 화면 조작 항목은 이번에도 하지 않았다. 같은 동작(이미지 워터마크·로마 숫자 꾸밈)은 세 플랫폼 CI 앱 테스트가 확인한다 |
+
 #### 0.18.0 — 2026-12-10, macOS 26.7.3 Apple Silicon
 
 앱은 **GitHub Release `v0.18.0` 의 `OnPdf-0.18.0-macos-arm64.dmg`**(배포물 그대로, ad-hoc 서명·미공증)를 읽기 전용으로 마운트해 꺼낸 것. `/Applications` 에는 설치하지 않았다(개발 빌드와 겹치지 않게).
