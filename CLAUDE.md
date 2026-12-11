@@ -219,3 +219,7 @@ Qt 가 필요한 기능이 core 에 들어가려 하면, core 에 순수 C++ 인
 - `/develop` → Validate → Implement → Verify → QA Cases → `03-qa.md`
 - `/test` → 코드 리뷰 → `04-review.md`
 - `/spike` → 기술 검증 → `01-spike.md`
+- `/release x.y.z` → git flow 릴리스 전 절차(버전 범프 `scripts/bump_version.py`·PR·태그·백머지·러너 용량 취소 대응). main 머지·태그 직전에만 확인을 받는다
+- `/qa-dist x.y.z` → 배포본 QA(체크섬·번들·한글 경로 self-test·신기능 탐지) → `docs/qa-checklist.md` 진행 기록
+
+**세션 인계(#276)**: `/develop`·`/test` 는 끝날 때 `.claude/workflow/{branch}/00-state.md` 에 "다음 할 일 한 줄" 을 남긴다 — 새 세션은 브랜치명으로 이 파일부터 읽는다. **훅**: develop·main 직접 commit/push 는 `.claude/hooks/protect_branches.py` 가 차단하고(PR 머지로만), 편집한 C++ 파일은 `format_cpp.py` 가 clang-format 한다(없으면 무시).
