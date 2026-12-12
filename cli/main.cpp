@@ -45,6 +45,8 @@ int usage() {
       "NAME-%d.pdf] [--password PW]\n"
       "  onpdf_cli check  <in.pdf> [--password PW]                   (qpdf 구조 검사, 경고는 "
       "출력하고 0)\n"
+      "  onpdf_cli repair <in.pdf> <out.pdf> [--password PW]         (qpdf 복구 재작성으로 깨끗한 "
+      "사본 — 원본 불변 #281)\n"
       "  onpdf_cli protect <in.pdf> <out.pdf> [--user U] [--owner O] [--print full|low|none]\n"
       "                   [--no-copy] [--no-modify] [--no-annotate] [--no-forms] [--no-assemble]\n"
       "                   [--password PW]   (AES-256 암호·권한. 입력 암호는 권한 암호)\n"
@@ -54,7 +56,8 @@ int usage() {
       "기준; "
       "글리프·이미지를\n"
       "                   파일에서 지우고 덮개를 그린다 #207)\n"
-      "  merge·split 결과 보안 (#195): --keep-security (첫/원본 파일의 암호화 그대로) 또는\n"
+      "  merge·split·repair 결과 보안 (#195): --keep-security (첫/원본 파일의 암호화 그대로) "
+      "또는\n"
       "                   protect 와 같은 --user/--owner/--print/--no-* (없으면 평문)\n"
       "  암호는 UTF-8 바이트 그대로 쓴다(qpdf 와 같다). 앱은 규격의 SASLprep(전각 → ASCII 등)을\n"
       "  거친다 (#204)\n",
@@ -531,6 +534,23 @@ int cmd_check(const Args& args) {
   return 0;
 }
 
+// 복구 저장 (#281): 손상 입력을 qpdf 복구 재작성으로 깨끗한 사본으로. 원본·입력 불변.
+// 결과 보안은 merge·split 과 같은 플래그 (기본 평문, --keep-security = 입력 암호화 유지)
+int cmd_repair(const Args& args) {
+  if (args.positional.size() != 2) return usage();
+  const onpdf::engine::StructureInput in{onpdf::path_from_utf8(args.positional[0]), args.password};
+  const auto out = onpdf::path_from_utf8(args.positional[1]);
+  const auto security = output_security(args, in);
+  std::vector<std::string> warnings;
+  auto saved = onpdf::engine::repair_file_safely(in, out, security, {}, &warnings);
+  if (!saved) return fail(saved.error());
+  for (const auto& w : warnings) std::fprintf(stderr, "warning: %s\n", w.c_str());
+  auto pages = onpdf::engine::QpdfTools::page_count(out, security.reopen_password());
+  std::printf("repaired (%zu warnings), %d pages -> %s\n", warnings.size(), pages ? *pages : -1,
+              onpdf::path_to_utf8(out).c_str());
+  return 0;
+}
+
 // 보안을 걸거나(protect) 풀어(unprotect) 저장한다 (#181). 입력은 권한(소유자) 암호로 연다
 int cmd_security(const Args& args, bool protect) {
   if (args.positional.size() != 2) return usage();
@@ -606,6 +626,7 @@ int run(int argc, char** argv) {
   if (args.command == "merge") return cmd_merge(args);
   if (args.command == "split") return cmd_split(args);
   if (args.command == "check") return cmd_check(args);
+  if (args.command == "repair") return cmd_repair(args);
   if (args.command == "protect") return cmd_security(args, true);
   if (args.command == "unprotect") return cmd_security(args, false);
   if (args.command == "redact") return cmd_redact(args);

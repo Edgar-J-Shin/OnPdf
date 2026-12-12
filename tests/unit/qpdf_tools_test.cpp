@@ -403,6 +403,61 @@ TEST(QpdfTools, RewriteDropsUnreferencedAndKeepsEncryption) {
   }
 }
 
+// 복구 저장 (#281): 열 때 scan_document 한 파싱이 qpdf 건강 상태를 함께 돌려준다
+TEST(QpdfTools, ScanDocumentReportsHealth) {
+  auto clean = QpdfTools::scan_document(onpdf::test::read_bytes(testdata("simple.pdf")), "");
+  ASSERT_TRUE(clean) << clean.error().message;
+  EXPECT_EQ(clean->qpdf_health, QpdfHealth::kOk);
+  EXPECT_TRUE(clean->qpdf_warnings.empty());
+  auto damaged = QpdfTools::scan_document(onpdf::test::read_bytes(testdata("bad-xref.pdf")), "");
+  ASSERT_TRUE(damaged) << damaged.error().message;
+  EXPECT_EQ(damaged->qpdf_health, QpdfHealth::kWarned);
+  EXPECT_FALSE(damaged->qpdf_warnings.empty());
+  auto garbage =
+      QpdfTools::scan_document(onpdf::test::read_bytes(testdata("garbage-header.pdf")), "");
+  ASSERT_TRUE(garbage) << garbage.error().message;
+  EXPECT_EQ(garbage->qpdf_health, QpdfHealth::kWarned);
+  // 복구로도 못 여는 입력은 스캔 자체가 실패한다 — 호출자(PdfiumDocument)가 kUnreadable 로 캐시
+  EXPECT_FALSE(QpdfTools::scan_document(onpdf::test::read_bytes(testdata("truncated.pdf")), ""));
+}
+
+// 복구 저장 (#281): repair 모드는 다른 옵션이 없어도 객체 모델 경로로 가 경고를 모으고, 복구
+// 사본은 경고까지 깨끗하다. 열기 실패(kInvalidFormat)와 처리 실패(kJobFailed)를 구별한다
+TEST(QpdfTools, RewriteRepairModeProducesCleanCopy) {
+  ScopedTempDir dir;
+  {
+    RewriteOptions options;
+    options.repair = true;
+    const auto out = dir / "repaired.pdf";
+    auto r = QpdfTools::rewrite(testdata("bad-xref.pdf"), out, "", options);
+    ASSERT_TRUE(r) << r.error().message;
+    EXPECT_FALSE(r->warnings.empty()) << "복구 경고를 모은다";
+    auto check = QpdfTools::check(out);
+    ASSERT_TRUE(check) << check.error().message;
+    EXPECT_TRUE(check->warnings.empty()) << "복구 사본은 경고까지 깨끗";
+    EXPECT_EQ(*QpdfTools::page_count(out), 2);
+  }
+  {
+    RewriteOptions options;
+    options.repair = true;
+    auto broken = QpdfTools::rewrite(testdata("truncated.pdf"), dir / "broken.pdf", "", options);
+    ASSERT_FALSE(broken);
+    EXPECT_EQ(broken.error().code, ErrorCode::kInvalidFormat) << "열기 실패는 kInvalidFormat";
+  }
+  {
+    // security 미지정 = 입력의 암호화 유지. 비ASCII 암호도 객체 모델 경로의 #264 재시도로 열린다
+    RewriteOptions options;
+    options.repair = true;
+    const auto out = dir / "latin.pdf";
+    auto r = QpdfTools::rewrite(testdata("encrypted-rc4-latin.pdf"), out, "hôtel", options);
+    ASSERT_TRUE(r) << r.error().message;
+    auto locked = QpdfTools::page_count(out);
+    ASSERT_FALSE(locked);
+    EXPECT_EQ(locked.error().code, ErrorCode::kPasswordRequired);
+    EXPECT_TRUE(QpdfTools::page_count(out, "hôtel")) << "결과도 같은 암호로 열린다";
+  }
+}
+
 // 리댁션 수술 (#207): dry-run 은 바이트를 바꾸지 않고 수·거절 사유만, 글리프 수가 코드 수와 다르면
 // 거절
 TEST(QpdfTools, RedactContentDryRunAndRefusals) {

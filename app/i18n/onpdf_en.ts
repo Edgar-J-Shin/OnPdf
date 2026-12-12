@@ -25,6 +25,13 @@
         </translation>
     </message>
     <message numerus="yes">
+        <source>Saved a clean copy. %n issue(s) in the original were repaired.</source>
+        <translation>
+            <numerusform>Saved a clean copy. %n issue in the original was repaired.</numerusform>
+            <numerusform>Saved a clean copy. %n issues in the original were repaired.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
         <source>Saved %n file(s).</source>
         <translation>
             <numerusform>Saved %n file.</numerusform>
@@ -147,6 +154,16 @@ Other pages, search, editing and saving work as usual.</source>
 Other pages, search, editing and saving work as usual.</numerusform>
             <numerusform>%n pages of this document contain a pattern that cannot be rendered safely and will stay blank: %1.
 Other pages, search, editing and saving work as usual.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>This document has structural damage that was repaired while opening (%n issue(s)). Other programs may fail to open it.
+Save a repaired copy? The original file is not changed.</source>
+        <translation>
+            <numerusform>This document has structural damage that was repaired while opening (%n issue). Other programs may fail to open it.
+Save a repaired copy? The original file is not changed.</numerusform>
+            <numerusform>This document has structural damage that was repaired while opening (%n issues). Other programs may fail to open it.
+Save a repaired copy? The original file is not changed.</numerusform>
         </translation>
     </message>
 </context>

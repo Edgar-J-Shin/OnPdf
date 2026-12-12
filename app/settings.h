@@ -25,7 +25,7 @@ enum class AppearanceChoice { kSystem, kLight, kDark };  // 색 모양 (디자�
 enum class StartZoom { kFitWidth, kFitPage, kActualSize, kLast };
 enum class ZoomKind { kFitWidth, kFitPage, kCustom };  // DocumentView::ZoomMode 와 1:1 (Qt 무관)
 enum class SidebarStart { kVisible, kHidden, kLast };
-enum class DirKind { kOpen, kSave, kInsert, kImage, kMerge, kSplit };
+enum class DirKind { kOpen, kSave, kInsert, kImage, kMerge, kSplit, kRepair };
 
 class Settings : public QObject {
   Q_OBJECT
@@ -77,6 +77,8 @@ class Settings : public QObject {
   void set_cache_mb(int mb);
   [[nodiscard]] bool hazard_notice() const;
   void set_hazard_notice(bool on);
+  [[nodiscard]] bool repair_notice() const;  // 손상 문서 열기 때 복구 저장 안내 (#281)
+  void set_repair_notice(bool on);
   [[nodiscard]] int stall_seconds() const;  // 10~600
   void set_stall_seconds(int seconds);
   [[nodiscard]] bool crash_notice() const;  // 비정상 종료 안내 (#131)
