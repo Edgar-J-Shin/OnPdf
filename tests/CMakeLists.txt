@@ -144,6 +144,7 @@ if(ONPDF_BUILD_APP)
     app/edit_test.cpp
     app/annotation_test.cpp
     app/merge_split_test.cpp
+    app/repair_test.cpp
     app/document_security_test.cpp
     app/password_prep_test.cpp
     app/text_tool_test.cpp

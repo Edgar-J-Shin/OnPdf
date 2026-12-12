@@ -33,6 +33,7 @@ constexpr const char* kKeyRedactionColor = "edit/redaction_color";
 constexpr const char* kKeyRedactionRemoveImages = "edit/redaction_remove_images";
 constexpr const char* kKeyCacheMb = "advanced/cache_mb";
 constexpr const char* kKeyHazardNotice = "advanced/hazard_notice";
+constexpr const char* kKeyRepairNotice = "advanced/repair_notice";
 constexpr const char* kKeyStallSeconds = "advanced/stall_seconds";
 constexpr const char* kKeyCrashNotice = "advanced/crash_notice";
 constexpr const char* kKeyRenderProcess = "advanced/render_process";
@@ -78,6 +79,8 @@ const char* dir_key(DirKind kind) {
       return "files/last_dir/merge";
     case DirKind::kSplit:
       return "files/last_dir/split";
+    case DirKind::kRepair:
+      return "files/last_dir/repair";
   }
   return "files/last_dir/open";
 }
@@ -302,6 +305,14 @@ bool Settings::hazard_notice() const {
 
 void Settings::set_hazard_notice(bool on) {
   write(kKeyHazardNotice, on);
+}
+
+bool Settings::repair_notice() const {
+  return read_bool(kKeyRepairNotice, true);
+}
+
+void Settings::set_repair_notice(bool on) {
+  write(kKeyRepairNotice, on);
 }
 
 int Settings::stall_seconds() const {

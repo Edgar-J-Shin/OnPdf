@@ -77,8 +77,10 @@ struct DocumentHandleAccess {
     info.permissions = doc->edit_permissions();
     info.signature_count = doc->signature_count();
     info.form_type = doc->form_type();
-    info.hazards = doc->render_hazards();  // 열 때 한 번 검사 (#121)
-    info.security = doc->security_info();  // (#181) 문서 보안 대화상자·권한 암호 안내
+    info.hazards = doc->render_hazards();   // 열 때 한 번 검사 (#121)
+    info.security = doc->security_info();   // (#181) 문서 보안 대화상자·권한 암호 안내
+    info.qpdf_health = doc->qpdf_health();  // (#281) 서명 판정의 같은 파싱 — 복구 저장 안내
+    info.qpdf_warnings = doc->qpdf_warnings();
 
     std::shared_ptr<State> state(new State(), [](State* s) {
       s->request_close();

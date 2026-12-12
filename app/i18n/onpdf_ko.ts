@@ -1053,6 +1053,14 @@ Editing it applies the style of its first part (%1, %2 pt) to the whole line.</s
         <translation>문단 수정</translation>
     </message>
     <message>
+        <source>Save a Repaired Cop&amp;y...</source>
+        <translation>손상 문서 복구 사본 저장(&amp;Y)...</translation>
+    </message>
+    <message>
+        <source>Rewrite a damaged document into a clean copy (the original file is not changed)</source>
+        <translation>손상된 문서를 깨끗한 사본으로 다시 씁니다 (원본 파일은 변경되지 않습니다)</translation>
+    </message>
+    <message>
         <source>Add &amp;Bookmark</source>
         <translation>책갈피 추가(&amp;B)</translation>
     </message>
@@ -1187,6 +1195,32 @@ Those parts will use a substitute font and may lose their style (such as bold).<
         <translation>분할 중…</translation>
     </message>
     <message>
+        <source>Save a Repaired Copy</source>
+        <translation>복구 사본 저장</translation>
+    </message>
+    <message>
+        <source>This document is digitally signed. The repaired copy is fully rewritten, so its signatures will no longer validate.
+The original file is not changed.</source>
+        <translation>이 문서에는 디지털 서명이 있습니다. 복구 사본은 완전히 다시 쓰므로 사본의 서명은 더 이상 검증되지 않습니다.
+원본 파일은 변경되지 않습니다.</translation>
+    </message>
+    <message>
+        <source>-repaired.pdf</source>
+        <translation>-repaired.pdf</translation>
+    </message>
+    <message>
+        <source>Save Repaired Copy</source>
+        <translation>복구 사본 저장</translation>
+    </message>
+    <message>
+        <source>The repaired copy must be a different file from the original</source>
+        <translation>복구 사본은 원본과 다른 파일이어야 합니다</translation>
+    </message>
+    <message>
+        <source>Repairing…</source>
+        <translation>복구 중…</translation>
+    </message>
+    <message>
         <source>The job finished before it could be cancelled, so the files were created</source>
         <translation>취소하기 전에 작업이 끝나 파일이 만들어졌습니다</translation>
     </message>
@@ -1203,8 +1237,20 @@ Those parts will use a substitute font and may lose their style (such as bold).<
         <translation>병합하지 못했습니다</translation>
     </message>
     <message>
+        <source>Could not repair</source>
+        <translation>복구하지 못했습니다</translation>
+    </message>
+    <message>
         <source>Could not split</source>
         <translation>분할하지 못했습니다</translation>
+    </message>
+    <message>
+        <source>%1
+
+The original file was not changed and no copy was created.</source>
+        <translation>%1
+
+원본 파일은 변경되지 않았고 사본도 만들어지지 않았습니다.</translation>
     </message>
     <message>
         <source>%1
@@ -1217,6 +1263,32 @@ No files were created.</source>
     <message>
         <source>Merged</source>
         <translation>병합했습니다</translation>
+    </message>
+    <message>
+        <source>Repaired</source>
+        <translation>복구 완료</translation>
+    </message>
+    <message numerus="yes">
+        <source>Saved a clean copy. %n issue(s) in the original were repaired.</source>
+        <translation>
+            <numerusform>깨끗한 사본을 저장했습니다. 원본의 문제 %n개를 복구했습니다.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Saved a clean copy.</source>
+        <translation>깨끗한 사본을 저장했습니다.</translation>
+    </message>
+    <message>
+        <source>Open the repaired copy?</source>
+        <translation>복구 사본을 여시겠습니까?</translation>
+    </message>
+    <message>
+        <source>Open Copy</source>
+        <translation>사본 열기</translation>
+    </message>
+    <message>
+        <source>Keep Current Document</source>
+        <translation>현재 문서 유지</translation>
     </message>
     <message numerus="yes">
         <source>Saved %n file(s).</source>
@@ -1829,6 +1901,34 @@ Other pages, search, editing and saving work as usual.</source>
             <numerusform>이 문서의 %n쪽에 안전하게 그릴 수 없는 패턴이 있어 빈 쪽으로 둡니다: %1쪽.
 다른 쪽과 검색·편집·저장은 평소처럼 됩니다.</numerusform>
         </translation>
+    </message>
+    <message>
+        <source>This document has structural damage — File &gt; Save a Repaired Copy…</source>
+        <translation>이 문서에는 구조 손상이 있습니다 — 파일 &gt; 손상 문서 복구 사본 저장…</translation>
+    </message>
+    <message>
+        <source>This document is damaged in a way that may not be repairable. You can still try File &gt; Save a Repaired Copy… — the original file is never changed.</source>
+        <translation>이 문서는 복구할 수 없을 수도 있는 방식으로 손상되어 있습니다. 그래도 파일 &gt; 손상 문서 복구 사본 저장… 을 시도할 수 있습니다 — 원본 파일은 절대 변경되지 않습니다.</translation>
+    </message>
+    <message numerus="yes">
+        <source>This document has structural damage that was repaired while opening (%n issue(s)). Other programs may fail to open it.
+Save a repaired copy? The original file is not changed.</source>
+        <translation>
+            <numerusform>이 문서에는 여는 동안 복구한 구조 손상이 있습니다 (문제 %n개). 다른 프로그램에서는 열리지 않을 수 있습니다.
+복구 사본을 저장할까요? 원본 파일은 변경되지 않습니다.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Damaged document</source>
+        <translation>손상된 문서</translation>
+    </message>
+    <message>
+        <source>Save a Repaired Copy…</source>
+        <translation>복구 사본 저장…</translation>
+    </message>
+    <message>
+        <source>Close</source>
+        <translation>닫기</translation>
     </message>
     <message>
         <source>%1 · %2% · cache %3 MB · tile %4 ms</source>
@@ -2520,6 +2620,10 @@ Other pages, search, editing and saving work as usual.</source>
         <translation>안전하게 표시할 수 없는 쪽이 있는 문서를 열면 안내 창을 띄웁니다</translation>
     </message>
     <message>
+        <source>Offer to save a repaired copy when a damaged document opens</source>
+        <translation>손상된 문서를 열면 복구 사본 저장을 안내</translation>
+    </message>
+    <message>
         <source> s</source>
         <translation>초</translation>
     </message>
@@ -2561,6 +2665,10 @@ Other pages, search, editing and saving work as usual.</source>
     <message>
         <source>Merge</source>
         <translation>병합</translation>
+    </message>
+    <message>
+        <source>Save a Repaired Copy</source>
+        <translation>복구 사본 저장</translation>
     </message>
     <message>
         <source>Split every how many pages? (%1 pages in total)</source>

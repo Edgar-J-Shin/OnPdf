@@ -170,6 +170,8 @@ PdfiumDocument& PdfiumDocument::operator=(PdfiumDocument&& other) noexcept {
   signature_count_ = other.signature_count_;
   owner_matched_ = other.owner_matched_;
   owner_checked_ = other.owner_checked_;
+  qpdf_health_ = other.qpdf_health_;
+  qpdf_warnings_ = std::move(other.qpdf_warnings_);
   ap_pending_ = std::move(other.ap_pending_);
   outline_ = std::move(other.outline_);
   outline_block_ = std::move(other.outline_block_);
@@ -1954,6 +1956,12 @@ int PdfiumDocument::signature_count() const {
       scan = both->signatures;
       owner_matched_ = both->owner_password_matched;              // (#185) 같은 파싱
       scanned_outline_titles_ = std::move(both->outline_titles);  // (#256) 같은 파싱
+      if (!qpdf_health_) {                                        // (#281) 같은 파싱 — 열 때 스냅샷
+        qpdf_health_ = both->qpdf_health;
+        qpdf_warnings_ = std::move(both->qpdf_warnings);
+      }
+    } else if (!qpdf_health_) {
+      qpdf_health_ = QpdfHealth::kUnreadable;  // (#281) qpdf 가 복구로도 못 열었다
     }
     outline_scanned_ = true;  // qpdf 가 못 열었으면 값 없음 = unwritable
     owner_checked_ = true;    // qpdf 가 못 열었어도 다시 시도하지 않는다

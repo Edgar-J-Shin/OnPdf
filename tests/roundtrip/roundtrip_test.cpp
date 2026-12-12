@@ -5,6 +5,7 @@
 #include "onpdf/core/engine/pdfium_document.h"
 #include "onpdf/core/engine/qpdf_tools.h"
 #include "onpdf/core/engine/save.h"
+#include "onpdf/core/engine/structure.h"
 #include "onpdf/core/image/png_io.h"
 #include "onpdf/edit/add_text_command.h"
 #include "onpdf/edit/annotation_commands.h"
@@ -1054,6 +1055,20 @@ TEST(Roundtrip, RedactionsSurviveSave) {
   auto reopened2 = PdfiumDocument::open(restored);
   ASSERT_TRUE(reopened2);
   EXPECT_EQ(page_text(*reopened2, 0), original);
+}
+
+// 복구 저장 (#281): 손상 입력의 복구 사본이 PDFium 으로 다시 열리고 왕복(저장·비교·qpdf)이 맞다 —
+// repair_file_safely 는 PDFium 없이 돌므로 PDFium 재열기 검증은 여기서 맡는다 (설계 결정)
+TEST(Roundtrip, RepairedCopyRoundtrips) {
+  ScopedTempDir dir;
+  for (const char* name : {"bad-xref.pdf", "garbage-header.pdf"}) {
+    const auto copy = dir.path() / ("repaired-" + std::string(name));
+    std::vector<std::string> warnings;
+    auto saved = engine::repair_file_safely({testdata(name), ""}, copy, {}, {}, &warnings);
+    ASSERT_TRUE(saved) << name << ": " << saved.error().message;
+    EXPECT_FALSE(warnings.empty()) << name;
+    onpdf::test::expect_roundtrip(copy, "", "repaired " + std::string(name));
+  }
 }
 
 }  // namespace

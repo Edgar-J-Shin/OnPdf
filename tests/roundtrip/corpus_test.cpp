@@ -5,6 +5,7 @@
 
 #include "onpdf/core/engine/pdfium_document.h"
 #include "onpdf/core/engine/save.h"
+#include "onpdf/core/engine/structure.h"
 
 #include "../manifest.h"
 #include "../test_support.h"
@@ -179,6 +180,31 @@ TEST_P(CorpusRoundtrip, OutlineEditSurvivesSave) {
     EXPECT_EQ(actual->items[i].title, expected->items[i].title) << e.name << " #" << i;
     EXPECT_EQ(actual->items[i].depth, expected->items[i].depth) << e.name << " #" << i;
   }
+}
+
+// 복구 저장 (#281): qpdf 가 경고·오류를 내는 코퍼스 파일에 복구를 시도한다 — 성공이면 사본은
+// 경고까지 깨끗해야 하고, 실패(복구 불가·qpdf 가 모르는 필터 등)는 오류 반환 + 출력 없음이면
+// 된다(원본 불변이 핵심). 깨끗이 열리는 파일은 SKIP — 복구 대상이 아니다
+TEST_P(CorpusRoundtrip, RepairAttemptOnDamaged) {
+  const CorpusEntry& e = GetParam();
+  const auto file = corpus_file(e);
+  if (!std::filesystem::is_regular_file(file)) GTEST_SKIP();
+  auto health = QpdfTools::check(file, e.password);
+  if (health && health->warnings.empty()) GTEST_SKIP() << "qpdf opens it cleanly";
+  const std::string label = e.name + " [" + e.source + "]";
+  onpdf::test::ScopedTempDir dir;
+  const auto out = dir / "repaired.pdf";
+  const auto security =
+      e.password.empty() ? OutputSecurity::plain() : OutputSecurity::copy(file, e.password);
+  std::vector<std::string> warnings;
+  auto saved = repair_file_safely({file, e.password}, out, security, {}, &warnings);
+  if (!saved) {
+    EXPECT_FALSE(std::filesystem::exists(out)) << label << ": 실패면 출력이 없어야 한다";
+    return;
+  }
+  auto check = QpdfTools::check(out, security.reopen_password());
+  ASSERT_TRUE(check) << label << ": " << check.error().message;
+  EXPECT_TRUE(check->warnings.empty()) << label << ": 복구 사본은 경고까지 깨끗";
 }
 
 INSTANTIATE_TEST_SUITE_P(Corpus, CorpusRoundtrip, ::testing::ValuesIn(corpus().entries),

@@ -14,8 +14,11 @@ namespace onpdf::app {
 StructureOptionsDialog::StructureOptionsDialog(Mode mode, const Context& context, QWidget* parent)
     : QDialog(parent), mode_(mode) {
   const bool split = mode == Mode::kSplit;
-  setObjectName(split ? QStringLiteral("split_options") : QStringLiteral("merge_options"));
-  setWindowTitle(split ? tr("Split") : tr("Merge"));
+  const bool repair = mode == Mode::kRepair;
+  setObjectName(
+      split ? QStringLiteral("split_options")
+            : (repair ? QStringLiteral("repair_options") : QStringLiteral("merge_options")));
+  setWindowTitle(split ? tr("Split") : (repair ? tr("Save a Repaired Copy") : tr("Merge")));
   auto* layout = new QVBoxLayout(this);
   auto* form = new QFormLayout();
   if (split) {
@@ -28,14 +31,16 @@ StructureOptionsDialog::StructureOptionsDialog(Mode mode, const Context& context
   }
   security_box_ = new QComboBox(this);
   security_box_->setObjectName(QStringLiteral("output_security"));
-  const bool keep_offered = !split || context.source_encrypted;
+  // 복구(#281)의 "원본과 같게" 는 분할과 같은 규칙: 원본이 암호 문서일 때만 뜻이 있다
+  const bool keep_offered = mode == Mode::kMerge || context.source_encrypted;
   if (keep_offered)
-    security_box_->addItem(split ? tr("Same as the original") : tr("Same as the first file"),
-                           static_cast<int>(Choice::kKeep));
+    security_box_->addItem(
+        mode == Mode::kMerge ? tr("Same as the first file") : tr("Same as the original"),
+        static_cast<int>(Choice::kKeep));
   security_box_->addItem(tr("No password"), static_cast<int>(Choice::kPlain));
   security_box_->addItem(tr("New security settings…"), static_cast<int>(Choice::kSet));
-  // 소유자 권한 없이 연 암호 원본: 보안을 풀거나 바꾸지 못한다 (#185)
-  if (split && context.source_encrypted && !context.owner_access) {
+  // 소유자 권한 없이 연 암호 원본: 보안을 풀거나 바꾸지 못한다 (#185 — 분할·복구)
+  if ((split || repair) && context.source_encrypted && !context.owner_access) {
     if (auto* model = qobject_cast<QStandardItemModel*>(security_box_->model())) {
       for (int i = 0; i < security_box_->count(); ++i) {
         if (security_box_->itemData(i).toInt() == static_cast<int>(Choice::kKeep)) continue;

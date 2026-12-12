@@ -331,6 +331,12 @@ void MainWindow::build_menus() {
   split_action_ = file->addAction(tr("Spli&t..."), this, &MainWindow::on_split_action);
   split_action_->setStatusTip(tr("Split the current document every N pages"));
   split_action_->setEnabled(false);
+  repair_action_ =
+      file->addAction(tr("Save a Repaired Cop&y..."), this, &MainWindow::on_repair_action);
+  repair_action_->setObjectName(QStringLiteral("repair_action"));
+  repair_action_->setStatusTip(
+      tr("Rewrite a damaged document into a clean copy (the original file is not changed)"));
+  repair_action_->setEnabled(false);
   file->addSeparator();
   security_action_ =
       file->addAction(tr("Document Sec&urity..."), this, &MainWindow::on_security_action);
@@ -569,6 +575,7 @@ void MainWindow::on_opened(const QString& path, int page_count) {
   }
   refresh_status();
   show_hazard_notice();  // 렌더 위험 쪽이 있으면 한 번 알린다 (#121)
+  show_repair_notice();  // qpdf 가 손상을 복구하며 열었으면 복구 저장 안내 (#281)
   if (print_unlock_) {   // 권한 암호로 다시 열었다 (#23)
     const PendingPrintUnlock unlock = *print_unlock_;
     print_unlock_.reset();
@@ -829,6 +836,8 @@ void MainWindow::update_edit_actions() {
   const bool structure_busy = structure_job_ != nullptr && structure_job_->active();
   split_action_->setEnabled(has_pages && !structure_busy);
   merge_action_->setEnabled(!structure_busy);
+  // 복구(#281)는 디스크 파일을 읽는다 — 쪽이 없어도(0쪽) 시도할 수 있다
+  repair_action_->setEnabled(session_.has_document() && !structure_busy);
   // 실행 취소 대상은 이미 허용된 편집이므로 작업 중이 아니면 된다
   undo_action_->setEnabled(idle && edit_->can_undo());
   redo_action_->setEnabled(idle && edit_->can_redo());
@@ -2698,6 +2707,83 @@ bool MainWindow::split_document(int every, const QString& directory,
   return started;
 }
 
+void MainWindow::on_repair_action() {
+  if (!repair_action_->isEnabled() || !session_.has_document()) return;
+  // 복구는 디스크의 파일을 읽는다: 수정됐으면 먼저 저장할지 묻는다 (분할과 같다)
+  if (document_modified() || !view_->redaction_marks().empty()) {
+    maybe_save([this] { prompt_repair(); });
+    return;
+  }
+  prompt_repair();
+}
+
+void MainWindow::prompt_repair() {
+  if (!session_.has_document()) return;
+  const engine::DocumentInfo& info = session_.handle().info();
+  if (info.signature_count > 0) {
+    // 재작성은 서명 검증을 깨뜨린다 — 원본은 불변이지만 사본에 대해 미리 알린다
+    QMessageBox box(QMessageBox::Warning, tr("Save a Repaired Copy"),
+                    tr("This document is digitally signed. The repaired copy is fully rewritten, "
+                       "so its signatures will no longer validate.\nThe original file is not "
+                       "changed."),
+                    QMessageBox::NoButton, this);
+    box.setObjectName(QStringLiteral("repair_signature_warning"));
+    QPushButton* go = box.addButton(tr("Continue"), QMessageBox::AcceptRole);
+    box.addButton(tr("Cancel"), QMessageBox::RejectRole);
+    box.setDefaultButton(go);
+    box.exec();
+    if (box.clickedButton() != go) return;
+  }
+  // 결과 보안 (#195 와 같은 규칙): 암호 문서는 기본 "원본과 같게", 권한 암호 없이 열었으면 풀거나
+  // 바꿀 수 없다
+  StructureOptionsDialog dialog(
+      StructureOptionsDialog::Mode::kRepair,
+      {info.page_count, info.security.encrypted, info.security.owner_access}, this);
+  if (dialog.exec() != QDialog::Accepted) return;
+  const QFileInfo fi(session_.path());
+  const QString suggested = start_dir(DirKind::kRepair, fi.absolutePath()) + QLatin1Char('/') +
+                            fi.completeBaseName() + tr("-repaired.pdf");
+  const QString output = QFileDialog::getSaveFileName(this, tr("Save Repaired Copy"), suggested,
+                                                      tr("PDF documents (*.pdf)"));
+  if (output.isEmpty()) return;
+  remember_dir(DirKind::kRepair, output);
+  repair_document(output,
+                  output_security_for(dialog, {onpdf::path_from_utf8(session_.path().toStdString()),
+                                               session_.password().toStdString()}));
+}
+
+bool MainWindow::repair_document(const QString& output, engine::OutputSecurity security) {
+  if (!session_.has_document() || output.isEmpty() || structure_job_->active()) return false;
+  const engine::StructureInput input{onpdf::path_from_utf8(session_.path().toUtf8().toStdString()),
+                                     session_.password().toStdString()};
+  const auto out = onpdf::path_from_utf8(output.toUtf8().toStdString());
+  std::error_code ec;
+  if (std::filesystem::exists(out, ec) && std::filesystem::equivalent(out, input.path, ec)) {
+    show_transient(tr("The repaired copy must be a different file from the original"));
+    return false;
+  }
+  if (security.kind == engine::OutputSecurity::Kind::kCopy) {  // 원본(디스크 파일)의 암호화
+    security.copy_from = input.path;
+    security.copy_password = input.password;
+  }
+  structure_kind_ = StructureKind::kRepair;
+  structure_outputs_ = {out};
+  structure_folder_ = QFileInfo(output).absolutePath();
+  pending_repair_security_ = security;
+  auto warnings = std::make_shared<std::vector<std::string>>();
+  repair_warnings_ = warnings;
+  show_structure_progress(tr("Repairing…"));
+  const bool started =
+      structure_job_->start([input, out, security = std::move(security), warnings](
+                                const engine::ProgressFn& progress) -> StructureJob::Outcome {
+        auto saved = engine::repair_file_safely(input, out, security, progress, warnings.get());
+        if (!saved) return std::unexpected(saved.error());
+        return std::vector<engine::SaveResult>{*saved};
+      });
+  update_edit_actions();
+  return started;
+}
+
 void MainWindow::on_structure_finished(bool cancelled) {
   const StructureJob::Outcome& outcome = structure_job_->outcome();
   if (structure_progress_ != nullptr) {
@@ -2708,6 +2794,8 @@ void MainWindow::on_structure_finished(bool cancelled) {
   const StructureKind kind = structure_kind_;
   const std::vector<std::filesystem::path> outputs = std::move(structure_outputs_);
   structure_kind_ = StructureKind::kNone;
+  const std::shared_ptr<std::vector<std::string>> repair_warnings =
+      std::move(repair_warnings_);  // (#281) finished 신호가 happens-before 를 보장
   update_edit_actions();
   if (cancelled) {
     merge_password_attempts_ = 0;
@@ -2756,10 +2844,16 @@ void MainWindow::on_structure_finished(bool cancelled) {
   merge_password_attempts_ = 0;
   merge_password_alternates_.clear();
   if (!outcome) {
-    QMessageBox box(QMessageBox::Warning,
-                    kind == StructureKind::kMerge ? tr("Could not merge") : tr("Could not split"),
-                    tr("%1\n\nNo files were created.").arg(structure_error_text(outcome.error())),
-                    QMessageBox::Ok, this);
+    const QString title = kind == StructureKind::kMerge    ? tr("Could not merge")
+                          : kind == StructureKind::kRepair ? tr("Could not repair")
+                                                           : tr("Could not split");
+    // 복구(#281)는 원본 불변을 함께 못박는다 — 복구로도 못 여는 입력(kInvalidFormat)이 대표 사례
+    const QString body =
+        kind == StructureKind::kRepair
+            ? tr("%1\n\nThe original file was not changed and no copy was created.")
+                  .arg(structure_error_text(outcome.error()))
+            : tr("%1\n\nNo files were created.").arg(structure_error_text(outcome.error()));
+    QMessageBox box(QMessageBox::Warning, title, body, QMessageBox::Ok, this);
     box.setObjectName(QStringLiteral("structure_failed"));
     box.exec();
     return;
@@ -2769,6 +2863,26 @@ void MainWindow::on_structure_finished(bool cancelled) {
     // 보안을 걸었으면 그 암호로 바로 연다 — 방금 정한 암호를 다시 묻지 않는다 (#195)
     open_file(QString::fromStdString(onpdf::path_to_utf8(outputs.front())),
               QString::fromStdString(pending_merge_security_.reopen_password()));
+    return;
+  }
+  if (kind == StructureKind::kRepair) {  // (#281) 사본을 열지 묻는다 — 보던 문서의 맥락 보존
+    const int fixed = repair_warnings ? static_cast<int>(repair_warnings->size()) : 0;
+    QMessageBox box(QMessageBox::Information, tr("Repaired"),
+                    (fixed > 0 ? tr("Saved a clean copy. %n issue(s) in the original were "
+                                    "repaired.",
+                                    nullptr, fixed)
+                               : tr("Saved a clean copy.")) +
+                        QLatin1Char('\n') + tr("Open the repaired copy?"),
+                    QMessageBox::NoButton, this);
+    box.setObjectName(QStringLiteral("repair_done"));
+    QPushButton* open_copy = box.addButton(tr("Open Copy"), QMessageBox::AcceptRole);
+    box.addButton(tr("Keep Current Document"), QMessageBox::RejectRole);
+    box.setDefaultButton(open_copy);
+    box.exec();
+    if (box.clickedButton() == open_copy) {
+      open_file(QString::fromStdString(onpdf::path_to_utf8(outputs.front())),
+                QString::fromStdString(pending_repair_security_.reopen_password()));
+    }
     return;
   }
   QMessageBox box(QMessageBox::Information, tr("Split"),
@@ -4456,6 +4570,34 @@ void MainWindow::show_hazard_notice() {
   box->setObjectName(QStringLiteral("render_hazards_notice"));
   box->setWindowModality(Qt::NonModal);
   box->setAttribute(Qt::WA_DeleteOnClose);
+  box->show();
+}
+
+void MainWindow::show_repair_notice() {
+  const engine::DocumentInfo& info = session_.handle().info();
+  if (info.qpdf_health == engine::QpdfHealth::kOk) return;
+  if (!settings_->repair_notice()) {  // 설정에서 껐으면 상태 표시줄 한 줄만 (hazard 와 같다)
+    show_transient(tr("This document has structural damage — File > Save a Repaired Copy…"));
+    return;
+  }
+  const QString body =
+      info.qpdf_health == engine::QpdfHealth::kUnreadable
+          ? tr("This document is damaged in a way that may not be repairable. You can still try "
+               "File > Save a Repaired Copy… — the original file is never changed.")
+          : tr("This document has structural damage that was repaired while opening (%n "
+               "issue(s)). Other programs may fail to open it.\nSave a repaired copy? The "
+               "original file is not changed.",
+               nullptr, static_cast<int>(info.qpdf_warnings.size()));
+  auto* box = new QMessageBox(QMessageBox::Information, tr("Damaged document"), body,
+                              QMessageBox::NoButton, this);
+  box->setObjectName(QStringLiteral("repair_notice"));
+  box->setWindowModality(Qt::NonModal);
+  box->setAttribute(Qt::WA_DeleteOnClose);
+  QPushButton* repair = box->addButton(tr("Save a Repaired Copy…"), QMessageBox::AcceptRole);
+  box->addButton(tr("Close"), QMessageBox::RejectRole);
+  connect(box, &QMessageBox::buttonClicked, this, [this, repair](QAbstractButton* clicked) {
+    if (clicked == repair) on_repair_action();
+  });
   box->show();
 }
 

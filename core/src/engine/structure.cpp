@@ -39,15 +39,19 @@ Result<void> check_security(const OutputSecurity& security) {
 
 // 결과 검증: 결과를 여는 암호로 구조 검사 + 쪽 수. 새 보안이면 빈 암호로 열리지 않고(열기 암호가
 // 있으면), 권한 암호는 소유자 키에 맞고 열기 암호는 맞지 않으며(따로 있으면), 복사 권한이 요청과
-// 같다. 평문이면 암호화가 없다
+// 같다. 평문이면 암호화가 없다. require_clean (#281): 복구 사본은 경고까지 깨끗해야 한다.
+// expected_pages < 0 이면 쪽 수 비교 생략 — 손상 원본은 쪽 수를 못 셀 수 있다
 Result<void> verify_output(const std::filesystem::path& temp, const OutputSecurity& security,
-                           int expected_pages) {
+                           int expected_pages, bool require_clean = false) {
   const std::string password = security.reopen_password();
-  if (auto checked = QpdfTools::check(temp, password); !checked)
-    return std::unexpected(checked.error());
+  auto checked = QpdfTools::check(temp, password);
+  if (!checked) return std::unexpected(checked.error());
+  if (require_clean && !checked->warnings.empty())
+    return std::unexpected(verify_error("repaired copy still has qpdf warnings"));
   auto pages = QpdfTools::page_count(temp, password);
   if (!pages) return std::unexpected(pages.error());
-  if (*pages != expected_pages) return std::unexpected(verify_error("page count mismatch"));
+  if (expected_pages >= 0 && *pages != expected_pages)
+    return std::unexpected(verify_error("page count mismatch"));
   const bool encrypting =
       security.kind == OutputSecurity::Kind::kSet && security.security.encrypted();
   if (security.kind == OutputSecurity::Kind::kPlain ||
@@ -137,6 +141,67 @@ Result<std::vector<SaveResult>> split_file_safely(const StructureInput& input,
     return verify_output(temp, security, ranges[i].last - ranges[i].first + 1);
   };
   return write_files_safely(outputs, hooks);
+}
+
+Result<SaveResult> repair_file_safely(const StructureInput& input,
+                                      const std::filesystem::path& output,
+                                      const OutputSecurity& security, const ProgressFn& progress,
+                                      std::vector<std::string>* warnings) {
+  std::error_code ec;
+  if (input.path.lexically_normal() == output.lexically_normal() ||
+      (std::filesystem::exists(output, ec) && std::filesystem::equivalent(input.path, output, ec)))
+    return make_error(ErrorCode::kInvalidArgument, "repair output must differ from the input");
+  if (security.kind == OutputSecurity::Kind::kCopy) {
+    // kCopy 는 rewrite 의 "보안 미지정 = 입력 암호화 유지" 로만 구현한다 — 다른 파일의 보안을
+    // 복사하려면 손상 입력 위에 또 한 번의 열기가 필요해 실패 조합만 늘린다
+    std::error_code copy_ec;
+    const bool same_file = security.copy_from.lexically_normal() == input.path.lexically_normal() ||
+                           std::filesystem::equivalent(security.copy_from, input.path, copy_ec);
+    if (!same_file || security.copy_password != input.password)
+      return make_error(ErrorCode::kInvalidArgument, "repair copies security from the input only");
+  }
+  if (auto ok = check_security(security); !ok) return std::unexpected(ok.error());
+  // 소유자 검사 (#185): check_owner 와 같은 규칙이되, 입력을 열 수 없을 때(kJobFailed)는 판단을
+  // 미룬다 — rewrite 가 같은 열기를 하므로 그때 kInvalidFormat 으로 끝난다 (복구 불가 입력을
+  // 소유자 검사가 먼저 다른 코드로 가리지 않게)
+  if (security.kind != OutputSecurity::Kind::kCopy) {
+    auto access = QpdfTools::password_access(input.path, input.password);
+    if (access) {
+      if (access->encrypted && !access->owner)
+        return make_error(ErrorCode::kSecurityError,
+                          path_to_utf8(input.path) +
+                              ": removing or changing security needs the permissions password");
+    } else if (access.error().code == ErrorCode::kPasswordRequired ||
+               access.error().code == ErrorCode::kFileNotFound) {
+      Error e = access.error();
+      e.message = path_to_utf8(input.path) + ": " + e.message;
+      return std::unexpected(e);
+    }
+  }
+  // 손상 원본은 쪽 수를 못 셀 수 있다 — 세어지면 사본과 비교하고, 아니면 생략(-1)
+  int expected = -1;
+  if (auto n = QpdfTools::page_count(input.path, input.password)) expected = *n;
+  SafeWriteHooks hooks;
+  hooks.write = [&](const std::vector<std::filesystem::path>& temps) -> Result<void> {
+    RewriteOptions options;
+    options.repair = true;  // 옵션이 모두 비어도 객체 모델 경로로 (#264 암호 재시도·경고 수집)
+    if (security.kind == OutputSecurity::Kind::kPlain)
+      options.security = DocumentSecurity{};  // 두 암호가 빈 보안 = 평문으로 다시 쓴다
+    else if (security.kind == OutputSecurity::Kind::kSet)
+      options.security = security.security;
+    if (progress) progress(10);
+    auto r = QpdfTools::rewrite(input.path, temps.front(), input.password, options);
+    if (!r) return std::unexpected(r.error());
+    if (warnings) warnings->insert(warnings->end(), r->warnings.begin(), r->warnings.end());
+    if (progress) progress(90);
+    return {};
+  };
+  hooks.verify = [&](std::size_t, const std::filesystem::path&, const std::filesystem::path& temp) {
+    return verify_output(temp, security, expected, /*require_clean=*/true);
+  };
+  auto results = write_files_safely({output}, hooks);
+  if (!results) return std::unexpected(results.error());
+  return results->front();
 }
 
 }  // namespace onpdf::engine
