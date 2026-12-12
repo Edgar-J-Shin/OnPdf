@@ -155,5 +155,95 @@ TEST(StructureSecurity, InvalidNewSecurityIsRejectedBeforeWriting) {
   EXPECT_FALSE(std::filesystem::exists(out));
 }
 
+// ---------------------------------------------------------------- 복구 저장 (#281)
+
+// 손상 입력 → 경고와 함께 성공, 사본은 경고까지 깨끗, 원본 불변
+TEST(StructureRepair, RepairProducesCleanCopyWithWarnings) {
+  ScopedTempDir dir;
+  for (const char* name : {"bad-xref.pdf", "garbage-header.pdf"}) {
+    const auto out = dir.path() / ("fixed-" + std::string(name));
+    std::vector<std::string> warnings;
+    auto saved = repair_file_safely({testdata(name), ""}, out, {}, {}, &warnings);
+    ASSERT_TRUE(saved) << name << ": " << saved.error().message;
+    EXPECT_FALSE(warnings.empty()) << name << ": 복구 경고를 모은다";
+    auto check = QpdfTools::check(out);
+    ASSERT_TRUE(check) << check.error().message;
+    EXPECT_TRUE(check->warnings.empty()) << name << ": 사본은 경고까지 깨끗";
+    EXPECT_EQ(*QpdfTools::page_count(out), 2);
+    auto original = QpdfTools::check(testdata(name));
+    ASSERT_TRUE(original);
+    EXPECT_FALSE(original->warnings.empty()) << name << ": 원본은 그대로";
+  }
+}
+
+TEST(StructureRepair, RepairRejectsUnreadable) {
+  ScopedTempDir dir;
+  const auto out = dir / "fixed.pdf";
+  auto saved = repair_file_safely({testdata("truncated.pdf"), ""}, out);
+  ASSERT_FALSE(saved);
+  EXPECT_EQ(saved.error().code, ErrorCode::kInvalidFormat);
+  EXPECT_FALSE(std::filesystem::exists(out));
+}
+
+// 원본 보안 복사(kCopy = 입력 자신): 열기 암호로 연 입력에서도 되고, 사본은 같은 암호·권한 암호
+TEST(StructureRepair, RepairCopyKeepsEncryption) {
+  ScopedTempDir dir;
+  const auto out = dir / "fixed.pdf";
+  const StructureInput in{testdata("encrypted-aes256.pdf"), "user"};
+  auto saved = repair_file_safely(in, out, OutputSecurity::copy(in.path, in.password));
+  ASSERT_TRUE(saved) << saved.error().message;
+  EXPECT_FALSE(QpdfTools::page_count(out)) << "암호 없이 열리면 안 된다";
+  EXPECT_EQ(*QpdfTools::page_count(out, "user"), 2);
+  auto owner = QpdfTools::password_access(out, "owner");
+  ASSERT_TRUE(owner);
+  EXPECT_TRUE(owner->encrypted);
+  EXPECT_TRUE(owner->owner) << "원래 권한 암호도 그대로";
+}
+
+TEST(StructureRepair, RepairSetsNewSecurityAndPlain) {
+  ScopedTempDir dir;
+  // 새 보안
+  const auto locked = dir / "locked.pdf";
+  auto set = repair_file_safely({testdata("simple.pdf"), ""}, locked,
+                                OutputSecurity::set(protect("u-pw", "o-pw")));
+  ASSERT_TRUE(set) << set.error().message;
+  EXPECT_FALSE(QpdfTools::page_count(locked));
+  EXPECT_EQ(*QpdfTools::page_count(locked, "u-pw"), 2);
+  EXPECT_TRUE(QpdfTools::password_access(locked, "o-pw")->owner);
+  // 권한 암호로 연 암호 입력 → 평문
+  const auto plain = dir / "plain.pdf";
+  auto unlocked = repair_file_safely({testdata("encrypted-aes256.pdf"), "owner"}, plain);
+  ASSERT_TRUE(unlocked) << unlocked.error().message;
+  EXPECT_FALSE(QpdfTools::password_access(plain)->encrypted);
+}
+
+// 열기 암호로 연 암호 입력을 평문·새 보안으로 바꾸면 제한 우회 — 거절 (#185 규칙)
+TEST(StructureRepair, RepairRejectsSecurityChangeWithoutOwner) {
+  ScopedTempDir dir;
+  const auto out = dir / "fixed.pdf";
+  const StructureInput in{testdata("encrypted-aes256.pdf"), "user"};
+  for (const OutputSecurity& security :
+       {OutputSecurity::plain(), OutputSecurity::set(protect("a", "b"))}) {
+    auto saved = repair_file_safely(in, out, security);
+    ASSERT_FALSE(saved);
+    EXPECT_EQ(saved.error().code, ErrorCode::kSecurityError);
+    EXPECT_FALSE(std::filesystem::exists(out));
+  }
+}
+
+// kCopy 는 입력 자신의 보안 복사만 — 다른 파일을 주면 거절. 출력 = 입력(제자리 복구)도 거절
+TEST(StructureRepair, RepairRejectsCopyFromOtherFileAndSameOutput) {
+  ScopedTempDir dir;
+  const auto out = dir / "fixed.pdf";
+  auto other = repair_file_safely({testdata("bad-xref.pdf"), ""}, out,
+                                  OutputSecurity::copy(testdata("simple.pdf"), ""));
+  ASSERT_FALSE(other);
+  EXPECT_EQ(other.error().code, ErrorCode::kInvalidArgument);
+  EXPECT_FALSE(std::filesystem::exists(out));
+  auto same = repair_file_safely({testdata("bad-xref.pdf"), ""}, testdata("bad-xref.pdf"));
+  ASSERT_FALSE(same);
+  EXPECT_EQ(same.error().code, ErrorCode::kInvalidArgument);
+}
+
 }  // namespace
 }  // namespace onpdf::engine

@@ -17,6 +17,7 @@
 #include "onpdf/core/engine/editable_document.h"
 #include "onpdf/core/engine/form.h"
 #include "onpdf/core/engine/pdfium_worker.h"
+#include "onpdf/core/engine/qpdf_health.h"
 #include "onpdf/core/engine/render_hazard.h"
 #include "onpdf/core/engine/render_types.h"
 #include "onpdf/core/engine/save.h"
@@ -49,6 +50,10 @@ struct DocumentInfo {
   FormType form_type = FormType::kNone;  // AcroForm·XFA (#51)
   std::vector<RenderHazard> hazards;  // 열 때 찾은 렌더 위험 쪽 (#121). 구조 편집 뒤에는 갱신 안 함
   SecurityInfo security;              // 열 때의 보안 (#181). 저장으로 바뀐 디스크 보안은 반영 안 함
+  // 열 때의 qpdf 건강 상태 (#281): kWarned 면 손상을 복구하며 열었다(경고 원문은 qpdf_warnings) —
+  // 앱이 복구 저장을 안내한다. kUnreadable 은 qpdf 가 못 연 입력(복구 저장도 실패할 수 있다)
+  QpdfHealth qpdf_health = QpdfHealth::kOk;
+  std::vector<std::string> qpdf_warnings;
 };
 
 class RenderProcess;

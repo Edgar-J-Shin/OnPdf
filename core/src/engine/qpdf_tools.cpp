@@ -916,11 +916,21 @@ Result<JobReport> QpdfTools::rewrite(const std::filesystem::path& input,
     return make_error(ErrorCode::kInvalidArgument, "output must differ from input");
   }
   const bool embed_forms = options.form_builder != nullptr && !options.form_fields.empty();
-  if (!options.convert_cff_keys.empty() || embed_forms || options.security || options.outline) {
+  if (!options.convert_cff_keys.empty() || embed_forms || options.security || options.outline ||
+      options.repair) {
     // 객체 모델 경로: 글꼴 사전을 고친 뒤 쓴다. QPDFWriter 는 트레일러에서 닿는 객체만 쓰므로
-    // 미참조 폐기는 같다
+    // 미참조 폐기는 같다. repair(#281)도 이 경로 — #264 재시도·경고 수집이 여기에만 있다
+    std::unique_ptr<QPDF> owned;
     try {
-      const auto owned = open_qpdf_file(input, password);  // (#264)
+      owned = open_qpdf_file(input, password);  // (#264)
+    } catch (const std::exception& e) {
+      // 열기 실패와 처리 실패를 구별한다 — 복구로도 못 여는 입력은 kInvalidFormat (#281,
+      // with_memory_document 와 같은 구분)
+      const std::string text = e.what();
+      if (is_password_error(text)) return make_error(ErrorCode::kPasswordRequired, text);
+      return make_error(ErrorCode::kInvalidFormat, "qpdf: " + tidy_error(text));
+    }
+    try {
       QPDF& q = *owned;
       JobReport report;
       report.converted_fonts = convert_cff_fonts(q, options.convert_cff_keys);
@@ -2557,6 +2567,9 @@ Result<DocumentScan> QpdfTools::scan_document(const std::vector<std::uint8_t>& b
       out.outline_titles = std::move(titles);
     } catch (const std::exception&) {
     }
+    // (#281) 같은 파싱 — 위 순회가 끌어낸 lazy 파싱 경고까지 이 시점에 모두 모인다
+    for (const auto& warning : q.getWarnings()) out.qpdf_warnings.push_back(warning.what());
+    out.qpdf_health = out.qpdf_warnings.empty() ? QpdfHealth::kOk : QpdfHealth::kWarned;
     return out;
   });
 }

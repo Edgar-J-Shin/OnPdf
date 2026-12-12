@@ -34,4 +34,17 @@ namespace onpdf::engine {
     const std::vector<std::filesystem::path>& outputs, const OutputSecurity& security = {},
     const ProgressFn& progress = {}, std::vector<std::string>* warnings = nullptr);
 
+// 복구 저장 (#281): 손상 입력을 qpdf 복구 재작성으로 깨끗한 사본으로. 현재 문서·원본을 바꾸지
+// 않는다. output 은 input 과 달라야 한다(제자리 복구 없음, kInvalidArgument). kCopy 는 rewrite 의
+// "보안 미지정 = 입력 암호화 유지" 로 매핑되므로 copy_from 은 input 자신이어야 한다(아니면
+// kInvalidArgument). qpdf 가 복구로도 못 열면 kInvalidFormat. 소유자 암호 없이 연 암호 문서를
+// kPlain/kSet 으로 바꾸면 kSecurityError(#185·#195 규칙). 사본은 qpdf 검사가 경고까지 깨끗해야
+// 성공이다(kSaveVerifyFailed) — 손상 원본은 쪽 수를 못 셀 수 있어 그때만 쪽 수 비교를 생략한다.
+// warnings 에 복구 경고 원문을 덧붙인다
+[[nodiscard]] Result<SaveResult> repair_file_safely(const StructureInput& input,
+                                                    const std::filesystem::path& output,
+                                                    const OutputSecurity& security = {},
+                                                    const ProgressFn& progress = {},
+                                                    std::vector<std::string>* warnings = nullptr);
+
 }  // namespace onpdf::engine

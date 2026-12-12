@@ -106,6 +106,10 @@ SettingsDialog::SettingsDialog(Settings& settings, QWidget* parent)
                                  advanced);
   hazard_notice_->setObjectName(QStringLiteral("settings_hazard_notice"));
   advanced_form->addRow(QString(), hazard_notice_);
+  repair_notice_ =
+      new QCheckBox(tr("Offer to save a repaired copy when a damaged document opens"), advanced);
+  repair_notice_->setObjectName(QStringLiteral("settings_repair_notice"));
+  advanced_form->addRow(QString(), repair_notice_);
   stall_seconds_ = new QSpinBox(advanced);
   stall_seconds_->setObjectName(QStringLiteral("settings_stall_seconds"));
   stall_seconds_->setRange(Settings::kMinStallSeconds, Settings::kMaxStallSeconds);
@@ -190,6 +194,7 @@ void SettingsDialog::load() {
   author_->setText(settings_.author());
   cache_mb_->setValue(settings_.cache_mb());
   hazard_notice_->setChecked(settings_.hazard_notice());
+  repair_notice_->setChecked(settings_.repair_notice());
   stall_seconds_->setValue(settings_.stall_seconds());
   crash_notice_->setChecked(settings_.crash_notice());
   render_process_->setChecked(settings_.render_process());
@@ -209,6 +214,7 @@ void SettingsDialog::load_defaults() {
   author_->clear();
   cache_mb_->setValue(Settings::kDefaultCacheMb);
   hazard_notice_->setChecked(true);
+  repair_notice_->setChecked(true);
   stall_seconds_->setValue(Settings::kDefaultStallSeconds);
   crash_notice_->setChecked(true);
   render_process_->setChecked(true);  // 기본 켬 (#147)
@@ -229,6 +235,7 @@ void SettingsDialog::apply() {
   settings_.set_author(author_->text());
   settings_.set_cache_mb(cache_mb_->value());
   settings_.set_hazard_notice(hazard_notice_->isChecked());
+  settings_.set_repair_notice(repair_notice_->isChecked());
   settings_.set_stall_seconds(stall_seconds_->value());
   settings_.set_crash_notice(crash_notice_->isChecked());
   settings_.set_render_process(render_process_->isChecked());

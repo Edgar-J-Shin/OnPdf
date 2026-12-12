@@ -5,6 +5,7 @@
 #include "onpdf/core/engine/editable_document.h"
 #include "onpdf/core/engine/form.h"
 #include "onpdf/core/engine/pdfium_handles.h"
+#include "onpdf/core/engine/qpdf_health.h"
 #include "onpdf/core/engine/render_hazard.h"
 #include "onpdf/core/engine/render_types.h"
 #include "onpdf/core/error.h"
@@ -220,6 +221,15 @@ class PdfiumDocument final : public EditableDocument {
   // 편집) 때 qpdf 로 한 번 검사해 쪽별로 캐시한다. 그 쪽의 render_page/render_region 은 PDFium 을
   // 부르지 않고 kRenderRefused. 쪽 번호 순
   [[nodiscard]] std::vector<RenderHazard> render_hazards() const;
+  // 열 때의 qpdf 건강 스냅샷 (#281): 서명 판정(signature_count)의 scan_document 같은 파싱이
+  // 채운다(추가 비용 0). kWarned 면 qpdf 가 손상을 복구하며 열었고(경고 원문은 qpdf_warnings),
+  // kUnreadable 이면 qpdf 가 못 열었다. 아직 스캔 전이면 kOk(열기는 늘 서명 판정을 지난다)
+  [[nodiscard]] QpdfHealth qpdf_health() const noexcept {
+    return qpdf_health_ ? *qpdf_health_ : QpdfHealth::kOk;
+  }
+  [[nodiscard]] const std::vector<std::string>& qpdf_warnings() const noexcept {
+    return qpdf_warnings_;
+  }
   [[nodiscard]] Result<Bitmap> render_page(int page_index, const RenderOptions& options) const;
   // 쪽을 options.scale 로 렌더한 픽셀 평면에서 region_px 사각형만 그린다 (타일 렌더).
   // options.rotation 은 무시한다 — 쪽 크기(page_size)가 이미 /Rotate 를 반영하므로 회전 0 기준.
@@ -359,6 +369,10 @@ class PdfiumDocument final : public EditableDocument {
   // qpdf 소유자(권한) 암호 판정 캐시 (#185) — 열 때 서명 판정과 같은 파싱으로 채운다. 같은
   // 암호·같은 보안이라 줄 수술의 replace_bytes 뒤에도 유효
   mutable std::optional<bool> owner_matched_;
+  // 열 때의 qpdf 건강 스냅샷 (#281). nullopt = 스캔 전. 한 번 채우면 덮어쓰지 않는다 — 수술
+  // (replace_bytes) 뒤의 재스캔이 열 때의 안내 근거를 바꾸지 않게
+  mutable std::optional<QpdfHealth> qpdf_health_;
+  mutable std::vector<std::string> qpdf_warnings_;
   // 저장 전 AP 확인(#53)이 볼 쪽 (#223): AP 를 지우거나 AP 없이 주석을 만든 쪽. nullopt = 모름 —
   // 다음 확인이 모든 쪽을 훑는다 (연 직후·쪽 구조 편집·바이트 교체). 다 본 뒤에는 빈 집합
   mutable std::optional<std::set<int>> ap_pending_;

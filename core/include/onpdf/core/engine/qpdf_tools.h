@@ -7,6 +7,7 @@
 #include "onpdf/core/engine/document_security.h"
 #include "onpdf/core/engine/form_appearance.h"
 #include "onpdf/core/engine/outline_edit.h"
+#include "onpdf/core/engine/qpdf_health.h"
 #include "onpdf/core/engine/render_hazard.h"
 #include "onpdf/core/error.h"
 #include "onpdf/core/page_ranges.h"
@@ -91,6 +92,9 @@ struct RewriteOptions {
   // /Next /Prev /Count)만 바꾸고 나머지(대상·액션·색·굵게·알 수 없는 키)는 그대로. 새 항목은 /Title
   // /Dest [쪽 /XYZ left top null]. 계획이 비면 /Outlines 를 지운다
   std::optional<OutlinePlan> outline;
+  // 복구 저장 (#281): 다른 옵션이 모두 비어도 객체 모델 경로로 간다 — 비ASCII 암호의 PDFDoc
+  // 재시도(#264)와 경고 수집이 그 경로에만 있다. security 가 없으면 입력의 암호화를 유지한다
+  bool repair = false;
 };
 
 // 글꼴 통계 (테스트·검증용)
@@ -131,6 +135,10 @@ struct DocumentScan {
   // 목차 원본 제목 (#256, outline_titles 와 같은 순회). 쪽 트리·목차를 읽지 못하면 nullopt — 열기
   // 때 한 파싱으로 목차 편집 가능 여부(unwritable)까지 정한다 (리뷰 W1: 따로 열면 파싱이 두 번)
   std::optional<std::vector<std::string>> outline_titles;
+  // 열 때 스냅샷 (#281): 스캔이 돌았으면 kOk/kWarned 중 하나로 반드시 채워진다. 기본 kUnreadable
+  // 은 "스캔 자체가 실패한 경로" 와 안전하게 맞는 값 (그때는 scan_document 가 오류를 돌려준다)
+  QpdfHealth qpdf_health = QpdfHealth::kUnreadable;
+  std::vector<std::string> qpdf_warnings;  // kWarned 일 때 qpdf 경고 원문
 };
 
 using ProgressFn = std::function<void(int percent)>;  // 작업 스레드에서 호출된다

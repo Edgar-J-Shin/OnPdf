@@ -176,6 +176,9 @@ class MainWindow : public QMainWindow {
   bool split_document(
       int every, const QString& directory,
       engine::OutputSecurity security = {});  // 현재 문서(디스크 파일)를 every 쪽마다
+  // 복구 저장 (#281): 현재 문서(디스크 파일)를 qpdf 복구 재작성으로 깨끗한 사본에. 원본·현재 문서
+  // 불변. kCopy 는 copy_from 을 비워 두면 현재 문서
+  bool repair_document(const QString& output, engine::OutputSecurity security = {});
   void session_open_for_test(const QString& path, const QString& password) {
     session_.open(path, password);
   }  // 암호 대화상자 우회
@@ -381,6 +384,9 @@ class MainWindow : public QMainWindow {
   void on_merge_action();
   void on_split_action();
   void prompt_split();
+  // 복구 저장 (#281): maybe_save → 서명 경고 → 보안 선택 → 저장 위치 → repair_document
+  void on_repair_action();
+  void prompt_repair();
   void on_structure_finished(bool cancelled);
   void show_structure_progress(const QString& title);
   void move_selection(int delta);  // 위로(-1)·아래로(+1) 이동
@@ -441,6 +447,8 @@ class MainWindow : public QMainWindow {
   void on_page_refused(int page, const QString& reason);
   void on_tool_blocked(int page);
   void show_hazard_notice();  // 열 때 위험 쪽 목록 안내 (objectName render_hazards_notice)
+  // 열 때 qpdf 건강 상태가 kOk 가 아니면 복구 저장 안내 (#281, objectName repair_notice, 비모달)
+  void show_repair_notice();
   // 설정 (#129)
   void apply_settings();  // 편집 기본값·툴바·캐시·멈춤 초 (Settings::changed)
   // 문서를 열 때 시작 배율. set_document 가 zoom_changed 를 내 "마지막 값" 을 덮어쓰므로 값은 그
@@ -507,13 +515,23 @@ class MainWindow : public QMainWindow {
   QAction* insert_pages_action_ = nullptr;
   QAction* merge_action_ = nullptr;
   QAction* split_action_ = nullptr;
+  QAction* repair_action_ = nullptr;    // 복구 저장 (#281)
   QAction* security_action_ = nullptr;  // (#181)
   StructureJob* structure_job_ = nullptr;
   QProgressDialog* structure_progress_ = nullptr;
   std::vector<std::filesystem::path>
       structure_outputs_;  // 진행 중 작업의 출력 (취소·실패 시 정리, 성공 시 열기)
-  enum class StructureKind { kNone, kMerge, kSplit } structure_kind_ = StructureKind::kNone;
+  enum class StructureKind {
+    kNone,
+    kMerge,
+    kSplit,
+    kRepair
+  } structure_kind_ = StructureKind::kNone;
   QString structure_folder_;
+  // 복구 저장 (#281): 작업 스레드가 채우는 경고 (finished 신호가 happens-before 를 보장) + 사본을
+  // 여는 암호
+  std::shared_ptr<std::vector<std::string>> repair_warnings_;
+  engine::OutputSecurity pending_repair_security_;
   std::vector<engine::StructureInput> pending_merge_inputs_;  // 암호를 물어 다시 시도할 병합
   QString pending_merge_output_;
   engine::OutputSecurity pending_merge_security_;  // (#195) 재시도도 같은 결과 보안
