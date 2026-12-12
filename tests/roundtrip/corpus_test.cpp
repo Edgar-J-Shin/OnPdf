@@ -184,13 +184,16 @@ TEST_P(CorpusRoundtrip, OutlineEditSurvivesSave) {
 
 // 복구 저장 (#281): qpdf 가 경고·오류를 내는 코퍼스 파일에 복구를 시도한다 — 성공이면 사본은
 // 경고까지 깨끗해야 하고, 실패(복구 불가·qpdf 가 모르는 필터 등)는 오류 반환 + 출력 없음이면
-// 된다(원본 불변이 핵심). 깨끗이 열리는 파일은 SKIP — 복구 대상이 아니다
+// 된다(원본 불변이 핵심). 깨끗이 열리는 파일은 SKIP — 복구 대상이 아니다.
+// 손상 판정은 제품과 같은 scan_document(QpdfHealth) 로 한다 — check 는 선형화 검사를 포함해
+// 손상 선형화 파일(qpdf linearization-nshared-total)에서 200초 넘게 걸리고 CI 에서는 예외를
+// 던졌다; 제품은 손상 입력에 check 를 돌리지 않는다(검증 check 는 갓 쓴 사본에만)
 TEST_P(CorpusRoundtrip, RepairAttemptOnDamaged) {
   const CorpusEntry& e = GetParam();
   const auto file = corpus_file(e);
   if (!std::filesystem::is_regular_file(file)) GTEST_SKIP();
-  auto health = QpdfTools::check(file, e.password);
-  if (health && health->warnings.empty()) GTEST_SKIP() << "qpdf opens it cleanly";
+  auto health = QpdfTools::scan_document(onpdf::test::read_bytes(file), e.password);
+  if (health && health->qpdf_health == QpdfHealth::kOk) GTEST_SKIP() << "qpdf opens it cleanly";
   const std::string label = e.name + " [" + e.source + "]";
   onpdf::test::ScopedTempDir dir;
   const auto out = dir / "repaired.pdf";
