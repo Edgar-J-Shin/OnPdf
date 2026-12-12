@@ -163,7 +163,9 @@ bool parse_args(int argc, char** argv, Args& args) {
       args.match_case = true;
     } else if (a == "--word") {
       args.whole_word = true;
-    } else if (a == "--print") {
+    } else if (a == "--print" && args.command == "render") {
+      // 렌더 전용(FPDF_PRINTING). 조건 없이 받으면 아래 보안용 --print full|low|none 분기가
+      // 영영 실행되지 않는다 (#283)
       args.printing = true;
     } else if (a == "--password") {
       if (!next(v)) return false;
@@ -194,8 +196,8 @@ bool parse_args(int argc, char** argv, Args& args) {
       if (!next(v) || !parse_color(v, args.redaction.cover)) return false;
     } else if (a == "--keep-images") {
       args.redaction.remove_images = false;
-    } else if (a == "--print" &&
-               (args.command == "protect" || args.command == "merge" || args.command == "split")) {
+    } else if (a == "--print" && (args.command == "protect" || args.command == "merge" ||
+                                  args.command == "split" || args.command == "repair")) {
       if (!next(v)) return false;
       using onpdf::engine::PrintPermission;
       if (v == "full") {
