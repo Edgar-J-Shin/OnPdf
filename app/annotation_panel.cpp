@@ -163,8 +163,8 @@ void AnnotationPanel::cancel_all() {
 void AnnotationPanel::request_more() {
   // 탭이 앞에 있을 때만 읽는다. 창이 아직 화면에 안 나왔어도(isVisible 이 거짓) 탭이 앞이면 읽고,
   // 읽은 결과는 보이든 말든 목록에 반영한다
-  const bool wanted = handle_.valid() && dispatcher_ != nullptr && window() != nullptr &&
-                      isVisibleTo(window());
+  const bool wanted =
+      handle_.valid() && dispatcher_ != nullptr && window() != nullptr && isVisibleTo(window());
   if (!wanted) {
     rebuild();
     return;
