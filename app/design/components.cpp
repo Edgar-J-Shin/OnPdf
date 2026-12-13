@@ -216,6 +216,32 @@ void paint_glyph(QPainter& painter, const QRectF& rect, Glyph glyph, const QColo
       painter.drawLine(QPointF(12, 5), QPointF(12, 19));
       painter.drawLine(QPointF(5, 12), QPointF(19, 12));
       break;
+    case Glyph::kZoomOut:  // 돋보기 + 빼기
+    case Glyph::kZoomIn:   // 돋보기 + 더하기
+      painter.drawEllipse(QRectF(4, 4, 12, 12));
+      painter.drawLine(QPointF(14.5, 14.5), QPointF(20, 20));
+      painter.drawLine(QPointF(7, 10), QPointF(13, 10));
+      if (glyph == Glyph::kZoomIn) painter.drawLine(QPointF(10, 7), QPointF(10, 13));
+      break;
+    case Glyph::kFitWidth:  // 쪽 + 좌우 화살표
+      painter.drawRect(QRectF(7, 4, 10, 16));
+      painter.drawLine(QPointF(2, 12), QPointF(22, 12));
+      painter.drawPath(polygon_path({{4.5, 9.5}, {2, 12}, {4.5, 14.5}}, false));
+      painter.drawPath(polygon_path({{19.5, 9.5}, {22, 12}, {19.5, 14.5}}, false));
+      break;
+    case Glyph::kFitPage:  // 쪽 + 네 귀퉁이 (안쪽으로 맞춤)
+      painter.drawRect(QRectF(8, 7, 8, 10));
+      painter.drawPath(polygon_path({{3, 7}, {3, 3}, {7, 3}}, false));
+      painter.drawPath(polygon_path({{17, 3}, {21, 3}, {21, 7}}, false));
+      painter.drawPath(polygon_path({{21, 17}, {21, 21}, {17, 21}}, false));
+      painter.drawPath(polygon_path({{7, 21}, {3, 21}, {3, 17}}, false));
+      break;
+    case Glyph::kFullScreen:  // 바깥으로 벌어진 네 귀퉁이
+      painter.drawPath(polygon_path({{4, 9}, {4, 4}, {9, 4}}, false));
+      painter.drawPath(polygon_path({{15, 4}, {20, 4}, {20, 9}}, false));
+      painter.drawPath(polygon_path({{20, 15}, {20, 20}, {15, 20}}, false));
+      painter.drawPath(polygon_path({{9, 20}, {4, 20}, {4, 15}}, false));
+      break;
     case Glyph::kDelete:  // 휴지통
       painter.drawLine(QPointF(4, 7), QPointF(20, 7));
       painter.drawPath(polygon_path({{9.5, 7}, {9.5, 4.5}, {14.5, 4.5}, {14.5, 7}}, false));

@@ -15,6 +15,7 @@
 #include "outline_panel.h"
 #include "thumbnail_panel.h"
 #include "ui_dispatcher.h"
+#include "view_control_bar.h"
 #include <QAbstractButton>
 #include <QAbstractItemModel>
 #include <QAction>
@@ -24,12 +25,14 @@
 #include <QInputDialog>
 #include <QItemSelectionModel>
 #include <QListView>
+#include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPrinter>
 #include <QSpinBox>
 #include <QStatusBar>
 #include <QTimer>
+#include <QToolButton>
 #include <filesystem>
 #include <fstream>
 #include <gtest/gtest.h>
@@ -175,6 +178,28 @@ TEST_F(EditTest, StatusBarShowsSaveStateAndUnsavedSteps) {
   ASSERT_TRUE(window_.save_to(QString::fromStdString(onpdf::path_to_utf8(target))));
   ASSERT_TRUE(spin_until([&] { return !window_.saving(); }));
   EXPECT_EQ(window_.save_state_text(), QStringLiteral("저장됨"));
+}
+
+// 보기 조절 막대 (UX 계획 2단계): 맞춤 체크와 배율 표시가 뷰를 따른다
+TEST_F(EditTest, ViewControlsFollowZoomMode) {
+  auto* bar = window_.view_control_bar();
+  ASSERT_NE(bar, nullptr);
+  EXPECT_FALSE(window_.fit_width_action()->isEnabled());  // 문서가 없다
+  ASSERT_TRUE(open("simple.pdf"));
+  EXPECT_TRUE(window_.fit_width_action()->isEnabled());
+  window_.fit_page_action()->trigger();
+  EXPECT_TRUE(window_.fit_page_action()->isChecked());
+  EXPECT_FALSE(window_.fit_width_action()->isChecked());
+  window_.fit_width_action()->trigger();
+  EXPECT_TRUE(window_.fit_width_action()->isChecked());
+  EXPECT_FALSE(window_.fit_page_action()->isChecked());
+  for (QAction* item : bar->zoom_button()->menu()->actions()) {
+    if (item->text() == QStringLiteral("200%")) item->trigger();
+  }
+  EXPECT_EQ(bar->zoom_text(), QStringLiteral("200%"));
+  EXPECT_FALSE(window_.fit_width_action()->isChecked());  // 직접 배율
+  EXPECT_FALSE(window_.fit_page_action()->isChecked());
+  EXPECT_TRUE(window_.full_screen_action()->isCheckable());
 }
 
 TEST_F(EditTest, SaveFailureKeepsModifiedAndReports) {

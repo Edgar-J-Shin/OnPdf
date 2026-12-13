@@ -60,6 +60,7 @@ class DocumentView;
 class OutlinePanel;
 class SearchBar;
 class ThumbnailPanel;
+class ViewControlBar;
 
 class MainWindow : public QMainWindow {
   Q_OBJECT
@@ -83,6 +84,10 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] OutlinePanel* outline_panel() const noexcept { return outline_panel_; }
   [[nodiscard]] ThumbnailPanel* thumbnail_panel() const noexcept { return thumbnail_panel_; }
   [[nodiscard]] QAction* sidebar_action() const noexcept { return sidebar_action_; }
+  [[nodiscard]] QAction* fit_width_action() const noexcept { return fit_width_action_; }
+  [[nodiscard]] QAction* fit_page_action() const noexcept { return fit_page_action_; }
+  [[nodiscard]] QAction* full_screen_action() const noexcept { return full_screen_action_; }
+  [[nodiscard]] ViewControlBar* view_control_bar() const noexcept { return view_bar_; }
   [[nodiscard]] QAction* print_action() const noexcept { return print_action_; }
   [[nodiscard]] PrintJob* print_job() const noexcept { return print_job_.get(); }
   [[nodiscard]] engine::TaskHandle outline_task() const { return outline_task_; }  // 테스트용
@@ -230,9 +235,12 @@ class MainWindow : public QMainWindow {
   void closeEvent(QCloseEvent* event) override;
   void dragEnterEvent(QDragEnterEvent* event) override;
   void dropEvent(QDropEvent* event) override;
+  void changeEvent(QEvent* event) override;
 
  private:
   void build_menus();
+  void set_full_screen(bool on);  // F11 / ⌃⌘F (QKeySequence::FullScreen)
+  void update_view_controls();    // 배율 표시·맞춤 체크·활성 상태
   void on_open_action();
   void on_opened(const QString& path, int page_count);
   void on_password_required(const QString& path);
@@ -501,6 +509,14 @@ class MainWindow : public QMainWindow {
   ThumbnailPanel* thumbnail_panel_ = nullptr;
   OutlinePanel* outline_panel_ = nullptr;
   QAction* sidebar_action_ = nullptr;
+  // 보기 조절 막대 (UX 계획 2단계): 메뉴와 상태 막대 버튼이 같은 동작을 쓴다
+  QAction* zoom_in_action_ = nullptr;
+  QAction* zoom_out_action_ = nullptr;
+  QAction* fit_width_action_ = nullptr;
+  QAction* fit_page_action_ = nullptr;
+  QAction* full_screen_action_ = nullptr;
+  ViewControlBar* view_bar_ = nullptr;
+  bool maximized_before_full_screen_ = false;
   QMenu* recent_menu_ = nullptr;  // 최근 파일 (#129)
   QAction* preferences_action_ = nullptr;
   QAction* command_palette_action_ = nullptr;

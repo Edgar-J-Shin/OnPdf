@@ -61,8 +61,13 @@ enum class Glyph {
   kOpacity,         // 불투명도
   kApplyRedaction,  // 리댁션 적용: 띠 + 확인 표시
   kAdd,             // 추가 (목차 책갈피 추가, #256): 더하기
+  kZoomOut,         // 보기 조절 막대 (UX 계획 2단계): 돋보기 + 빼기
+  kZoomIn,          // 돋보기 + 더하기
+  kFitWidth,        // 폭 맞춤: 쪽 + 좌우 화살표
+  kFitPage,         // 쪽 맞춤: 쪽 + 네 귀퉁이
+  kFullScreen,      // 전체 화면: 바깥으로 벌어진 네 귀퉁이
 };
-inline constexpr int kGlyphCount = static_cast<int>(Glyph::kAdd) + 1;
+inline constexpr int kGlyphCount = static_cast<int>(Glyph::kFullScreen) + 1;
 
 // rect 가운데 정사각형에 color 로 그린다 (스페시먼·테스트는 테마를 골라 직접 부른다)
 void paint_glyph(QPainter& painter, const QRectF& rect, Glyph glyph, const QColor& color);
