@@ -59,6 +59,7 @@ class CommandPalette;
 class DocumentView;
 class OutlinePanel;
 class SearchBar;
+class StartPage;
 class ThumbnailPanel;
 class ViewControlBar;
 
@@ -90,6 +91,7 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] QAction* two_page_action() const noexcept { return two_page_action_; }
   [[nodiscard]] QAction* dark_paper_action() const noexcept { return dark_paper_action_; }
   [[nodiscard]] ViewControlBar* view_control_bar() const noexcept { return view_bar_; }
+  [[nodiscard]] StartPage* start_page() const noexcept { return start_page_; }
   [[nodiscard]] QAction* print_action() const noexcept { return print_action_; }
   [[nodiscard]] PrintJob* print_job() const noexcept { return print_job_.get(); }
   [[nodiscard]] engine::TaskHandle outline_task() const { return outline_task_; }  // 테스트용
@@ -520,6 +522,7 @@ class MainWindow : public QMainWindow {
   QAction* two_page_action_ = nullptr;
   QAction* dark_paper_action_ = nullptr;
   ViewControlBar* view_bar_ = nullptr;
+  StartPage* start_page_ = nullptr;
   bool maximized_before_full_screen_ = false;
   QMenu* recent_menu_ = nullptr;  // 최근 파일 (#129)
   QAction* preferences_action_ = nullptr;

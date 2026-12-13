@@ -13,6 +13,7 @@
 #include "file_open_filter.h"
 #include "main_window.h"
 #include "outline_panel.h"
+#include "start_page.h"
 #include "thumbnail_panel.h"
 #include "ui_dispatcher.h"
 #include "view_control_bar.h"
@@ -200,6 +201,16 @@ TEST_F(EditTest, ViewControlsFollowZoomMode) {
   EXPECT_FALSE(window_.fit_width_action()->isChecked());  // 직접 배율
   EXPECT_FALSE(window_.fit_page_action()->isChecked());
   EXPECT_TRUE(window_.full_screen_action()->isCheckable());
+}
+
+TEST_F(EditTest, StartPageShowsOnlyWithoutDocument) {
+  auto* start = window_.start_page();
+  ASSERT_NE(start, nullptr);
+  EXPECT_TRUE(start->isVisible());  // 문서가 없으면 시작 화면
+  EXPECT_FALSE(window_.document_view()->isVisible());
+  ASSERT_TRUE(open("simple.pdf"));
+  EXPECT_FALSE(start->isVisible());
+  EXPECT_TRUE(window_.document_view()->isVisible());
 }
 
 TEST_F(EditTest, SaveFailureKeepsModifiedAndReports) {

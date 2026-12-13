@@ -2718,6 +2718,33 @@ Save a repaired copy? The original file is not changed.</source>
     </message>
 </context>
 <context>
+    <name>onpdf::app::StartPage</name>
+    <message>
+        <source>Open a PDF to read, annotate and edit it.</source>
+        <translation>PDF를 열어 읽고, 주석을 달고, 편집하세요.</translation>
+    </message>
+    <message>
+        <source>Open File...</source>
+        <translation>파일 열기...</translation>
+    </message>
+    <message>
+        <source>Merge PDFs...</source>
+        <translation>PDF 합치기...</translation>
+    </message>
+    <message>
+        <source>Recent</source>
+        <translation>최근 문서</translation>
+    </message>
+    <message>
+        <source>No recent files</source>
+        <translation>최근 문서 없음</translation>
+    </message>
+    <message>
+        <source>You can also drop a PDF anywhere in this window.</source>
+        <translation>PDF를 이 창 아무 곳에나 끌어 놓아도 열립니다.</translation>
+    </message>
+</context>
+<context>
     <name>onpdf::app::StructureOptionsDialog</name>
     <message>
         <source>Split</source>
