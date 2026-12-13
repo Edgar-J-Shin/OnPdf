@@ -2176,6 +2176,46 @@ Save a repaired copy? The original file is not changed.</source>
         <source>Extract Pages...</source>
         <translation>쪽 추출...</translation>
     </message>
+    <message>
+        <source>Re&amp;vert to Original...</source>
+        <translation>원본으로 되돌리기(&amp;V)...</translation>
+    </message>
+    <message>
+        <source>Put back the file as it was before you first saved over it, from the backup copy</source>
+        <translation>처음 덮어써 저장하기 전의 파일을 백업에서 되돌립니다</translation>
+    </message>
+    <message>
+        <source>Revert to Original</source>
+        <translation>원본으로 되돌리기</translation>
+    </message>
+    <message>
+        <source>Replace %1 with the version from before you first saved over it (%2)?
+
+Changes saved since then and any unsaved changes will be lost.</source>
+        <translation>%1을(를) 처음 덮어써 저장하기 전의 파일(%2)로 바꿀까요?
+
+그 뒤에 저장한 변경과 저장하지 않은 변경은 사라집니다.</translation>
+    </message>
+    <message>
+        <source>Revert</source>
+        <translation>되돌리기</translation>
+    </message>
+    <message>
+        <source>Could Not Revert</source>
+        <translation>되돌리지 못함</translation>
+    </message>
+    <message>
+        <source>Cannot write the file. It is read-only or in use by another program.
+
+The current file was not changed.</source>
+        <translation>파일에 쓸 수 없습니다. 읽기 전용이거나 다른 프로그램이 쓰고 있습니다.
+
+지금 파일은 바뀌지 않았습니다.</translation>
+    </message>
+    <message>
+        <source>Reverted to the original</source>
+        <translation>원본으로 되돌렸습니다</translation>
+    </message>
 </context>
 <context>
     <name>onpdf::app::OutlinePanel</name>

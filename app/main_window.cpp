@@ -22,6 +22,8 @@
 #include "onpdf/edit/text_line_commands.h"
 
 #include "annotation_dialog.h"
+#include "annotation_panel.h"
+#include "backup_store.h"
 #include "command_palette.h"
 #include "crash_handler.h"
 #include "crash_report.h"
@@ -37,18 +39,17 @@
 #include "palette.h"
 #include "password_prep.h"
 #include "print_preview_dialog.h"
+#include "properties_panel.h"
 #include "qt_image.h"
 #include "redaction_dialog.h"
 #include "search_bar.h"
-#include "start_page.h"
+#include "selection_toolbar.h"
 #include "settings_dialog.h"
+#include "start_page.h"
 #include "structure_options_dialog.h"
 #include "thumbnail_panel.h"
-#include "annotation_panel.h"
-#include "view_control_bar.h"
-#include "selection_toolbar.h"
-#include "properties_panel.h"
 #include "undo_notice.h"
+#include "view_control_bar.h"
 #include <QAbstractButton>
 #include <QAction>
 #include <QActionGroup>
@@ -102,9 +103,9 @@
 #include <algorithm>
 #include <cstdlib>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
-#include <optional>
 #include <utility>
 
 namespace onpdf::app {
@@ -420,6 +421,13 @@ void MainWindow::build_menus() {
   save_action_ = file->addAction(tr("&Save"), QKeySequence::Save, this, &MainWindow::on_save);
   save_as_action_ =
       file->addAction(tr("Save &As..."), QKeySequence::SaveAs, this, &MainWindow::on_save_as);
+  // 원본 백업·되돌리기 (#315): 처음 덮어써 저장할 때 원래 파일을 한 벌 남겨 둔다
+  revert_action_ =
+      file->addAction(tr("Re&vert to Original..."), this, &MainWindow::on_revert_action);
+  revert_action_->setObjectName(QStringLiteral("revert_original"));
+  revert_action_->setStatusTip(
+      tr("Put back the file as it was before you first saved over it, from the backup copy"));
+  revert_action_->setEnabled(false);
   file->addSeparator();
   merge_action_ = file->addAction(tr("&Merge..."), this, &MainWindow::on_merge_action);
   merge_action_->setStatusTip(
@@ -710,6 +718,7 @@ void MainWindow::continue_open(const QString& path, const QString& password) {
   last_action_ = marker.last_action;
   crash::set_last_action("open");
   ensure_render_process();  // (#137)
+  backed_up_path_.clear();  // 새로 연 파일은 다음 덮어쓰기 저장 때 다시 백업한다 (#315)
   session_.open(path, password);
 }
 
@@ -1107,6 +1116,8 @@ void MainWindow::update_edit_actions() {
                            !edit_->busy());
   security_action_->setEnabled(session_.has_document() && !saving_ && !edit_->busy());
   save_as_action_->setEnabled(has_pages && !saving_ && !edit_->busy());
+  revert_action_->setEnabled(session_.has_document() && !saving_ && !edit_->busy() &&
+                             backup::exists_for(session_.path()));
 }
 
 void MainWindow::rotate_current_page(int quarter_turns) {
@@ -3671,6 +3682,15 @@ bool MainWindow::start_save(const QString& path, std::function<void()> then) {
     show_transient(tr("Cannot save right now. Try again in a moment"));
     return false;
   }
+  // 원본 백업 (#315): 이번에 연 파일에 처음 덮어쓸 때만. 다른 이름으로 저장은 원본을 건드리지
+  // 않는다
+  if (backed_up_path_.isEmpty() && QFileInfo::exists(path) &&
+      QFileInfo(path).canonicalFilePath() == QFileInfo(session_.path()).canonicalFilePath()) {
+    backed_up_path_ = path;
+    if (!backup::make(session_.path())) {
+      backed_up_path_.clear();  // 다음 저장에서 다시 시도한다. 저장 자체는 막지 않는다
+    }
+  }
   saving_ = true;
   update_edit_actions();
   show_transient(tr("Saving…"));
@@ -3732,6 +3752,45 @@ bool MainWindow::start_save(const QString& path, std::function<void()> then) {
           then();
         });
       });
+  return true;
+}
+
+void MainWindow::on_revert_action() {
+  if (!revert_action_->isEnabled()) return;
+  const QString path = session_.path();
+  const QDateTime when = backup::time_for(path);
+  QMessageBox box(
+      QMessageBox::Question, tr("Revert to Original"),
+      tr("Replace %1 with the version from before you first saved over it (%2)?\n\nChanges saved "
+         "since then and any unsaved changes will be lost.")
+          .arg(QFileInfo(path).fileName(), QLocale().toString(when, QLocale::ShortFormat)),
+      QMessageBox::NoButton, this);
+  box.setObjectName(QStringLiteral("revert_confirm"));
+  QPushButton* revert = box.addButton(tr("Revert"), QMessageBox::DestructiveRole);
+  box.addButton(QMessageBox::Cancel);
+  box.setDefaultButton(QMessageBox::Cancel);
+  box.exec();
+  if (box.clickedButton() != revert) return;
+  revert_to_original();
+}
+
+bool MainWindow::revert_to_original() {
+  if (!session_.has_document() || saving_ || edit_->busy()) return false;
+  const QString path = session_.path();
+  if (!backup::exists_for(path)) return false;
+  if (!backup::restore(path)) {
+    QMessageBox box(QMessageBox::Warning, tr("Could Not Revert"),
+                    tr("Cannot write the file. It is read-only or in use by another program.\n\n"
+                       "The current file was not changed."),
+                    QMessageBox::Ok, this);
+    box.setObjectName(QStringLiteral("revert_failed"));
+    box.exec();
+    return false;
+  }
+  // 되돌린 파일을 다시 연다. 저장할지 묻지 않는다 — 버리기로 이미 확인했다
+  view_->clear_redaction_marks();
+  continue_open(path, session_.password());
+  show_transient(tr("Reverted to the original"));
   return true;
 }
 

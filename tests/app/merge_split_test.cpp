@@ -405,5 +405,31 @@ TEST_F(MergeSplitTest, ExtractPagesWritesSelectedPagesToNewFile) {
   EXPECT_FALSE(window_.structure_job()->active());
 }
 
+// 원본 백업·되돌리기 (#315): 처음 덮어써 저장할 때 원래 파일을 백업하고, 되돌리면 그 파일이
+// 돌아온다
+TEST_F(MergeSplitTest, RevertToOriginalRestoresFileFromBeforeFirstSave) {
+  const auto copy = open_copy("bookmarks.pdf");
+  EXPECT_FALSE(window_.revert_action()->isEnabled()) << "백업이 없으면 꺼져 있다";
+  EXPECT_FALSE(window_.revert_to_original());
+  ASSERT_TRUE(window_.delete_pages({0}));
+  ASSERT_TRUE(spin_until([&] { return window_.document_view()->page_count() == 9; }));
+  ASSERT_TRUE(window_.save_to(q(copy)));
+  ASSERT_TRUE(spin_until([&] { return !window_.isWindowModified(); }));
+  EXPECT_EQ(engine::QpdfTools::page_count(copy, "").value_or(0), 9);
+  ASSERT_TRUE(spin_until([&] { return window_.revert_action()->isEnabled(); }));
+  // 두 번째 저장은 백업을 바꾸지 않는다 — 되돌리면 처음 원본(10쪽)이다
+  ASSERT_TRUE(window_.delete_pages({0}));
+  ASSERT_TRUE(spin_until([&] { return window_.document_view()->page_count() == 8; }));
+  ASSERT_TRUE(window_.save_to(q(copy)));
+  ASSERT_TRUE(spin_until([&] {
+    return !window_.isWindowModified() && engine::QpdfTools::page_count(copy, "").value_or(0) == 8;
+  }));
+  ASSERT_TRUE(spin_until([&] { return window_.revert_action()->isEnabled(); }));
+  ASSERT_TRUE(window_.revert_to_original());
+  EXPECT_EQ(engine::QpdfTools::page_count(copy, "").value_or(0), 10);
+  ASSERT_TRUE(spin_until([&] { return window_.document_view()->page_count() == 10; }));
+  EXPECT_FALSE(window_.isWindowModified());
+}
+
 }  // namespace
 }  // namespace onpdf::app

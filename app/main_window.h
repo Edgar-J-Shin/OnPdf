@@ -123,6 +123,10 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] engine::TaskHandle outline_task() const { return outline_task_; }  // 테스트용
   [[nodiscard]] EditController* edit_controller() const noexcept { return edit_; }
   [[nodiscard]] QAction* save_action() const noexcept { return save_action_; }
+  [[nodiscard]] QAction* revert_action() const noexcept { return revert_action_; }
+  // 원본으로 되돌리기 (#315): 처음 덮어써 저장하기 전 백업을 파일 자리에 되돌리고 다시 연다.
+  // 묻지 않는다 (메뉴 동작이 먼저 확인한다). 백업이 없거나 저장 중이면 false
+  bool revert_to_original();
   [[nodiscard]] QAction* undo_action() const noexcept { return undo_action_; }
   [[nodiscard]] QAction* redo_action() const noexcept { return redo_action_; }
   [[nodiscard]] QAction* rotate_cw_action() const noexcept { return rotate_cw_action_; }
@@ -334,6 +338,7 @@ class MainWindow : public QMainWindow {
   void on_document_changed(const onpdf::engine::ChangeSet& change);
   void on_save();
   void on_save_as();
+  void on_revert_action();
   // 저장을 시작한다. 성공하면 then 을 부른다 (실패하면 안내만)
   bool start_save(const QString& path, std::function<void()> then);
   // 수정된 문서면 [저장][저장 안 함][취소] 를 묻는다. 계속해도 되면 then 을 (저장 성공 뒤에) 부른다
@@ -597,6 +602,8 @@ class MainWindow : public QMainWindow {
   QAction* print_action_ = nullptr;
   QAction* save_action_ = nullptr;
   QAction* save_as_action_ = nullptr;
+  QAction* revert_action_ = nullptr;
+  QString backed_up_path_;  // 이번에 연 뒤 이미 원본을 백업한 경로 (#315) — 한 번만 백업한다
   QAction* undo_action_ = nullptr;
   QAction* redo_action_ = nullptr;
   QAction* rotate_cw_action_ = nullptr;
