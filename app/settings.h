@@ -52,6 +52,11 @@ class Settings : public QObject {
   void set_sidebar_start(SidebarStart start);
   [[nodiscard]] bool sidebar_visible() const;  // 마지막 상태
   void set_sidebar_visible(bool visible);
+  // 보기 설정 (UX 계획 2단계): 두 쪽 보기·어두운 종이. 마지막 상태, 기본은 둘 다 꺼짐
+  [[nodiscard]] bool two_page() const;
+  void set_two_page(bool on);
+  [[nodiscard]] bool dark_paper() const;
+  void set_dark_paper(bool on);
 
   // ---- 편집 기본값 ----
   [[nodiscard]] double border_width() const;  // {1,2,4,8}

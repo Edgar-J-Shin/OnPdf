@@ -1995,6 +1995,22 @@ Save a repaired copy? The original file is not changed.</source>
         <source>&amp;Full Screen</source>
         <translation>전체 화면(&amp;F)</translation>
     </message>
+    <message>
+        <source>&amp;Two-Page View</source>
+        <translation>두 쪽 보기(&amp;T)</translation>
+    </message>
+    <message>
+        <source>Show two pages side by side</source>
+        <translation>쪽 두 개를 나란히 보입니다</translation>
+    </message>
+    <message>
+        <source>&amp;Dark Paper</source>
+        <translation>어두운 종이(&amp;D)</translation>
+    </message>
+    <message>
+        <source>Show pages with inverted colors on screen only (printing and saving are unchanged)</source>
+        <translation>화면에서만 쪽 색을 뒤집어 보입니다 (인쇄·저장은 그대로)</translation>
+    </message>
 </context>
 <context>
     <name>onpdf::app::OutlinePanel</name>

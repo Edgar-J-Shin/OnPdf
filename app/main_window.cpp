@@ -480,6 +480,23 @@ void MainWindow::build_menus() {
   full_screen_action_->setObjectName(QStringLiteral("full_screen"));
   full_screen_action_->setCheckable(true);
   view->addSeparator();
+  // 두 쪽 보기·어두운 종이 (UX 계획 2단계): 보기 설정이라 다음 실행에도 남는다
+  two_page_action_ = view->addAction(tr("&Two-Page View"), this, [this](bool on) {
+    view_->set_two_page(on);
+    settings_->set_two_page(on);
+  });
+  two_page_action_->setObjectName(QStringLiteral("two_page"));
+  two_page_action_->setCheckable(true);
+  two_page_action_->setStatusTip(tr("Show two pages side by side"));
+  dark_paper_action_ = view->addAction(tr("&Dark Paper"), this, [this](bool on) {
+    view_->set_dark_paper(on);
+    settings_->set_dark_paper(on);
+  });
+  dark_paper_action_->setObjectName(QStringLiteral("dark_paper"));
+  dark_paper_action_->setCheckable(true);
+  dark_paper_action_->setStatusTip(
+      tr("Show pages with inverted colors on screen only (printing and saving are unchanged)"));
+  view->addSeparator();
   sidebar_action_ =
       view->addAction(tr("&Sidebar"), design::shortcut(design::Shortcut::kToggleSidebar), this,
                       [this](bool checked) {
@@ -4396,6 +4413,13 @@ void MainWindow::restore_window_state() {
   }
   if (sidebar_action_ != nullptr) sidebar_action_->setChecked(visible);  // 액션을 트리거하지 않는다
   sidebar_->setVisible(visible);
+  // 보기 설정 (UX 계획 2단계)
+  const bool two_page = settings_->two_page();
+  const bool dark = settings_->dark_paper();
+  if (two_page_action_ != nullptr) two_page_action_->setChecked(two_page);
+  if (dark_paper_action_ != nullptr) dark_paper_action_->setChecked(dark);
+  view_->set_two_page(two_page);
+  view_->set_dark_paper(dark);
 }
 
 void MainWindow::save_window_state() {

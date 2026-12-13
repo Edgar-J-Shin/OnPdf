@@ -87,6 +87,8 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] QAction* fit_width_action() const noexcept { return fit_width_action_; }
   [[nodiscard]] QAction* fit_page_action() const noexcept { return fit_page_action_; }
   [[nodiscard]] QAction* full_screen_action() const noexcept { return full_screen_action_; }
+  [[nodiscard]] QAction* two_page_action() const noexcept { return two_page_action_; }
+  [[nodiscard]] QAction* dark_paper_action() const noexcept { return dark_paper_action_; }
   [[nodiscard]] ViewControlBar* view_control_bar() const noexcept { return view_bar_; }
   [[nodiscard]] QAction* print_action() const noexcept { return print_action_; }
   [[nodiscard]] PrintJob* print_job() const noexcept { return print_job_.get(); }
@@ -515,6 +517,8 @@ class MainWindow : public QMainWindow {
   QAction* fit_width_action_ = nullptr;
   QAction* fit_page_action_ = nullptr;
   QAction* full_screen_action_ = nullptr;
+  QAction* two_page_action_ = nullptr;
+  QAction* dark_paper_action_ = nullptr;
   ViewControlBar* view_bar_ = nullptr;
   bool maximized_before_full_screen_ = false;
   QMenu* recent_menu_ = nullptr;  // 최근 파일 (#129)

@@ -459,5 +459,40 @@ TEST_F(DocumentViewTest, PinchGestureZoomsAroundPoint) {
   EXPECT_NEAR(anchor_after->second.y, anchor_before->second.y, 2.0);  // 손가락 아래 지점이 고정
 }
 
+// 두 쪽 보기 (UX 계획 2단계): 0·1 쪽이 한 줄에, 끄면 다시 세로로
+TEST_F(DocumentViewTest, TwoPageViewPlacesPagesSideBySide) {
+  ASSERT_TRUE(open("simple.pdf"));
+  const QPointF single1 = view_.page_point_to_viewport(1, {0, 0});
+  view_.set_two_page(true);
+  EXPECT_TRUE(view_.two_page());
+  const QPointF p0 = view_.page_point_to_viewport(0, {0, 0});
+  const QPointF p1 = view_.page_point_to_viewport(1, {0, 0});
+  EXPECT_NEAR(p1.y(), p0.y(), 1.0);  // 같은 줄
+  EXPECT_GT(p1.x(), p0.x() + 50.0);  // 오른쪽
+  EXPECT_EQ(view_.zoom_mode(), ZoomMode::kFitWidth);  // 맞춤 방식은 그대로, 줄 폭 기준
+  view_.set_two_page(false);
+  const QPointF back1 = view_.page_point_to_viewport(1, {0, 0});
+  EXPECT_GT(back1.y(), view_.page_point_to_viewport(0, {0, 0}).y() + 50.0);
+  EXPECT_NEAR(back1.x(), single1.x(), 1.0);
+}
+
+// 어두운 종이: 쪽 바탕이 어둡게 보인다 (타일이 오기 전 흰 바탕도 뒤집힌다)
+TEST_F(DocumentViewTest, DarkPaperInvertsThePageOnScreen) {
+  ASSERT_TRUE(open("simple.pdf"));
+  ASSERT_TRUE(wait_first_view());
+  // 1쪽 왼쪽 위 여백 (글자가 없는 곳)
+  const QPoint spot = (view_.page_point_to_viewport(0, {10, 10})).toPoint();
+  const auto lightness = [&] {
+    view_.viewport()->repaint();
+    return view_.viewport()->grab().toImage().pixelColor(spot).lightness();
+  };
+  EXPECT_GT(lightness(), 200);
+  view_.set_dark_paper(true);
+  EXPECT_TRUE(view_.dark_paper());
+  EXPECT_LT(lightness(), 60);
+  view_.set_dark_paper(false);
+  EXPECT_GT(lightness(), 200);
+}
+
 }  // namespace
 }  // namespace onpdf::app
