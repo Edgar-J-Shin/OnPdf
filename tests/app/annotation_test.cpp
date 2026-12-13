@@ -22,6 +22,8 @@
 #include <QLabel>
 #include <QKeyEvent>
 #include <QKeySequence>
+#include <QContextMenuEvent>
+#include <QMenu>
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPlainTextEdit>
@@ -891,6 +893,65 @@ TEST_F(AnnotationTest, SelectionToolbarFollowsTextAndAnnotationSelection) {
   del->click();
   ASSERT_TRUE(wait_annotations(0, 1));
   ASSERT_TRUE(spin_until([&] { return !bar->isVisible(); }));
+}
+
+
+TEST_F(AnnotationTest, ViewMenuShowsSevenItemsAndMore) {
+  open_copy("simple.pdf");
+  ASSERT_TRUE(wait_text(0));
+  // 위에 보이는 항목 수 (구분선·"더 보기" 제외)와 "더 보기" 하위 메뉴
+  const auto top_items = [](QMenu& menu) {
+    int n = 0;
+    for (QAction* a : menu.actions())
+      if (!a->isSeparator() && (a->menu() == nullptr ||
+                                a->menu()->objectName() != QStringLiteral("view_menu_more")))
+        ++n;
+    return n;
+  };
+  const auto more_menu = [](QMenu& menu) {
+    return menu.findChild<QMenu*>(QStringLiteral("view_menu_more"));
+  };
+  {  // 선택 없음: 보기·회전, 나머지는 더 보기
+    QMenu menu;
+    window_.populate_view_menu(&menu);
+    EXPECT_LE(top_items(menu), 7);
+    EXPECT_TRUE(menu.actions().contains(window_.rotate_cw_action()));
+    ASSERT_NE(more_menu(menu), nullptr);
+    EXPECT_FALSE(more_menu(menu)->actions().isEmpty());
+  }
+  {  // 글자 선택: 복사와 마크업
+    drag_first_word();
+    ASSERT_TRUE(view()->has_selection());
+    QMenu menu;
+    window_.populate_view_menu(&menu);
+    EXPECT_LE(top_items(menu), 7);
+    bool has_highlight = false;
+    for (QAction* a : menu.actions())
+      if (a->shortcut() == QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_H)) has_highlight = true;
+    EXPECT_TRUE(has_highlight);
+    EXPECT_FALSE(menu.actions().contains(window_.delete_annotation_action()));
+  }
+  // 메모를 오른쪽 클릭하면 그 메모를 고르고, 메뉴에 삭제가 있다
+  ASSERT_TRUE(window_.add_note(0, {300, 300}, QStringLiteral("메모")));
+  ASSERT_TRUE(wait_annotations(0, 1));
+  use_tool(AnnotationTool::kSelect);
+  view()->clear_selection();
+  const QPoint pos = view()->page_point_to_viewport(0, {300, 300}).toPoint();
+  bool menu_shown = false;
+  QTimer::singleShot(0, [&] {
+    if (QWidget* popup = QApplication::activePopupWidget()) {
+      menu_shown = popup->objectName() == QStringLiteral("view_menu");
+      popup->close();
+    }
+  });
+  QContextMenuEvent event(QContextMenuEvent::Mouse, pos, view()->viewport()->mapToGlobal(pos));
+  QApplication::sendEvent(view()->viewport(), &event);
+  EXPECT_TRUE(menu_shown);
+  ASSERT_TRUE(view()->selected_annotation().has_value());
+  QMenu menu;
+  window_.populate_view_menu(&menu);
+  EXPECT_LE(top_items(menu), 7);
+  EXPECT_TRUE(menu.actions().contains(window_.delete_annotation_action()));
 }
 
 }  // namespace

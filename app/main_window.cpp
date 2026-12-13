@@ -329,6 +329,7 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
           [this](const std::vector<int>& pages) { delete_pages(pages); });
   connect(thumbnail_panel_, &ThumbnailPanel::context_menu_requested, this,
           &MainWindow::on_thumbnail_context_menu);
+  connect(view_, &DocumentView::context_menu_requested, this, &MainWindow::on_view_context_menu);
   connect(outline_panel_, &OutlinePanel::item_activated, this, &MainWindow::on_outline_item);
   connect(outline_panel_, &OutlinePanel::add_requested, this, &MainWindow::add_bookmark);
   connect(outline_panel_, &OutlinePanel::remove_requested, this, &MainWindow::remove_bookmarks);
@@ -3243,6 +3244,49 @@ void MainWindow::on_thumbnail_context_menu(const QPoint& global_pos,
     insert_pages_from(path, after);
   });
   for (QAction* action : {del, cw, ccw, ins_before, ins_after}) action->setEnabled(enabled);
+  menu.exec(global_pos);
+}
+
+void MainWindow::populate_view_menu(QMenu* menu) {
+  // 자주 쓰는 것만 위에 (7개 이하), 나머지는 "더 보기" 아래로
+  QList<QAction*> primary;
+  QList<QAction*> more;
+  if (view_->has_selection()) {
+    primary = {copy_action_, markup_selection_actions_[0], markup_selection_actions_[1],
+               markup_selection_actions_[2], nullptr, select_all_action_};
+    more = {zoom_in_action_, zoom_out_action_, fit_width_action_, fit_page_action_};
+  } else if (view_->selected_annotation().has_value()) {
+    selection_color_action_->setIcon(color_button_->icon());
+    primary = {selection_color_action_, opacity_menu_->menuAction(), width_menu_->menuAction(),
+               nullptr, delete_annotation_action_};
+    more = {select_all_action_, zoom_in_action_, zoom_out_action_, fit_width_action_,
+            fit_page_action_};
+  } else {
+    primary = {select_all_action_, nullptr, zoom_in_action_, zoom_out_action_, fit_width_action_,
+               fit_page_action_, nullptr, rotate_cw_action_, rotate_ccw_action_};
+    more = {full_screen_action_, print_action_};
+  }
+  for (QAction* action : primary) {
+    if (action == nullptr) {
+      menu->addSeparator();
+    } else {
+      menu->addAction(action);
+    }
+  }
+  if (!more.isEmpty()) {
+    menu->addSeparator();
+    QMenu* sub = menu->addMenu(tr("More"));
+    sub->setObjectName(QStringLiteral("view_menu_more"));
+    sub->addActions(more);
+  }
+}
+
+void MainWindow::on_view_context_menu(const QPoint& global_pos) {
+  if (!view_->has_document()) return;
+  if (selection_toolbar_ != nullptr) selection_toolbar_->hide();  // 메뉴와 겹치지 않게
+  QMenu menu(this);
+  menu.setObjectName(QStringLiteral("view_menu"));
+  populate_view_menu(&menu);
   menu.exec(global_pos);
 }
 
