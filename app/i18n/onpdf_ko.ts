@@ -43,6 +43,21 @@
     </message>
 </context>
 <context>
+    <name>onpdf::app::CommandPalette</name>
+    <message>
+        <source>Commands</source>
+        <translation>명령</translation>
+    </message>
+    <message>
+        <source>Type a command</source>
+        <translation>명령 이름 입력 (초성도 됩니다)</translation>
+    </message>
+    <message>
+        <source>No matching commands</source>
+        <translation>맞는 명령이 없습니다</translation>
+    </message>
+</context>
+<context>
     <name>onpdf::app::DocumentSecurityDialog</name>
     <message>
         <source>Document Security</source>
@@ -285,6 +300,14 @@
     <message>
         <source>&amp;Preferences...</source>
         <translation>설정(&amp;P)...</translation>
+    </message>
+    <message>
+        <source>Co&amp;mmand Palette...</source>
+        <translation>명령 팔레트(&amp;M)...</translation>
+    </message>
+    <message>
+        <source>Find and run any menu or toolbar command by name</source>
+        <translation>메뉴와 도구 막대의 명령을 이름으로 찾아 실행합니다</translation>
     </message>
     <message>
         <source>&amp;Page</source>
