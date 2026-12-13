@@ -2291,6 +2291,34 @@ The current file was not changed.</source>
         <source>Original (saved file)</source>
         <translation>원본 (저장된 파일)</translation>
     </message>
+    <message>
+        <source>Copy S&amp;tyle</source>
+        <translation>서식 복사(&amp;T)</translation>
+    </message>
+    <message>
+        <source>Copy the selected annotation&apos;s color, opacity and line width</source>
+        <translation>고른 주석의 색·불투명도·선 두께를 복사합니다</translation>
+    </message>
+    <message>
+        <source>Paste Styl&amp;e</source>
+        <translation>서식 붙여넣기(&amp;E)</translation>
+    </message>
+    <message>
+        <source>Apply the copied style to the selected annotation</source>
+        <translation>복사한 서식을 고른 주석에 입힙니다</translation>
+    </message>
+    <message>
+        <source>Paste Style</source>
+        <translation>서식 붙여넣기</translation>
+    </message>
+    <message>
+        <source>Copied the style. Select another annotation and paste it</source>
+        <translation>서식을 복사했습니다. 다른 주석을 골라 붙여 넣으세요</translation>
+    </message>
+    <message>
+        <source>Copied the opacity and line width (this annotation&apos;s color cannot be read). Select another annotation and paste it</source>
+        <translation>불투명도와 선 두께를 복사했습니다 (이 주석의 색은 읽을 수 없습니다). 다른 주석을 골라 붙여 넣으세요</translation>
+    </message>
 </context>
 <context>
     <name>onpdf::app::OutlinePanel</name>

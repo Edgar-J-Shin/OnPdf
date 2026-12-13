@@ -7,6 +7,8 @@
 #include "onpdf/edit/command.h"
 
 #include <cstdint>
+#include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -95,6 +97,8 @@ class SetAnnotationBorderWidthCommand final : public Command {
   [[nodiscard]] bool recreated() const noexcept {
     return recreated_;
   }  // /BS 주석이라 다시 만들었다
+  // 실행 뒤 이 주석을 가리키는 id (NM 없는 주석은 첫 실행에서 NM 이 붙는다)
+  [[nodiscard]] const std::string& annotation_id() const noexcept { return annotation_id_; }
 
  private:
   int page_;
@@ -139,6 +143,31 @@ class MoveAnnotationCommand final : public Command {
   std::string annotation_id_;
   Point delta_;
   bool keyboard_;
+  bool executed_ = false;
+};
+
+// 서식 붙여넣기 (#319): 다른 주석에서 복사한 색·불투명도·선 두께를 한 단계로 입힌다. 색을 모르면
+// (AP 가 있어 /C 를 못 읽은 원본) 불투명도만 입힌다. 두께 → 색(또는 불투명도) 순서로 하위 Command
+// 를 돌리고(두께가 주석을 다시 만들 수 있어 그 뒤의 id 를 쓴다), 취소는 반대 순서. 어느 하나가
+// 실패하면 앞의 것을 되돌린다. 둘 다 없으면 kInvalidArgument
+class SetAnnotationStyleCommand final : public Command {
+ public:
+  SetAnnotationStyleCommand(int page, std::string id, std::optional<engine::Color> color,
+                            std::optional<std::uint8_t> alpha, std::optional<double> border_width);
+  ~SetAnnotationStyleCommand() override;
+  [[nodiscard]] std::string_view id() const noexcept override { return "set_annotation_style"; }
+  Result<engine::ChangeSet> execute(engine::EditableDocument& doc) override;
+  Result<engine::ChangeSet> undo(engine::EditableDocument& doc) override;
+
+ private:
+  int page_;
+  std::string annotation_id_;
+  std::optional<engine::Color> color_;
+  std::optional<std::uint8_t> alpha_;
+  std::optional<double> width_;
+  std::unique_ptr<SetAnnotationBorderWidthCommand> width_command_;
+  std::unique_ptr<SetAnnotationColorCommand> color_command_;
+  std::unique_ptr<SetAnnotationOpacityCommand> opacity_command_;
   bool executed_ = false;
 };
 

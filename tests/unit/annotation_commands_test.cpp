@@ -182,6 +182,40 @@ TEST(SetAnnotationBorderWidthCommand, BsAnnotationIsRecreatedOnFake) {
   EXPECT_FLOAT_EQ(doc.annotation(0, *id)->snap.border_width, 4.0f);
 }
 
+// 서식 붙여넣기 (#319): 두께와 색(알파 포함)을 한 단계로, 취소도 한 번에
+TEST(SetAnnotationStyleCommand, AppliesWidthAndColorAsOneStep) {
+  FakeDocument doc({{612, 792}});
+  auto id = doc.add_annotation(0, square({10, 10, 100, 50}, 2.0));
+  ASSERT_TRUE(id);
+  const engine::Color before = doc.annotation(0, *id)->snap.color;
+  SetAnnotationStyleCommand cmd(0, *id, engine::Color{0, 0, 255, 255}, std::uint8_t{128}, 8.0);
+  EXPECT_EQ(cmd.id(), "set_annotation_style");
+  ASSERT_TRUE(cmd.execute(doc));
+  EXPECT_EQ(doc.annotation(0, *id)->snap.color, (engine::Color{0, 0, 255, 128}));
+  EXPECT_FLOAT_EQ(doc.annotation(0, *id)->snap.border_width, 8.0f);
+  ASSERT_TRUE(cmd.undo(doc));
+  EXPECT_EQ(doc.annotation(0, *id)->snap.color, before);
+  EXPECT_FLOAT_EQ(doc.annotation(0, *id)->snap.border_width, 2.0f);
+  ASSERT_TRUE(cmd.execute(doc));
+  EXPECT_EQ(doc.annotation(0, *id)->snap.color.b, 255);
+  EXPECT_FLOAT_EQ(doc.annotation(0, *id)->snap.border_width, 8.0f);
+  // 색만 (마크업은 두께가 없다)
+  auto mark = doc.add_annotation(0, highlight({10, 100, 100, 12}));
+  ASSERT_TRUE(mark);
+  SetAnnotationStyleCommand color_only(0, *mark, engine::Color{0, 255, 0, 64}, std::nullopt,
+                                       std::nullopt);
+  ASSERT_TRUE(color_only.execute(doc));
+  EXPECT_EQ(doc.annotation(0, *mark)->snap.color, (engine::Color{0, 255, 0, 64}));
+  // 색을 모르는 원본: 불투명도만 (RGB 는 그대로)
+  SetAnnotationStyleCommand alpha_only(0, *mark, std::nullopt, std::uint8_t{200}, std::nullopt);
+  ASSERT_TRUE(alpha_only.execute(doc));
+  EXPECT_EQ(doc.annotation(0, *mark)->snap.color, (engine::Color{0, 255, 0, 200}));
+  ASSERT_TRUE(alpha_only.undo(doc));
+  EXPECT_EQ(doc.annotation(0, *mark)->snap.color.a, 64);
+  SetAnnotationStyleCommand nothing(0, *mark, std::nullopt, std::nullopt, std::nullopt);
+  EXPECT_FALSE(nothing.execute(doc));
+}
+
 TEST(SetAnnotationOpacityCommand, ExecuteUndoRedoOnFake) {
   FakeDocument doc({{612, 792}});
   auto id = doc.add_annotation(0, highlight({10, 10, 100, 12}));

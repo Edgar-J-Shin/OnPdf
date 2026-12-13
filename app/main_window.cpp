@@ -102,6 +102,7 @@
 #include <QUrl>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <memory>
 #include <optional>
@@ -898,6 +899,7 @@ QString MainWindow::command_label(std::string_view id) const {
   if (id == "form_check" || id == "form_choice") return tr("Choose Form Option");
   if (id == "set_annotation_border_width") return tr("Change Line Width");
   if (id == "set_annotation_opacity") return tr("Change Opacity");
+  if (id == "set_annotation_style") return tr("Paste Style");
   if (id == "remove_annotation") return tr("Delete Annotation");
   if (id == "move_annotation") return tr("Move Annotation");
   if (id == "set_annotation_color") return tr("Change Annotation Color");
@@ -1026,6 +1028,12 @@ void MainWindow::update_edit_actions() {
   }
   for (QAction* action : markup_selection_actions_) {
     if (action != nullptr) action->setEnabled(idle && can_annotate && view_->has_selection());
+  }
+  {
+    const auto annot = view_->selected_annotation();
+    copy_style_action_->setEnabled(annot.has_value());
+    paste_style_action_->setEnabled(annotation_edits_allowed_ && copied_style_.has_value() &&
+                                    annot.has_value() && annot->editable);
   }
   delete_annotation_action_->setEnabled(
       (annotation_edits_allowed_ && view_->selected_annotation().has_value()) ||
@@ -1581,6 +1589,20 @@ void MainWindow::build_annotation_ui() {
   delete_annotation_action_->setStatusTip(tr("Delete the selected annotation (Delete)"));
   delete_annotation_action_->setEnabled(false);
   menu->addAction(delete_annotation_action_);
+  // 서식 스포이트 (#319): 주석의 색·불투명도·두께를 다른 주석으로
+  copy_style_action_ =
+      menu->addAction(tr("Copy S&tyle"), this, [this] { copy_annotation_style(); });
+  copy_style_action_->setObjectName(QStringLiteral("copy_annotation_style"));
+  copy_style_action_->setShortcut(QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_C));
+  copy_style_action_->setStatusTip(
+      tr("Copy the selected annotation's color, opacity and line width"));
+  copy_style_action_->setEnabled(false);
+  paste_style_action_ =
+      menu->addAction(tr("Paste Styl&e"), this, [this] { paste_annotation_style(); });
+  paste_style_action_->setObjectName(QStringLiteral("paste_annotation_style"));
+  paste_style_action_->setShortcut(QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_V));
+  paste_style_action_->setStatusTip(tr("Apply the copied style to the selected annotation"));
+  paste_style_action_->setEnabled(false);
   menu->addSeparator();
   // 리댁션 (#207): 표시 → 적용
   annotation_toolbar_->addSeparator();
@@ -1629,9 +1651,9 @@ void MainWindow::build_annotation_ui() {
     if (const auto annot = view_->selected_annotation())
       on_annotation_edit_requested(view_->selected_annotation_page(), *annot);
   });
-  properties_panel_->set_actions({selection_color_action_, opacity_menu_->menuAction(),
-                                  width_menu_->menuAction(), edit_note_action_,
-                                  delete_annotation_action_});
+  properties_panel_->set_actions(
+      {selection_color_action_, opacity_menu_->menuAction(), width_menu_->menuAction(),
+       copy_style_action_, paste_style_action_, edit_note_action_, delete_annotation_action_});
   undo_notice_ = new UndoNotice(view_->viewport());
   connect(undo_notice_, &UndoNotice::undo_requested, this, [this] {
     // 안내 뒤에 다른 편집이 있었으면 그것을 되돌리지 않는다
@@ -2961,6 +2983,38 @@ bool MainWindow::delete_selected_annotation() {
   return true;
 }
 
+bool MainWindow::copy_annotation_style() {
+  const auto selected = view_->selected_annotation();
+  if (!selected) return false;
+  CopiedStyle style;
+  if (selected->has_color) style.color = selected->color;
+  style.alpha =
+      static_cast<std::uint8_t>(std::clamp(selected->opacity, 0.0f, 1.0f) * 255.0f + 0.5f);
+  if (engine::has_border_width(selected->kind) && selected->has_border &&
+      selected->border_width > 0.0f)
+    style.border_width = selected->border_width;
+  copied_style_ = style;
+  update_edit_actions();
+  show_transient(style.color ? tr("Copied the style. Select another annotation and paste it")
+                             : tr("Copied the opacity and line width (this annotation's color "
+                                  "cannot be read). Select another annotation and paste it"));
+  return true;
+}
+
+bool MainWindow::paste_annotation_style() {
+  const auto selected = view_->selected_annotation();
+  if (!selected || !copied_style_ || !paste_style_action_->isEnabled()) return false;
+  if (!warn_signature_once()) return false;
+  const CopiedStyle& style = *copied_style_;
+  std::optional<double> width;
+  if (style.border_width && engine::has_border_width(selected->kind) &&
+      !(selected->has_border && std::abs(selected->border_width - *style.border_width) < 0.01))
+    width = style.border_width;
+  return edit_->run(std::make_shared<edit::SetAnnotationStyleCommand>(
+      view_->selected_annotation_page(), selected->id, style.color,
+      std::optional<std::uint8_t>(style.alpha), width));
+}
+
 void MainWindow::on_annotation_edit_requested(int page, const engine::AnnotationInfo& info) {
   if (!annotation_edits_allowed_ || info.kind != engine::AnnotationKind::kText) return;
   AnnotationDialog dialog(tr("Edit Note"), QString::fromStdString(info.contents), this);
@@ -3536,8 +3590,14 @@ void MainWindow::populate_view_menu(QMenu* menu) {
     more = {zoom_in_action_, zoom_out_action_, fit_width_action_, fit_page_action_};
   } else if (view_->selected_annotation().has_value()) {
     selection_color_action_->setIcon(color_button_->icon());
-    primary = {selection_color_action_, opacity_menu_->menuAction(), width_menu_->menuAction(),
-               nullptr, delete_annotation_action_};
+    primary = {selection_color_action_,
+               opacity_menu_->menuAction(),
+               width_menu_->menuAction(),
+               nullptr,
+               copy_style_action_,
+               paste_style_action_,
+               nullptr,
+               delete_annotation_action_};
     more = {select_all_action_, zoom_in_action_, zoom_out_action_, fit_width_action_,
             fit_page_action_};
   } else {
