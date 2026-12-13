@@ -1991,6 +1991,10 @@ Save a repaired copy? The original file is not changed.</source>
             <numerusform>저장 안 된 변경 %n개</numerusform>
         </translation>
     </message>
+    <message>
+        <source>&amp;Full Screen</source>
+        <translation>전체 화면(&amp;F)</translation>
+    </message>
 </context>
 <context>
     <name>onpdf::app::OutlinePanel</name>
@@ -2749,6 +2753,13 @@ Save a repaired copy? The original file is not changed.</source>
     <message>
         <source>Cannot display</source>
         <translation>표시 불가</translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::ViewControlBar</name>
+    <message>
+        <source>Zoom level</source>
+        <translation>배율</translation>
     </message>
 </context>
 </TS>

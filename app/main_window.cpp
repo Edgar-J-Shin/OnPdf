@@ -43,6 +43,7 @@
 #include "settings_dialog.h"
 #include "structure_options_dialog.h"
 #include "thumbnail_panel.h"
+#include "view_control_bar.h"
 #include <QAbstractButton>
 #include <QAction>
 #include <QActionGroup>
@@ -178,6 +179,14 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   });
   connect(structure_job_, &StructureJob::finished, this, &MainWindow::on_structure_finished);
   build_menus();
+  view_bar_ = new ViewControlBar({zoom_out_action_, zoom_in_action_, fit_width_action_,
+                                  fit_page_action_, full_screen_action_},
+                                 this);
+  statusBar()->addPermanentWidget(view_bar_);
+  connect(view_bar_, &ViewControlBar::zoom_requested, this, [this](double zoom) {
+    if (view_->has_document()) view_->set_zoom(zoom);
+  });
+  update_view_controls();  // 문서 없음: 배율 동작을 끄고 시작한다
   build_annotation_ui();
   connect(edit_, &EditController::document_changed, this, &MainWindow::on_document_changed);
   connect(view_, &DocumentView::markup_requested, this, &MainWindow::on_markup_requested);
@@ -443,15 +452,33 @@ void MainWindow::build_menus() {
   page_decorations_action_->setEnabled(false);
 
   QMenu* view = menuBar()->addMenu(tr("&View"));
-  view->addAction(tr("Fit &Width"), design::shortcut(design::Shortcut::kFitWidth), this,
-                  [this] { view_->set_zoom_mode(ZoomMode::kFitWidth); });
-  view->addAction(tr("Fit &Page"), design::shortcut(design::Shortcut::kFitPage), this,
-                  [this] { view_->set_zoom_mode(ZoomMode::kFitPage); });
+  // 맞춤 두 동작은 지금 맞춤 방식을 체크로 보인다 (직접 배율이면 둘 다 꺼짐, update_view_controls)
+  fit_width_action_ = view->addAction(design::glyph_icon(design::Glyph::kFitWidth), tr("Fit &Width"),
+                                      design::shortcut(design::Shortcut::kFitWidth), this,
+                                      [this] { view_->set_zoom_mode(ZoomMode::kFitWidth); });
+  fit_width_action_->setObjectName(QStringLiteral("fit_width"));
+  fit_width_action_->setCheckable(true);
+  fit_page_action_ = view->addAction(design::glyph_icon(design::Glyph::kFitPage), tr("Fit &Page"),
+                                     design::shortcut(design::Shortcut::kFitPage), this,
+                                     [this] { view_->set_zoom_mode(ZoomMode::kFitPage); });
+  fit_page_action_->setObjectName(QStringLiteral("fit_page"));
+  fit_page_action_->setCheckable(true);
   view->addAction(tr("&Actual Size"), design::shortcut(design::Shortcut::kActualSize), this,
                   [this] { view_->set_zoom(1.0); });
   view->addSeparator();
-  view->addAction(tr("Zoom &In"), QKeySequence::ZoomIn, this, [this] { view_->zoom_in(); });
-  view->addAction(tr("Zoom &Out"), QKeySequence::ZoomOut, this, [this] { view_->zoom_out(); });
+  zoom_in_action_ = view->addAction(design::glyph_icon(design::Glyph::kZoomIn), tr("Zoom &In"),
+                                    QKeySequence::ZoomIn, this, [this] { view_->zoom_in(); });
+  zoom_in_action_->setObjectName(QStringLiteral("zoom_in"));
+  zoom_out_action_ = view->addAction(design::glyph_icon(design::Glyph::kZoomOut), tr("Zoom &Out"),
+                                     QKeySequence::ZoomOut, this, [this] { view_->zoom_out(); });
+  zoom_out_action_->setObjectName(QStringLiteral("zoom_out"));
+  view->addSeparator();
+  // 전체 화면 (UX 계획 2단계): Windows F11, macOS ⌃⌘F — Qt 표준 키가 플랫폼 관례를 안다
+  full_screen_action_ =
+      view->addAction(design::glyph_icon(design::Glyph::kFullScreen), tr("&Full Screen"),
+                      QKeySequence::FullScreen, this, [this](bool on) { set_full_screen(on); });
+  full_screen_action_->setObjectName(QStringLiteral("full_screen"));
+  full_screen_action_->setCheckable(true);
   view->addSeparator();
   sidebar_action_ =
       view->addAction(tr("&Sidebar"), design::shortcut(design::Shortcut::kToggleSidebar), this,
@@ -699,6 +726,7 @@ QString MainWindow::command_label(std::string_view id) const {
 
 void MainWindow::update_title() {
   update_save_state();
+  update_view_controls();
   if (!session_.has_document()) {
     setWindowTitle(design::window_title(QString()));
     design::set_window_document(*this, QString());
@@ -4206,7 +4234,37 @@ void MainWindow::on_zoom_changed(double) {
                                                          : ZoomKind::kFitWidth,
                              view_->zoom());
   }
+  update_view_controls();
   refresh_status();
+}
+
+void MainWindow::update_view_controls() {
+  if (view_bar_ == nullptr) return;
+  const bool has = session_.has_document() && view_->has_document();
+  for (QAction* action : {zoom_in_action_, zoom_out_action_, fit_width_action_, fit_page_action_})
+    action->setEnabled(has);
+  fit_width_action_->setChecked(has && view_->zoom_mode() == ZoomMode::kFitWidth);
+  fit_page_action_->setChecked(has && view_->zoom_mode() == ZoomMode::kFitPage);
+  view_bar_->set_zoom(view_->zoom(), has);
+}
+
+void MainWindow::set_full_screen(bool on) {
+  if (on == isFullScreen()) return;
+  if (on) {
+    maximized_before_full_screen_ = isMaximized();
+    showFullScreen();
+  } else if (maximized_before_full_screen_) {
+    showMaximized();
+  } else {
+    showNormal();
+  }
+}
+
+void MainWindow::changeEvent(QEvent* event) {
+  QMainWindow::changeEvent(event);
+  // macOS 초록 단추·Esc 처럼 메뉴 밖에서 전체 화면을 나가도 체크가 따라간다
+  if (event->type() == QEvent::WindowStateChange && full_screen_action_ != nullptr)
+    full_screen_action_->setChecked(isFullScreen());
 }
 
 // ---------------------------------------------------------------- 설정 (#129)
