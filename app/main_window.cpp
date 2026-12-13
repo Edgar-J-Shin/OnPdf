@@ -148,6 +148,9 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   sidebar_->addTab(annotation_panel_, tr("Annotations"));
   connect(annotation_panel_, &AnnotationPanel::annotation_activated, this,
           &MainWindow::on_annotation_listed);
+  connect(sidebar_, &QTabWidget::currentChanged, this, [this](int index) {
+    if (sidebar_->widget(index) == annotation_panel_) annotation_panel_->tab_shown();
+  });
   sidebar_->setMinimumWidth(140);
   sidebar_->setMaximumWidth(400);
   splitter_ = new QSplitter(Qt::Horizontal, this);

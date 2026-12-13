@@ -35,6 +35,8 @@ class AnnotationPanel : public QWidget {
   void invalidate_pages(const std::vector<int>& pages);
   // 쪽 수·순서가 바뀌었다: 전부 다시 읽는다
   void reset_pages();
+  // 사이드바에서 이 탭이 앞으로 왔다 (창이 아직 안 보여 showEvent 가 없을 때도 읽게)
+  void tab_shown() { request_more(); }
 
   // 테스트용
   [[nodiscard]] QTreeWidget* tree() const noexcept { return tree_; }
