@@ -190,6 +190,13 @@ Save a repaired copy? The original file is not changed.</numerusform>
             <numerusform>Deleted %n pages</numerusform>
         </translation>
     </message>
+    <message numerus="yes">
+        <source>Saved %n page(s) to %1.</source>
+        <translation>
+            <numerusform>Saved %n page to %1.</numerusform>
+            <numerusform>Saved %n pages to %1.</numerusform>
+        </translation>
+    </message>
 </context>
 <context>
     <name>onpdf::app::OutlinePanel</name>

@@ -34,6 +34,14 @@ namespace onpdf::engine {
     const std::vector<std::filesystem::path>& outputs, const OutputSecurity& security = {},
     const ProgressFn& progress = {}, std::vector<std::string>* warnings = nullptr);
 
+// 쪽 추출 (#313): ranges 의 쪽을 차례로 output 하나로. 보안 규칙은 분할과 같다
+[[nodiscard]] Result<SaveResult> extract_pages_safely(const StructureInput& input,
+                                                      const std::vector<PageRange>& ranges,
+                                                      const std::filesystem::path& output,
+                                                      const OutputSecurity& security = {},
+                                                      const ProgressFn& progress = {},
+                                                      std::vector<std::string>* warnings = nullptr);
+
 // 복구 저장 (#281): 손상 입력을 qpdf 복구 재작성으로 깨끗한 사본으로. 현재 문서·원본을 바꾸지
 // 않는다. output 은 input 과 달라야 한다(제자리 복구 없음, kInvalidArgument). kCopy 는 rewrite 의
 // "보안 미지정 = 입력 암호화 유지" 로 매핑되므로 copy_from 은 input 자신이어야 한다(아니면

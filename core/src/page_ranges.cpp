@@ -125,6 +125,22 @@ std::string output_name(std::string_view pattern, int index, int total, PageRang
   return name;
 }
 
+std::vector<PageRange> ranges_from_pages(std::vector<int> pages) {
+  std::sort(pages.begin(), pages.end());
+  pages.erase(std::unique(pages.begin(), pages.end()), pages.end());
+  std::vector<PageRange> ranges;
+  for (int page : pages) {
+    if (page < 0) continue;
+    const int one_based = page + 1;
+    if (!ranges.empty() && ranges.back().last + 1 == one_based) {
+      ranges.back().last = one_based;
+    } else {
+      ranges.push_back({one_based, one_based});
+    }
+  }
+  return ranges;
+}
+
 std::string range_text(PageRange range) {
   return range.first == range.last ? std::to_string(range.first)
                                    : std::to_string(range.first) + "-" + std::to_string(range.last);

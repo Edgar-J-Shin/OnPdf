@@ -254,6 +254,12 @@ class QpdfTools {
                                                  const std::filesystem::path& output,
                                                  const ProgressFn& progress = {},
                                                  const OutputSecurity& security = {});
+  // input 의 여러 범위를 차례로 output 하나로 (쪽 추출). 범위가 비거나 잘못되면 kInvalidArgument
+  [[nodiscard]] static Result<JobReport> extract(const StructureInput& input,
+                                                 const std::vector<PageRange>& ranges,
+                                                 const std::filesystem::path& output,
+                                                 const ProgressFn& progress = {},
+                                                 const OutputSecurity& security = {});
   // 구조 검사. 경고(손상 복구 등)는 성공으로 보고 report.warnings 에 담는다. 오류는 kJobFailed
   [[nodiscard]] static Result<JobReport> check(const std::filesystem::path& file,
                                                std::string_view password = {});

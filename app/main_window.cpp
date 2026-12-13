@@ -521,6 +521,12 @@ void MainWindow::build_menus() {
   page->addSeparator();
   insert_pages_action_ =
       page->addAction(tr("&Insert Pages from File..."), this, &MainWindow::on_insert_pages_action);
+  // 쪽 추출 (#313): 고른 쪽만 새 PDF 로 (원본 불변)
+  extract_pages_action_ = page->addAction(tr("E&xtract Pages..."), this,
+                                          [this] { on_extract_pages_action(target_pages()); });
+  extract_pages_action_->setObjectName(QStringLiteral("extract_pages"));
+  extract_pages_action_->setStatusTip(tr("Save the selected pages as a new PDF"));
+  extract_pages_action_->setEnabled(false);
   page->addSeparator();
   // 쪽 꾸밈 (#260): 쪽 번호·머리말·꼬리말·워터마크
   page_decorations_action_ = page->addAction(tr("Page Numbers, Headers && &Watermark..."), this,
@@ -598,6 +604,7 @@ void MainWindow::build_menus() {
   page_toolbar_->addSeparator();
   page_toolbar_->addAction(delete_pages_action_);
   page_toolbar_->addAction(insert_pages_action_);
+  page_toolbar_->addAction(extract_pages_action_);
   page_toolbar_->addSeparator();
   page_toolbar_->addAction(move_up_action_);
   page_toolbar_->addAction(move_down_action_);
@@ -1084,6 +1091,7 @@ void MainWindow::update_edit_actions() {
   }
   const bool structure_busy = structure_job_ != nullptr && structure_job_->active();
   split_action_->setEnabled(has_pages && !structure_busy);
+  extract_pages_action_->setEnabled(has_pages && !structure_busy);
   merge_action_->setEnabled(!structure_busy);
   start_page_->set_merge_enabled(!structure_busy);
   // 복구(#281)는 디스크 파일을 읽는다 — 쪽이 없어도(0쪽) 시도할 수 있다
@@ -3212,6 +3220,64 @@ void MainWindow::prompt_repair() {
                                                session_.password().toStdString()}));
 }
 
+void MainWindow::on_extract_pages_action(std::vector<int> pages) {
+  if (!extract_pages_action_->isEnabled() || !session_.has_document() || pages.empty()) return;
+  // 추출은 디스크의 파일을 읽는다: 수정됐으면 먼저 저장할지 묻는다 (분할과 같다)
+  if (document_modified() || !view_->redaction_marks().empty()) {
+    maybe_save([this, pages] { prompt_extract(pages); });
+    return;
+  }
+  prompt_extract(pages);
+}
+
+void MainWindow::prompt_extract(const std::vector<int>& pages) {
+  if (!session_.has_document() || pages.empty()) return;
+  const int count = session_.handle().info().page_count;
+  std::vector<int> valid;
+  for (int page : pages) {
+    if (page >= 0 && page < count) valid.push_back(page);
+  }
+  if (valid.empty()) return;
+  const QFileInfo source(session_.path());
+  const QString name = tr("%1 (pages).pdf").arg(source.completeBaseName());
+  const QString output = QFileDialog::getSaveFileName(
+      this, tr("Extract Pages"),
+      QDir(start_dir(DirKind::kSplit, source.absolutePath())).filePath(name),
+      tr("PDF documents (*.pdf)"));
+  if (output.isEmpty()) return;
+  remember_dir(DirKind::kSplit, output);
+  extract_pages(valid, output);
+}
+
+bool MainWindow::extract_pages(const std::vector<int>& pages, const QString& output) {
+  if (!session_.has_document() || output.isEmpty() || structure_job_->active()) return false;
+  const std::vector<PageRange> ranges = onpdf::ranges_from_pages(pages);
+  if (ranges.empty() || ranges.back().last > session_.handle().info().page_count) return false;
+  const engine::StructureInput input{onpdf::path_from_utf8(session_.path().toUtf8().toStdString()),
+                                     session_.password().toStdString()};
+  const auto out = onpdf::path_from_utf8(output.toUtf8().toStdString());
+  std::error_code ec;
+  if (std::filesystem::exists(out, ec) && std::filesystem::equivalent(out, input.path, ec)) {
+    show_transient(tr("The extracted pages must be saved to a different file from the original"));
+    return false;
+  }
+  // 원본 보안 그대로 (평문 원본이면 결과도 평문). 권한 암호 없이 연 암호 문서도 된다
+  engine::OutputSecurity security = engine::OutputSecurity::copy(input.path, input.password);
+  structure_kind_ = StructureKind::kExtract;
+  structure_outputs_ = {out};
+  structure_folder_ = QFileInfo(output).absolutePath();
+  show_structure_progress(tr("Extracting pages…"));
+  const bool started =
+      structure_job_->start([input, ranges, out, security = std::move(security)](
+                                const engine::ProgressFn& progress) -> StructureJob::Outcome {
+        auto saved = engine::extract_pages_safely(input, ranges, out, security, progress);
+        if (!saved) return std::unexpected(saved.error());
+        return std::vector<engine::SaveResult>{*saved};
+      });
+  update_edit_actions();
+  return started;
+}
+
 bool MainWindow::repair_document(const QString& output, engine::OutputSecurity security) {
   if (!session_.has_document() || output.isEmpty() || structure_job_->active()) return false;
   const engine::StructureInput input{onpdf::path_from_utf8(session_.path().toUtf8().toStdString()),
@@ -3304,9 +3370,10 @@ void MainWindow::on_structure_finished(bool cancelled) {
   merge_password_attempts_ = 0;
   merge_password_alternates_.clear();
   if (!outcome) {
-    const QString title = kind == StructureKind::kMerge    ? tr("Could not merge")
-                          : kind == StructureKind::kRepair ? tr("Could not repair")
-                                                           : tr("Could not split");
+    const QString title = kind == StructureKind::kMerge     ? tr("Could not merge")
+                          : kind == StructureKind::kRepair  ? tr("Could not repair")
+                          : kind == StructureKind::kExtract ? tr("Could not extract pages")
+                                                            : tr("Could not split");
     // 복구(#281)는 원본 불변을 함께 못박는다 — 복구로도 못 여는 입력(kInvalidFormat)이 대표 사례
     const QString body =
         kind == StructureKind::kRepair
@@ -3323,6 +3390,25 @@ void MainWindow::on_structure_finished(bool cancelled) {
     // 보안을 걸었으면 그 암호로 바로 연다 — 방금 정한 암호를 다시 묻지 않는다 (#195)
     open_file(QString::fromStdString(onpdf::path_to_utf8(outputs.front())),
               QString::fromStdString(pending_merge_security_.reopen_password()));
+    return;
+  }
+  if (kind == StructureKind::kExtract && !outputs.empty()) {  // (#313) 새 파일을 열지 묻는다
+    const int pages =
+        engine::QpdfTools::page_count(outputs.front(), session_.password().toStdString())
+            .value_or(0);
+    QMessageBox box(
+        QMessageBox::Information, tr("Extract Pages"),
+        tr("Saved %n page(s) to %1.", nullptr, pages)
+            .arg(QString::fromStdString(onpdf::path_to_utf8(outputs.front().filename()))),
+        QMessageBox::NoButton, this);
+    box.setObjectName(QStringLiteral("extract_done"));
+    QPushButton* open_new = box.addButton(tr("Open File"), QMessageBox::AcceptRole);
+    box.addButton(tr("OK"), QMessageBox::RejectRole);
+    box.setDefaultButton(open_new);
+    box.exec();
+    if (box.clickedButton() == open_new) {
+      open_file(QString::fromStdString(onpdf::path_to_utf8(outputs.front())), session_.password());
+    }
     return;
   }
   if (kind == StructureKind::kRepair) {  // (#281) 사본을 열지 묻는다 — 보던 문서의 맥락 보존
@@ -3388,6 +3474,10 @@ void MainWindow::on_thumbnail_context_menu(const QPoint& global_pos,
     insert_pages_from(path, after);
   });
   for (QAction* action : {del, cw, ccw, ins_before, ins_after}) action->setEnabled(enabled);
+  menu.addSeparator();
+  QAction* extract = menu.addAction(tr("Extract Pages..."), this,
+                                    [this, pages] { on_extract_pages_action(pages); });
+  extract->setEnabled(extract_pages_action_->isEnabled());
   menu.exec(global_pos);
 }
 

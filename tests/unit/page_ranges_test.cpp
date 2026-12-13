@@ -50,5 +50,13 @@ TEST(PageRanges, OutputNames) {
   EXPECT_EQ(range_text({3, 7}), "3-7");
 }
 
+// 쪽 추출 (#313): 고른 쪽(0 기준)을 이어진 범위로 묶는다
+TEST(PageRanges, RangesFromPagesGroupsRuns) {
+  EXPECT_EQ(ranges_from_pages({5, 0, 2, 1, 2}), (std::vector<PageRange>{{1, 3}, {6, 6}}));
+  EXPECT_EQ(ranges_from_pages({7}), (std::vector<PageRange>{{8, 8}}));
+  EXPECT_TRUE(ranges_from_pages({}).empty());
+  EXPECT_EQ(ranges_from_pages({-1, 3}), (std::vector<PageRange>{{4, 4}}));
+}
+
 }  // namespace
 }  // namespace onpdf

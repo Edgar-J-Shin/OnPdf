@@ -219,6 +219,10 @@ class MainWindow : public QMainWindow {
   // 복구 저장 (#281): 현재 문서(디스크 파일)를 qpdf 복구 재작성으로 깨끗한 사본에. 원본·현재 문서
   // 불변. kCopy 는 copy_from 을 비워 두면 현재 문서
   bool repair_document(const QString& output, engine::OutputSecurity security = {});
+  // 쪽 추출 (#313): 현재 문서(디스크 파일)의 pages(0 기준)를 차례로 output 하나로. 원본 불변.
+  // 결과 보안은 원본 그대로 (평문이면 평문)
+  bool extract_pages(const std::vector<int>& pages, const QString& output);
+  [[nodiscard]] QAction* extract_pages_action() const noexcept { return extract_pages_action_; }
   void session_open_for_test(const QString& path, const QString& password) {
     session_.open(path, password);
   }  // 암호 대화상자 우회
@@ -435,6 +439,8 @@ class MainWindow : public QMainWindow {
   void on_merge_action();
   void on_split_action();
   void prompt_split();
+  void on_extract_pages_action(std::vector<int> pages);
+  void prompt_extract(const std::vector<int>& pages);
   // 복구 저장 (#281): maybe_save → 서명 경고 → 보안 선택 → 저장 위치 → repair_document
   void on_repair_action();
   void prompt_repair();
@@ -601,6 +607,7 @@ class MainWindow : public QMainWindow {
   QAction* insert_pages_action_ = nullptr;
   QAction* merge_action_ = nullptr;
   QAction* split_action_ = nullptr;
+  QAction* extract_pages_action_ = nullptr;
   QAction* repair_action_ = nullptr;    // 복구 저장 (#281)
   QAction* security_action_ = nullptr;  // (#181)
   StructureJob* structure_job_ = nullptr;
@@ -611,7 +618,8 @@ class MainWindow : public QMainWindow {
     kNone,
     kMerge,
     kSplit,
-    kRepair
+    kRepair,
+    kExtract
   } structure_kind_ = StructureKind::kNone;
   QString structure_folder_;
   // 복구 저장 (#281): 작업 스레드가 채우는 경고 (finished 신호가 happens-before 를 보장) + 사본을
