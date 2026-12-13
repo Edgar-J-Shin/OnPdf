@@ -524,6 +524,33 @@ void MainWindow::build_menus() {
   dark_paper_action_->setStatusTip(
       tr("Show pages with inverted colors on screen only (printing and saving are unchanged)"));
   view->addSeparator();
+  // 작업 공간 (UX 계획 3단계): 도구 막대를 하는 일에 맞춰 줄인다. 메뉴의 도구는 늘 다 있다
+  {
+    QMenu* spaces = view->addMenu(tr("&Workspace"));
+    auto* group = new QActionGroup(this);
+    group->setExclusive(true);
+    const QString names[kWorkspaceCount] = {tr("&All Tools"), tr("&Reading"), tr("Re&viewing"),
+                                            tr("&Editing Content")};
+    const QString tips[kWorkspaceCount] = {
+        tr("Show every tool in the toolbar"), tr("Hide the annotation toolbar to read"),
+        tr("Show highlight, note, pen and shape tools"),
+        tr("Show text, image and redaction tools")};
+    const char* ids[kWorkspaceCount] = {"workspace_all", "workspace_read", "workspace_review",
+                                        "workspace_edit"};
+    for (int i = 0; i < kWorkspaceCount; ++i) {
+      QAction* a = group->addAction(names[i]);
+      a->setCheckable(true);
+      a->setChecked(i == 0);
+      a->setObjectName(QLatin1String(ids[i]));
+      a->setStatusTip(tips[i]);
+      connect(a, &QAction::triggered, this, [this, i](bool on) {
+        if (on) set_workspace(static_cast<Workspace>(i));
+      });
+      spaces->addAction(a);
+      workspace_actions_[i] = a;
+    }
+  }
+  view->addSeparator();
   sidebar_action_ =
       view->addAction(tr("&Sidebar"), design::shortcut(design::Shortcut::kToggleSidebar), this,
                       [this](bool checked) {
@@ -1267,6 +1294,13 @@ QString short_date(const std::string& pdf_date) {
 }  // namespace
 
 void MainWindow::build_annotation_ui() {
+  // 작업 공간 전환 (UX 계획 3단계): 도구 막대 왼쪽의 글자 버튼 묶음
+  workspace_toolbar_ = addToolBar(tr("Workspace"));
+  workspace_toolbar_->setObjectName(QStringLiteral("workspace_toolbar"));
+  workspace_toolbar_->setMovable(false);
+  workspace_toolbar_->setToolButtonStyle(Qt::ToolButtonTextOnly);
+  for (QAction* a : workspace_actions_)
+    if (a != nullptr) workspace_toolbar_->addAction(a);
   annotation_toolbar_ = addToolBar(tr("Annotation"));
   annotation_toolbar_->setObjectName(QStringLiteral("annotation_toolbar"));
   annotation_toolbar_->setMovable(false);
@@ -1431,6 +1465,7 @@ void MainWindow::build_annotation_ui() {
   clear_redaction_marks_action_->setEnabled(false);
   connect(view_, &DocumentView::redaction_marks_changed, this,
           &MainWindow::on_redaction_marks_changed);
+  toolbar_entries_ = annotation_toolbar_->actions();  // 작업 공간이 이 순서로 다시 넣는다
   menu->addSeparator();
   const engine::AnnotationKind kinds[3] = {engine::AnnotationKind::kHighlight,
                                            engine::AnnotationKind::kUnderline,
@@ -2577,6 +2612,56 @@ void MainWindow::on_shape_requested(int page, engine::AnnotationKind kind, onpdf
   spec.author = annotation_author();
   edit_->run(std::make_shared<edit::AddAnnotationsCommand>(
       std::vector<std::pair<int, engine::AnnotationSpec>>{{page, std::move(spec)}}));
+}
+
+void MainWindow::set_workspace(Workspace w) {
+  workspace_ = w;
+  const int index = static_cast<int>(w);
+  if (workspace_actions_[index] != nullptr && !workspace_actions_[index]->isChecked())
+    workspace_actions_[index]->setChecked(true);
+  static const char* const ids[kWorkspaceCount] = {"all", "read", "review", "edit"};
+  settings_->set_workspace(QLatin1String(ids[index]));
+  if (annotation_toolbar_ == nullptr) return;
+  // 도구별로 보일 작업 공간
+  const auto tool_shown = [w](AnnotationTool tool) {
+    switch (w) {
+      case Workspace::kAll:
+        return true;
+      case Workspace::kRead:
+        return false;
+      case Workspace::kReview:
+        return tool != AnnotationTool::kText && tool != AnnotationTool::kImage &&
+               tool != AnnotationTool::kRedact;
+      case Workspace::kEdit:
+        return tool == AnnotationTool::kSelect || tool == AnnotationTool::kText ||
+               tool == AnnotationTool::kImage || tool == AnnotationTool::kRedact;
+    }
+    return true;
+  };
+  const auto entry_shown = [&](QAction* a) {
+    for (int i = 0; i < kAnnotationToolCount; ++i)
+      if (a == tool_actions_[i]) return tool_shown(static_cast<AnnotationTool>(i));
+    if (a == apply_redactions_action_) return w == Workspace::kAll || w == Workspace::kEdit;
+    if (a == delete_annotation_action_) return w == Workspace::kAll || w == Workspace::kReview;
+    return w != Workspace::kRead;  // 색·두께·불투명도·글자 크기
+  };
+  for (QAction* a : toolbar_entries_) annotation_toolbar_->removeAction(a);
+  QAction* pending_separator = nullptr;
+  bool any = false;
+  for (QAction* a : toolbar_entries_) {
+    if (a->isSeparator()) {
+      if (any) pending_separator = a;  // 다음에 보일 항목이 있을 때만 넣는다
+      continue;
+    }
+    if (!entry_shown(a)) continue;
+    if (pending_separator != nullptr) annotation_toolbar_->addAction(pending_separator);
+    pending_separator = nullptr;
+    annotation_toolbar_->addAction(a);
+    any = true;
+  }
+  annotation_toolbar_->setVisible(any);
+  // 지금 도구가 이 작업 공간에 없으면 선택 도구로
+  if (!tool_shown(view_->tool()) && tool_actions_[0] != nullptr) tool_actions_[0]->trigger();
 }
 
 void MainWindow::update_tool_state(AnnotationTool tool) {
@@ -4488,6 +4573,11 @@ void MainWindow::restore_window_state() {
   if (dark_paper_action_ != nullptr) dark_paper_action_->setChecked(dark);
   view_->set_two_page(two_page);
   view_->set_dark_paper(dark);
+  const QString space = settings_->workspace();
+  set_workspace(space == QLatin1String("read")     ? Workspace::kRead
+                : space == QLatin1String("review") ? Workspace::kReview
+                : space == QLatin1String("edit")   ? Workspace::kEdit
+                                                   : Workspace::kAll);
 }
 
 void MainWindow::save_window_state() {

@@ -385,6 +385,38 @@ TEST_F(AnnotationTest, StatusBarShowsToolAndEscReturnsToSelect) {
   EXPECT_FALSE(label->isVisible());
 }
 
+TEST_F(AnnotationTest, WorkspaceTrimsTheToolbar) {
+  ASSERT_TRUE(open("simple.pdf"));
+  QToolBar* bar = window_.annotation_toolbar();
+  const auto in_bar = [&](AnnotationTool tool) {
+    return bar->actions().contains(window_.tool_action(tool));
+  };
+  EXPECT_TRUE(in_bar(AnnotationTool::kHighlight));  // 기본: 모든 도구
+  EXPECT_TRUE(in_bar(AnnotationTool::kText));
+  use_tool(AnnotationTool::kText);
+  // 검토: 마크업·메모·펜·도형만. 지금 도구(텍스트)가 빠지면 선택 도구로
+  window_.workspace_action(MainWindow::Workspace::kReview)->trigger();
+  EXPECT_EQ(window_.workspace(), MainWindow::Workspace::kReview);
+  EXPECT_TRUE(in_bar(AnnotationTool::kHighlight));
+  EXPECT_FALSE(in_bar(AnnotationTool::kText));
+  EXPECT_FALSE(in_bar(AnnotationTool::kRedact));
+  EXPECT_EQ(view()->tool(), AnnotationTool::kSelect);
+  EXPECT_TRUE(window_.tool_action(AnnotationTool::kText)->isEnabled());  // 메뉴에는 그대로
+  // 내용 편집: 텍스트·이미지·리댁션
+  window_.workspace_action(MainWindow::Workspace::kEdit)->trigger();
+  EXPECT_TRUE(in_bar(AnnotationTool::kText));
+  EXPECT_FALSE(in_bar(AnnotationTool::kHighlight));
+  EXPECT_FALSE(bar->actions().first()->isSeparator());
+  EXPECT_FALSE(bar->actions().last()->isSeparator());
+  // 읽기: 도구 막대를 숨긴다
+  window_.workspace_action(MainWindow::Workspace::kRead)->trigger();
+  EXPECT_FALSE(bar->isVisible());
+  window_.workspace_action(MainWindow::Workspace::kAll)->trigger();
+  EXPECT_TRUE(bar->isVisible());
+  EXPECT_TRUE(in_bar(AnnotationTool::kHighlight));
+  EXPECT_TRUE(in_bar(AnnotationTool::kText));
+}
+
 TEST_F(AnnotationTest, AnnotationListFollowsEdits) {
   open_copy("simple.pdf");
   ASSERT_TRUE(wait_annotations(0, 0));

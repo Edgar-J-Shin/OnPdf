@@ -92,6 +92,14 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] QAction* full_screen_action() const noexcept { return full_screen_action_; }
   [[nodiscard]] QAction* two_page_action() const noexcept { return two_page_action_; }
   [[nodiscard]] QAction* dark_paper_action() const noexcept { return dark_paper_action_; }
+  // 작업 공간 (UX 계획 3단계): 도구 막대에 보일 도구 묶음
+  enum class Workspace { kAll, kRead, kReview, kEdit };
+  static constexpr int kWorkspaceCount = 4;
+  [[nodiscard]] QAction* workspace_action(Workspace w) const noexcept {
+    return workspace_actions_[static_cast<int>(w)];
+  }
+  [[nodiscard]] Workspace workspace() const noexcept { return workspace_; }
+  void set_workspace(Workspace w);
   [[nodiscard]] ViewControlBar* view_control_bar() const noexcept { return view_bar_; }
   [[nodiscard]] StartPage* start_page() const noexcept { return start_page_; }
   [[nodiscard]] QAction* print_action() const noexcept { return print_action_; }
@@ -527,6 +535,10 @@ class MainWindow : public QMainWindow {
   QAction* full_screen_action_ = nullptr;
   QAction* two_page_action_ = nullptr;
   QAction* dark_paper_action_ = nullptr;
+  QAction* workspace_actions_[4] = {};
+  QToolBar* workspace_toolbar_ = nullptr;
+  QList<QAction*> toolbar_entries_;  // 주석 도구 막대의 원래 순서 (작업 공간이 고른 것만 다시 넣는다)
+  Workspace workspace_ = Workspace::kAll;
   ViewControlBar* view_bar_ = nullptr;
   StartPage* start_page_ = nullptr;
   bool maximized_before_full_screen_ = false;

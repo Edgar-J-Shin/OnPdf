@@ -2048,6 +2048,46 @@ Save a repaired copy? The original file is not changed.</source>
         <source>Tool: %1 · Esc returns to Select</source>
         <translation>도구: %1 · Esc 누르면 선택 도구로</translation>
     </message>
+    <message>
+        <source>&amp;Workspace</source>
+        <translation>작업 공간(&amp;W)</translation>
+    </message>
+    <message>
+        <source>&amp;All Tools</source>
+        <translation>모든 도구(&amp;A)</translation>
+    </message>
+    <message>
+        <source>&amp;Reading</source>
+        <translation>읽기(&amp;R)</translation>
+    </message>
+    <message>
+        <source>Re&amp;viewing</source>
+        <translation>검토(&amp;V)</translation>
+    </message>
+    <message>
+        <source>&amp;Editing Content</source>
+        <translation>내용 편집(&amp;E)</translation>
+    </message>
+    <message>
+        <source>Show every tool in the toolbar</source>
+        <translation>도구 막대에 모든 도구를 보입니다</translation>
+    </message>
+    <message>
+        <source>Hide the annotation toolbar to read</source>
+        <translation>주석 도구 막대를 숨기고 읽기에 집중합니다</translation>
+    </message>
+    <message>
+        <source>Show highlight, note, pen and shape tools</source>
+        <translation>형광펜·메모·펜·도형 도구를 보입니다</translation>
+    </message>
+    <message>
+        <source>Show text, image and redaction tools</source>
+        <translation>텍스트·이미지·리댁션 도구를 보입니다</translation>
+    </message>
+    <message>
+        <source>Workspace</source>
+        <translation>작업 공간</translation>
+    </message>
 </context>
 <context>
     <name>onpdf::app::OutlinePanel</name>
