@@ -43,6 +43,35 @@
     </message>
 </context>
 <context>
+    <name>onpdf::app::AnnotationPanel</name>
+    <message>
+        <source>Annotations</source>
+        <translation>주석</translation>
+    </message>
+    <message>
+        <source>Page %1 (%2)</source>
+        <translation>%1쪽 (%2)</translation>
+    </message>
+    <message>
+        <source>Open a document to see its annotations.</source>
+        <translation>문서를 열면 주석 목록이 보입니다.</translation>
+    </message>
+    <message>
+        <source>Reading annotations...</source>
+        <translation>주석을 읽는 중...</translation>
+    </message>
+    <message>
+        <source>This document has no annotations.</source>
+        <translation>이 문서에는 주석이 없습니다.</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n annotation(s)</source>
+        <translation>
+            <numerusform>주석 %n개</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
     <name>onpdf::app::CommandPalette</name>
     <message>
         <source>Commands</source>
@@ -2010,6 +2039,14 @@ Save a repaired copy? The original file is not changed.</source>
     <message>
         <source>Show pages with inverted colors on screen only (printing and saving are unchanged)</source>
         <translation>화면에서만 쪽 색을 뒤집어 보입니다 (인쇄·저장은 그대로)</translation>
+    </message>
+    <message>
+        <source>Annotations</source>
+        <translation>주석</translation>
+    </message>
+    <message>
+        <source>Tool: %1 · Esc returns to Select</source>
+        <translation>도구: %1 · Esc 누르면 선택 도구로</translation>
     </message>
 </context>
 <context>
