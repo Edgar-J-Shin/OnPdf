@@ -40,6 +40,7 @@
 #include "qt_image.h"
 #include "redaction_dialog.h"
 #include "search_bar.h"
+#include "start_page.h"
 #include "settings_dialog.h"
 #include "structure_options_dialog.h"
 #include "thumbnail_panel.h"
@@ -124,6 +125,14 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
                             .arg(design::shortcut_text(QKeySequence(QKeySequence::Open))));
   column->addWidget(search_bar_);
   column->addWidget(view_, 1);
+  // 시작 화면 (UX 계획 2단계): 문서가 없을 때 뷰 대신 보인다 (update_title 이 바꾼다)
+  start_page_ = new StartPage(central);
+  column->addWidget(start_page_, 1);
+  view_->hide();
+  connect(start_page_, &StartPage::open_requested, this, &MainWindow::on_open_action);
+  connect(start_page_, &StartPage::merge_requested, this, &MainWindow::on_merge_action);
+  connect(start_page_, &StartPage::recent_requested, this,
+          [this](const QString& path) { open_file(path); });
 
   // 사이드바(썸네일·목차) | 문서
   sidebar_ = new QTabWidget(this);
@@ -744,6 +753,12 @@ QString MainWindow::command_label(std::string_view id) const {
 void MainWindow::update_title() {
   update_save_state();
   update_view_controls();
+  if (start_page_ != nullptr && start_page_->isHidden() != session_.has_document()) {
+    // 문서가 생기거나 사라질 때만 바꾼다 (편집마다 부르므로 목록을 매번 다시 읽지 않는다)
+    if (!session_.has_document()) start_page_->set_recent(settings_->recent_files());
+    start_page_->setVisible(!session_.has_document());
+    view_->setVisible(session_.has_document());
+  }
   if (!session_.has_document()) {
     setWindowTitle(design::window_title(QString()));
     design::set_window_document(*this, QString());
@@ -929,6 +944,7 @@ void MainWindow::update_edit_actions() {
   const bool structure_busy = structure_job_ != nullptr && structure_job_->active();
   split_action_->setEnabled(has_pages && !structure_busy);
   merge_action_->setEnabled(!structure_busy);
+  start_page_->set_merge_enabled(!structure_busy);
   // 복구(#281)는 디스크 파일을 읽는다 — 쪽이 없어도(0쪽) 시도할 수 있다
   repair_action_->setEnabled(session_.has_document() && !structure_busy);
   // 실행 취소 대상은 이미 허용된 편집이므로 작업 중이 아니면 된다
@@ -4449,6 +4465,7 @@ void MainWindow::rebuild_recent_menu() {
   });
   clear->setObjectName(QStringLiteral("recent_clear"));
   clear->setEnabled(!files.isEmpty());
+  if (start_page_ != nullptr) start_page_->set_recent(files);  // 시작 화면 목록도 같이
 }
 
 QString MainWindow::start_dir(DirKind kind, const QString& preferred) const {

@@ -141,6 +141,7 @@ if(ONPDF_BUILD_APP)
     app/command_match_test.cpp
     app/command_palette_test.cpp
     app/view_control_bar_test.cpp
+    app/start_page_test.cpp
     app/sidebar_test.cpp
     app/print_test.cpp
     app/print_preview_test.cpp

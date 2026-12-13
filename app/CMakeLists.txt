@@ -16,6 +16,7 @@ add_library(onpdf_app_lib STATIC
   command_match.h command_match.cpp
   command_palette.h command_palette.cpp
   view_control_bar.h view_control_bar.cpp
+  start_page.h start_page.cpp
   outline_panel.h outline_panel.cpp
   thumbnail_panel.h thumbnail_panel.cpp
   print_job.h print_job.cpp
