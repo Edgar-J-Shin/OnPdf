@@ -9,6 +9,7 @@
 #include "form_field_editor.h"
 #include "qt_image.h"
 #include <QApplication>
+#include <QContextMenuEvent>
 #include <QCursor>
 #include <QFont>
 #include <QKeyEvent>
@@ -2863,6 +2864,32 @@ void DocumentView::leaveEvent(QEvent* event) {
     hovered_target_.clear();
     emit link_hovered({});
   }
+}
+
+void DocumentView::contextMenuEvent(QContextMenuEvent* event) {
+  event->accept();
+  if (!layout_) return;
+  // 선택 도구로 주석을 오른쪽 클릭하면 먼저 그 주석을 고른다: 메뉴가 그 주석에 대한 것이 된다.
+  // 글자 선택이 있으면 그대로 둔다 (선택한 글자에 대한 메뉴)
+  if (tool_ == AnnotationTool::kSelect && drag_ == Drag::kNone && !has_selection()) {
+    if (auto hit = page_point_at(QPointF(event->pos()))) {
+      const auto [page, pt] = *hit;
+      const engine::AnnotationInfo* a = annotation_at(page, pt);
+      const bool already = a != nullptr && selected_annot_ && selected_annot_->page == page &&
+                           selected_annot_->info.id == a->id;
+      if (a != nullptr && !already) {
+        if (selected_text_ || reselect_text_page_ >= 0) clear_text_box_selection();
+        clear_line_selection();
+        const int previous_page = selected_annot_ ? selected_annot_->page : -1;
+        const engine::AnnotationInfo info = *a;
+        selected_annot_ = SelectedAnnotation{page, info};
+        if (previous_page >= 0 && previous_page != page) update_page(previous_page);
+        update_page(page);
+        emit annotation_selected(true, info);
+      }
+    }
+  }
+  emit context_menu_requested(event->globalPos());
 }
 
 bool DocumentView::viewportEvent(QEvent* event) {

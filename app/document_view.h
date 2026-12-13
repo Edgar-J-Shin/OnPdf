@@ -39,6 +39,8 @@
 #include <utility>
 #include <vector>
 
+class QContextMenuEvent;
+
 namespace onpdf::app {
 
 class DocumentTileSource;
@@ -267,6 +269,8 @@ class DocumentView : public QAbstractScrollArea {
   void selection_changed(bool has_selection);
   void text_index_ready(int page);
   void link_activated(const onpdf::view::Link& link);  // 안전 검사 전. 수신자가 is_safe_uri 로 판단
+  // 오른쪽 클릭 (UX 계획 4단계). 선택 도구로 주석 위를 누르면 그 주석을 먼저 고른 뒤 보낸다
+  void context_menu_requested(const QPoint& global_pos);
   void link_hovered(const QString& target);            // 빈 문자열 = 호버 해제
   // ---- 주석 (MainWindow 가 Command 로 바꾼다) ----
   void markup_requested(onpdf::engine::AnnotationKind kind, const onpdf::app::MarkupItems& items);
@@ -320,6 +324,7 @@ class DocumentView : public QAbstractScrollArea {
   void wheelEvent(QWheelEvent* event) override;
   void keyPressEvent(QKeyEvent* event) override;
   void mousePressEvent(QMouseEvent* event) override;
+  void contextMenuEvent(QContextMenuEvent* event) override;
   void mouseMoveEvent(QMouseEvent* event) override;
   void mouseReleaseEvent(QMouseEvent* event) override;
   void mouseDoubleClickEvent(QMouseEvent* event) override;

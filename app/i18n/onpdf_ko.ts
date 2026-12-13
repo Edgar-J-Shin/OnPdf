@@ -2088,6 +2088,10 @@ Save a repaired copy? The original file is not changed.</source>
         <source>Workspace</source>
         <translation>작업 공간</translation>
     </message>
+    <message>
+        <source>More</source>
+        <translation>더 보기</translation>
+    </message>
 </context>
 <context>
     <name>onpdf::app::OutlinePanel</name>

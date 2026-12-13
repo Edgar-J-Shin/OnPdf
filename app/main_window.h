@@ -88,6 +88,8 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] ThumbnailPanel* thumbnail_panel() const noexcept { return thumbnail_panel_; }
   [[nodiscard]] AnnotationPanel* annotation_panel() const noexcept { return annotation_panel_; }
   [[nodiscard]] SelectionToolbar* selection_toolbar() const noexcept { return selection_toolbar_; }
+  // 문서 보기의 오른쪽 클릭 메뉴를 채운다: 지금 선택에 맞는 7개 이하 + "더 보기" (UX 계획 4단계)
+  void populate_view_menu(QMenu* menu);
   [[nodiscard]] QAction* sidebar_action() const noexcept { return sidebar_action_; }
   [[nodiscard]] QAction* fit_width_action() const noexcept { return fit_width_action_; }
   [[nodiscard]] QAction* fit_page_action() const noexcept { return fit_page_action_; }
@@ -427,6 +429,7 @@ class MainWindow : public QMainWindow {
   void move_selection(int delta);  // 위로(-1)·아래로(+1) 이동
   bool warn_signature_once();      // 서명 문서의 첫 구조 편집: 계속하면 true
   void on_thumbnail_context_menu(const QPoint& global_pos, const std::vector<int>& pages);
+  void on_view_context_menu(const QPoint& global_pos);
   void on_print();
   // 인쇄 금지 문서의 권한(소유자) 암호 해제 (#23): 안내 → maybe_save → 암호 → 같은 파일을 다시 연다
   void offer_print_unlock();
