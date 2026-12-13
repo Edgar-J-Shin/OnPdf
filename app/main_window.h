@@ -93,6 +93,13 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] PropertiesPanel* properties_panel() const noexcept { return properties_panel_; }
   [[nodiscard]] UndoNotice* undo_notice() const noexcept { return undo_notice_; }
   [[nodiscard]] QAction* properties_action() const noexcept { return properties_action_; }
+  // 쪽 정리 화면 (UX 계획 5단계)
+  [[nodiscard]] QAction* page_organizer_action() const noexcept { return page_organizer_action_; }
+  [[nodiscard]] QWidget* page_organizer() const noexcept { return page_organizer_; }
+  [[nodiscard]] ThumbnailPanel* page_grid() const noexcept { return page_grid_; }
+  [[nodiscard]] QToolBar* page_toolbar() const noexcept { return page_toolbar_; }
+  void set_page_organizer(bool on);
+  [[nodiscard]] bool page_organizer_visible() const;
   // 문서 보기의 오른쪽 클릭 메뉴를 채운다: 지금 선택에 맞는 7개 이하 + "더 보기" (UX 계획 4단계)
   void populate_view_menu(QMenu* menu);
   [[nodiscard]] QAction* sidebar_action() const noexcept { return sidebar_action_; }
@@ -530,6 +537,11 @@ class MainWindow : public QMainWindow {
   QLabel* save_state_label_ = nullptr;
   PropertiesPanel* properties_panel_ = nullptr;  // 오른쪽 속성 패널 (UX 4단계)
   QAction* properties_action_ = nullptr;
+  QAction* page_organizer_action_ = nullptr;
+  QAction* page_organizer_done_action_ = nullptr;
+  QWidget* page_organizer_ = nullptr;
+  QToolBar* page_toolbar_ = nullptr;
+  ThumbnailPanel* page_grid_ = nullptr;
   QAction* edit_note_action_ = nullptr;
   UndoNotice* undo_notice_ = nullptr;  // 지운 뒤 5초 "실행 취소" 안내 (UX 5단계)
   std::weak_ptr<const edit::Command> undo_notice_command_;  // 안내가 되돌릴 Command
