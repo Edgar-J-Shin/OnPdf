@@ -1973,6 +1973,24 @@ Save a repaired copy? The original file is not changed.</source>
         <source>being force-quit while rendering</source>
         <translation>렌더링 중 강제 종료되어</translation>
     </message>
+    <message>
+        <source>Saved</source>
+        <translation>저장됨</translation>
+    </message>
+    <message>
+        <source>Unsaved changes</source>
+        <translation>저장 안 된 변경</translation>
+    </message>
+    <message>
+        <source>Font substituted: %1</source>
+        <translation>글꼴 대체됨: %1</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n unsaved change(s)</source>
+        <translation>
+            <numerusform>저장 안 된 변경 %n개</numerusform>
+        </translation>
+    </message>
 </context>
 <context>
     <name>onpdf::app::OutlinePanel</name>

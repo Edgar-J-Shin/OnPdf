@@ -166,6 +166,13 @@ Save a repaired copy? The original file is not changed.</numerusform>
 Save a repaired copy? The original file is not changed.</numerusform>
         </translation>
     </message>
+    <message numerus="yes">
+        <source>%n unsaved change(s)</source>
+        <translation>
+            <numerusform>%n unsaved change</numerusform>
+            <numerusform>%n unsaved changes</numerusform>
+        </translation>
+    </message>
 </context>
 <context>
     <name>onpdf::app::OutlinePanel</name>

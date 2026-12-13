@@ -154,6 +154,29 @@ TEST_F(EditTest, SaveAsWritesRotationAndClearsModified) {
   EXPECT_TRUE(window_.isWindowModified());
 }
 
+// 상태 막대 영구 칸: 저장 상태와 저장 뒤 바뀐 단계 수 (UX 계획 1단계)
+TEST_F(EditTest, StatusBarShowsSaveStateAndUnsavedSteps) {
+  EXPECT_TRUE(window_.save_state_text().isEmpty());  // 문서가 없다
+  EXPECT_TRUE(window_.font_notice_text().isEmpty());
+  ASSERT_TRUE(open("simple.pdf"));
+  EXPECT_EQ(window_.save_state_text(), QStringLiteral("저장됨"));
+  ASSERT_TRUE(rotate(1));
+  EXPECT_EQ(window_.save_state_text(), QStringLiteral("저장 안 된 변경 1개"));
+  ASSERT_TRUE(rotate(1));
+  EXPECT_EQ(window_.save_state_text(), QStringLiteral("저장 안 된 변경 2개"));
+  window_.undo_action()->trigger();
+  ASSERT_TRUE(spin_until([&] { return idle(); }));
+  window_.undo_action()->trigger();
+  ASSERT_TRUE(spin_until([&] { return idle(); }));
+  EXPECT_EQ(window_.save_state_text(), QStringLiteral("저장됨"));  // 저장 지점으로 돌아왔다
+  window_.redo_action()->trigger();
+  ASSERT_TRUE(spin_until([&] { return idle(); }));
+  const auto target = dir_ / "저장 상태.pdf";
+  ASSERT_TRUE(window_.save_to(QString::fromStdString(onpdf::path_to_utf8(target))));
+  ASSERT_TRUE(spin_until([&] { return !window_.saving(); }));
+  EXPECT_EQ(window_.save_state_text(), QStringLiteral("저장됨"));
+}
+
 TEST_F(EditTest, SaveFailureKeepsModifiedAndReports) {
   ASSERT_TRUE(open("simple.pdf"));
   ASSERT_TRUE(rotate(1));

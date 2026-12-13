@@ -6,6 +6,7 @@
 #include <QObject>
 #include <QString>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -39,6 +40,10 @@ class EditController : public QObject {
     return stack_.undo_target();
   }
   [[nodiscard]] bool is_modified() const noexcept { return !stack_.is_clean(); }
+  // 저장 지점에서 몇 걸음 떨어졌나. 저장 지점을 잃었으면 nullopt (UndoStack::distance_from_clean)
+  [[nodiscard]] std::optional<std::size_t> unsaved_steps() const noexcept {
+    return stack_.distance_from_clean();
+  }
   void mark_saved();  // 현재 상태를 저장 지점으로
 
  signals:

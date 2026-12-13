@@ -76,6 +76,8 @@ class MainWindow : public QMainWindow {
   // 테스트용 접근자
   [[nodiscard]] DocumentView* document_view() const noexcept { return view_; }
   [[nodiscard]] SearchBar* search_bar() const noexcept { return search_bar_; }
+  [[nodiscard]] QString save_state_text() const;
+  [[nodiscard]] QString font_notice_text() const;
   [[nodiscard]] const view::SearchSession* search_session() const noexcept { return search_.get(); }
   [[nodiscard]] QTabWidget* sidebar() const noexcept { return sidebar_; }
   [[nodiscard]] OutlinePanel* outline_panel() const noexcept { return outline_panel_; }
@@ -280,6 +282,8 @@ class MainWindow : public QMainWindow {
   // ---- 편집·저장 ----
   void update_edit_actions();
   void update_title();
+  void update_save_state();  // 상태 막대 "저장됨 / 저장 안 된 변경 n개" (update_title 이 부른다)
+  void set_font_notice(const QString& text);  // 빈 문자열이면 숨긴다
   void on_document_changed(const onpdf::engine::ChangeSet& change);
   void on_save();
   void on_save_as();
@@ -484,6 +488,9 @@ class MainWindow : public QMainWindow {
   QLabel* page_total_label_ = nullptr;
   QLabel* status_label_ = nullptr;
   QLabel* link_label_ = nullptr;
+  // 상태 막대 영구 칸 (UX 계획 2·5번): 저장 상태, 글꼴 대체 안내(안내 띠 색, 비면 숨김)
+  QLabel* save_state_label_ = nullptr;
+  QLabel* font_notice_label_ = nullptr;
   QAction* copy_action_ = nullptr;
   QAction* select_all_action_ = nullptr;
   QAction* find_next_action_ = nullptr;
@@ -563,6 +570,7 @@ class MainWindow : public QMainWindow {
   std::vector<std::pair<std::string, std::shared_ptr<const edit::FontFace>>>
       fallback_cache_;                              // "경로#면" → 글꼴, 최근 8개
   std::weak_ptr<edit::Command> pending_line_edit_;  // 실행 중인 줄 수정 Command (#65)
+  QString pending_font_notice_;  // 다시 선택되면 상태 막대 영구 칸에 (UX 계획 5번)
   QString pending_line_notice_;                     // 새 상자가 선택된 뒤 보여 줄 안내 (대체 글꼴)
   QString text_font_path_;
   QComboBox* text_size_combo_ = nullptr;
