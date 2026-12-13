@@ -243,6 +243,7 @@ TEST_F(SettingsTest, ViewOptionsPersist) {
     EXPECT_FALSE(w.dark_paper_action()->isChecked());
     w.two_page_action()->trigger();
     w.dark_paper_action()->trigger();
+    w.workspace_action(MainWindow::Workspace::kReview)->trigger();
     EXPECT_TRUE(w.document_view()->two_page());
     EXPECT_TRUE(w.document_view()->dark_paper());
     window_.reset();
@@ -254,6 +255,8 @@ TEST_F(SettingsTest, ViewOptionsPersist) {
   EXPECT_TRUE(again.dark_paper_action()->isChecked());
   EXPECT_TRUE(again.document_view()->two_page());
   EXPECT_TRUE(again.document_view()->dark_paper());
+  EXPECT_EQ(again.workspace(), MainWindow::Workspace::kReview);  // 작업 공간도 남는다
+  EXPECT_TRUE(again.workspace_action(MainWindow::Workspace::kReview)->isChecked());
   window_.reset();
 }
 

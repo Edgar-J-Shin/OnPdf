@@ -47,6 +47,7 @@ constexpr const char* kKeyGeometry = "window/geometry";
 constexpr const char* kKeySplitter = "window/splitter";
 constexpr const char* kKeySidebarVisible = "window/sidebar_visible";
 constexpr const char* kKeyTwoPage = "view/two_page";
+constexpr const char* kKeyWorkspace = "view/workspace";
 constexpr const char* kKeyDarkPaper = "view/dark_paper";
 constexpr const char* kKeyRecent = "files/recent";
 
@@ -233,6 +234,14 @@ bool Settings::sidebar_visible() const {
 
 void Settings::set_sidebar_visible(bool visible) {
   write(kKeySidebarVisible, visible);
+}
+
+QString Settings::workspace() const {
+  return read_string(kKeyWorkspace, QStringLiteral("all"));
+}
+
+void Settings::set_workspace(const QString& id) {
+  write(kKeyWorkspace, id);
 }
 
 bool Settings::two_page() const {
