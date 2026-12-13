@@ -2104,6 +2104,20 @@ Save a repaired copy? The original file is not changed.</source>
         <source>Edit Note...</source>
         <translation>메모 수정...</translation>
     </message>
+    <message numerus="yes">
+        <source>Deleted %n page(s)</source>
+        <translation>
+            <numerusform>%n쪽을 지웠습니다</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Deleted the annotation</source>
+        <translation>주석을 지웠습니다</translation>
+    </message>
+    <message>
+        <source>Another edit came after the deletion, so nothing was undone</source>
+        <translation>지운 뒤 다른 편집이 있어 되돌리지 않았습니다</translation>
+    </message>
 </context>
 <context>
     <name>onpdf::app::OutlinePanel</name>
@@ -2916,6 +2930,13 @@ Save a repaired copy? The original file is not changed.</source>
     <message>
         <source>Cannot display</source>
         <translation>표시 불가</translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::UndoNotice</name>
+    <message>
+        <source>Undo</source>
+        <translation>실행 취소</translation>
     </message>
 </context>
 <context>
