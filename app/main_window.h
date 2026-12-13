@@ -61,6 +61,7 @@ class OutlinePanel;
 class SearchBar;
 class StartPage;
 class ThumbnailPanel;
+class AnnotationPanel;
 class ViewControlBar;
 
 class MainWindow : public QMainWindow {
@@ -84,6 +85,7 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] QTabWidget* sidebar() const noexcept { return sidebar_; }
   [[nodiscard]] OutlinePanel* outline_panel() const noexcept { return outline_panel_; }
   [[nodiscard]] ThumbnailPanel* thumbnail_panel() const noexcept { return thumbnail_panel_; }
+  [[nodiscard]] AnnotationPanel* annotation_panel() const noexcept { return annotation_panel_; }
   [[nodiscard]] QAction* sidebar_action() const noexcept { return sidebar_action_; }
   [[nodiscard]] QAction* fit_width_action() const noexcept { return fit_width_action_; }
   [[nodiscard]] QAction* fit_page_action() const noexcept { return fit_page_action_; }
@@ -294,6 +296,7 @@ class MainWindow : public QMainWindow {
   // ---- 편집·저장 ----
   void update_edit_actions();
   void update_title();
+  void update_tool_state(AnnotationTool tool);
   void update_save_state();  // 상태 막대 "저장됨 / 저장 안 된 변경 n개" (update_title 이 부른다)
   void set_font_notice(const QString& text);  // 빈 문자열이면 숨긴다
   void on_document_changed(const onpdf::engine::ChangeSet& change);
@@ -396,6 +399,7 @@ class MainWindow : public QMainWindow {
   void on_shape_requested(int page, onpdf::engine::AnnotationKind kind, onpdf::Rect rect);
   void update_property_buttons();
   void on_annotation_selected(bool has, const onpdf::engine::AnnotationInfo& info);
+  void on_annotation_listed(int page, const QString& id, const onpdf::Rect& rect);
   void on_annotation_edit_requested(int page, const onpdf::engine::AnnotationInfo& info);
   [[nodiscard]] std::string annotation_author() const;
   void update_color_icon();
@@ -502,6 +506,7 @@ class MainWindow : public QMainWindow {
   QLabel* link_label_ = nullptr;
   // 상태 막대 영구 칸 (UX 계획 2·5번): 저장 상태, 글꼴 대체 안내(안내 띠 색, 비면 숨김)
   QLabel* save_state_label_ = nullptr;
+  QLabel* tool_label_ = nullptr;  // 선택 외 도구를 쓰는 중이면 그 이름 (UX 개선 계획 3단계)
   QLabel* font_notice_label_ = nullptr;
   QAction* copy_action_ = nullptr;
   QAction* select_all_action_ = nullptr;
@@ -511,6 +516,7 @@ class MainWindow : public QMainWindow {
   QSplitter* splitter_ = nullptr;
   QTabWidget* sidebar_ = nullptr;
   ThumbnailPanel* thumbnail_panel_ = nullptr;
+  AnnotationPanel* annotation_panel_ = nullptr;
   OutlinePanel* outline_panel_ = nullptr;
   QAction* sidebar_action_ = nullptr;
   // 보기 조절 막대 (UX 계획 2단계): 메뉴와 상태 막대 버튼이 같은 동작을 쓴다

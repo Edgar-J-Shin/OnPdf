@@ -1548,6 +1548,7 @@ void DocumentView::set_tool(AnnotationTool tool) {
   cancel_shape_drag();
   update_hover(viewport()->mapFromGlobal(QCursor::pos()));
   viewport()->update();
+  emit tool_changed(tool_);
 }
 
 onpdf::Rect DocumentView::shape_rect() const noexcept {
@@ -2256,6 +2257,10 @@ void DocumentView::keyPressEvent(QKeyEvent* event) {
     return;
   }
   if (event->key() == Qt::Key_Escape) {
+    // 첫 Esc 는 선택·그리던 것을 지우고, 지울 것이 없으면 선택 도구로 돌아간다
+    const bool had_something = has_selection() || selected_annot_ || selected_text_ ||
+                               selected_line_ || selected_mark_ >= 0 || drag_ == Drag::kInk ||
+                               drag_ == Drag::kShape;
     clear_selection();
     clear_annotation_selection();
     clear_text_box_selection();
@@ -2270,6 +2275,7 @@ void DocumentView::keyPressEvent(QKeyEvent* event) {
       cancel_shape_drag();
       viewport()->update();
     }
+    if (!had_something && tool_ != AnnotationTool::kSelect) emit select_tool_requested();
     event->accept();
     return;
   }

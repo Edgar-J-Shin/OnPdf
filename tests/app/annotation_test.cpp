@@ -8,13 +8,18 @@
 #include "annotation_dialog.h"
 #include "dialog_helpers.h"
 #include "document_view.h"
+#include "annotation_panel.h"
 #include "main_window.h"
 #include "thumbnail_panel.h"
 #include "ui_dispatcher.h"
 #include <QAbstractButton>
 #include <QAction>
 #include <QApplication>
+#include <QTabWidget>
+#include <QTreeWidget>
 #include <QEventLoop>
+#include <QLabel>
+#include <QKeyEvent>
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPlainTextEdit>
@@ -332,6 +337,69 @@ TEST_F(AnnotationTest, ExistingLinksAreNotSelectable) {
   click(view()->page_point_to_viewport(0, {186, 242}));
   ASSERT_TRUE(view()->selected_annotation().has_value());
   EXPECT_EQ(view()->selected_annotation()->kind, engine::AnnotationKind::kSquare);
+}
+
+// ---------------------------------------------------------------- 주석 목록 (UX 3단계)
+
+TEST_F(AnnotationTest, AnnotationListShowsAndSelectsAnnotations) {
+  ASSERT_TRUE(open("annotations.pdf"));
+  ASSERT_TRUE(wait_annotations(0, 6));
+  std::size_t expected = 0;
+  for (const engine::AnnotationInfo& a : *view()->annotations(0)) {
+    if (a.kind != engine::AnnotationKind::kLink && a.kind != engine::AnnotationKind::kOther &&
+        (a.flags & engine::kAnnotFlagHidden) == 0)
+      ++expected;
+  }
+  ASSERT_GT(expected, 0u);
+  auto* panel = window_.annotation_panel();
+  ASSERT_NE(panel, nullptr);
+  window_.sidebar()->setCurrentWidget(panel);  // 탭이 보일 때 읽는다
+  ASSERT_TRUE(spin_until([&] { return !panel->loading() && panel->annotation_count() > 0; }));
+  EXPECT_EQ(panel->annotation_count(), static_cast<int>(expected));  // 링크는 목록에 없다
+  QTreeWidget* tree = panel->tree();
+  ASSERT_GE(tree->topLevelItemCount(), 1);
+  QTreeWidgetItem* first = tree->topLevelItem(0)->child(0);
+  ASSERT_NE(first, nullptr);
+  // 다른 도구를 쓰던 중이어도 목록에서 고르면 선택 도구로 바꿔 그 주석을 고른다
+  use_tool(AnnotationTool::kHighlight);
+  emit tree->itemClicked(first, 0);
+  ASSERT_TRUE(spin_until([&] { return view()->selected_annotation().has_value(); }));
+  EXPECT_EQ(view()->tool(), AnnotationTool::kSelect);
+  EXPECT_EQ(QString::fromStdString(view()->selected_annotation()->id),
+            first->data(0, Qt::UserRole + 1).toString());
+}
+
+TEST_F(AnnotationTest, StatusBarShowsToolAndEscReturnsToSelect) {
+  ASSERT_TRUE(open("simple.pdf"));
+  auto* label = window_.findChild<QLabel*>(QStringLiteral("tool_state"));
+  ASSERT_NE(label, nullptr);
+  EXPECT_FALSE(label->isVisible());  // 선택 도구
+  use_tool(AnnotationTool::kHighlight);
+  EXPECT_TRUE(label->isVisible());
+  EXPECT_FALSE(label->text().contains(QLatin1Char('&')));
+  // 지울 것이 없을 때 Esc 는 선택 도구로 돌아간다
+  QKeyEvent esc(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+  QApplication::sendEvent(view(), &esc);
+  EXPECT_EQ(view()->tool(), AnnotationTool::kSelect);
+  EXPECT_TRUE(window_.tool_action(AnnotationTool::kSelect)->isChecked());
+  EXPECT_FALSE(label->isVisible());
+}
+
+TEST_F(AnnotationTest, AnnotationListFollowsEdits) {
+  open_copy("simple.pdf");
+  ASSERT_TRUE(wait_annotations(0, 0));
+  auto* panel = window_.annotation_panel();
+  window_.sidebar()->setCurrentWidget(panel);
+  ASSERT_TRUE(spin_until([&] { return !panel->loading(); }));
+  EXPECT_EQ(panel->annotation_count(), 0);
+  EXPECT_FALSE(panel->tree()->isVisible());
+  // 형광펜을 달면 목록에 한 줄이 생긴다
+  ASSERT_TRUE(wait_text(0));
+  use_tool(AnnotationTool::kHighlight);
+  drag_first_word();
+  ASSERT_TRUE(wait_annotations(0, 1));
+  ASSERT_TRUE(spin_until([&] { return !panel->loading() && panel->annotation_count() == 1; }));
+  EXPECT_TRUE(panel->tree()->isVisible());
 }
 
 // ---------------------------------------------------------------- 도형 (#39)

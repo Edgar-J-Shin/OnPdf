@@ -44,6 +44,7 @@
 #include "settings_dialog.h"
 #include "structure_options_dialog.h"
 #include "thumbnail_panel.h"
+#include "annotation_panel.h"
 #include "view_control_bar.h"
 #include <QAbstractButton>
 #include <QAction>
@@ -81,6 +82,7 @@
 #include <QProgressBar>
 #include <QProgressDialog>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QScopedValueRollback>
 #include <QScrollBar>
 #include <QSpinBox>
@@ -141,6 +143,11 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   outline_panel_ = new OutlinePanel(sidebar_);
   sidebar_->addTab(thumbnail_panel_, tr("Thumbnails"));
   sidebar_->addTab(outline_panel_, tr("Contents"));
+  // 주석 목록 (UX 개선 계획 3단계): 탭이 보일 때만 읽는다
+  annotation_panel_ = new AnnotationPanel(sidebar_);
+  sidebar_->addTab(annotation_panel_, tr("Annotations"));
+  connect(annotation_panel_, &AnnotationPanel::annotation_activated, this,
+          &MainWindow::on_annotation_listed);
   sidebar_->setMinimumWidth(140);
   sidebar_->setMaximumWidth(400);
   splitter_ = new QSplitter(Qt::Horizontal, this);
@@ -174,6 +181,10 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   design::style_notice_banner(*font_notice_label_);
   font_notice_label_->hide();
   statusBar()->addPermanentWidget(font_notice_label_);
+  tool_label_ = new QLabel(this);
+  tool_label_->setObjectName(QStringLiteral("tool_state"));
+  tool_label_->hide();
+  statusBar()->addPermanentWidget(tool_label_);
   save_state_label_ = new QLabel(this);
   save_state_label_->setObjectName(QStringLiteral("save_state"));
   statusBar()->addPermanentWidget(save_state_label_);
@@ -234,6 +245,10 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   connect(view_, &DocumentView::ink_requested, this, &MainWindow::on_ink_requested);
   connect(view_, &DocumentView::shape_requested, this, &MainWindow::on_shape_requested);
   connect(view_, &DocumentView::annotation_selected, this, &MainWindow::on_annotation_selected);
+  connect(view_, &DocumentView::tool_changed, this, &MainWindow::update_tool_state);
+  connect(view_, &DocumentView::select_tool_requested, this, [this] {
+    if (tool_actions_[0] != nullptr) tool_actions_[0]->trigger();
+  });
   // 편집 뒤 자동 재선택: 버튼·메뉴만 맞추고 상태 표시줄 안내("다시 만들었습니다" 등)는 그대로 둔다
   connect(view_, &DocumentView::annotation_reselected, this, [this](const engine::AnnotationInfo&) {
     update_edit_actions();
@@ -607,6 +622,7 @@ void MainWindow::on_opened(const QString& path, int page_count) {
     ++document_generation_;
     pending_insert_.reset();
     thumbnail_panel_->clear_document();
+    annotation_panel_->clear_document();
     outline_panel_->set_outline(nullptr);
     view_->clear_document(tr("The document has no pages"));
     page_spin_->setEnabled(false);
@@ -631,6 +647,7 @@ void MainWindow::on_opened(const QString& path, int page_count) {
   print_prefs_applied_ = false;
   update_print_action();
   thumbnail_panel_->set_document(session_.handle(), dispatcher_);
+  annotation_panel_->set_document(session_.handle(), dispatcher_);
   thumbnail_panel_->set_current_page(std::max(0, view_->current_page()));
   ++document_generation_;
   pending_insert_.reset();
@@ -2559,6 +2576,33 @@ void MainWindow::on_shape_requested(int page, engine::AnnotationKind kind, onpdf
       std::vector<std::pair<int, engine::AnnotationSpec>>{{page, std::move(spec)}}));
 }
 
+void MainWindow::update_tool_state(AnnotationTool tool) {
+  const int index = static_cast<int>(tool);
+  if (tool == AnnotationTool::kSelect || index < 0 || index >= kAnnotationToolCount ||
+      tool_actions_[index] == nullptr) {
+    tool_label_->hide();
+    return;
+  }
+  // 메뉴 이름에서 단축 글자 표시("(&H)" 또는 "&")를 뺀다
+  QString name = tool_actions_[index]->text();
+  name.remove(QRegularExpression(QStringLiteral("\\(&.\\)")));
+  name.remove(QLatin1Char('&'));
+  tool_label_->setText(tr("Tool: %1 · Esc returns to Select").arg(name.trimmed()));
+  tool_label_->show();
+}
+
+void MainWindow::on_annotation_listed(int page, const QString& id, const onpdf::Rect& rect) {
+  if (!session_.has_document()) return;
+  // 주석 목록에서 고른 주석: 선택 도구로 바꾸고 그 주석이 보이게 옮긴 뒤 고른다
+  if (view_->tool() != AnnotationTool::kSelect) {
+    tool_actions_[0]->setChecked(true);
+    view_->set_tool(AnnotationTool::kSelect);
+  }
+  constexpr double kMarginPt = 24.0;
+  view_->scroll_to_page_point(page, onpdf::Point{rect.x, std::max(0.0, rect.y - kMarginPt)});
+  view_->reselect_annotation(page, id.toStdString());
+}
+
 void MainWindow::on_annotation_selected(bool has, const engine::AnnotationInfo& info) {
   update_edit_actions();
   update_property_buttons();
@@ -3088,6 +3132,7 @@ void MainWindow::on_document_changed(const onpdf::engine::ChangeSet& change) {
                                                 : std::max(0, view_->current_page()));
     if (had_marks) show_transient(tr("Redaction marks were cleared because pages changed"));
     thumbnail_panel_->reset_pages(std::max(0, view_->current_page()));
+    annotation_panel_->reset_pages();
     thumbnail_panel_->select_pages(
         change.selected_pages);    // 옮긴·넣은·되살린 쪽을 다시 선택해 연속 조작이 이어진다
     print_prefs_applied_ = false;  // 인쇄 기본값의 쪽 범위는 이전 쪽 수 기준이었다
@@ -3095,6 +3140,7 @@ void MainWindow::on_document_changed(const onpdf::engine::ChangeSet& change) {
   } else {
     view_->invalidate_pages(change.pages, !change.new_sizes.empty());
     thumbnail_panel_->invalidate_pages(change.pages, !change.new_sizes.empty());
+    annotation_panel_->invalidate_pages(change.pages);
     // 쪽 회전: 표시의 쪽 포인트 좌표가 더는 맞지 않는다 (#207)
     if (!change.new_sizes.empty() && view_->remove_redaction_marks_on(change.pages))
       show_transient(tr("Redaction marks on the rotated pages were cleared"));
