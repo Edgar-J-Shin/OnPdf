@@ -46,6 +46,7 @@
 #include "thumbnail_panel.h"
 #include "annotation_panel.h"
 #include "view_control_bar.h"
+#include "selection_toolbar.h"
 #include <QAbstractButton>
 #include <QAction>
 #include <QActionGroup>
@@ -1480,7 +1481,68 @@ void MainWindow::build_annotation_ui() {
     markup_selection_actions_[i] = menu->addAction(
         sel_names[i], keys[i], this, [this, kind] { add_markup_from_selection(kind); });
     markup_selection_actions_[i]->setEnabled(false);
+    markup_selection_actions_[i]->setIcon(
+        design::glyph_icon(i == 0   ? design::Glyph::kHighlight
+                           : i == 1 ? design::Glyph::kUnderline
+                                    : design::Glyph::kStrikeOut));
   }
+  // 선택 옆 도구 막대 (UX 계획 4단계): 글자 선택 → 마크업·복사, 주석 선택 → 색·삭제
+  selection_color_action_ = new QAction(tr("Annotation color"), this);
+  selection_color_action_->setObjectName(QStringLiteral("selection_color"));
+  selection_color_action_->setMenu(color_button_->menu());
+  selection_toolbar_ = new SelectionToolbar(view_->viewport());
+  selection_toolbar_timer_ = new QTimer(this);
+  selection_toolbar_timer_->setSingleShot(true);
+  selection_toolbar_timer_->setInterval(120);  // 끌어서 고르는 동안 깜박이지 않게
+  connect(selection_toolbar_timer_, &QTimer::timeout, this, &MainWindow::update_selection_toolbar);
+  connect(view_, &DocumentView::selection_changed, this, &MainWindow::schedule_selection_toolbar);
+  connect(view_, &DocumentView::annotation_selected, this, &MainWindow::schedule_selection_toolbar);
+  connect(view_, &DocumentView::annotation_reselected, this,
+          &MainWindow::schedule_selection_toolbar);
+  connect(view_, &DocumentView::zoom_changed, this, &MainWindow::schedule_selection_toolbar);
+  connect(view_, &DocumentView::tool_changed, this, &MainWindow::schedule_selection_toolbar);
+  connect(view_->verticalScrollBar(), &QScrollBar::valueChanged, this,
+          &MainWindow::update_selection_toolbar);
+  connect(view_->horizontalScrollBar(), &QScrollBar::valueChanged, this,
+          &MainWindow::update_selection_toolbar);
+}
+
+void MainWindow::schedule_selection_toolbar() {
+  if (selection_toolbar_ == nullptr) return;
+  selection_toolbar_->hide();
+  selection_toolbar_timer_->start();
+}
+
+void MainWindow::update_selection_toolbar() {
+  if (selection_toolbar_ == nullptr) return;
+  if (QApplication::mouseButtons() != Qt::NoButton) {  // 아직 끌고 있다
+    selection_toolbar_->hide();
+    selection_toolbar_timer_->start();
+    return;
+  }
+  QRectF anchor;
+  QList<QAction*> actions;
+  const auto add_rect = [&](int page, const onpdf::Rect& r) {
+    const QPointF a = view_->page_point_to_viewport(page, {r.x, r.y});
+    const QPointF b = view_->page_point_to_viewport(page, {r.x + r.w, r.y + r.h});
+    anchor = anchor.united(QRectF(a, b).normalized());
+  };
+  if (view_->has_selection()) {
+    for (const auto& [page, rects] : view_->selection_markup_items())
+      for (const onpdf::Rect& r : rects) add_rect(page, r);
+    actions = {markup_selection_actions_[0], markup_selection_actions_[1],
+               markup_selection_actions_[2], copy_action_};
+  } else if (const auto annot = view_->selected_annotation()) {
+    add_rect(view_->selected_annotation_page(), annot->rect);
+    selection_color_action_->setIcon(color_button_->icon());
+    actions = {selection_color_action_, delete_annotation_action_};
+  }
+  if (actions.isEmpty() || anchor.isEmpty()) {
+    selection_toolbar_->hide();
+    return;
+  }
+  selection_toolbar_->set_actions(actions);
+  selection_toolbar_->show_near(anchor.toAlignedRect());
 }
 
 QAction* MainWindow::tool_action(AnnotationTool tool) const {
