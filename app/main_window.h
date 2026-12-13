@@ -187,6 +187,13 @@ class MainWindow : public QMainWindow {
   void set_annotation_opacity(std::uint8_t alpha);
   bool add_markup_from_selection(engine::AnnotationKind kind);
   bool delete_selected_annotation();
+  // 서식 스포이트 (#319): 고른 주석의 색·불투명도·두께를 복사해 두었다가 다른 주석에 한 단계로
+  // 입힌다
+  bool copy_annotation_style();
+  bool paste_annotation_style();
+  [[nodiscard]] bool has_copied_style() const noexcept { return copied_style_.has_value(); }
+  [[nodiscard]] QAction* copy_style_action() const noexcept { return copy_style_action_; }
+  [[nodiscard]] QAction* paste_style_action() const noexcept { return paste_style_action_; }
   // 메모 생성: contents 가 주어지면 대화상자 없이 만든다 (테스트용)
   bool add_note(int page, onpdf::Point pt, const QString& contents);
   // ---- 텍스트 추가 (#45). 번들 폰트가 없으면 도구 비활성 ----
@@ -609,6 +616,14 @@ class MainWindow : public QMainWindow {
   QAction* save_as_action_ = nullptr;
   QAction* revert_action_ = nullptr;
   QAction* compare_action_ = nullptr;
+  QAction* copy_style_action_ = nullptr;
+  QAction* paste_style_action_ = nullptr;
+  struct CopiedStyle {
+    std::optional<engine::Color> color;  // /C 를 읽을 수 있었을 때만
+    std::uint8_t alpha = 255;
+    std::optional<double> border_width;  // 펜·사각형·원
+  };
+  std::optional<CopiedStyle> copied_style_;
   QPointer<CompareDialog> compare_dialog_;
   QString backed_up_path_;  // 이번에 연 뒤 이미 원본을 백업한 경로 (#315) — 한 번만 백업한다
   QAction* undo_action_ = nullptr;

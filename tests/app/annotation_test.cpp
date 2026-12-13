@@ -756,6 +756,56 @@ TEST_F(AnnotationTest, BorderWidthAndOpacityOnSelection) {
   EXPECT_FALSE(window_.edit_controller()->busy()) << "메모에는 두께 명령을 보내지 않는다";
 }
 
+// 서식 스포이트 (#319): 한 도형의 두께·불투명도를 복사해 다른 도형에 한 단계로 입힌다
+TEST_F(AnnotationTest, CopyAndPasteStyleBetweenShapes) {
+  open_copy("simple.pdf");
+  ASSERT_TRUE(wait_annotations(0, 0));
+  use_tool(AnnotationTool::kSquare);
+  drag(view()->page_point_to_viewport(0, {100, 440}),
+       view()->page_point_to_viewport(0, {300, 520}));
+  ASSERT_TRUE(wait_annotations(0, 1));
+  drag(view()->page_point_to_viewport(0, {100, 200}),
+       view()->page_point_to_viewport(0, {300, 280}));
+  ASSERT_TRUE(wait_annotations(0, 2));
+  use_tool(AnnotationTool::kSelect);
+  EXPECT_FALSE(window_.copy_style_action()->isEnabled()) << "선택이 없으면 꺼짐";
+  // 첫 도형: 두께 8, 불투명도 50%
+  click(view()->page_point_to_viewport(0, {200, 480}));
+  ASSERT_TRUE(view()->selected_annotation().has_value());
+  window_.set_annotation_border_width(8.0);
+  ASSERT_TRUE(wait_idle());
+  ASSERT_TRUE(spin_until([&] { return view()->selected_annotation().has_value(); }));
+  window_.set_annotation_opacity(128);
+  ASSERT_TRUE(wait_idle());
+  ASSERT_TRUE(spin_until([&] {
+    const auto s = view()->selected_annotation();
+    return idle() && s && s->border_width == 8.0f && std::abs(s->opacity - 0.5f) < 0.01f;
+  }));
+  EXPECT_FALSE(window_.paste_style_action()->isEnabled()) << "복사 전에는 꺼짐";
+  ASSERT_TRUE(window_.copy_annotation_style());
+  EXPECT_TRUE(window_.has_copied_style());
+  // 둘째 도형에 붙인다
+  click(view()->page_point_to_viewport(0, {200, 240}));
+  ASSERT_TRUE(spin_until([&] {
+    const auto s = view()->selected_annotation();
+    return s && s->border_width == 2.0f;
+  }));
+  ASSERT_TRUE(window_.paste_style_action()->isEnabled());
+  ASSERT_TRUE(window_.paste_annotation_style());
+  ASSERT_TRUE(wait_idle());
+  EXPECT_TRUE(window_.undo_action()->text().contains(QStringLiteral("서식 붙여넣기")));
+  ASSERT_TRUE(spin_until([&] {
+    const auto s = view()->selected_annotation();
+    return idle() && s && s->border_width == 8.0f && std::abs(s->opacity - 0.5f) < 0.01f;
+  }));
+  // 한 번의 취소로 둘 다 돌아온다
+  ASSERT_TRUE(window_.edit_controller()->undo());
+  ASSERT_TRUE(spin_until([&] {
+    const auto s = view()->selected_annotation();
+    return idle() && s && s->border_width == 2.0f && s->opacity > 0.99f;
+  }));
+}
+
 TEST_F(AnnotationTest, BsAnnotationWidthRecreates) {
   open_copy("annotations.pdf");
   ASSERT_TRUE(wait_annotations(0, 6));
