@@ -395,15 +395,16 @@ TEST_F(AnnotationTest, WorkspaceTrimsTheToolbar) {
   };
   EXPECT_TRUE(in_bar(AnnotationTool::kHighlight));  // 기본: 모든 도구
   EXPECT_TRUE(in_bar(AnnotationTool::kText));
-  use_tool(AnnotationTool::kText);
-  // 검토: 마크업·메모·펜·도형만. 지금 도구(텍스트)가 빠지면 선택 도구로
+  use_tool(AnnotationTool::kImage);  // 텍스트 도구는 번들 글꼴이 있을 때만 켜진다
+  ASSERT_EQ(view()->tool(), AnnotationTool::kImage);
+  // 검토: 마크업·메모·펜·도형만. 지금 도구(이미지)가 빠지면 선택 도구로
   window_.workspace_action(MainWindow::Workspace::kReview)->trigger();
   EXPECT_EQ(window_.workspace(), MainWindow::Workspace::kReview);
   EXPECT_TRUE(in_bar(AnnotationTool::kHighlight));
   EXPECT_FALSE(in_bar(AnnotationTool::kText));
   EXPECT_FALSE(in_bar(AnnotationTool::kRedact));
   EXPECT_EQ(view()->tool(), AnnotationTool::kSelect);
-  EXPECT_TRUE(window_.tool_action(AnnotationTool::kText)->isEnabled());  // 메뉴에는 그대로
+  EXPECT_TRUE(window_.tool_action(AnnotationTool::kImage)->isEnabled());  // 메뉴에는 그대로
   // 내용 편집: 텍스트·이미지·리댁션
   window_.workspace_action(MainWindow::Workspace::kEdit)->trigger();
   EXPECT_TRUE(in_bar(AnnotationTool::kText));
