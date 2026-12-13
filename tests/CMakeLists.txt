@@ -138,6 +138,8 @@ if(ONPDF_BUILD_APP)
     app/document_session_test.cpp
     app/document_view_test.cpp
     app/search_test.cpp
+    app/command_match_test.cpp
+    app/command_palette_test.cpp
     app/sidebar_test.cpp
     app/print_test.cpp
     app/print_preview_test.cpp

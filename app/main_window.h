@@ -55,6 +55,7 @@ class QTimer;
 
 namespace onpdf::app {
 
+class CommandPalette;
 class DocumentView;
 class OutlinePanel;
 class SearchBar;
@@ -70,6 +71,8 @@ class MainWindow : public QMainWindow {
   void open_file(const QString& path, const QString& password = {});
   // 검색 바를 연다 (편집 > 찾기). 선택이 한 줄·100자 이하면 검색어로
   void open_find();
+  // 명령 팔레트 (Ctrl+K / ⌘K): 메뉴·도구 막대 동작을 이름으로 찾아 실행. 띄운 창을 돌려준다
+  CommandPalette* open_command_palette();
   // 테스트용 접근자
   [[nodiscard]] DocumentView* document_view() const noexcept { return view_; }
   [[nodiscard]] SearchBar* search_bar() const noexcept { return search_bar_; }
@@ -493,6 +496,7 @@ class MainWindow : public QMainWindow {
   QAction* sidebar_action_ = nullptr;
   QMenu* recent_menu_ = nullptr;  // 최근 파일 (#129)
   QAction* preferences_action_ = nullptr;
+  QAction* command_palette_action_ = nullptr;
   bool settings_write_warned_ = false;  // "설정을 저장할 수 없습니다" 는 한 번만
   AppearanceChoice applied_appearance_ = AppearanceChoice::kSystem;  // 처음엔 Qt 기본(시스템)
   QString last_action_;                                              // (#131)

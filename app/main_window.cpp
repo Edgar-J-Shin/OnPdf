@@ -22,6 +22,7 @@
 #include "onpdf/edit/text_line_commands.h"
 
 #include "annotation_dialog.h"
+#include "command_palette.h"
 #include "crash_handler.h"
 #include "crash_report.h"
 #include "design/components.h"
@@ -393,6 +394,11 @@ void MainWindow::build_menus() {
   find_previous_action_ = edit->addAction(tr("Find &Previous"), QKeySequence::FindPrevious, this,
                                           &MainWindow::on_find_previous);
   edit->addSeparator();
+  command_palette_action_ = edit->addAction(
+      tr("Co&mmand Palette..."), design::shortcut(design::Shortcut::kCommandPalette), this,
+      [this] { open_command_palette(); });
+  command_palette_action_->setObjectName(QStringLiteral("command_palette_action"));
+  command_palette_action_->setStatusTip(tr("Find and run any menu or toolbar command by name"));
   preferences_action_ = edit->addAction(tr("&Preferences..."), QKeySequence::Preferences, this,
                                         &MainWindow::open_preferences);  // (#129)
   preferences_action_->setObjectName(QStringLiteral("preferences"));
@@ -3943,6 +3949,18 @@ void MainWindow::reset_search() {
   };
   view_->set_search(search_.get());
   update_search_status();
+}
+
+CommandPalette* MainWindow::open_command_palette() {
+  // 열 때마다 새로 모은다: 최근 문서·활성 상태가 바뀌어 있다. 팔레트 자신은 뺀다
+  QList<PaletteCommand> commands = collect_commands(*menuBar(), {annotation_toolbar_});
+  commands.removeIf(
+      [this](const PaletteCommand& c) { return c.action == command_palette_action_; });
+  auto* palette = new CommandPalette(std::move(commands), this);
+  palette->setAttribute(Qt::WA_DeleteOnClose);
+  palette->open();
+  palette->line_edit()->setFocus();
+  return palette;
 }
 
 void MainWindow::open_find() {

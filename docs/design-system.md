@@ -116,6 +116,7 @@ OnPdf 는 Qt 6 Widgets 앱이다. 버튼·입력칸·메뉴·대화상자 같은
 | 왼쪽 회전 | Ctrl+Shift+R | ⌘L (미리보기 관례) | `shortcut(kRotateLeft)` |
 | 오른쪽 회전 | Ctrl+R | ⌘R | `shortcut(kRotateRight)` |
 | 종료 / 설정 | Ctrl+Q / Ctrl+, | ⌘Q / ⌘, (앱 메뉴) | `shortcut(kQuit/kPreferences)` |
+| 명령 팔레트 | Ctrl+K | ⌘K | `shortcut(kCommandPalette)` |
 | 열기·저장·실행 취소·다시 실행·찾기 등 | Qt 표준 키 (다시 실행 Ctrl+Y) | Qt 표준 키 (⇧⌘Z) | `QKeySequence::StandardKey` |
 | 안내 문구의 키 표기 | `Ctrl+O` | `⌘O` | `shortcut_text` |
 

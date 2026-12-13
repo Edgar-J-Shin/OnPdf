@@ -181,6 +181,7 @@ TEST(DesignPlatform, ShortcutsDifferWhereConventionsDo) {
   EXPECT_EQ(shortcut(Shortcut::kAddBookmark, Platform::kMacOS), QKeySequence(Qt::CTRL | Qt::Key_D));
   for (Platform p : kPlatforms) {
     EXPECT_EQ(shortcut(Shortcut::kRotateRight, p), QKeySequence(Qt::CTRL | Qt::Key_R));
+    EXPECT_EQ(shortcut(Shortcut::kCommandPalette, p), QKeySequence(Qt::CTRL | Qt::Key_K));
     EXPECT_FALSE(shortcut(Shortcut::kQuit, p).isEmpty());
     EXPECT_FALSE(shortcut(Shortcut::kPreferences, p).isEmpty());
   }

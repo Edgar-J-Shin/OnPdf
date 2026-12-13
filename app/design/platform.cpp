@@ -58,6 +58,8 @@ QKeySequence shortcut(Shortcut which, Platform platform) {
       return QKeySequence(Qt::CTRL | Qt::Key_0);
     case Shortcut::kAddBookmark:
       return mac ? QKeySequence(Qt::CTRL | Qt::Key_D) : QKeySequence(Qt::CTRL | Qt::Key_B);
+    case Shortcut::kCommandPalette:
+      return QKeySequence(Qt::CTRL | Qt::Key_K);
   }
   return {};
 }
