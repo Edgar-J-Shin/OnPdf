@@ -16,7 +16,9 @@
 #include "start_page.h"
 #include "thumbnail_panel.h"
 #include "ui_dispatcher.h"
+#include "undo_notice.h"
 #include "view_control_bar.h"
+#include <QPushButton>
 #include <QAbstractButton>
 #include <QAbstractItemModel>
 #include <QAction>
@@ -461,6 +463,34 @@ TEST_F(PageOpsTest, DeleteSelectedPagesUpdatesViewThumbsAndSpin) {
   ASSERT_TRUE(wait_idle());
   EXPECT_EQ(window_.document_view()->page_count(), 8);
   EXPECT_EQ(rows(), 8);
+}
+
+TEST_F(PageOpsTest, DeleteShowsUndoNoticeThatRestoresPages) {
+  open_copy("bookmarks.pdf");
+  ASSERT_EQ(window_.document_view()->page_count(), 10);
+  UndoNotice* notice = window_.undo_notice();
+  ASSERT_NE(notice, nullptr);
+  EXPECT_FALSE(notice->isVisible());
+  ASSERT_TRUE(window_.delete_pages({5, 2}));
+  ASSERT_TRUE(wait_idle());
+  EXPECT_TRUE(notice->isVisible());
+  EXPECT_TRUE(notice->text().contains(QLatin1Char('2'))) << notice->text().toStdString();
+  auto* button = notice->findChild<QPushButton*>(QStringLiteral("undo_notice_button"));
+  ASSERT_NE(button, nullptr);
+  button->click();
+  ASSERT_TRUE(wait_idle());
+  EXPECT_FALSE(notice->isVisible());
+  EXPECT_EQ(window_.document_view()->page_count(), 10);
+  // 연달아 지우면 안내는 마지막 삭제를 되돌린다
+  ASSERT_TRUE(window_.delete_pages({0}));
+  ASSERT_TRUE(wait_idle());
+  ASSERT_TRUE(window_.delete_pages({0}));
+  ASSERT_TRUE(wait_idle());
+  ASSERT_EQ(window_.document_view()->page_count(), 8);
+  // 두 번째 삭제의 안내다: 누르면 그것만 되돌린다
+  button->click();
+  ASSERT_TRUE(wait_idle());
+  EXPECT_EQ(window_.document_view()->page_count(), 9);
 }
 
 TEST_F(PageOpsTest, DeletingTheLastPageClampsCurrentPage) {

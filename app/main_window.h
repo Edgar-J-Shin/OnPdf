@@ -64,6 +64,7 @@ class ThumbnailPanel;
 class AnnotationPanel;
 class SelectionToolbar;
 class PropertiesPanel;
+class UndoNotice;
 class ViewControlBar;
 
 class MainWindow : public QMainWindow {
@@ -90,6 +91,7 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] AnnotationPanel* annotation_panel() const noexcept { return annotation_panel_; }
   [[nodiscard]] SelectionToolbar* selection_toolbar() const noexcept { return selection_toolbar_; }
   [[nodiscard]] PropertiesPanel* properties_panel() const noexcept { return properties_panel_; }
+  [[nodiscard]] UndoNotice* undo_notice() const noexcept { return undo_notice_; }
   [[nodiscard]] QAction* properties_action() const noexcept { return properties_action_; }
   // 문서 보기의 오른쪽 클릭 메뉴를 채운다: 지금 선택에 맞는 7개 이하 + "더 보기" (UX 계획 4단계)
   void populate_view_menu(QMenu* menu);
@@ -315,6 +317,7 @@ class MainWindow : public QMainWindow {
   void schedule_selection_toolbar();
   void update_selection_toolbar();
   void update_properties_panel();
+  void show_undo_notice(const QString& text, std::shared_ptr<const edit::Command> command);
   void update_save_state();  // 상태 막대 "저장됨 / 저장 안 된 변경 n개" (update_title 이 부른다)
   void set_font_notice(const QString& text);  // 빈 문자열이면 숨긴다
   void on_document_changed(const onpdf::engine::ChangeSet& change);
@@ -528,6 +531,8 @@ class MainWindow : public QMainWindow {
   PropertiesPanel* properties_panel_ = nullptr;  // 오른쪽 속성 패널 (UX 4단계)
   QAction* properties_action_ = nullptr;
   QAction* edit_note_action_ = nullptr;
+  UndoNotice* undo_notice_ = nullptr;  // 지운 뒤 5초 "실행 취소" 안내 (UX 5단계)
+  std::weak_ptr<const edit::Command> undo_notice_command_;  // 안내가 되돌릴 Command
   SelectionToolbar* selection_toolbar_ = nullptr;  // 선택 옆 도구 막대 (UX 4단계)
   QAction* selection_color_action_ = nullptr;  // 그 막대의 주석 색 ▾ (색 버튼과 같은 메뉴)
   QTimer* selection_toolbar_timer_ = nullptr;

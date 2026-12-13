@@ -48,6 +48,7 @@
 #include "view_control_bar.h"
 #include "selection_toolbar.h"
 #include "properties_panel.h"
+#include "undo_notice.h"
 #include <QAbstractButton>
 #include <QAction>
 #include <QActionGroup>
@@ -1084,7 +1085,11 @@ bool MainWindow::delete_pages(std::vector<int> pages) {
     return false;
   }
   if (!warn_signature_once()) return false;
-  return edit_->run(std::make_shared<edit::DeletePagesCommand>(std::move(pages)));
+  const int count = static_cast<int>(pages.size());
+  auto command = std::make_shared<edit::DeletePagesCommand>(std::move(pages));
+  if (!edit_->run(command)) return false;
+  show_undo_notice(tr("Deleted %n page(s)", nullptr, count), command);
+  return true;
 }
 
 bool MainWindow::move_pages(std::vector<int> pages, int drop_row) {
@@ -1514,6 +1519,16 @@ void MainWindow::build_annotation_ui() {
   properties_panel_->set_actions({selection_color_action_, opacity_menu_->menuAction(),
                                   width_menu_->menuAction(), edit_note_action_,
                                   delete_annotation_action_});
+  undo_notice_ = new UndoNotice(view_->viewport());
+  connect(undo_notice_, &UndoNotice::undo_requested, this, [this] {
+    // 안내 뒤에 다른 편집이 있었으면 그것을 되돌리지 않는다
+    const auto want = undo_notice_command_.lock();
+    if (want != nullptr && edit_->undo_command() == want && undo_action_->isEnabled()) {
+      undo_action_->trigger();
+    } else {
+      show_transient(tr("Another edit came after the deletion, so nothing was undone"));
+    }
+  });
   selection_toolbar_ = new SelectionToolbar(view_->viewport());
   selection_toolbar_timer_ = new QTimer(this);
   selection_toolbar_timer_->setSingleShot(true);
@@ -1535,6 +1550,13 @@ void MainWindow::schedule_selection_toolbar() {
   if (selection_toolbar_ == nullptr) return;
   selection_toolbar_->hide();
   selection_toolbar_timer_->start();
+}
+
+void MainWindow::show_undo_notice(const QString& text,
+                                  std::shared_ptr<const edit::Command> command) {
+  if (undo_notice_ == nullptr) return;
+  undo_notice_command_ = command;
+  undo_notice_->show_message(text);
 }
 
 void MainWindow::update_properties_panel() {
@@ -2819,9 +2841,10 @@ bool MainWindow::delete_selected_annotation() {
   if (!delete_annotation_action_->isEnabled()) return false;
   if (!warn_signature_once()) return false;
   const int page = view_->selected_annotation_page();
-  if (!edit_->run(std::make_shared<edit::RemoveAnnotationCommand>(page, selected->id)))
-    return false;
+  auto command = std::make_shared<edit::RemoveAnnotationCommand>(page, selected->id);
+  if (!edit_->run(command)) return false;
   view_->clear_annotation_selection();  // 거절되면 선택을 남긴다
+  show_undo_notice(tr("Deleted the annotation"), command);
   return true;
 }
 
