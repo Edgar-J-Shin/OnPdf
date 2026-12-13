@@ -60,6 +60,9 @@ class Settings : public QObject {
   void set_two_page(bool on);
   [[nodiscard]] bool dark_paper() const;
   void set_dark_paper(bool on);
+  // 속성 패널 (UX 계획 4단계). 기본은 꺼짐
+  [[nodiscard]] bool properties_panel() const;
+  void set_properties_panel(bool on);
 
   // ---- 편집 기본값 ----
   [[nodiscard]] double border_width() const;  // {1,2,4,8}

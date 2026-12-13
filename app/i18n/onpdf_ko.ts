@@ -2092,6 +2092,18 @@ Save a repaired copy? The original file is not changed.</source>
         <source>More</source>
         <translation>더 보기</translation>
     </message>
+    <message>
+        <source>P&amp;roperties Panel</source>
+        <translation>속성 패널(&amp;R)</translation>
+    </message>
+    <message>
+        <source>Show the selected annotation&apos;s details on the right</source>
+        <translation>고른 주석의 정보를 오른쪽에 보입니다</translation>
+    </message>
+    <message>
+        <source>Edit Note...</source>
+        <translation>메모 수정...</translation>
+    </message>
 </context>
 <context>
     <name>onpdf::app::OutlinePanel</name>
@@ -2439,6 +2451,33 @@ Save a repaired copy? The original file is not changed.</source>
     <message>
         <source>This page cannot be displayed</source>
         <translation>이 쪽은 표시할 수 없습니다</translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::PropertiesPanel</name>
+    <message>
+        <source>Properties</source>
+        <translation>속성</translation>
+    </message>
+    <message>
+        <source>Select an annotation to see its properties.</source>
+        <translation>주석을 고르면 여기에 속성이 보입니다.</translation>
+    </message>
+    <message>
+        <source>Author</source>
+        <translation>작성자</translation>
+    </message>
+    <message>
+        <source>Modified</source>
+        <translation>수정 시각</translation>
+    </message>
+    <message>
+        <source>Contents</source>
+        <translation>내용</translation>
+    </message>
+    <message>
+        <source>Page %1</source>
+        <translation>%1쪽</translation>
     </message>
 </context>
 <context>

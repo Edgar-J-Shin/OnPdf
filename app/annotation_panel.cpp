@@ -72,6 +72,10 @@ QString item_text(const engine::AnnotationInfo& a) {
 
 }  // namespace
 
+QString annotation_kind_text(engine::AnnotationKind kind) {
+  return kind_text(kind);
+}
+
 AnnotationPanel::AnnotationPanel(QWidget* parent) : QWidget(parent) {
   setObjectName(QStringLiteral("annotation_panel"));
   auto* layout = new QVBoxLayout(this);

@@ -10,6 +10,7 @@
 #include "document_view.h"
 #include "annotation_panel.h"
 #include "main_window.h"
+#include "properties_panel.h"
 #include "selection_toolbar.h"
 #include "thumbnail_panel.h"
 #include "ui_dispatcher.h"
@@ -952,6 +953,48 @@ TEST_F(AnnotationTest, ViewMenuShowsSevenItemsAndMore) {
   window_.populate_view_menu(&menu);
   EXPECT_LE(top_items(menu), 7);
   EXPECT_TRUE(menu.actions().contains(window_.delete_annotation_action()));
+}
+
+
+TEST(PropertiesPanelText, FormatsPdfDates) {
+  EXPECT_EQ(format_pdf_date("D:20261213093000+09'00'"), QStringLiteral("2026-12-13 09:30"));
+  EXPECT_EQ(format_pdf_date("20261213093000Z"), QStringLiteral("2026-12-13 09:30"));
+  EXPECT_EQ(format_pdf_date("yesterday"), QStringLiteral("yesterday"));
+}
+
+TEST_F(AnnotationTest, PropertiesPanelShowsSelectedAnnotation) {
+  open_copy("simple.pdf");
+  ASSERT_TRUE(wait_annotations(0, 0));
+  PropertiesPanel* panel = window_.properties_panel();
+  ASSERT_NE(panel, nullptr);
+  EXPECT_FALSE(panel->isVisible()) << "기본은 꺼짐";
+  window_.properties_action()->trigger();
+  EXPECT_TRUE(panel->isVisible());
+  EXPECT_FALSE(panel->showing_annotation());
+  ASSERT_TRUE(window_.add_note(0, {300, 300}, QStringLiteral("검토 필요")));
+  ASSERT_TRUE(wait_annotations(0, 1));
+  use_tool(AnnotationTool::kSelect);
+  click(view()->page_point_to_viewport(0, {300, 300}));
+  ASSERT_TRUE(view()->selected_annotation().has_value());
+  ASSERT_TRUE(spin_until([&] { return panel->showing_annotation(); }));
+  auto* contents = panel->findChild<QLabel*>(QStringLiteral("properties_contents"));
+  ASSERT_NE(contents, nullptr);
+  EXPECT_EQ(contents->text(), QStringLiteral("검토 필요"));
+  auto* kind = panel->findChild<QLabel*>(QStringLiteral("properties_kind"));
+  ASSERT_NE(kind, nullptr);
+  EXPECT_FALSE(kind->text().isEmpty());
+  auto* edit = panel->findChild<QToolButton*>(QStringLiteral("edit_note_properties"));
+  ASSERT_NE(edit, nullptr);
+  EXPECT_TRUE(edit->isEnabled()) << "메모는 패널에서 고칠 수 있다";
+  QToolButton* del = nullptr;
+  for (auto* b : panel->findChildren<QToolButton*>())
+    if (b->defaultAction() == window_.delete_annotation_action()) del = b;
+  ASSERT_NE(del, nullptr);
+  del->click();
+  ASSERT_TRUE(wait_annotations(0, 0));
+  ASSERT_TRUE(spin_until([&] { return !panel->showing_annotation(); }));
+  window_.properties_action()->trigger();
+  EXPECT_FALSE(panel->isVisible());
 }
 
 }  // namespace
