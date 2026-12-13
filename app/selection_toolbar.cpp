@@ -4,6 +4,7 @@
 #include "design/tokens.h"
 #include <QAction>
 #include <QHBoxLayout>
+#include <QMenu>
 #include <QToolButton>
 #include <algorithm>
 
