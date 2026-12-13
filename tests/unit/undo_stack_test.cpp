@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 #include <memory>
+#include <optional>
 #include <string_view>
 
 namespace onpdf::edit {
@@ -129,6 +130,34 @@ TEST(UndoStack, InvalidateDropsHistoryAndStaysDirty) {
   EXPECT_FALSE(stack.is_clean());
   stack.set_clean();
   EXPECT_TRUE(stack.is_clean());
+}
+
+TEST(UndoStack, DistanceFromCleanCountsStepsBothWays) {
+  UndoStack stack;
+  EXPECT_EQ(stack.distance_from_clean(), 0u);
+  stack.push(cmd(1));
+  stack.push(cmd(2));
+  EXPECT_EQ(stack.distance_from_clean(), 2u);
+  stack.set_clean();
+  EXPECT_EQ(stack.distance_from_clean(), 0u);
+  stack.did_undo();
+  stack.did_undo();
+  EXPECT_EQ(stack.distance_from_clean(), 2u);  // 저장 뒤 되돌린 것도 저장 안 된 변경
+  stack.did_redo();
+  EXPECT_EQ(stack.distance_from_clean(), 1u);
+}
+
+TEST(UndoStack, DistanceFromCleanIsUnknownOnceSavePointIsLost) {
+  UndoStack stack;
+  stack.push(cmd(1));
+  stack.set_clean();
+  stack.did_undo();
+  stack.push(cmd(2));  // 저장 지점이 있던 다시 실행 기록이 버려졌다
+  EXPECT_EQ(stack.distance_from_clean(), std::nullopt);
+  stack.invalidate();
+  EXPECT_EQ(stack.distance_from_clean(), std::nullopt);
+  stack.clear();
+  EXPECT_EQ(stack.distance_from_clean(), 0u);
 }
 
 }  // namespace

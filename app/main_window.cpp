@@ -96,6 +96,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <optional>
 #include <utility>
 
 namespace onpdf::app {
@@ -158,6 +159,14 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   statusBar()->addWidget(page_total_label_);
   statusBar()->addWidget(status_label_, 1);
   statusBar()->addPermanentWidget(link_label_);
+  font_notice_label_ = new QLabel(this);
+  font_notice_label_->setObjectName(QStringLiteral("font_notice"));
+  design::style_notice_banner(*font_notice_label_);
+  font_notice_label_->hide();
+  statusBar()->addPermanentWidget(font_notice_label_);
+  save_state_label_ = new QLabel(this);
+  save_state_label_->setObjectName(QStringLiteral("save_state"));
+  statusBar()->addPermanentWidget(save_state_label_);
   set_document_status(tr("No document"));
 
   edit_ = new EditController(dispatcher_, this);
@@ -689,10 +698,12 @@ QString MainWindow::command_label(std::string_view id) const {
 }
 
 void MainWindow::update_title() {
+  update_save_state();
   if (!session_.has_document()) {
     setWindowTitle(design::window_title(QString()));
     design::set_window_document(*this, QString());
     setWindowModified(false);
+    set_font_notice(QString());
     return;
   }
   // [*] 자리에 수정 표시가 붙는다 (macOS 는 닫기 버튼의 점). 형식은 플랫폼 관례
@@ -700,6 +711,37 @@ void MainWindow::update_title() {
   setWindowTitle(design::window_title(QFileInfo(session_.path()).fileName()));
   design::set_window_document(*this, session_.path());
   setWindowModified(document_modified());
+}
+
+void MainWindow::update_save_state() {
+  if (save_state_label_ == nullptr) return;
+  QString text;
+  if (session_.has_document()) {
+    const std::optional<std::size_t> steps = edit_->unsaved_steps();
+    if (!document_modified()) {
+      text = tr("All changes saved");  // "Saved" 는 저장 완료 알림이 이미 쓴다
+    } else if (steps && *steps > 0) {
+      text = tr("%n unsaved change(s)", nullptr, static_cast<int>(*steps));
+    } else {
+      text = tr("Unsaved changes");  // 저장 지점을 잃었거나 보안 설정만 바뀌었다
+    }
+  }
+  save_state_label_->setText(text);
+}
+
+QString MainWindow::save_state_text() const {
+  return save_state_label_->text();
+}
+
+void MainWindow::set_font_notice(const QString& text) {
+  if (font_notice_label_ == nullptr) return;
+  font_notice_label_->setText(text);
+  font_notice_label_->setToolTip(text);
+  font_notice_label_->setVisible(!text.isEmpty());
+}
+
+QString MainWindow::font_notice_text() const {
+  return font_notice_label_->text();
 }
 
 bool MainWindow::document_modified() const {
@@ -1758,8 +1800,10 @@ void MainWindow::on_text_box_selected(bool has, const DocumentView::SelectedText
   update_property_buttons();
   if (!has) {
     if (selection_status_shown_) show_transient(QString());
+    set_font_notice(QString());  // 고친 상자에서 벗어났다
     return;
   }
+  if (!pending_font_notice_.isEmpty()) set_font_notice(std::exchange(pending_font_notice_, {}));
   if (!pending_line_notice_.isEmpty()) {  // 줄 수정 뒤 새 상자 선택: 선택 문구 대신 안내 (#65)
     statusBar()->showMessage(std::exchange(pending_line_notice_, QString()), 6000);
     selection_status_shown_ = true;
@@ -2237,6 +2281,12 @@ void MainWindow::announce_line_edit() {
                                ? tr("Some characters are not in the original font, so %1 was used")
                                      .arg(QString::fromStdString(para->fallback_family()))
                                : QString();
+    // 임시 문구와 달리 그 상자를 고르고 있는 동안 상태 막대에 남는다 (UX 계획 5번). 새로 고침이
+    // 선택을 한 번 풀므로 다시 선택될 때(on_text_box_selected) 보인다
+    pending_font_notice_ = para->used_fallback()
+                               ? tr("Font substituted: %1")
+                                     .arg(QString::fromStdString(para->fallback_family()))
+                               : QString();
     return;
   }
   auto* replace = dynamic_cast<edit::ReplaceTextLineCommand*>(command.get());
@@ -2250,6 +2300,10 @@ void MainWindow::announce_line_edit() {
   // 안내는 새 상자의 선택 문구 뒤에 보여야 남는다 (재선택이 상태 표시줄을 덮는다)
   pending_line_notice_ = replace->used_fallback()
                              ? tr("Some characters are not in the original font, so %1 was used")
+                                   .arg(QString::fromStdString(replace->fallback_family()))
+                             : QString();
+  pending_font_notice_ = replace->used_fallback() && !replace->box().empty()
+                             ? tr("Font substituted: %1")
                                    .arg(QString::fromStdString(replace->fallback_family()))
                              : QString();
   if (replace->box().empty() && !pending_line_notice_.isEmpty())
