@@ -852,8 +852,6 @@ TEST_F(AnnotationTest, PrintedOutputContainsHighlight) {
   EXPECT_GT(yellow, 50) << "하이라이트(Print 플래그)가 인쇄 출력에 있어야 한다";
 }
 
-}  // namespace
-}  // namespace onpdf::app
 
 TEST_F(AnnotationTest, SelectionToolbarFollowsTextAndAnnotationSelection) {
   open_copy("simple.pdf");
@@ -894,3 +892,6 @@ TEST_F(AnnotationTest, SelectionToolbarFollowsTextAndAnnotationSelection) {
   ASSERT_TRUE(wait_annotations(0, 1));
   ASSERT_TRUE(spin_until([&] { return !bar->isVisible(); }));
 }
+
+}  // namespace
+}  // namespace onpdf::app
