@@ -235,6 +235,28 @@ TEST_F(SettingsTest, ToolbarChangesPersist) {
   EXPECT_EQ(Settings().text_size(), 12);
 }
 
+// 보기 설정 (UX 계획 2단계): 두 쪽 보기·어두운 종이는 기본 꺼짐, 바꾸면 다음 창에도 남는다
+TEST_F(SettingsTest, ViewOptionsPersist) {
+  {
+    MainWindow& w = make_window();
+    EXPECT_FALSE(w.two_page_action()->isChecked());
+    EXPECT_FALSE(w.dark_paper_action()->isChecked());
+    w.two_page_action()->trigger();
+    w.dark_paper_action()->trigger();
+    EXPECT_TRUE(w.document_view()->two_page());
+    EXPECT_TRUE(w.document_view()->dark_paper());
+    window_.reset();
+  }
+  EXPECT_TRUE(Settings().two_page());
+  EXPECT_TRUE(Settings().dark_paper());
+  MainWindow& again = make_window();
+  EXPECT_TRUE(again.two_page_action()->isChecked());
+  EXPECT_TRUE(again.dark_paper_action()->isChecked());
+  EXPECT_TRUE(again.document_view()->two_page());
+  EXPECT_TRUE(again.document_view()->dark_paper());
+  window_.reset();
+}
+
 TEST_F(SettingsTest, WindowStateRestored) {
   {
     MainWindow& w = make_window();

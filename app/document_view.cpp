@@ -108,7 +108,7 @@ void DocumentView::set_document(const engine::DocumentHandle& handle, UiDispatch
   // 스크롤바는 스케줄러를 만들기 전에 초기화한다 (setValue 가 scrollContentsBy → 요청을 일으키므로)
   verticalScrollBar()->setValue(0);
   horizontalScrollBar()->setValue(0);
-  layout_ = std::make_unique<view::PageLayout>(handle.info().page_sizes);
+  layout_ = make_layout();
   source_ = std::make_unique<DocumentTileSource>(handle, dispatcher, this);
   source_->set_on_refused(
       [this](int page, const QString& reason) { on_tile_refused(page, reason); });
@@ -208,7 +208,7 @@ void DocumentView::invalidate_pages(const std::vector<int>& pages, bool sizes_ch
     const onpdf::Rect old_rect = layout_->page_rect(page);
     const double fraction = (viewport_doc().y - old_rect.y) / std::max(1.0, old_rect.h);
     const int scale_q = layout_->scale_q();
-    layout_ = std::make_unique<view::PageLayout>(handle_.info().page_sizes);
+    layout_ = make_layout();
     layout_->set_scale_q(scale_q);
     scheduler_->set_layout(layout_.get());
     relayout();  // 맞춤 배율 재계산 (가장 넓은 쪽이 바뀌었을 수 있다)
@@ -263,7 +263,7 @@ void DocumentView::rebuild_pages(int keep_page) {
   pressed_link_.reset();
   drag_ = Drag::kNone;
   const int scale_q = layout_->scale_q();
-  layout_ = std::make_unique<view::PageLayout>(handle_.info().page_sizes);
+  layout_ = make_layout();
   layout_->set_scale_q(scale_q);
   scheduler_ = std::make_unique<view::TileScheduler>(*source_, cache_);
   scheduler_->set_on_tile([this](const view::TileKey& key) { on_tile_ready(key); });
@@ -334,6 +334,31 @@ void DocumentView::clear_document(const QString& placeholder) {
 
 // ---------------------------------------------------------------- 배율
 
+std::unique_ptr<view::PageLayout> DocumentView::make_layout() const {
+  view::LayoutOptions options;
+  options.columns = two_page_ ? 2 : 1;
+  return std::make_unique<view::PageLayout>(handle_.info().page_sizes, options);
+}
+
+void DocumentView::set_two_page(bool on) {
+  if (two_page_ == on) return;
+  two_page_ = on;
+  if (!layout_ || !scheduler_) return;  // 다음 문서부터 (set_document 가 make_layout 을 부른다)
+  const int page = std::max(0, current_page());
+  const int scale_q = layout_->scale_q();
+  layout_ = make_layout();
+  layout_->set_scale_q(scale_q);
+  scheduler_->set_layout(layout_.get());
+  relayout();  // 맞춤 배율은 줄 폭 기준으로 다시
+  go_to_page(page);
+}
+
+void DocumentView::set_dark_paper(bool on) {
+  if (dark_paper_ == on) return;
+  dark_paper_ = on;
+  viewport()->update();
+}
+
 void DocumentView::set_zoom_mode(ZoomMode mode) {
   mode_ = mode;
   relayout();
@@ -357,7 +382,7 @@ void DocumentView::set_zoom(double zoom, QPointF anchor_viewport) {
   const double hoff_before = horizontal_offset_logical();
   const onpdf::Point doc_before{vp.x + (anchor_viewport.x() - hoff_before) * d,
                                 vp.y + anchor_viewport.y() * d};
-  const int page = layout_->page_at(doc_before.y);
+  const int page = layout_->page_at(doc_before);
   const onpdf::Rect r0 = layout_->page_rect(page);
   const double fx = (doc_before.x - r0.x) / std::max(1.0, r0.w);
   const double fy = (doc_before.y - r0.y) / std::max(1.0, r0.h);
@@ -665,6 +690,15 @@ void DocumentView::paint_page(QPainter& painter, int page, const QRectF& page_lo
     const onpdf::Rect src = view::tile_rect_px(key, pt);
     painter.drawImage(QPointF(page_logical.x() + src.x / d, page_logical.y() + src.y / d),
                       to_qimage_shared(bitmap, d));  // 복사 없음
+  }
+
+  // 3-1. 어두운 종이: 흰색과의 차이 합성 = 색 뒤집기 (흰 종이 → 검정, 검은 글자 → 흰색). 흰색은
+  //      테마 색이 아니라 뒤집기 연산의 상수다
+  if (dark_paper_) {
+    painter.save();
+    painter.setCompositionMode(QPainter::CompositionMode_Difference);
+    painter.fillRect(page_logical, Qt::white);
+    painter.restore();
   }
 
   // 4. 폼 칸 강조 (#51), 검색 결과 (선택 아래)
@@ -1807,7 +1841,7 @@ std::optional<std::pair<int, onpdf::Point>> DocumentView::page_point_at(
   const onpdf::Point doc{
       (viewport_pos.x() - horizontal_offset_logical() + horizontalScrollBar()->value()) * d,
       (viewport_pos.y() + verticalScrollBar()->value()) * d};
-  const int page = layout_->page_at(doc.y);
+  const int page = layout_->page_at(doc);  // 두 쪽 보기면 x 로 왼쪽·오른쪽을 고른다
   if (page < 0) return std::nullopt;
   const onpdf::Point in_page = layout_->doc_to_page_px(page, doc);
   return std::make_pair(page, layout_->page_px_to_pt(page, in_page));

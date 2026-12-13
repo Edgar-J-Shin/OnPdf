@@ -204,6 +204,13 @@ class DocumentView : public QAbstractScrollArea {
   void zoom_in();
   void zoom_out();
   [[nodiscard]] double zoom() const noexcept { return zoom_; }
+  // 두 쪽 보기 (UX 계획 2단계): 한 줄에 쪽 두 개. 보던 쪽을 유지하고 맞춤 배율을 다시 계산한다
+  void set_two_page(bool on);
+  [[nodiscard]] bool two_page() const noexcept { return two_page_; }
+  // 어두운 종이 (UX 계획 2단계, 결정 2): 쪽 그림의 색을 뒤집어 보인다. 화면에서만 바뀌고 문서·
+  // 인쇄·내보내기는 그대로다. 선택·검색·주석 강조는 뒤집지 않는다
+  void set_dark_paper(bool on);
+  [[nodiscard]] bool dark_paper() const noexcept { return dark_paper_; }
 
   void go_to_page(int page);
   // 쪽 포인트 좌표(좌상단 원점)가 뷰포트 상단에 오도록 스크롤 (링크 /XYZ 이동)
@@ -384,6 +391,9 @@ class DocumentView : public QAbstractScrollArea {
   std::unique_ptr<DocumentTileSource> source_;
   std::unique_ptr<view::TileScheduler> scheduler_;
   ZoomMode mode_ = ZoomMode::kFitWidth;
+  bool two_page_ = false;
+  bool dark_paper_ = false;
+  [[nodiscard]] std::unique_ptr<view::PageLayout> make_layout() const;
   double zoom_ = 1.0;
   int last_page_ = -1;
   // 이동 고정 쪽: go_to_page·scroll_to_page_point 직후 스크롤 값이 그대로인 동안 현재 쪽으로 쓴다.
