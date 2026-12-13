@@ -25,6 +25,7 @@
 #include "annotation_panel.h"
 #include "backup_store.h"
 #include "command_palette.h"
+#include "compare_dialog.h"
 #include "crash_handler.h"
 #include "crash_report.h"
 #include "design/components.h"
@@ -603,6 +604,14 @@ void MainWindow::build_menus() {
   page_organizer_action_->setStatusTip(
       tr("Show all pages as a grid to reorder, rotate, delete and insert them"));
   page->insertAction(page->actions().value(0), page_organizer_action_);
+  // 전후 비교 (#317): 원본과 지금 문서를 나란히
+  compare_action_ =
+      view->addAction(tr("&Compare with Original"), design::shortcut(design::Shortcut::kCompare),
+                      this, [this] { compare_with_original(); });
+  compare_action_->setObjectName(QStringLiteral("compare_original"));
+  compare_action_->setEnabled(false);
+  compare_action_->setStatusTip(
+      tr("Show the original file and the current document side by side, page by page"));
   page->insertSeparator(page->actions().value(1));
   // 쪽 도구 모음: 격자에서 고른 쪽에 적용된다 (target_pages)
   delete_pages_action_->setIcon(design::glyph_icon(design::Glyph::kDelete));
@@ -1118,6 +1127,7 @@ void MainWindow::update_edit_actions() {
   save_as_action_->setEnabled(has_pages && !saving_ && !edit_->busy());
   revert_action_->setEnabled(session_.has_document() && !saving_ && !edit_->busy() &&
                              backup::exists_for(session_.path()));
+  compare_action_->setEnabled(session_.has_document() && !saving_ && !edit_->busy());
 }
 
 void MainWindow::rotate_current_page(int quarter_turns) {
@@ -3753,6 +3763,45 @@ bool MainWindow::start_save(const QString& path, std::function<void()> then) {
         });
       });
   return true;
+}
+
+CompareDialog* MainWindow::compare_with_original() {
+  if (!session_.has_document() || saving_ || edit_->busy()) return nullptr;
+  settle_form_edits();  // 입력 중인 칸도 "지금 문서" 에 들어간다
+  if (compare_dialog_) compare_dialog_->close();  // 새로 고침: 지금 상태로 다시 만든다
+  auto* dialog = new CompareDialog(worker_, dispatcher_, this);
+  compare_dialog_ = dialog;
+  const QString path = session_.path();
+  const bool has_backup = backup::exists_for(path);
+  const QString before = has_backup ? backup::path_for(path) : path;
+  const QString label =
+      has_backup ? tr("Original (before you first saved)") : tr("Original (saved file)");
+  const QString password = session_.password();
+  const int page = std::max(0, view_->current_page());
+  const QByteArray utf8 = dialog->current_file_path().toUtf8();
+  engine::SaveOptions options;
+  options.form_appearances = form_appearance_builder_;  // 저장과 같은 모양으로 (#163)
+  UiDispatcher* dispatcher = &dispatcher_;
+  QPointer<CompareDialog> target(dialog);
+  session_.handle().save(
+      onpdf::path_from_utf8(std::string(utf8.constData(), static_cast<std::size_t>(utf8.size()))),
+      std::move(options),
+      [dispatcher, target, before, label, password,
+       page](onpdf::Result<engine::SaveResult> result) {  // 워커 스레드: 메인으로 넘기기만
+        const bool ok = result.has_value();
+        const QString message = ok ? QString() : QString::fromStdString(result.error().message);
+        dispatcher->post_to(
+            target, [ok, message, before, label, password, page](CompareDialog* dialog) {
+              if (!ok) {
+                dialog->fail(
+                    CompareDialog::tr("Could not prepare the current document: %1").arg(message));
+                return;
+              }
+              dialog->start(before, label, password, page);
+            });
+      });
+  dialog->show();
+  return dialog;
 }
 
 void MainWindow::on_revert_action() {

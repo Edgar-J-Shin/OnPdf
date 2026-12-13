@@ -87,6 +87,65 @@
     </message>
 </context>
 <context>
+    <name>onpdf::app::CompareDialog</name>
+    <message>
+        <source>Compare with Original</source>
+        <translation>원본과 비교</translation>
+    </message>
+    <message>
+        <source>Opening…</source>
+        <translation>여는 중…</translation>
+    </message>
+    <message>
+        <source>Original</source>
+        <translation>원본</translation>
+    </message>
+    <message>
+        <source>Current</source>
+        <translation>지금 문서</translation>
+    </message>
+    <message>
+        <source>Previous Page</source>
+        <translation>이전 쪽</translation>
+    </message>
+    <message>
+        <source>Next Page</source>
+        <translation>다음 쪽</translation>
+    </message>
+    <message>
+        <source>Close</source>
+        <translation>닫기</translation>
+    </message>
+    <message>
+        <source>Could not open this version.</source>
+        <translation>이 버전을 열 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>Could not show this page.</source>
+        <translation>이 쪽을 보여 줄 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>Rendering…</source>
+        <translation>그리는 중…</translation>
+    </message>
+    <message>
+        <source>This page is not in the original.</source>
+        <translation>원본에는 이 쪽이 없습니다.</translation>
+    </message>
+    <message>
+        <source>This page is not in the current document.</source>
+        <translation>지금 문서에는 이 쪽이 없습니다.</translation>
+    </message>
+    <message>
+        <source>Page %1 of %2</source>
+        <translation>%2쪽 중 %1쪽</translation>
+    </message>
+    <message>
+        <source>Could not prepare the current document: %1</source>
+        <translation>지금 문서를 준비하지 못했습니다: %1</translation>
+    </message>
+</context>
+<context>
     <name>onpdf::app::DocumentSecurityDialog</name>
     <message>
         <source>Document Security</source>
@@ -2215,6 +2274,22 @@ The current file was not changed.</source>
     <message>
         <source>Reverted to the original</source>
         <translation>원본으로 되돌렸습니다</translation>
+    </message>
+    <message>
+        <source>&amp;Compare with Original</source>
+        <translation>원본과 비교(&amp;C)</translation>
+    </message>
+    <message>
+        <source>Show the original file and the current document side by side, page by page</source>
+        <translation>원본 파일과 지금 문서를 쪽마다 나란히 보여 줍니다</translation>
+    </message>
+    <message>
+        <source>Original (before you first saved)</source>
+        <translation>원본 (처음 저장하기 전)</translation>
+    </message>
+    <message>
+        <source>Original (saved file)</source>
+        <translation>원본 (저장된 파일)</translation>
     </message>
 </context>
 <context>
