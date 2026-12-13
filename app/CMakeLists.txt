@@ -30,6 +30,7 @@ add_library(onpdf_app_lib STATIC
   image_import.h image_import.cpp
   form_field_editor.h form_field_editor.cpp
   structure_job.h structure_job.cpp
+  backup_store.h backup_store.cpp
   font_catalog_loader.h font_catalog_loader.cpp
   palette.h
   design/tokens.h
