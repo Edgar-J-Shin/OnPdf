@@ -60,6 +60,9 @@ QKeySequence shortcut(Shortcut which, Platform platform) {
       return mac ? QKeySequence(Qt::CTRL | Qt::Key_D) : QKeySequence(Qt::CTRL | Qt::Key_B);
     case Shortcut::kCommandPalette:
       return QKeySequence(Qt::CTRL | Qt::Key_K);
+    case Shortcut::kCompare:
+      return mac ? QKeySequence(Qt::ALT | Qt::CTRL | Qt::Key_D)
+                 : QKeySequence(Qt::CTRL | Qt::Key_D);
   }
   return {};
 }

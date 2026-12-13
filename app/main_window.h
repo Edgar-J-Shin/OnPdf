@@ -56,6 +56,7 @@ class QTimer;
 namespace onpdf::app {
 
 class CommandPalette;
+class CompareDialog;
 class DocumentView;
 class OutlinePanel;
 class SearchBar;
@@ -127,6 +128,10 @@ class MainWindow : public QMainWindow {
   // 원본으로 되돌리기 (#315): 처음 덮어써 저장하기 전 백업을 파일 자리에 되돌리고 다시 연다.
   // 묻지 않는다 (메뉴 동작이 먼저 확인한다). 백업이 없거나 저장 중이면 false
   bool revert_to_original();
+  // 전후 비교 (#317): 원본(백업, 없으면 디스크 파일)과 지금 문서를 나란히 보여 주는 창을 연다.
+  // 지금 문서는 임시 파일로 저장해 연다. 이미 열려 있으면 새로 고친다
+  CompareDialog* compare_with_original();
+  [[nodiscard]] QAction* compare_action() const noexcept { return compare_action_; }
   [[nodiscard]] QAction* undo_action() const noexcept { return undo_action_; }
   [[nodiscard]] QAction* redo_action() const noexcept { return redo_action_; }
   [[nodiscard]] QAction* rotate_cw_action() const noexcept { return rotate_cw_action_; }
@@ -603,6 +608,8 @@ class MainWindow : public QMainWindow {
   QAction* save_action_ = nullptr;
   QAction* save_as_action_ = nullptr;
   QAction* revert_action_ = nullptr;
+  QAction* compare_action_ = nullptr;
+  QPointer<CompareDialog> compare_dialog_;
   QString backed_up_path_;  // 이번에 연 뒤 이미 원본을 백업한 경로 (#315) — 한 번만 백업한다
   QAction* undo_action_ = nullptr;
   QAction* redo_action_ = nullptr;
