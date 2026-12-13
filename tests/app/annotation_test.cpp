@@ -398,7 +398,12 @@ TEST_F(AnnotationTest, AnnotationListFollowsEdits) {
   use_tool(AnnotationTool::kHighlight);
   drag_first_word();
   ASSERT_TRUE(wait_annotations(0, 1));
-  ASSERT_TRUE(spin_until([&] { return !panel->loading() && panel->annotation_count() == 1; }));
+  const bool listed =
+      spin_until([&] { return !panel->loading() && panel->annotation_count() == 1; });
+  ASSERT_TRUE(listed) << "loading=" << panel->loading() << " count=" << panel->annotation_count()
+                      << " visible_to_window=" << panel->isVisibleTo(&window_)
+                      << " visible=" << panel->isVisible()
+                      << " current_tab=" << (window_.sidebar()->currentWidget() == panel);
   EXPECT_TRUE(panel->tree()->isVisible());
 }
 

@@ -3764,7 +3764,9 @@ void MainWindow::load_outline(bool switch_tab) {
   const int generation = ++outline_generation_;
   // 편집 뒤 재로드(#256)는 옛 트리를 둔 채 바꿔 끼운다 — 펼침·선택·스크롤을 이어 받는다
   if (switch_tab) outline_panel_->set_outline(nullptr);
-  if (switch_tab) sidebar_->setCurrentWidget(thumbnail_panel_);
+  // 주석 탭은 사용자가 고른 탭이라 문서를 바꿔도 그대로 둔다 (UX 3단계)
+  const bool keep_annotations = sidebar_->currentWidget() == annotation_panel_;
+  if (switch_tab && !keep_annotations) sidebar_->setCurrentWidget(thumbnail_panel_);
   UiDispatcher* dispatcher = &dispatcher_;
   QPointer<MainWindow> self(this);
   outline_task_ = session_.handle().load_outline(
@@ -3784,7 +3786,8 @@ void MainWindow::load_outline(bool switch_tab) {
           window->update_outline_editing();
           // 문서를 열 때: 목차가 있으면 목차 탭, 없으면 썸네일 탭. 편집 뒤 재로드는 탭을 그대로
           // 둔다
-          if (switch_tab) {
+          // 목차를 읽는 사이 사용자가 주석 탭을 골랐으면 그대로 둔다
+          if (switch_tab && window->sidebar_->currentWidget() != window->annotation_panel_) {
             window->sidebar_->setCurrentWidget(
                 outline && !outline->empty() ? static_cast<QWidget*>(window->outline_panel_)
                                              : static_cast<QWidget*>(window->thumbnail_panel_));
