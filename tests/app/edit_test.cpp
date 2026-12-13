@@ -99,7 +99,8 @@ class EditTest : public ::testing::Test {
 TEST_F(EditTest, RotateUndoRedoUpdatesViewAndModifiedState) {
   ASSERT_TRUE(open("simple.pdf"));
   auto* view = window_.document_view();
-  auto* thumbs = window_.findChild<ThumbnailPanel*>();
+  // 사이드바 썸네일 (쪽 정리 격자도 ThumbnailPanel 이라 findChild 로는 고를 수 없다)
+  auto* thumbs = window_.thumbnail_panel();
   ASSERT_NE(thumbs, nullptr);
   EXPECT_FALSE(window_.isWindowModified());
   EXPECT_FALSE(window_.undo_action()->isEnabled());
@@ -805,12 +806,14 @@ TEST_F(PageOpsTest, PageOrganizerGridActsOnSelectedPages) {
   EXPECT_TRUE(tools.contains(window_.delete_pages_action()));
   grid->select_pages({1, 3});
   EXPECT_EQ(window_.target_pages(), (std::vector<int>{1, 3}));
-  const bool was_landscape = landscape(1);
+  const bool page1_landscape = landscape(1);
+  const bool page2_landscape = landscape(2);
+  const bool page3_landscape = landscape(3);
   window_.rotate_cw_action()->trigger();
   ASSERT_TRUE(wait_idle());
-  EXPECT_NE(landscape(1), was_landscape);
-  EXPECT_NE(landscape(3), was_landscape);
-  EXPECT_EQ(landscape(2), was_landscape);
+  EXPECT_NE(landscape(1), page1_landscape);
+  EXPECT_NE(landscape(3), page3_landscape);
+  EXPECT_EQ(landscape(2), page2_landscape);
 
   // 격자에서 놓으면 사이드바와 같은 이동 명령이 된다
   QAbstractItemModel* grid_model = grid->list()->model();
