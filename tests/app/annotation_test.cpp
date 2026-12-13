@@ -10,6 +10,7 @@
 #include "document_view.h"
 #include "annotation_panel.h"
 #include "main_window.h"
+#include "selection_toolbar.h"
 #include "thumbnail_panel.h"
 #include "ui_dispatcher.h"
 #include <QAbstractButton>
@@ -20,6 +21,7 @@
 #include <QEventLoop>
 #include <QLabel>
 #include <QKeyEvent>
+#include <QKeySequence>
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPlainTextEdit>
@@ -848,6 +850,47 @@ TEST_F(AnnotationTest, PrintedOutputContainsHighlight) {
     }
   }
   EXPECT_GT(yellow, 50) << "하이라이트(Print 플래그)가 인쇄 출력에 있어야 한다";
+}
+
+
+TEST_F(AnnotationTest, SelectionToolbarFollowsTextAndAnnotationSelection) {
+  open_copy("simple.pdf");
+  ASSERT_TRUE(wait_text(0));
+  SelectionToolbar* bar = window_.selection_toolbar();
+  ASSERT_NE(bar, nullptr);
+  EXPECT_FALSE(bar->isVisible());
+  const auto button_for = [&](QAction* action) -> QToolButton* {
+    for (auto* b : bar->findChildren<QToolButton*>())
+      if (b->defaultAction() == action) return b;
+    return nullptr;
+  };
+  // 글자 선택 → 선택 바로 위에 마크업 버튼
+  drag_first_word();
+  ASSERT_TRUE(view()->has_selection());
+  ASSERT_TRUE(spin_until([&] { return bar->isVisible(); })) << "글자 선택 뒤 막대가 떠야 한다";
+  QToolButton* highlight = nullptr;
+  for (auto* b : bar->findChildren<QToolButton*>())
+    if (b->defaultAction() != nullptr &&
+        b->defaultAction()->shortcut() == QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_H))
+      highlight = b;
+  ASSERT_NE(highlight, nullptr);
+  EXPECT_TRUE(bar->geometry().intersects(view()->viewport()->rect()));
+  highlight->click();
+  ASSERT_TRUE(wait_annotations(0, 1));
+  EXPECT_EQ((*view()->annotations(0))[0].kind, engine::AnnotationKind::kHighlight);
+  ASSERT_TRUE(spin_until([&] { return !bar->isVisible(); })) << "선택이 지워지면 숨는다";
+  // 주석 선택 → 색·삭제
+  ASSERT_TRUE(window_.add_note(0, {300, 300}, QStringLiteral("메모")));
+  ASSERT_TRUE(wait_annotations(0, 2));
+  use_tool(AnnotationTool::kSelect);
+  click(view()->page_point_to_viewport(0, {300, 300}));
+  ASSERT_TRUE(view()->selected_annotation().has_value());
+  ASSERT_TRUE(spin_until([&] { return bar->isVisible(); })) << "주석 선택 뒤 막대가 떠야 한다";
+  QToolButton* del = button_for(window_.delete_annotation_action());
+  ASSERT_NE(del, nullptr);
+  del->click();
+  ASSERT_TRUE(wait_annotations(0, 1));
+  ASSERT_TRUE(spin_until([&] { return !bar->isVisible(); }));
 }
 
 }  // namespace
