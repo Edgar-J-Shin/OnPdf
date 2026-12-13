@@ -186,6 +186,7 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   connect(view_bar_, &ViewControlBar::zoom_requested, this, [this](double zoom) {
     if (view_->has_document()) view_->set_zoom(zoom);
   });
+  update_view_controls();  // 문서 없음: 배율 동작을 끄고 시작한다
   build_annotation_ui();
   connect(edit_, &EditController::document_changed, this, &MainWindow::on_document_changed);
   connect(view_, &DocumentView::markup_requested, this, &MainWindow::on_markup_requested);
