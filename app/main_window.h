@@ -63,6 +63,7 @@ class StartPage;
 class ThumbnailPanel;
 class AnnotationPanel;
 class SelectionToolbar;
+class PropertiesPanel;
 class ViewControlBar;
 
 class MainWindow : public QMainWindow {
@@ -88,6 +89,8 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] ThumbnailPanel* thumbnail_panel() const noexcept { return thumbnail_panel_; }
   [[nodiscard]] AnnotationPanel* annotation_panel() const noexcept { return annotation_panel_; }
   [[nodiscard]] SelectionToolbar* selection_toolbar() const noexcept { return selection_toolbar_; }
+  [[nodiscard]] PropertiesPanel* properties_panel() const noexcept { return properties_panel_; }
+  [[nodiscard]] QAction* properties_action() const noexcept { return properties_action_; }
   // 문서 보기의 오른쪽 클릭 메뉴를 채운다: 지금 선택에 맞는 7개 이하 + "더 보기" (UX 계획 4단계)
   void populate_view_menu(QMenu* menu);
   [[nodiscard]] QAction* sidebar_action() const noexcept { return sidebar_action_; }
@@ -311,6 +314,7 @@ class MainWindow : public QMainWindow {
   void update_tool_state(AnnotationTool tool);
   void schedule_selection_toolbar();
   void update_selection_toolbar();
+  void update_properties_panel();
   void update_save_state();  // 상태 막대 "저장됨 / 저장 안 된 변경 n개" (update_title 이 부른다)
   void set_font_notice(const QString& text);  // 빈 문자열이면 숨긴다
   void on_document_changed(const onpdf::engine::ChangeSet& change);
@@ -521,6 +525,9 @@ class MainWindow : public QMainWindow {
   QLabel* link_label_ = nullptr;
   // 상태 막대 영구 칸 (UX 계획 2·5번): 저장 상태, 글꼴 대체 안내(안내 띠 색, 비면 숨김)
   QLabel* save_state_label_ = nullptr;
+  PropertiesPanel* properties_panel_ = nullptr;  // 오른쪽 속성 패널 (UX 4단계)
+  QAction* properties_action_ = nullptr;
+  QAction* edit_note_action_ = nullptr;
   SelectionToolbar* selection_toolbar_ = nullptr;  // 선택 옆 도구 막대 (UX 4단계)
   QAction* selection_color_action_ = nullptr;  // 그 막대의 주석 색 ▾ (색 버튼과 같은 메뉴)
   QTimer* selection_toolbar_timer_ = nullptr;

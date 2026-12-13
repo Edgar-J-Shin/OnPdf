@@ -49,6 +49,7 @@ constexpr const char* kKeySidebarVisible = "window/sidebar_visible";
 constexpr const char* kKeyTwoPage = "view/two_page";
 constexpr const char* kKeyWorkspace = "view/workspace";
 constexpr const char* kKeyDarkPaper = "view/dark_paper";
+constexpr const char* kKeyPropertiesPanel = "view/properties_panel";
 constexpr const char* kKeyRecent = "files/recent";
 
 QString& default_path_storage() {
@@ -258,6 +259,14 @@ bool Settings::dark_paper() const {
 
 void Settings::set_dark_paper(bool on) {
   write(kKeyDarkPaper, on);
+}
+
+bool Settings::properties_panel() const {
+  return read_bool(kKeyPropertiesPanel, false);
+}
+
+void Settings::set_properties_panel(bool on) {
+  write(kKeyPropertiesPanel, on);
 }
 
 // ---------------------------------------------------------------- 편집 기본값

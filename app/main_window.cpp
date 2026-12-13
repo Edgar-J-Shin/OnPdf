@@ -47,6 +47,7 @@
 #include "annotation_panel.h"
 #include "view_control_bar.h"
 #include "selection_toolbar.h"
+#include "properties_panel.h"
 #include <QAbstractButton>
 #include <QAction>
 #include <QActionGroup>
@@ -157,6 +158,11 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   splitter_ = new QSplitter(Qt::Horizontal, this);
   splitter_->addWidget(sidebar_);
   splitter_->addWidget(central);
+  // 속성 패널 (UX 계획 4단계): 문서 오른쪽. 보기 메뉴에서 켠다
+  properties_panel_ = new PropertiesPanel(this);
+  properties_panel_->setMaximumWidth(360);
+  splitter_->addWidget(properties_panel_);
+  properties_panel_->hide();
   splitter_->setChildrenCollapsible(false);
   splitter_->setStretchFactor(0, 0);
   splitter_->setStretchFactor(1, 1);
@@ -525,6 +531,14 @@ void MainWindow::build_menus() {
   dark_paper_action_->setCheckable(true);
   dark_paper_action_->setStatusTip(
       tr("Show pages with inverted colors on screen only (printing and saving are unchanged)"));
+  properties_action_ = view->addAction(tr("P&roperties Panel"), this, [this](bool on) {
+    properties_panel_->setVisible(on);
+    settings_->set_properties_panel(on);
+    if (on) update_properties_panel();
+  });
+  properties_action_->setObjectName(QStringLiteral("properties_panel_toggle"));
+  properties_action_->setCheckable(true);
+  properties_action_->setStatusTip(tr("Show the selected annotation's details on the right"));
   view->addSeparator();
   // 작업 공간 (UX 계획 3단계): 도구 막대를 하는 일에 맞춰 줄인다. 메뉴의 도구는 늘 다 있다
   {
@@ -1491,6 +1505,15 @@ void MainWindow::build_annotation_ui() {
   selection_color_action_ = new QAction(tr("Annotation color"), this);
   selection_color_action_->setObjectName(QStringLiteral("selection_color"));
   selection_color_action_->setMenu(color_button_->menu());
+  edit_note_action_ = new QAction(tr("Edit Note..."), this);
+  edit_note_action_->setObjectName(QStringLiteral("edit_note"));
+  connect(edit_note_action_, &QAction::triggered, this, [this] {
+    if (const auto annot = view_->selected_annotation())
+      on_annotation_edit_requested(view_->selected_annotation_page(), *annot);
+  });
+  properties_panel_->set_actions({selection_color_action_, opacity_menu_->menuAction(),
+                                  width_menu_->menuAction(), edit_note_action_,
+                                  delete_annotation_action_});
   selection_toolbar_ = new SelectionToolbar(view_->viewport());
   selection_toolbar_timer_ = new QTimer(this);
   selection_toolbar_timer_->setSingleShot(true);
@@ -1514,7 +1537,21 @@ void MainWindow::schedule_selection_toolbar() {
   selection_toolbar_timer_->start();
 }
 
+void MainWindow::update_properties_panel() {
+  if (properties_panel_ == nullptr) return;
+  if (const auto annot = view_->selected_annotation()) {
+    selection_color_action_->setIcon(color_button_->icon());
+    edit_note_action_->setEnabled(annotation_edits_allowed_ &&
+                                  annot->kind == engine::AnnotationKind::kText);
+    properties_panel_->show_annotation(view_->selected_annotation_page(), *annot);
+  } else {
+    edit_note_action_->setEnabled(false);
+    properties_panel_->clear();
+  }
+}
+
 void MainWindow::update_selection_toolbar() {
+  update_properties_panel();
   if (selection_toolbar_ == nullptr) return;
   if (QApplication::mouseButtons() != Qt::NoButton) {  // 아직 끌고 있다
     selection_toolbar_->hide();
@@ -4679,6 +4716,9 @@ void MainWindow::restore_window_state() {
   if (dark_paper_action_ != nullptr) dark_paper_action_->setChecked(dark);
   view_->set_two_page(two_page);
   view_->set_dark_paper(dark);
+  const bool properties = settings_->properties_panel();
+  if (properties_action_ != nullptr) properties_action_->setChecked(properties);
+  properties_panel_->setVisible(properties);
   const QString space = settings_->workspace();
   set_workspace(space == QLatin1String("read")     ? Workspace::kRead
                 : space == QLatin1String("review") ? Workspace::kReview

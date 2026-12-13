@@ -23,6 +23,9 @@ namespace onpdf::app {
 
 class UiDispatcher;
 
+// 주석 종류의 이름 (주석 메뉴와 같은 번역). 속성 패널도 쓴다
+[[nodiscard]] QString annotation_kind_text(engine::AnnotationKind kind);
+
 class AnnotationPanel : public QWidget {
   Q_OBJECT
  public:
