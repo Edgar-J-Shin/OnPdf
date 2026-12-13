@@ -143,6 +143,32 @@ Result<std::vector<SaveResult>> split_file_safely(const StructureInput& input,
   return write_files_safely(outputs, hooks);
 }
 
+Result<SaveResult> extract_pages_safely(const StructureInput& input,
+                                        const std::vector<PageRange>& ranges,
+                                        const std::filesystem::path& output,
+                                        const OutputSecurity& security, const ProgressFn& progress,
+                                        std::vector<std::string>* warnings) {
+  if (ranges.empty()) return make_error(ErrorCode::kInvalidArgument, "no pages to extract");
+  int count = 0;
+  for (const PageRange& range : ranges) count += range.last - range.first + 1;
+  if (auto ok = check_security(security); !ok) return std::unexpected(ok.error());
+  if (auto ok = check_owner(input, security.kind == OutputSecurity::Kind::kCopy); !ok)
+    return std::unexpected(ok.error());
+  SafeWriteHooks hooks;
+  hooks.write = [&](const std::vector<std::filesystem::path>& temps) -> Result<void> {
+    auto r = QpdfTools::extract(input, ranges, temps.front(), progress, security);
+    if (!r) return std::unexpected(r.error());
+    if (warnings) warnings->insert(warnings->end(), r->warnings.begin(), r->warnings.end());
+    return {};
+  };
+  hooks.verify = [&](std::size_t, const std::filesystem::path&, const std::filesystem::path& temp) {
+    return verify_output(temp, security, count);
+  };
+  auto saved = write_files_safely({output}, hooks);
+  if (!saved) return std::unexpected(saved.error());
+  return saved->front();
+}
+
 Result<SaveResult> repair_file_safely(const StructureInput& input,
                                       const std::filesystem::path& output,
                                       const OutputSecurity& security, const ProgressFn& progress,

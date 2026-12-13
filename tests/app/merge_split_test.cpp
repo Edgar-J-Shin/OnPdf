@@ -381,5 +381,29 @@ TEST_F(MergeSplitTest, SplitActionNeedsDocument) {
   EXPECT_TRUE(window_.split_action()->isEnabled());
 }
 
+// 쪽 추출 (#313): 고른 쪽(떨어진 쪽 포함)만 새 파일 하나로. 원본·현재 문서는 그대로
+TEST_F(MergeSplitTest, ExtractPagesWritesSelectedPagesToNewFile) {
+  const auto source = open_copy("bookmarks.pdf");
+  ASSERT_TRUE(window_.extract_pages_action()->isEnabled());
+  const auto out = dir_ / "picked.pdf";
+  QString message;
+  bool answered = false;
+  answer_message_box("extract_done", QMessageBox::RejectRole, &answered, &message);
+  ASSERT_TRUE(window_.extract_pages({4, 0, 1, 1}, q(out)));
+  ASSERT_TRUE(spin_until([&] { return answered && !window_.structure_job()->active(); }));
+  EXPECT_TRUE(message.contains(QStringLiteral("picked.pdf"))) << message.toStdString();
+  auto count = engine::QpdfTools::page_count(out, "");
+  ASSERT_TRUE(count.has_value());
+  EXPECT_EQ(*count, 3);
+  EXPECT_EQ(window_.document_view()->page_count(), 10) << "현재 문서는 그대로";
+  EXPECT_FALSE(window_.isWindowModified());
+  // 원본에 덮어쓰기, 빈 선택, 범위 밖 쪽은 시작하지 않는다
+  EXPECT_FALSE(window_.extract_pages({0}, q(source)));
+  EXPECT_FALSE(window_.extract_pages({}, q(dir_ / "none.pdf")));
+  EXPECT_FALSE(window_.extract_pages({10}, q(dir_ / "none.pdf")));
+  EXPECT_FALSE(std::filesystem::exists(dir_ / "none.pdf"));
+  EXPECT_FALSE(window_.structure_job()->active());
+}
+
 }  // namespace
 }  // namespace onpdf::app

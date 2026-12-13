@@ -2134,6 +2134,48 @@ Save a repaired copy? The original file is not changed.</source>
         <source>Return to the document view</source>
         <translation>문서 보기로 돌아갑니다</translation>
     </message>
+    <message>
+        <source>E&amp;xtract Pages...</source>
+        <translation>쪽 추출(&amp;X)...</translation>
+    </message>
+    <message>
+        <source>Save the selected pages as a new PDF</source>
+        <translation>고른 쪽을 새 PDF로 저장합니다</translation>
+    </message>
+    <message>
+        <source>%1 (pages).pdf</source>
+        <translation>%1 (쪽).pdf</translation>
+    </message>
+    <message>
+        <source>Extract Pages</source>
+        <translation>쪽 추출</translation>
+    </message>
+    <message>
+        <source>The extracted pages must be saved to a different file from the original</source>
+        <translation>추출한 쪽은 원본과 다른 파일로 저장해야 합니다</translation>
+    </message>
+    <message>
+        <source>Extracting pages…</source>
+        <translation>쪽을 추출하는 중…</translation>
+    </message>
+    <message>
+        <source>Could not extract pages</source>
+        <translation>쪽을 추출하지 못했습니다</translation>
+    </message>
+    <message numerus="yes">
+        <source>Saved %n page(s) to %1.</source>
+        <translation>
+            <numerusform>%1에 %n쪽을 저장했습니다.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Open File</source>
+        <translation>파일 열기</translation>
+    </message>
+    <message>
+        <source>Extract Pages...</source>
+        <translation>쪽 추출...</translation>
+    </message>
 </context>
 <context>
     <name>onpdf::app::OutlinePanel</name>

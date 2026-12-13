@@ -245,5 +245,18 @@ TEST(StructureRepair, RepairRejectsCopyFromOtherFileAndSameOutput) {
   EXPECT_EQ(same.error().code, ErrorCode::kInvalidArgument);
 }
 
+// 쪽 추출 (#313): 떨어진 범위도 한 파일로, 고른 쪽 수만큼
+TEST(StructureSecurity, ExtractPagesWritesOneFileWithSelectedPages) {
+  ScopedTempDir dir;
+  const auto out = dir / "pages.pdf";
+  auto saved = extract_pages_safely({testdata("bookmarks.pdf"), ""}, {{1, 2}, {5, 5}}, out);
+  ASSERT_TRUE(saved) << saved.error().message;
+  auto pages = QpdfTools::page_count(out);
+  ASSERT_TRUE(pages);
+  EXPECT_EQ(*pages, 3);
+  EXPECT_FALSE(extract_pages_safely({testdata("bookmarks.pdf"), ""}, {}, dir / "none.pdf"));
+  EXPECT_FALSE(std::filesystem::exists(dir / "none.pdf"));
+}
+
 }  // namespace
 }  // namespace onpdf::engine

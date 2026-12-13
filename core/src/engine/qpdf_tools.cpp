@@ -346,8 +346,21 @@ Result<JobReport> QpdfTools::merge(const std::vector<StructureInput>& inputs,
 Result<JobReport> QpdfTools::extract(const StructureInput& input, PageRange range,
                                      const std::filesystem::path& output,
                                      const ProgressFn& progress, const OutputSecurity& security) {
-  if (range.first < 1 || range.last < range.first)
-    return make_error(ErrorCode::kInvalidArgument, "bad page range");
+  return extract(input, std::vector<PageRange>{range}, output, progress, security);
+}
+
+Result<JobReport> QpdfTools::extract(const StructureInput& input,
+                                     const std::vector<PageRange>& ranges,
+                                     const std::filesystem::path& output,
+                                     const ProgressFn& progress, const OutputSecurity& security) {
+  if (ranges.empty()) return make_error(ErrorCode::kInvalidArgument, "no page range");
+  std::string text;
+  for (const PageRange& range : ranges) {
+    if (range.first < 1 || range.last < range.first)
+      return make_error(ErrorCode::kInvalidArgument, "bad page range");
+    if (!text.empty()) text += ',';
+    text += range_text(range);
+  }
   std::error_code ec;
   if (std::filesystem::exists(output, ec) && std::filesystem::equivalent(output, input.path, ec)) {
     return make_error(ErrorCode::kInvalidArgument,
@@ -355,8 +368,8 @@ Result<JobReport> QpdfTools::extract(const StructureInput& input, PageRange rang
   }
   std::string json = "{\"inputFile\": " + json_path(input.path);
   if (!input.password.empty()) json += ", \"password\": " + json_string(input.password);
-  json += ", \"outputFile\": " + json_path(output) + ", \"pages\": [" +
-          page_entry(input, range_text(range)) + "]" + security_json(security);
+  json += ", \"outputFile\": " + json_path(output) + ", \"pages\": [" + page_entry(input, text) +
+          "]" + security_json(security);
   if (progress) json += ", \"progress\": \"\"";
   json += "}";
   return run_job(json, progress);

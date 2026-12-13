@@ -30,5 +30,8 @@ struct PageRange {
                                       PageRange range, int page_count);
 // 범위 문자열 "a-b" (qpdf 문법)
 [[nodiscard]] std::string range_text(PageRange range);
+// 0 기준 쪽 번호들 → 이어진 1 기준 범위들 (정렬·중복 제거 뒤). {0,1,2,5} → [{1,3},{6,6}].
+// 음수는 버린다
+[[nodiscard]] std::vector<PageRange> ranges_from_pages(std::vector<int> pages);
 
 }  // namespace onpdf
