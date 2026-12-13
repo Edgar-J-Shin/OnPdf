@@ -719,7 +719,7 @@ void MainWindow::update_save_state() {
   if (session_.has_document()) {
     const std::optional<std::size_t> steps = edit_->unsaved_steps();
     if (!document_modified()) {
-      text = tr("Saved");
+      text = tr("All changes saved");  // "Saved" 는 저장 완료 알림이 이미 쓴다
     } else if (steps && *steps > 0) {
       text = tr("%n unsaved change(s)", nullptr, static_cast<int>(*steps));
     } else {

@@ -1974,7 +1974,7 @@ Save a repaired copy? The original file is not changed.</source>
         <translation>렌더링 중 강제 종료되어</translation>
     </message>
     <message>
-        <source>Saved</source>
+        <source>All changes saved</source>
         <translation>저장됨</translation>
     </message>
     <message>
