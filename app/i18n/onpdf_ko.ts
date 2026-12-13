@@ -2118,6 +2118,22 @@ Save a repaired copy? The original file is not changed.</source>
         <source>Another edit came after the deletion, so nothing was undone</source>
         <translation>지운 뒤 다른 편집이 있어 되돌리지 않았습니다</translation>
     </message>
+    <message>
+        <source>&amp;Organize Pages</source>
+        <translation>쪽 정리(&amp;O)</translation>
+    </message>
+    <message>
+        <source>Show all pages as a grid to reorder, rotate, delete and insert them</source>
+        <translation>모든 쪽을 격자로 펼쳐 순서를 바꾸고 회전·삭제·삽입합니다</translation>
+    </message>
+    <message>
+        <source>Done</source>
+        <translation>완료</translation>
+    </message>
+    <message>
+        <source>Return to the document view</source>
+        <translation>문서 보기로 돌아갑니다</translation>
+    </message>
 </context>
 <context>
     <name>onpdf::app::OutlinePanel</name>

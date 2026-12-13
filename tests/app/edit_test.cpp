@@ -35,6 +35,7 @@
 #include <QSpinBox>
 #include <QStatusBar>
 #include <QTimer>
+#include <QToolBar>
 #include <QToolButton>
 #include <filesystem>
 #include <fstream>
@@ -98,7 +99,8 @@ class EditTest : public ::testing::Test {
 TEST_F(EditTest, RotateUndoRedoUpdatesViewAndModifiedState) {
   ASSERT_TRUE(open("simple.pdf"));
   auto* view = window_.document_view();
-  auto* thumbs = window_.findChild<ThumbnailPanel*>();
+  // 사이드바 썸네일 (쪽 정리 격자도 ThumbnailPanel 이라 findChild 로는 고를 수 없다)
+  auto* thumbs = window_.thumbnail_panel();
   ASSERT_NE(thumbs, nullptr);
   EXPECT_FALSE(window_.isWindowModified());
   EXPECT_FALSE(window_.undo_action()->isEnabled());
@@ -767,6 +769,75 @@ TEST_F(EditTest, FileOpenEventOpensTheDocument) {
   EXPECT_TRUE(spin_until(
       [&] { return window_.windowTitle().contains(QStringLiteral("한글 파일명.pdf")); }));
   qApp->removeEventFilter(&filter);
+}
+
+// 쪽 정리 화면 (UX 계획 5단계): 격자가 문서 보기 자리를 차지하고, 쪽 도구는 격자에서 고른 쪽에
+// 적용되며, 놓을 자리는 썸네일의 왼쪽·오른쪽 절반으로 정한다
+TEST_F(PageOpsTest, PageOrganizerGridActsOnSelectedPages) {
+  ASSERT_TRUE(open("mixed-sizes.pdf"));
+  QAction* toggle = window_.page_organizer_action();
+  ASSERT_NE(toggle, nullptr);
+  ASSERT_TRUE(toggle->isEnabled());
+  toggle->trigger();
+  ASSERT_TRUE(window_.page_organizer_visible());
+  EXPECT_TRUE(toggle->isChecked());
+  EXPECT_FALSE(window_.document_view()->isVisible());
+  ThumbnailPanel* grid = window_.page_grid();
+  ASSERT_NE(grid, nullptr);
+  EXPECT_TRUE(grid->grid_mode());
+  EXPECT_TRUE(grid->list()->isWrapping());
+  EXPECT_EQ(grid->list()->flow(), QListView::LeftToRight);
+  ASSERT_EQ(grid->list()->model()->rowCount(), 7);
+  ASSERT_TRUE(spin_until(
+      [&] { return grid->list()->visualRect(grid->list()->model()->index(1, 0)).isValid(); }));
+
+  // 놓을 자리: 칸의 왼쪽 절반이면 그 칸 앞, 오른쪽 절반이면 그 뒤
+  const QRect cell = grid->list()->visualRect(grid->list()->model()->index(1, 0));
+  EXPECT_EQ(grid->grid_drop_row(QPoint(cell.left() + cell.width() / 4, cell.center().y())), 1);
+  EXPECT_EQ(grid->grid_drop_row(QPoint(cell.right() - cell.width() / 4, cell.center().y())), 2);
+  EXPECT_FALSE(grid->drop_indicator_rect(1).isEmpty());
+  EXPECT_FALSE(grid->drop_indicator_rect(7).isEmpty());  // 맨 끝 다음
+  EXPECT_TRUE(grid->drop_indicator_rect(8).isEmpty());
+  EXPECT_EQ(grid->drop_indicator_row(), -1);  // 끄는 중이 아니다
+
+  // 도구 모음의 회전은 포커스와 상관없이 격자에서 고른 쪽들에 적용된다
+  const QList<QAction*> tools = window_.page_toolbar()->actions();
+  EXPECT_TRUE(tools.contains(window_.rotate_cw_action()));
+  EXPECT_TRUE(tools.contains(window_.delete_pages_action()));
+  grid->select_pages({1, 3});
+  EXPECT_EQ(window_.target_pages(), (std::vector<int>{1, 3}));
+  const bool page1_landscape = landscape(1);
+  const bool page2_landscape = landscape(2);
+  const bool page3_landscape = landscape(3);
+  window_.rotate_cw_action()->trigger();
+  ASSERT_TRUE(wait_idle());
+  EXPECT_NE(landscape(1), page1_landscape);
+  EXPECT_NE(landscape(3), page3_landscape);
+  EXPECT_EQ(landscape(2), page2_landscape);
+
+  // 격자에서 놓으면 사이드바와 같은 이동 명령이 된다
+  QAbstractItemModel* grid_model = grid->list()->model();
+  std::unique_ptr<QMimeData> data(grid_model->mimeData({grid_model->index(0, 0)}));
+  const int generation = grid->generation();
+  EXPECT_FALSE(grid_model->dropMimeData(data.get(), Qt::MoveAction, 3, 0, QModelIndex()));
+  ASSERT_TRUE(spin_until([&] { return grid->generation() != generation && idle(); }));
+  EXPECT_EQ(grid_model->rowCount(), 7);
+  EXPECT_EQ(rows(), 7);
+  EXPECT_TRUE(window_.undo_action()->text().contains(QStringLiteral("쪽 이동")));
+
+  // 완료를 누르면 문서 보기로 돌아간다
+  QAction* done =
+      window_.page_toolbar()->findChild<QAction*>(QStringLiteral("page_organizer_done"));
+  if (done == nullptr) {
+    for (QAction* action : tools) {
+      if (action->objectName() == QStringLiteral("page_organizer_done")) done = action;
+    }
+  }
+  ASSERT_NE(done, nullptr);
+  done->trigger();
+  EXPECT_FALSE(window_.page_organizer_visible());
+  EXPECT_FALSE(toggle->isChecked());
+  EXPECT_TRUE(window_.document_view()->isVisible());
 }
 }  // namespace
 }  // namespace onpdf::app

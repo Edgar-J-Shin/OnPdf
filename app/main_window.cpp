@@ -72,6 +72,7 @@
 #include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListView>
 #include <QLocale>
 #include <QMenu>
 #include <QMenuBar>
@@ -134,6 +135,27 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   start_page_ = new StartPage(central);
   column->addWidget(start_page_, 1);
   view_->hide();
+  // 쪽 정리 화면 (UX 계획 5단계): 문서 보기 자리에 큰 썸네일 격자 + 쪽 도구 모음. 도구 모음의
+  // 동작은 메뉴를 만든 뒤 채운다
+  page_organizer_ = new QWidget(central);
+  page_organizer_->setObjectName(QStringLiteral("page_organizer"));
+  {
+    auto* organizer_column = new QVBoxLayout(page_organizer_);
+    organizer_column->setContentsMargins(0, 0, 0, 0);
+    organizer_column->setSpacing(0);
+    page_toolbar_ = new QToolBar(page_organizer_);
+    page_toolbar_->setObjectName(QStringLiteral("page_toolbar"));
+    page_toolbar_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    page_toolbar_->setIconSize(
+        QSize(design::current().metrics.toolbar_icon, design::current().metrics.toolbar_icon));
+    page_grid_ = new ThumbnailPanel(page_organizer_);
+    page_grid_->setObjectName(QStringLiteral("page_grid"));
+    page_grid_->set_grid_mode(true);
+    organizer_column->addWidget(page_toolbar_);
+    organizer_column->addWidget(page_grid_, 1);
+  }
+  column->addWidget(page_organizer_, 1);
+  page_organizer_->hide();
   connect(start_page_, &StartPage::open_requested, this, &MainWindow::on_open_action);
   connect(start_page_, &StartPage::merge_requested, this, &MainWindow::on_merge_action);
   connect(start_page_, &StartPage::recent_requested, this,
@@ -335,6 +357,25 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   connect(thumbnail_panel_, &ThumbnailPanel::delete_requested, this,
           [this](const std::vector<int>& pages) { delete_pages(pages); });
   connect(thumbnail_panel_, &ThumbnailPanel::context_menu_requested, this,
+          &MainWindow::on_thumbnail_context_menu);
+  // 쪽 정리 격자: 사이드바 썸네일과 같은 요청을 받는다. 한 번 누르면 현재 쪽만 옮기고, 두 번 누르면
+  // 그 쪽을 연 채 문서 보기로 돌아간다
+  connect(page_grid_, &ThumbnailPanel::page_activated, this, [this](int page) {
+    if (view_->has_document()) view_->go_to_page(page);
+  });
+  connect(page_grid_->list(), &QAbstractItemView::doubleClicked, this,
+          [this](const QModelIndex& index) {
+            if (!index.isValid()) return;
+            if (view_->has_document()) view_->go_to_page(index.row());
+            set_page_organizer(false);
+          });
+  connect(page_grid_, &ThumbnailPanel::move_requested, this,
+          [this](const std::vector<int>& pages, int drop_row) { move_pages(pages, drop_row); });
+  connect(page_grid_, &ThumbnailPanel::insert_file_requested, this,
+          [this](const QString& path, int drop_row) { insert_pages_from(path, drop_row); });
+  connect(page_grid_, &ThumbnailPanel::delete_requested, this,
+          [this](const std::vector<int>& pages) { delete_pages(pages); });
+  connect(page_grid_, &ThumbnailPanel::context_menu_requested, this,
           &MainWindow::on_thumbnail_context_menu);
   connect(view_, &DocumentView::context_menu_requested, this, &MainWindow::on_view_context_menu);
   connect(outline_panel_, &OutlinePanel::item_activated, this, &MainWindow::on_outline_item);
@@ -540,6 +581,35 @@ void MainWindow::build_menus() {
   properties_action_->setObjectName(QStringLiteral("properties_panel_toggle"));
   properties_action_->setCheckable(true);
   properties_action_->setStatusTip(tr("Show the selected annotation's details on the right"));
+  page_organizer_action_ =
+      view->addAction(tr("&Organize Pages"), this, [this](bool on) { set_page_organizer(on); });
+  page_organizer_action_->setObjectName(QStringLiteral("page_organizer_toggle"));
+  page_organizer_action_->setCheckable(true);
+  page_organizer_action_->setEnabled(false);
+  page_organizer_action_->setStatusTip(
+      tr("Show all pages as a grid to reorder, rotate, delete and insert them"));
+  page->insertAction(page->actions().value(0), page_organizer_action_);
+  page->insertSeparator(page->actions().value(1));
+  // 쪽 도구 모음: 격자에서 고른 쪽에 적용된다 (target_pages)
+  delete_pages_action_->setIcon(design::glyph_icon(design::Glyph::kDelete));
+  insert_pages_action_->setIcon(design::glyph_icon(design::Glyph::kAdd));
+  page_toolbar_->addAction(rotate_ccw_action_);
+  page_toolbar_->addAction(rotate_cw_action_);
+  page_toolbar_->addSeparator();
+  page_toolbar_->addAction(delete_pages_action_);
+  page_toolbar_->addAction(insert_pages_action_);
+  page_toolbar_->addSeparator();
+  page_toolbar_->addAction(move_up_action_);
+  page_toolbar_->addAction(move_down_action_);
+  {
+    auto* spacer = new QWidget(page_toolbar_);
+    spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    page_toolbar_->addWidget(spacer);
+  }
+  page_organizer_done_action_ =
+      page_toolbar_->addAction(tr("Done"), this, [this] { set_page_organizer(false); });
+  page_organizer_done_action_->setObjectName(QStringLiteral("page_organizer_done"));
+  page_organizer_done_action_->setStatusTip(tr("Return to the document view"));
   view->addSeparator();
   // 작업 공간 (UX 계획 3단계): 도구 막대를 하는 일에 맞춰 줄인다. 메뉴의 도구는 늘 다 있다
   {
@@ -669,6 +739,7 @@ void MainWindow::on_opened(const QString& path, int page_count) {
     ++document_generation_;
     pending_insert_.reset();
     thumbnail_panel_->clear_document();
+    page_grid_->clear_document();
     annotation_panel_->clear_document();
     outline_panel_->set_outline(nullptr);
     view_->clear_document(tr("The document has no pages"));
@@ -694,8 +765,10 @@ void MainWindow::on_opened(const QString& path, int page_count) {
   print_prefs_applied_ = false;
   update_print_action();
   thumbnail_panel_->set_document(session_.handle(), dispatcher_);
+  page_grid_->set_document(session_.handle(), dispatcher_);
   annotation_panel_->set_document(session_.handle(), dispatcher_);
   thumbnail_panel_->set_current_page(std::max(0, view_->current_page()));
+  page_grid_->set_current_page(std::max(0, view_->current_page()));
   ++document_generation_;
   pending_insert_.reset();
   signature_warned_ = false;
@@ -822,7 +895,10 @@ void MainWindow::update_title() {
     if (!session_.has_document()) start_page_->set_recent(settings_->recent_files());
     start_page_->setVisible(!session_.has_document());
     view_->setVisible(session_.has_document());
+    // 문서가 닫히면 쪽 정리 화면도 닫는다 (새 문서는 문서 보기로 연다)
+    set_page_organizer(false);
   }
+  page_organizer_action_->setEnabled(session_.has_document());
   if (!session_.has_document()) {
     setWindowTitle(design::window_title(QString()));
     design::set_window_document(*this, QString());
@@ -899,6 +975,7 @@ void MainWindow::update_edit_actions() {
     action->setStatusTip(assemble_tip);
   }
   thumbnail_panel_->set_editable(idle && can_assemble);
+  page_grid_->set_editable(idle && can_assemble);
   update_outline_editing();  // (#256)
   const bool can_annotate = has_pages && session_.handle().info().permissions.annotate;
   const QString annotate_tip =
@@ -1030,6 +1107,10 @@ void MainWindow::rotate_current_page(int quarter_turns) {
 
 std::vector<int> MainWindow::target_pages() const {
   if (!view_->has_document()) return {};
+  if (page_organizer_visible()) {  // 쪽 정리 화면: 도구 모음은 격자에서 고른 쪽에 적용된다
+    std::vector<int> selected = page_grid_->selected_pages();
+    if (!selected.empty()) return selected;
+  }
   if (thumbnail_panel_->list_has_focus()) {
     std::vector<int> selected = thumbnail_panel_->selected_pages();
     if (!selected.empty()) return selected;
@@ -1131,7 +1212,10 @@ void MainWindow::on_insert_pages_action() {
       tr("PDF documents (*.pdf)"));
   if (path.isEmpty()) return;
   remember_dir(DirKind::kInsert, path);
-  insert_pages_from(path, std::max(0, view_->current_page()) + 1);  // 현재 쪽 뒤
+  // 현재 쪽 뒤. 쪽 정리 화면에서는 고른 쪽들 뒤
+  const std::vector<int> targets = target_pages();
+  insert_pages_from(path,
+                    targets.empty() ? std::max(0, view_->current_page()) + 1 : targets.back() + 1);
 }
 
 bool MainWindow::insert_pages_from(const QString& path, int at, const QString& password) {
@@ -3307,6 +3391,30 @@ void MainWindow::on_thumbnail_context_menu(const QPoint& global_pos,
   menu.exec(global_pos);
 }
 
+void MainWindow::set_page_organizer(bool on) {
+  on = on && session_.has_document();
+  if (page_organizer_action_->isChecked() != on) {
+    const QSignalBlocker blocker(page_organizer_action_);
+    page_organizer_action_->setChecked(on);
+  }
+  if (page_organizer_->isVisible() == on) return;
+  // 격자를 펴는 동안 문서 보기는 숨긴다. 현재 쪽을 격자에서 고른 상태로 연다
+  view_->setVisible(!on && session_.has_document());
+  page_organizer_->setVisible(on);
+  if (on) {
+    search_bar_->hide();
+    page_grid_->set_current_page(std::max(0, view_->current_page()));
+    page_grid_->list()->setFocus();
+  } else {
+    view_->setFocus();
+  }
+  update_selection_toolbar();
+}
+
+bool MainWindow::page_organizer_visible() const {
+  return page_organizer_ != nullptr && !page_organizer_->isHidden();
+}
+
 void MainWindow::populate_view_menu(QMenu* menu) {
   // 자주 쓰는 것만 위에 (7개 이하), 나머지는 "더 보기" 아래로
   QList<QAction*> primary;
@@ -3386,7 +3494,9 @@ void MainWindow::on_document_changed(const onpdf::engine::ChangeSet& change) {
                                                 : std::max(0, view_->current_page()));
     if (had_marks) show_transient(tr("Redaction marks were cleared because pages changed"));
     thumbnail_panel_->reset_pages(std::max(0, view_->current_page()));
+    page_grid_->reset_pages(std::max(0, view_->current_page()));
     annotation_panel_->reset_pages();
+    page_grid_->select_pages(change.selected_pages);
     thumbnail_panel_->select_pages(
         change.selected_pages);    // 옮긴·넣은·되살린 쪽을 다시 선택해 연속 조작이 이어진다
     print_prefs_applied_ = false;  // 인쇄 기본값의 쪽 범위는 이전 쪽 수 기준이었다
@@ -3394,6 +3504,7 @@ void MainWindow::on_document_changed(const onpdf::engine::ChangeSet& change) {
   } else {
     view_->invalidate_pages(change.pages, !change.new_sizes.empty());
     thumbnail_panel_->invalidate_pages(change.pages, !change.new_sizes.empty());
+    page_grid_->invalidate_pages(change.pages, !change.new_sizes.empty());
     annotation_panel_->invalidate_pages(change.pages);
     // 쪽 회전: 표시의 쪽 포인트 좌표가 더는 맞지 않는다 (#207)
     if (!change.new_sizes.empty() && view_->remove_redaction_marks_on(change.pages))
@@ -4558,6 +4669,7 @@ void MainWindow::on_current_page_changed(int page) {
     page_spin_->setValue(page + 1);
   }
   thumbnail_panel_->set_current_page(page);
+  page_grid_->set_current_page(page);
   if (!outline_highlight_timer_->isActive()) outline_highlight_timer_->start();
   refresh_status();
 }
