@@ -38,6 +38,8 @@ add_library(onpdf_app_lib STATIC
   design/theme.h design/theme.cpp
   design/platform.h design/platform.cpp
   design/components.h design/components.cpp
+  design/shell_widgets.h design/shell_widgets.cpp
+  top_bar.h top_bar.cpp
   crash_handler.h crash_handler.cpp
   crash_report.h crash_report.cpp
   settings.h settings.cpp

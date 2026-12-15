@@ -12,7 +12,8 @@ OnPdf 는 Qt 6 Widgets 앱이다. 버튼·입력칸·메뉴·대화상자 같은
 | `tokens.h` | 토큰 (Qt 없음, `constexpr`): 원시 색·의미 색 역할·간격·모서리·그림자·모션·글자 단계·창 제목 관례·WCAG 대비 계산 |
 | `theme.h/.cpp` | 현재 테마 스냅샷 `design::current()` — 플랫폼 × 색 모양 × 시스템 강조색. 글꼴 설치, 색 모양 설정 적용 |
 | `platform.h/.cpp` | 플랫폼 관례: 창 제목·프록시 아이콘·통합 툴바·단축키 표. `#ifdef` 는 여기에만 |
-| `components.h/.cpp` | 컴포넌트: 종이 표면·안내 글·선택 펜·핸들·색 견본·입력칸 오류 상태·안내 띠 |
+| `components.h/.cpp` | 컴포넌트: 종이 표면·안내 글·선택 펜·핸들·색 견본·입력칸 오류 상태·안내 띠·단축키 배지·포커스 테두리 |
+| `shell_widgets.h/.cpp` | 셸 위젯(#323): `TabStrip`(세그먼트·알약)·`ShellButton`·`SearchField`·`StatusChip` — 7절 |
 
 테스트: `tests/app/design_test.cpp` (대비율·격자·플랫폼 치수·단축키·창 제목·컴포넌트 픽셀·설정 왕복)
 
@@ -20,7 +21,9 @@ OnPdf 는 Qt 6 Widgets 앱이다. 버튼·입력칸·메뉴·대화상자 같은
 
 1. **네이티브 우선.** Qt 스타일이 그리는 컨트롤을 stylesheet 로 덮지 않는다 — Fluent 의 밑줄 강조,
    macOS 포커스 링 같은 플랫폼 표현이 사라진다. 상태 표현이 필요하면 팔레트만 바꾼다
-   (`set_field_state`).
+   (`set_field_state`). **예외는 창 틀(셸) 하나**: 상단 바·작업 탭·패널 탭·칩·다크 툴바·카드는
+   Figma 시안대로 직접 그린다(2026-12-15 결정, #323 — 7절). 대화상자·메뉴·입력칸·콤보·스크롤
+   막대는 여전히 네이티브다.
 2. **색은 이름(역할)으로.** 위젯 코드에 `QColor(0, 120, 215)` 같은 값을 쓰지 않는다. 쓰임새에 맞는
    `design::current().colors.<역할>` 을 쓰고, 없으면 `tokens.h` 에 역할을 추가한다.
 3. **문서는 늘 흰 종이.** PDF 내용은 다크 모드에서도 반전하지 않는다. 종이 위에 그리는 표시
@@ -111,7 +114,9 @@ OnPdf 는 Qt 6 Widgets 앱이다. 버튼·입력칸·메뉴·대화상자 같은
 | 강조색 | 시스템 강조색 (`QPalette::Accent`) | 시스템 강조색 | `design::current` |
 | 라이트/다크 | 시스템 따름 + 설정에서 고정 | 같음 | `apply_preference` (Qt 6.8+) |
 | 창 제목 | `a.pdf - OnPdf` (수정 시 `*`) | `a.pdf` (수정 시 닫기 버튼의 점) + 프록시 아이콘 | `window_title`·`set_window_document` |
-| 툴바 | 기본 | 통합 제목·툴바 | `apply_window_chrome` |
+| 메뉴 막대 | 숨김 — 상단 바 "⋯"·Alt 단독으로 연다(동작은 창에 붙여 단축키 유지) | 전역 메뉴 막대 그대로 | `MainWindow::set_compact_menu` |
+| 창 틀 | 상단 바(52px) | 제목 막대 아래 상단 바 (통합 제목·툴바는 쓰지 않는다) | `TopBar`·`apply_window_chrome` |
+| 작업 탭 | Ctrl+Alt+1~4 | ⌥⌘1~4 (Ctrl/⌘+1·2 는 폭·쪽 맞춤) | `shortcut(kWorkTab1..4)` |
 | 사이드바 단축키 | F4 | ⌃⌘S | `shortcut(kToggleSidebar)` |
 | 왼쪽 회전 | Ctrl+Shift+R | ⌘L (미리보기 관례) | `shortcut(kRotateLeft)` |
 | 오른쪽 회전 | Ctrl+R | ⌘R | `shortcut(kRotateRight)` |
@@ -156,3 +161,39 @@ OnPdf 는 Qt 6 Widgets 앱이다. 버튼·입력칸·메뉴·대화상자 같은
 3. 같은 모양을 두 곳에서 그리면 `components.h` 에 함수로 올린다.
 4. 새 색 역할을 넣으면 `design_test.cpp` 에 대비 검사를 추가한다.
 5. 플랫폼마다 다른 단축키는 `Shortcut` 표에 추가한다 (`QKeySequence::StandardKey` 가 있으면 그것을).
+
+## 7. 셸 위젯 (#323)
+
+Figma 시안 "OnPDF UI/UX 제안"(파일 `3jxTXNkZ1qfpCmuKhJB3iP`)의 화면 틀은 **시안 그대로** 옮긴다
+(2026-12-15 결정). 그래서 창 틀만은 네이티브 스타일 대신 `QPainter` 로 직접 그린다.
+
+1. **범위.** 직접 그리는 것: 상단 바(`TopBar`)·작업 탭·패널 탭·상태 칩·검색 칸 모양·주요 버튼·다크
+   툴바·카드. 그대로 네이티브: 대화상자·메뉴(오른쪽 클릭 포함)·입력칸·콤보·스크롤 막대·도구 줄의
+   `QToolBar` 버튼. stylesheet 는 여전히 쓰지 않는다.
+2. **토큰.** `design::current().shell`(`ShellRoles`)·`shell_metrics`(`ShellMetrics`, 시안 px)·
+   `shell_type`(시안 글자 px 을 몸글 13 기준 배율로 — OS 글자 크기에 곱한다). 문서 영역의
+   `ColorRoles` 와 섞지 않는다. 플랫폼 공통, 라이트·다크만 다르다(다크 툴바는 모양과 무관).
+3. **브랜드 파랑.** 셸(탭·주요 버튼·포커스 테두리)은 시안의 파랑 `#2f6fde` 고정. 문서 위 강조
+   (`accent`)와 네이티브 컨트롤은 지금처럼 시스템 강조색.
+4. **대비 보정.** 시안 색 가운데 글자로 쓰면 AA 4.5:1 에 못 미치는 것은 같은 색상에서 명도만 낮춘
+   글자 전용 값을 쓴다. 점·아이콘·바탕은 시안 값 그대로(`MarksKeepFigmaValues` 가 고정).
+
+   | 쓰임 | 시안 | 글자용 |
+   |---|---|---|
+   | 선택된 탭 글자 (`brand_text`) | `#2f6fde` | `#2a63c8` |
+   | 저장 안 됨 (`warn_text`) | `#b26a00` | `#a05f00` |
+   | 저장됨 (`good_text`) | `#1f8a4c` | `#1b7a43` |
+
+   마우스를 올리거나 누른 탭은 글자가 회색(`text_muted`)에서 본문 색(`text`)으로 바뀐다 — 회색
+   글자는 그 바탕(`tab_hover`·`tab_pressed`)에서 4.5:1 이 안 된다. 처리 중·비활성 주요 버튼은
+   대비 검사 대상이 아니다(잠깐 보이거나 쓸 수 없는 상태).
+5. **버튼 상태 = `resolve_button`.** 시안 "버튼 상태 가이드"의 표를 `tokens.h` 의 순수 함수 하나로
+   옮겼다(변형 6 × 상태). 우선순위: 비활성 > 처리 중 > 누름 > 선택됨/켜짐 > 마우스 올림 > 기본,
+   포커스는 그 위에 2px 테두리만 덧붙인다. 선택됨은 색 **과** 굵기로 보인다. 위젯은 이 결과만
+   칠하고 `design_test` 의 `ResolveButtonFollowsTheStateTable` 이 표 전체를 검사한다. 마우스 올림·
+   누름 단계 색은 시안 캡처에서 잰 근사값이다(Figma MCP 가 그 줄을 빈 프레임으로 돌려줬다).
+6. **고대비.** Windows 고대비·macOS "대비 증가"(Qt 6.10+ `QAccessibilityHints`)면 셸 역할이 전부
+   시스템 팔레트 색(`shell_roles_from_palette`)으로 바뀌고, 선택된 탭은 굵기 + 테두리로 구분한다.
+7. **접근성.** 탭 항목·버튼은 `QAbstractButton` 이라 접근성 이름·포커스가 표준 경로를 탄다. 탭
+   묶음은 탭 순서에서 한 칸(고른 항목)이고 좌우 화살표로 옮긴다.
+

@@ -262,6 +262,201 @@ TEST(DesignComponents, NoticeBannerUsesCautionColors) {
   EXPECT_EQ(label.findChildren<QObject*>(QStringLiteral("design_banner_restyler")).size(), 1);
 }
 
+// ---------------------------------------------------------------- 셸 (#323)
+
+TEST(DesignShell, RolesMeetWcagAA) {
+  for (Scheme scheme : {Scheme::kLight, Scheme::kDark}) {
+    SCOPED_TRACE(scheme == Scheme::kLight ? "light" : "dark");
+    const ShellRoles s = shell_roles(scheme);
+    // 글자: 상단 바 바탕·세그먼트 트랙 위
+    for (Rgba fg : {s.text, s.text_muted, s.brand_text, s.warn_text, s.good_text}) {
+      EXPECT_GE(contrast_ratio(fg, s.surface), 4.5);
+      EXPECT_GE(contrast_ratio(fg, s.track), 4.5);
+    }
+    // 마우스 올린·누른 탭은 글자가 본문 색으로 바뀐다 (회색 글자는 그 바탕에서 4.5:1 미만)
+    EXPECT_GE(contrast_ratio(s.text, s.tab_hover), 4.5);
+    EXPECT_GE(contrast_ratio(s.text, s.tab_pressed), 4.5);
+    EXPECT_GE(contrast_ratio(s.brand_text, s.tab_selected_bg), 4.5);
+    EXPECT_GE(contrast_ratio(s.brand_text, s.brand_soft), 4.5);
+    for (Rgba bg : {s.brand, s.primary_hover, s.primary_pressed})
+      EXPECT_GE(contrast_ratio(s.on_brand, bg), 4.5);
+    // 다크 툴바 (단계 D 에서 쓴다 — 값은 지금 고정)
+    for (Rgba bg : {s.dark_bar, s.dark_raised, s.dark_pressed})
+      EXPECT_GE(contrast_ratio(s.dark_text, bg), 4.5);
+    EXPECT_GE(contrast_ratio(s.dark_on_text, s.dark_on_bg), 4.5);
+    // 비글자: 포커스 테두리·상태 점 3:1 (WCAG 1.4.11)
+    for (Rgba mark : {s.brand, s.warn_mark, s.good_mark})
+      EXPECT_GE(contrast_ratio(mark, s.surface), 3.0);
+  }
+}
+
+TEST(DesignShell, MarksKeepFigmaValues) {
+  // 보정은 글자 역할에만: 점·바탕은 시안 값 그대로
+  const ShellRoles s = shell_roles(Scheme::kLight);
+  EXPECT_EQ(s.brand, (Rgba{47, 111, 222}));
+  EXPECT_EQ(s.brand_soft, (Rgba{230, 238, 252}));
+  EXPECT_EQ(s.warn_mark, (Rgba{178, 106, 0}));
+  EXPECT_EQ(s.good_mark, (Rgba{31, 138, 76}));
+  EXPECT_EQ(s.track, (Rgba{243, 243, 241}));
+  EXPECT_EQ(s.line, (Rgba{226, 224, 218}));
+  EXPECT_EQ(s.dark_bar, (Rgba{38, 38, 42}));
+  const ShellMetrics m;
+  EXPECT_EQ(m.top_bar_height, 52);
+  EXPECT_EQ(m.segment_track_radius, 10);
+  EXPECT_EQ(m.focus_ring, 2);
+  // 다크 툴바는 모양과 무관하다
+  EXPECT_EQ(shell_roles(Scheme::kDark).dark_bar, s.dark_bar);
+}
+
+TEST(DesignShell, ResolveButtonFollowsTheStateTable) {
+  const ShellRoles s = shell_roles(Scheme::kLight);
+  const auto st = [](bool hovered, bool pressed, bool checked, bool enabled = true,
+                     bool busy = false, bool focused = false) {
+    return ButtonState{hovered, pressed, checked, focused, enabled, busy};
+  };
+  {  // 작업 탭: 회색 글자 / 옅은 회색 / 더 진한 / 흰 바탕+그림자+파란 굵은 글자 / 40%
+    const ButtonVisual rest = resolve_button(ShellVariant::kWorkTab, st(false, false, false), s);
+    EXPECT_FALSE(rest.has_fill);
+    EXPECT_EQ(rest.text, s.text_muted);
+    EXPECT_EQ(rest.weight, 500);
+    const ButtonVisual hover = resolve_button(ShellVariant::kWorkTab, st(true, false, false), s);
+    EXPECT_TRUE(hover.has_fill);
+    EXPECT_EQ(hover.fill, s.tab_hover);
+    EXPECT_EQ(hover.text, s.text);
+    const ButtonVisual down = resolve_button(ShellVariant::kWorkTab, st(true, true, false), s);
+    EXPECT_EQ(down.fill, s.tab_pressed);
+    const ButtonVisual on = resolve_button(ShellVariant::kWorkTab, st(true, false, true), s);
+    EXPECT_EQ(on.fill, s.tab_selected_bg);
+    EXPECT_EQ(on.text, s.brand_text);
+    EXPECT_EQ(on.weight, 700);  // 선택됨은 색 + 굵기
+    EXPECT_TRUE(on.shadow);
+    const ButtonVisual off = resolve_button(ShellVariant::kWorkTab, st(true, true, true, false), s);
+    EXPECT_FALSE(off.has_fill);  // 비활성이 가장 먼저
+    EXPECT_DOUBLE_EQ(off.opacity, 0.40);
+  }
+  {  // 알약 탭·주석 도구: 켜짐 = 연파랑 + 파란 굵은 글자, 도구 비활성 35%
+    const ButtonVisual on = resolve_button(ShellVariant::kPillTab, st(false, false, true), s);
+    EXPECT_EQ(on.fill, s.brand_soft);
+    EXPECT_EQ(on.text, s.brand_text);
+    EXPECT_EQ(on.weight, 700);
+    EXPECT_EQ(resolve_button(ShellVariant::kPillTab, st(true, false, false), s).fill, s.tab_hover);
+    EXPECT_EQ(resolve_button(ShellVariant::kTool, st(false, false, false), s).text, s.text);
+    EXPECT_DOUBLE_EQ(resolve_button(ShellVariant::kTool, st(false, false, false, false), s).opacity,
+                     0.35);
+  }
+  {  // 주요 버튼: 파랑 / 조금 진한 / 더 진한 / 처리 중 옅은 파랑 / 비활성 회색
+    EXPECT_EQ(resolve_button(ShellVariant::kPrimary, st(false, false, false), s).fill, s.brand);
+    EXPECT_EQ(resolve_button(ShellVariant::kPrimary, st(true, false, false), s).fill,
+              s.primary_hover);
+    EXPECT_EQ(resolve_button(ShellVariant::kPrimary, st(true, true, false), s).fill,
+              s.primary_pressed);
+    EXPECT_EQ(resolve_button(ShellVariant::kPrimary, st(true, true, false, true, true), s).fill,
+              s.primary_busy);  // 처리 중 > 누름
+    const ButtonVisual off =
+        resolve_button(ShellVariant::kPrimary, st(true, false, false, false, true), s);
+    EXPECT_EQ(off.fill, s.primary_disabled_bg);  // 비활성 > 처리 중
+    EXPECT_EQ(off.text, s.primary_disabled_text);
+  }
+  {  // 다크 툴바: 밝은 글자 / 어두운 회색 / 더 밝은 회색 / 흰 바탕+검은 글자 / 35%
+    EXPECT_FALSE(resolve_button(ShellVariant::kDark, st(false, false, false), s).has_fill);
+    EXPECT_EQ(resolve_button(ShellVariant::kDark, st(false, false, false), s).text, s.dark_text);
+    EXPECT_EQ(resolve_button(ShellVariant::kDark, st(true, false, false), s).fill, s.dark_raised);
+    EXPECT_EQ(resolve_button(ShellVariant::kDark, st(true, true, true), s).fill, s.dark_pressed);
+    const ButtonVisual on = resolve_button(ShellVariant::kDark, st(true, false, true), s);
+    EXPECT_EQ(on.fill, s.dark_on_bg);
+    EXPECT_EQ(on.text, s.dark_on_text);
+    EXPECT_DOUBLE_EQ(resolve_button(ShellVariant::kDark, st(false, false, true, false), s).opacity,
+                     0.35);
+  }
+  // 포커스는 다른 상태 위에 테두리만 덧붙인다 (비활성 제외)
+  for (ShellVariant v : {ShellVariant::kWorkTab, ShellVariant::kPillTab, ShellVariant::kPrimary,
+                         ShellVariant::kGhost, ShellVariant::kDark, ShellVariant::kTool}) {
+    const ButtonVisual plain = resolve_button(v, st(true, false, true), s);
+    const ButtonVisual focused = resolve_button(v, st(true, false, true, true, false, true), s);
+    EXPECT_TRUE(focused.has_ring);
+    EXPECT_EQ(focused.ring, s.brand);
+    EXPECT_FALSE(plain.has_ring);
+    EXPECT_EQ(focused.has_fill, plain.has_fill);
+    EXPECT_EQ(focused.fill, plain.fill);
+    EXPECT_EQ(focused.text, plain.text);
+    EXPECT_FALSE(resolve_button(v, st(false, false, false, false, false, true), s).has_ring);
+  }
+}
+
+TEST(DesignShell, HighContrastUsesSystemColors) {
+  const SystemColors sys{.window = {0, 0, 0},
+                         .window_text = {255, 255, 255},
+                         .highlight = {26, 235, 255},
+                         .highlighted_text = {0, 0, 0},
+                         .mid = {255, 255, 255},
+                         .disabled_text = {63, 242, 63}};
+  const Theme theme = make_theme(Platform::kWindows, Scheme::kDark, std::nullopt, sys);
+  EXPECT_TRUE(theme.high_contrast);
+  const ShellRoles& s = theme.shell;
+  const auto is_system = [&sys](Rgba c) {
+    c.a = 255;
+    return c == sys.window || c == sys.window_text || c == sys.highlight ||
+           c == sys.highlighted_text || c == sys.mid || c == sys.disabled_text;
+  };
+  for (Rgba c : {s.surface,
+                 s.track,
+                 s.line,
+                 s.text,
+                 s.text_muted,
+                 s.brand,
+                 s.brand_text,
+                 s.brand_soft,
+                 s.on_brand,
+                 s.warn_mark,
+                 s.warn_text,
+                 s.good_mark,
+                 s.good_text,
+                 s.tab_hover,
+                 s.tab_pressed,
+                 s.tab_selected_bg,
+                 s.primary_hover,
+                 s.primary_pressed,
+                 s.primary_busy,
+                 s.primary_disabled_bg,
+                 s.primary_disabled_text,
+                 s.dark_bar,
+                 s.dark_raised,
+                 s.dark_pressed,
+                 s.dark_text,
+                 s.dark_divider,
+                 s.dark_on_bg,
+                 s.dark_on_text})
+    EXPECT_TRUE(is_system(c));
+  EXPECT_GE(contrast_ratio(s.text, s.surface), 7.0);
+  // 보통 때는 시안 색
+  EXPECT_FALSE(make_theme(Platform::kWindows, Scheme::kLight).high_contrast);
+  EXPECT_EQ(make_theme(Platform::kMacOS, Scheme::kLight).shell.brand, (Rgba{47, 111, 222}));
+}
+
+TEST(DesignShell, WorkTabShortcutsAvoidFitShortcuts) {
+  for (Platform p : {Platform::kWindows, Platform::kMacOS}) {
+    QList<QKeySequence> seen{shortcut(Shortcut::kFitWidth, p), shortcut(Shortcut::kFitPage, p),
+                             shortcut(Shortcut::kActualSize, p), shortcut(Shortcut::kCompare, p)};
+    for (Shortcut tab :
+         {Shortcut::kWorkTab1, Shortcut::kWorkTab2, Shortcut::kWorkTab3, Shortcut::kWorkTab4}) {
+      const QKeySequence keys = shortcut(tab, p);
+      EXPECT_FALSE(keys.isEmpty());
+      EXPECT_FALSE(seen.contains(keys));
+      seen.append(keys);
+    }
+  }
+}
+
+TEST(DesignShell, FontScalesFromBase) {
+  QFont base;
+  base.setPointSizeF(13.0);
+  const ShellType type;
+  EXPECT_NEAR(shell_font(type.logo, base).pointSizeF(), 15.0, 0.01);
+  EXPECT_EQ(shell_font(type.logo, base).weight(), QFont::Bold);
+  EXPECT_NEAR(shell_font(type.badge, base).pointSizeF(), 11.0, 0.01);
+  EXPECT_NEAR(shell_font(type.tab, base).pointSizeF(), 13.0, 0.01);
+}
+
 // ---------------------------------------------------------------- 설정
 
 TEST(DesignSettings, AppearanceRoundTripsAndDialogOffersIt) {

@@ -22,7 +22,8 @@ namespace onpdf::app::design {
 [[nodiscard]] QString window_title(const QString& document_name,
                                    Platform platform = host_platform());
 
-// 창을 만들 때 한 번: macOS 는 통합 제목·툴바(unified title and toolbar)
+// 창을 만들 때 한 번. 상단 바(#323)가 도구 막대 영역을 대신하므로 macOS 통합 제목·툴바는 쓰지
+// 않는다 (도구 막대 영역이 비어 있다) — 플랫폼 창 설정이 생기면 여기에 둔다
 void apply_window_chrome(QMainWindow& window);
 
 // 열린 문서 경로를 창에 알린다 — macOS 는 제목 막대의 프록시 아이콘(⌘-클릭 경로 메뉴),
@@ -42,9 +43,14 @@ enum class Shortcut {
   kFitWidth,       // 공통 Ctrl/⌘+1
   kFitPage,        // 공통 Ctrl/⌘+2
   kActualSize,     // 공통 Ctrl/⌘+0
-  kAddBookmark,  // Win: Ctrl+B (Acrobat)                  mac: ⌘D (미리보기 "책갈피 추가") — #256
+  kAddBookmark,    // Win: Ctrl+B (Acrobat)                  mac: ⌘D (미리보기 "책갈피 추가") — #256
   kCommandPalette,  // 공통 Ctrl/⌘+K (VS Code·Figma 관례) — docs/ux-improvement-plan.md 1번
-  kCompare,  // Win: Ctrl+D                            mac: ⌥⌘D (⌘D 는 책갈피) — #317
+  kCompare,         // Win: Ctrl+D                            mac: ⌥⌘D (⌘D 는 책갈피) — #317
+  // 작업 탭 보기·주석·편집·페이지 (#323): Ctrl/⌘+1·2 는 폭·쪽 맞춤이라 Alt 를 더한다
+  kWorkTab1,  // Win: Ctrl+Alt+1                        mac: ⌥⌘1
+  kWorkTab2,
+  kWorkTab3,
+  kWorkTab4,
 };
 
 [[nodiscard]] QKeySequence shortcut(Shortcut which, Platform platform = host_platform());

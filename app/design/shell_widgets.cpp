@@ -1,0 +1,474 @@
+#include "design/shell_widgets.h"
+
+#include <QEnterEvent>
+#include <QEvent>
+#include <QFontMetrics>
+#include <QHBoxLayout>
+#include <QKeyEvent>
+#include <QPainter>
+#include <algorithm>
+
+namespace onpdf::app::design {
+
+namespace {
+
+// 버튼 바탕·글자색을 결정표대로 칠한다. 글자·아이콘은 호출자가 v.text 로 그린다
+void paint_button_background(QPainter& painter, const QRectF& rect, double radius,
+                             const ButtonVisual& v, const Theme& theme) {
+  painter.setRenderHint(QPainter::Antialiasing);
+  painter.setPen(Qt::NoPen);
+  if (v.shadow) {  // 0,1,3 그림자 근사: 아래로 1px 밀린 옅은 겹
+    painter.setBrush(to_qcolor(theme.shell.tab_shadow));
+    painter.drawRoundedRect(rect.translated(0, 1).adjusted(-0.5, -0.5, 0.5, 0.5), radius, radius);
+  }
+  if (v.has_fill) {
+    painter.setBrush(to_qcolor(v.fill));
+    painter.drawRoundedRect(rect, radius, radius);
+  }
+}
+
+int text_width(const QFont& font, const QString& text) {
+  return QFontMetrics(font).horizontalAdvance(text);
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------- ShellButtonBase
+
+ShellButtonBase::ShellButtonBase(QWidget* parent) : QAbstractButton(parent) {
+  setFocusPolicy(Qt::TabFocus);
+  setCursor(Qt::ArrowCursor);
+}
+
+ButtonState ShellButtonBase::button_state() const {
+  return {.hovered = hovered_,
+          .pressed = isDown(),
+          .checked = isChecked(),
+          .focused = hasFocus(),
+          .enabled = isEnabled(),
+          .busy = busy()};
+}
+
+void ShellButtonBase::enterEvent(QEnterEvent* event) {
+  hovered_ = true;
+  update();
+  QAbstractButton::enterEvent(event);
+}
+
+void ShellButtonBase::leaveEvent(QEvent* event) {
+  hovered_ = false;
+  update();
+  QAbstractButton::leaveEvent(event);
+}
+
+void ShellButtonBase::changeEvent(QEvent* event) {
+  if (event->type() == QEvent::EnabledChange) {
+    if (!isEnabled()) hovered_ = false;
+    update();
+  } else if (event->type() == QEvent::FontChange) {
+    updateGeometry();
+  }
+  QAbstractButton::changeEvent(event);
+}
+
+// ---------------------------------------------------------------- TabStrip
+
+TabStripItem::TabStripItem(const QString& text, ShellVariant variant, QWidget* parent)
+    : ShellButtonBase(parent), variant_(variant) {
+  setText(text);
+  setCheckable(true);
+  setAccessibleName(text);
+  setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+}
+
+QSize TabStripItem::sizeHint() const {
+  const Theme& t = current();
+  const ShellMetrics& m = t.shell_metrics;
+  const bool segment = variant_ == ShellVariant::kWorkTab;
+  // 폭은 굵은 글꼴 기준 — 고를 때 폭이 흔들리지 않는다
+  const QFont bold = shell_font(t.shell_type.tab_selected, font());
+  const int pad_x = segment ? m.segment_item_pad_x : m.pill_pad_x;
+  const int pad_y = segment ? m.segment_item_pad_y : m.pill_pad_y;
+  return {text_width(bold, text()) + 2 * pad_x, QFontMetrics(bold).height() + 2 * pad_y};
+}
+
+void TabStripItem::paintEvent(QPaintEvent*) {
+  const Theme& t = current();
+  const ButtonVisual v = resolve_button(variant_, button_state(), t.shell);
+  const double radius = variant_ == ShellVariant::kWorkTab ? t.shell_metrics.segment_item_radius
+                                                           : t.shell_metrics.pill_radius;
+  QPainter p(this);
+  p.setOpacity(v.opacity);
+  paint_button_background(p, QRectF(rect()), radius, v, t);
+  if (t.high_contrast && isChecked()) {  // 색 대신 테두리로 선택을 보인다
+    p.setPen(QPen(to_qcolor(t.shell.text), 2));
+    p.setBrush(Qt::NoBrush);
+    p.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), radius, radius);
+  }
+  QFont f = shell_font(t.shell_type.tab, font());
+  f.setWeight(static_cast<QFont::Weight>(v.weight));
+  p.setFont(f);
+  p.setPen(to_qcolor(v.text));
+  p.drawText(rect(), Qt::AlignCenter, text());
+  // 포커스 테두리는 항목 안쪽에 (세그먼트 트랙이 바깥을 자른다)
+  if (v.has_ring) {
+    const double inset = t.shell_metrics.focus_ring + t.shell_metrics.focus_gap;
+    paint_focus_ring(p, QRectF(rect()).adjusted(inset, inset, -inset, -inset),
+                     std::max(0.0, radius - inset), t);
+  }
+}
+
+void TabStripItem::keyPressEvent(QKeyEvent* event) {
+  auto* strip = qobject_cast<TabStrip*>(parentWidget());
+  if (strip != nullptr && (event->key() == Qt::Key_Left || event->key() == Qt::Key_Right)) {
+    const bool forward = (event->key() == Qt::Key_Right) != (layoutDirection() == Qt::RightToLeft);
+    strip->step(forward ? 1 : -1);
+    return;
+  }
+  if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+    click();
+    return;
+  }
+  ShellButtonBase::keyPressEvent(event);
+}
+
+TabStrip::TabStrip(Style style, QWidget* parent) : QWidget(parent), style_(style) {
+  const ShellMetrics& m = design::current().shell_metrics;
+  row_ = new QHBoxLayout(this);
+  if (style_ == Style::kSegment) {
+    row_->setContentsMargins(m.segment_track_padding, m.segment_track_padding,
+                             m.segment_track_padding, m.segment_track_padding);
+    row_->setSpacing(m.segment_gap);
+  } else {
+    row_->setContentsMargins(0, 0, 0, 0);
+    row_->setSpacing(m.pill_gap);
+  }
+  setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+}
+
+int TabStrip::add_tab(const QString& text, const QString& object_name) {
+  auto* item = new TabStripItem(
+      text, style_ == Style::kSegment ? ShellVariant::kWorkTab : ShellVariant::kPillTab, this);
+  item->setObjectName(object_name);
+  const int index = static_cast<int>(items_.size());
+  items_.append(item);
+  row_->addWidget(item);
+  connect(item, &QAbstractButton::clicked, this, [this, index] { activate(index); });
+  sync_focus_policy();
+  return index;
+}
+
+void TabStrip::set_current(int index) {
+  if (index < -1 || index >= count()) return;
+  current_ = index;
+  for (int i = 0; i < count(); ++i) items_[i]->setChecked(i == index);
+  sync_focus_policy();
+}
+
+void TabStrip::set_tab_enabled(int index, bool enabled) {
+  if (TabStripItem* it = item(index)) it->setEnabled(enabled);
+}
+
+void TabStrip::step(int delta) {
+  if (count() == 0 || delta == 0) return;
+  int index = current_;
+  for (int i = 0; i < count(); ++i) {
+    index += delta > 0 ? 1 : -1;
+    if (index < 0 || index >= count()) return;  // 끝에서 돌지 않는다
+    if (items_[index]->isEnabled()) break;
+  }
+  if (index == current_ || !items_[index]->isEnabled()) return;
+  activate(index);
+  // 받는 쪽이 선택을 되돌릴 수 있다 (문서 없음 등) — 실제 선택 항목에 포커스를 둔다
+  if (TabStripItem* it = item(current_)) it->setFocus(Qt::TabFocusReason);
+}
+
+void TabStrip::activate(int index) {
+  if (index == current_) {
+    set_current(index);  // nextCheckState 를 막아 두었지만 상태를 다시 맞춘다
+    emit reselected(index);
+    return;
+  }
+  set_current(index);
+  emit current_changed(index);
+}
+
+void TabStrip::sync_focus_policy() {
+  // 탭 순서에서는 한 칸: 선택 항목(없으면 첫 항목)만 Tab 으로 닿고 나머지는 화살표로
+  const int stop = current_ >= 0 ? current_ : 0;
+  for (int i = 0; i < count(); ++i)
+    items_[i]->setFocusPolicy(i == stop ? Qt::TabFocus : Qt::NoFocus);
+}
+
+void TabStrip::paintEvent(QPaintEvent*) {
+  if (style_ != Style::kSegment) return;
+  const Theme& t = design::current();
+  QPainter p(this);
+  p.setRenderHint(QPainter::Antialiasing);
+  const double r = t.shell_metrics.segment_track_radius;
+  if (t.high_contrast) {
+    p.setPen(QPen(to_qcolor(t.shell.line), 1));
+    p.setBrush(to_qcolor(t.shell.track));
+    p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), r, r);
+    return;
+  }
+  p.setPen(Qt::NoPen);
+  p.setBrush(to_qcolor(t.shell.track));
+  p.drawRoundedRect(QRectF(rect()), r, r);
+}
+
+// ---------------------------------------------------------------- ShellButton
+
+ShellButton::ShellButton(Variant variant, const QString& text, QWidget* parent)
+    : ShellButtonBase(parent), variant_(variant) {
+  setText(text);
+  setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+}
+
+void ShellButton::set_glyph(std::optional<Glyph> glyph) {
+  glyph_ = glyph;
+  updateGeometry();
+  update();
+}
+
+void ShellButton::set_busy(bool busy) {
+  if (busy_ == busy) return;
+  busy_ = busy;
+  update();
+}
+
+ShellVariant ShellButton::shell_variant() const {
+  switch (variant_) {
+    case Variant::kPrimary:
+      return ShellVariant::kPrimary;
+    case Variant::kGhost:
+      return ShellVariant::kGhost;
+    case Variant::kDark:
+      return ShellVariant::kDark;
+    case Variant::kTool:
+      break;
+  }
+  return ShellVariant::kTool;
+}
+
+QSize ShellButton::sizeHint() const {
+  const Theme& t = current();
+  const ShellMetrics& m = t.shell_metrics;
+  const QFont f = shell_font(t.shell_type.button, font());
+  const int line = QFontMetrics(f).height();
+  const bool dark = variant_ == Variant::kDark;
+  const int pad_x = dark ? m.dark_item_pad_x : m.primary_pad_x;
+  const int pad_y = dark ? m.dark_item_pad_y : m.primary_pad_y;
+  if (text().isEmpty() && glyph_) {  // 아이콘만: 정사각형
+    const int side = std::max(line, t.metrics.toolbar_icon) + 2 * pad_y;
+    return {side, side};
+  }
+  int w = text_width(f, text()) + 2 * pad_x;
+  if (glyph_) w += t.metrics.toolbar_icon + space::kXs;
+  return {w, line + 2 * pad_y};
+}
+
+void ShellButton::paintEvent(QPaintEvent*) {
+  const Theme& t = current();
+  const ShellMetrics& m = t.shell_metrics;
+  const ButtonVisual v = resolve_button(shell_variant(), button_state(), t.shell);
+  const double radius = variant_ == Variant::kDark ? m.dark_item_radius : m.primary_radius;
+  QPainter p(this);
+  p.setOpacity(v.opacity);
+  // 포커스 테두리가 들어갈 자리를 안쪽에 남기지 않는다 — 테두리는 안쪽으로 그린다
+  paint_button_background(p, QRectF(rect()), radius, v, t);
+  QRectF content = rect();
+  if (glyph_) {
+    const double icon = t.metrics.toolbar_icon;
+    QRectF icon_rect(0, 0, icon, icon);
+    if (text().isEmpty()) {
+      icon_rect.moveCenter(content.center());
+    } else {
+      const QFont f = shell_font(t.shell_type.button, font());
+      const double total = icon + space::kXs + text_width(f, text());
+      icon_rect.moveCenter(
+          QPointF(content.center().x() - total / 2 + icon / 2, content.center().y()));
+      content.setLeft(icon_rect.right() + space::kXs);
+      content.setRight(icon_rect.left() + total);
+    }
+    paint_glyph(p, icon_rect, *glyph_, to_qcolor(v.text));
+  }
+  if (!text().isEmpty()) {
+    QFont f = shell_font(t.shell_type.button, font());
+    f.setWeight(static_cast<QFont::Weight>(std::max(v.weight, t.shell_type.button.weight)));
+    p.setFont(f);
+    p.setPen(to_qcolor(v.text));
+    p.drawText(content, Qt::AlignCenter, text());
+  }
+  if (v.has_ring) {
+    const double inset = m.focus_ring + m.focus_gap;
+    p.save();
+    // 주요 버튼은 바탕이 brand 라 테두리가 묻힌다 → 안쪽 테두리는 글자색으로
+    if (variant_ == Variant::kPrimary) {
+      p.setRenderHint(QPainter::Antialiasing);
+      p.setPen(QPen(to_qcolor(v.text), m.focus_ring));
+      p.setBrush(Qt::NoBrush);
+      const double half = m.focus_ring / 2.0 + m.focus_gap;
+      p.drawRoundedRect(QRectF(rect()).adjusted(half, half, -half, -half),
+                        std::max(0.0, radius - half), std::max(0.0, radius - half));
+    } else {
+      paint_focus_ring(p, QRectF(rect()).adjusted(inset, inset, -inset, -inset),
+                       std::max(0.0, radius - inset), t);
+    }
+    p.restore();
+  }
+}
+
+bool ShellButton::hitButton(const QPoint& pos) const {
+  return !busy_ && ShellButtonBase::hitButton(pos);
+}
+
+void ShellButton::keyPressEvent(QKeyEvent* event) {
+  if (busy_) {
+    event->ignore();
+    return;
+  }
+  if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+    click();
+    return;
+  }
+  ShellButtonBase::keyPressEvent(event);
+}
+
+// ---------------------------------------------------------------- SearchField
+
+SearchField::SearchField(QWidget* parent) : ShellButtonBase(parent) {
+  setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+}
+
+void SearchField::set_placeholder(const QString& text) {
+  setText(text);
+  setAccessibleName(text);
+  updateGeometry();
+  update();
+}
+
+void SearchField::set_key_text(const QString& keys) {
+  keys_ = keys;
+  updateGeometry();
+  update();
+}
+
+QSize SearchField::badge_size() const {
+  if (keys_.isEmpty()) return {0, 0};
+  const Theme& t = current();
+  const QFont f = shell_font(t.shell_type.badge, font());
+  return {text_width(f, keys_) + 2 * t.shell_metrics.badge_pad_x,
+          QFontMetrics(f).height() + 2 * t.shell_metrics.badge_pad_y};
+}
+
+QSize SearchField::sizeHint() const {
+  const Theme& t = current();
+  const ShellMetrics& m = t.shell_metrics;
+  const QFont f = shell_font(t.shell_type.field, font());
+  const QSize badge = badge_size();
+  const int h = std::max(QFontMetrics(f).height(), badge.height()) + 2 * m.field_pad_y;
+  return {m.field_pad_l + text_width(f, text()) + m.field_gap + badge.width() + m.field_pad_r, h};
+}
+
+QSize SearchField::minimumSizeHint() const {
+  // 좁은 창: 안내 글은 말줄임되다 사라지고 배지만 남는다
+  const ShellMetrics& m = current().shell_metrics;
+  return {m.field_pad_l + badge_size().width() + m.field_pad_r, sizeHint().height()};
+}
+
+void SearchField::paintEvent(QPaintEvent*) {
+  const Theme& t = current();
+  const ShellMetrics& m = t.shell_metrics;
+  const ButtonState st = button_state();
+  QPainter p(this);
+  p.setRenderHint(QPainter::Antialiasing);
+  const QRectF box = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+  p.setPen(QPen(to_qcolor(t.shell.line), 1));
+  p.setBrush(to_qcolor(st.pressed   ? t.shell.tab_pressed
+                       : st.hovered ? t.shell.tab_hover
+                                    : t.shell.track));
+  p.drawRoundedRect(box, m.field_radius, m.field_radius);
+  const QSize badge = badge_size();
+  QRectF badge_rect(width() - m.field_pad_r - badge.width(), (height() - badge.height()) / 2.0,
+                    badge.width(), badge.height());
+  const QFont f = shell_font(t.shell_type.field, font());
+  p.setFont(f);
+  p.setPen(to_qcolor(t.shell.text_muted));
+  const QRectF text_rect(m.field_pad_l, 0, badge_rect.left() - space::kS - m.field_pad_l, height());
+  p.drawText(
+      text_rect, Qt::AlignVCenter | Qt::AlignLeft,
+      QFontMetrics(f).elidedText(text(), Qt::ElideRight, static_cast<int>(text_rect.width())));
+  if (!keys_.isEmpty()) {
+    p.setFont(shell_font(t.shell_type.badge, font()));
+    paint_key_badge(p, badge_rect, keys_, t);
+  }
+  if (st.focused) {
+    const double inset = m.focus_ring + m.focus_gap;
+    paint_focus_ring(p, QRectF(rect()).adjusted(inset, inset, -inset, -inset),
+                     std::max(0.0, m.field_radius - inset), t);
+  }
+}
+
+// ---------------------------------------------------------------- StatusChip
+
+StatusChip::StatusChip(QWidget* parent) : QWidget(parent) {
+  setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+}
+
+void StatusChip::set(const QString& text, Tone tone) {
+  if (text_ == text && tone_ == tone) return;
+  text_ = text;
+  tone_ = tone;
+  setAccessibleName(text);
+  setToolTip(compact_ ? text_ : QString());
+  updateGeometry();
+  update();
+}
+
+void StatusChip::set_compact(bool compact) {
+  if (compact_ == compact) return;
+  compact_ = compact;
+  setToolTip(compact_ ? text_ : QString());
+  updateGeometry();
+  update();
+}
+
+int StatusChip::width_for(bool compact) const {
+  if (text_.isEmpty()) return 0;
+  const Theme& t = current();
+  const ShellMetrics& m = t.shell_metrics;
+  if (compact && tone_ != Tone::kNeutral) return 2 * m.chip_pad_x + m.chip_dot;
+  const int dot = tone_ == Tone::kNeutral ? 0 : m.chip_dot + m.chip_gap;
+  return 2 * m.chip_pad_x + dot + text_width(shell_font(t.shell_type.chip, font()), text_);
+}
+
+QSize StatusChip::sizeHint() const {
+  const Theme& t = current();
+  const QFont f = shell_font(t.shell_type.chip, font());
+  return {width_for(compact_), QFontMetrics(f).height() + 2 * t.shell_metrics.chip_pad_y};
+}
+
+void StatusChip::paintEvent(QPaintEvent*) {
+  if (text_.isEmpty()) return;
+  const Theme& t = current();
+  const ShellMetrics& m = t.shell_metrics;
+  QPainter p(this);
+  p.setRenderHint(QPainter::Antialiasing);
+  double x = m.chip_pad_x;
+  Rgba text_color = t.shell.text_muted;
+  if (tone_ != Tone::kNeutral) {
+    const bool warn = tone_ == Tone::kWarn;
+    text_color = warn ? t.shell.warn_text : t.shell.good_text;
+    p.setPen(Qt::NoPen);
+    p.setBrush(to_qcolor(warn ? t.shell.warn_mark : t.shell.good_mark));
+    p.drawEllipse(QRectF(x, (height() - m.chip_dot) / 2.0, m.chip_dot, m.chip_dot));
+    x += m.chip_dot + m.chip_gap;
+    if (compact_) return;
+  }
+  p.setFont(shell_font(t.shell_type.chip, font()));
+  p.setPen(to_qcolor(text_color));
+  p.drawText(QRectF(x, 0, width() - x, height()), Qt::AlignVCenter | Qt::AlignLeft, text_);
+}
+
+}  // namespace onpdf::app::design

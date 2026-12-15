@@ -24,11 +24,7 @@ QString window_title(const QString& document_name, Platform platform) {
 }
 
 void apply_window_chrome(QMainWindow& window) {
-#if defined(Q_OS_MACOS)
-  window.setUnifiedTitleAndToolBarOnMac(true);
-#else
-  (void)window;
-#endif
+  window.setUnifiedTitleAndToolBarOnMac(false);
 }
 
 void set_window_document(QMainWindow& window, const QString& path) {
@@ -63,6 +59,14 @@ QKeySequence shortcut(Shortcut which, Platform platform) {
     case Shortcut::kCompare:
       return mac ? QKeySequence(Qt::ALT | Qt::CTRL | Qt::Key_D)
                  : QKeySequence(Qt::CTRL | Qt::Key_D);
+    case Shortcut::kWorkTab1:
+      return QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_1);
+    case Shortcut::kWorkTab2:
+      return QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_2);
+    case Shortcut::kWorkTab3:
+      return QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_3);
+    case Shortcut::kWorkTab4:
+      return QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_4);
   }
   return {};
 }

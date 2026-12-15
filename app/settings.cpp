@@ -47,7 +47,8 @@ constexpr const char* kKeyGeometry = "window/geometry";
 constexpr const char* kKeySplitter = "window/splitter";
 constexpr const char* kKeySidebarVisible = "window/sidebar_visible";
 constexpr const char* kKeyTwoPage = "view/two_page";
-constexpr const char* kKeyWorkspace = "view/workspace";
+constexpr const char* kKeyWorkspace = "view/workspace";  // 옛 키 (#301) — work_tab 으로 옮긴다
+constexpr const char* kKeyWorkTab = "general/work_tab";
 constexpr const char* kKeyDarkPaper = "view/dark_paper";
 constexpr const char* kKeyPropertiesPanel = "view/properties_panel";
 constexpr const char* kKeyRecent = "files/recent";
@@ -97,6 +98,17 @@ Settings::Settings(QObject* parent) : QObject(parent) {
                           : std::make_unique<QSettings>(path, QSettings::IniFormat);
   if (!store_->contains(QLatin1String(kKeySchema))) {
     store_->setValue(QLatin1String(kKeySchema), kSchemaVersion);
+  }
+  // 작업 공간 → 작업 탭 (#323): 옛 키가 있으면 한 번 옮기고 지운다. 값이 이상하면 기본(view)
+  if (store_->contains(QLatin1String(kKeyWorkspace))) {
+    if (!store_->contains(QLatin1String(kKeyWorkTab))) {
+      const QString old = read_string(kKeyWorkspace, QString()).toLower();
+      const char* tab = old == QLatin1String("review")                                ? "annotate"
+                        : old == QLatin1String("edit") || old == QLatin1String("all") ? "edit"
+                                                                                      : "view";
+      store_->setValue(QLatin1String(kKeyWorkTab), QString::fromLatin1(tab));
+    }
+    store_->remove(QLatin1String(kKeyWorkspace));
   }
 }
 
@@ -237,12 +249,15 @@ void Settings::set_sidebar_visible(bool visible) {
   write(kKeySidebarVisible, visible);
 }
 
-QString Settings::workspace() const {
-  return read_string(kKeyWorkspace, QStringLiteral("all"));
+QString Settings::work_tab() const {
+  const QString s = read_string(kKeyWorkTab, QStringLiteral("view")).toLower();
+  for (const char* id : {"view", "annotate", "edit", "pages"})
+    if (s == QLatin1String(id)) return s;
+  return QStringLiteral("view");
 }
 
-void Settings::set_workspace(const QString& id) {
-  write(kKeyWorkspace, id);
+void Settings::set_work_tab(const QString& id) {
+  write(kKeyWorkTab, id);
 }
 
 bool Settings::two_page() const {
