@@ -257,31 +257,88 @@ TEST_F(TopBarTest, ShowsFileNameAndSaveState) {
   EXPECT_FALSE(window_.isWindowModified());
 }
 
+// 상단 바의 보이는 자식이 왼쪽부터 순서대로, 겹치지 않고, 바 안에 있다
+void expect_arranged(TopBar* bar) {
+  int x = 0;
+  for (const char* name : {"top_bar_logo", "document_title", "work_tabs", "save_state",
+                           "command_search", "top_save", "menu_button"}) {
+    auto* w = bar->findChild<QWidget*>(QLatin1String(name));
+    ASSERT_NE(w, nullptr) << name;
+    if (!w->isVisibleTo(bar) || w->width() == 0) continue;
+    EXPECT_GE(w->geometry().left(), x) << name << " at width " << bar->width();
+    x = w->geometry().left() + w->width();
+  }
+  EXPECT_LE(x, bar->width());
+  EXPECT_GE(bar->search_field()->width(), bar->search_field()->minimumSizeHint().width());
+  EXPECT_EQ(bar->work_tabs()->width(), bar->work_tabs()->sizeHint().width());
+  EXPECT_EQ(bar->save_button()->width(), bar->save_button()->sizeHint().width());
+}
+
+// 좁아지면 저장 상태는 점만(글은 툴팁) 남고, 선언한 최소 폭에서도 탭·검색 배지·저장이 온전하다.
+// 글꼴 폭은 플랫폼마다 달라(#324 CI) 폭은 바가 스스로 말한 값으로 잡는다
+TEST(TopBarLayout, FoldsStepByStepDownToItsMinimumWidth) {
+  TopBar bar;
+  bar.set_document(QStringLiteral("a-rather-long-document-name.pdf"), QStringLiteral("/tmp/a.pdf"));
+  bar.set_save_state(QStringLiteral("저장 안 된 변경 1개"), design::StatusChip::Tone::kWarn);
+  bar.set_compact_menu(true);  // "⋯" 까지 보이는 가장 넓은 구성
+  const int min_w = bar.minimumSizeHint().width();
+  const int full_w = bar.sizeHint().width();
+  ASSERT_LT(min_w, full_w);
+
+  bar.resize(full_w, bar.sizeHint().height());
+  bar.show();
+  test::pump_events(10);
+  EXPECT_FALSE(bar.save_chip()->compact());
+  EXPECT_TRUE(bar.save_chip()->toolTip().isEmpty());
+  expect_arranged(&bar);
+  // 넓으면 탭이 창 가운데
+  EXPECT_NEAR(bar.work_tabs()->geometry().center().x(), full_w / 2, 1);
+
+  for (int w = full_w; w >= min_w; w -= 7) {
+    bar.resize(w, bar.height());
+    test::pump_events(1);
+    expect_arranged(&bar);
+  }
+  bar.resize(min_w, bar.height());
+  test::pump_events(10);
+  expect_arranged(&bar);
+  EXPECT_TRUE(bar.save_chip()->compact());
+  EXPECT_EQ(bar.save_chip()->toolTip(), QStringLiteral("저장 안 된 변경 1개"));
+  EXPECT_EQ(bar.save_state_text(), QStringLiteral("저장 안 된 변경 1개"));
+
+  bar.resize(full_w, bar.height());
+  test::pump_events(10);
+  EXPECT_FALSE(bar.save_chip()->compact());
+  expect_arranged(&bar);
+
+  // 글이 바뀌면 다시 놓는다
+  bar.set_save_state(QStringLiteral("저장됨"), design::StatusChip::Tone::kGood);
+  test::pump_events(10);
+  expect_arranged(&bar);
+  bar.clear_document();
+  test::pump_events(10);
+  expect_arranged(&bar);
+}
+
 // 좁은 화면(1280px 를 반으로 나눈 창)에서도 상단 바가 창 최소 폭을 밀어내지 않는다
 TEST_F(TopBarTest, FitsInANarrowWindow) {
   ASSERT_TRUE(open("simple.pdf"));
   ASSERT_TRUE(window_.rotate_pages({0}, 1));  // 가장 긴 칩 글 ("저장 안 된 변경 1개")
   ASSERT_TRUE(spin_until([&] { return idle(); }));
-  window_.set_compact_menu_for_testing(true);  // "⋯" 까지 보이는 가장 넓은 구성
+  window_.set_compact_menu_for_testing(true);
+  EXPECT_LE(bar()->minimumSizeHint().width(), 640);
   EXPECT_LE(window_.minimumSizeHint().width(), 640);
-  // 넓으면 전부 보인다
-  EXPECT_FALSE(bar()->save_chip()->compact());
-  EXPECT_TRUE(bar()->save_chip()->toolTip().isEmpty());
+  expect_arranged(bar());
   window_.resize(640, 700);
   ASSERT_TRUE(spin_until([&] { return bar()->width() <= 640; }));
-  // 좁으면 저장 상태는 점만 (글은 툴팁), 탭·저장 버튼·검색 배지는 남는다
-  EXPECT_TRUE(bar()->save_chip()->compact());
-  EXPECT_EQ(bar()->save_chip()->toolTip(), QStringLiteral("저장 안 된 변경 1개"));
-  EXPECT_EQ(bar()->save_state_text(), QStringLiteral("저장 안 된 변경 1개"));
+  test::pump_events(10);
+  expect_arranged(bar());
   EXPECT_TRUE(bar()->work_tabs()->isVisible());
   EXPECT_TRUE(bar()->save_button()->isVisible());
-  const QRect search = bar()->search_field()->geometry();
-  EXPECT_GE(search.width(), bar()->search_field()->minimumSizeHint().width());
-  // 겹치지 않는다: 탭 묶음이 오른쪽 묶음을 넘지 않는다
-  EXPECT_LE(bar()->work_tabs()->geometry().right(),
-            bar()->search_field()->parentWidget()->geometry().left());
   window_.resize(1100, 700);
   ASSERT_TRUE(spin_until([&] { return bar()->width() >= 1100; }));
+  test::pump_events(10);
+  expect_arranged(bar());
   EXPECT_FALSE(bar()->save_chip()->compact());
 }
 

@@ -53,13 +53,15 @@ class TopBar : public QWidget {
  protected:
   void paintEvent(QPaintEvent* event) override;
   void resizeEvent(QResizeEvent* event) override;
+  bool event(QEvent* event) override;
 
  private:
   class Logo;
   class Title;
   void update_visibility();
   [[nodiscard]] int required_width(int level) const;
-  void fit_to_width();  // 폭에 맞춰 저장 상태·로고를 접는다
+  [[nodiscard]] int right_width(int level, int search_width) const;
+  void arrange();  // 폭에 맞춰 저장 상태·로고를 접고 자식을 직접 놓는다 (레이아웃 없음)
 
   Logo* logo_ = nullptr;
   Title* title_ = nullptr;
@@ -70,6 +72,7 @@ class TopBar : public QWidget {
   design::ShellButton* menu_ = nullptr;
   bool has_document_ = false;
   bool compact_menu_ = false;
+  bool arranging_ = false;
 };
 
 }  // namespace onpdf::app

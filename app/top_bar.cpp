@@ -1,8 +1,8 @@
 #include "top_bar.h"
 
 #include "design/platform.h"
+#include <QEvent>
 #include <QFontMetrics>
-#include <QHBoxLayout>
 #include <QPainter>
 #include <algorithm>
 
@@ -105,21 +105,11 @@ class TopBar::Title : public QWidget {
 TopBar::TopBar(QWidget* parent) : QWidget(parent) {
   setObjectName(QStringLiteral("top_bar"));
   setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-  const design::ShellMetrics& m = design::current().shell_metrics;
 
-  auto* row = new QHBoxLayout(this);
-  row->setContentsMargins(m.top_bar_padding, 0, m.top_bar_padding, 0);
-  row->setSpacing(m.top_bar_gap);
-
-  // 왼쪽·오른쪽 묶음에 같은 늘임을 줘 작업 탭이 창 가운데에 온다
-  auto* left = new QWidget(this);
-  auto* left_row = new QHBoxLayout(left);
-  left_row->setContentsMargins(0, 0, 0, 0);
-  left_row->setSpacing(m.top_bar_gap);
-  logo_ = new Logo(left);
-  title_ = new Title(left);
-  left_row->addWidget(logo_);
-  left_row->addWidget(title_, 1);
+  // 자식은 레이아웃 없이 arrange() 가 직접 놓는다 — 가운데 탭 + 양쪽 묶음을 중첩 레이아웃으로 짜면
+  // 실제 최소 폭이 선언한 최소 폭보다 커져, 좁은 창에서 검색 칸이 최소 폭 아래로 눌렸다 (#324)
+  logo_ = new Logo(this);
+  title_ = new Title(this);
 
   tabs_ = new design::TabStrip(design::TabStrip::Style::kSegment, this);
   tabs_->setObjectName(QStringLiteral("work_tabs"));
@@ -132,36 +122,23 @@ TopBar::TopBar(QWidget* parent) : QWidget(parent) {
   connect(tabs_, &design::TabStrip::current_changed, this,
           [this](int index) { emit work_tab_requested(static_cast<WorkTab>(index)); });
 
-  auto* right = new QWidget(this);
-  auto* right_row = new QHBoxLayout(right);
-  right_row->setContentsMargins(0, 0, 0, 0);
-  right_row->setSpacing(m.top_bar_gap);
-  chip_ = new design::StatusChip(right);
+  chip_ = new design::StatusChip(this);
   chip_->setObjectName(QStringLiteral("save_state"));
-  search_ = new design::SearchField(right);
+  search_ = new design::SearchField(this);
   search_->setObjectName(QStringLiteral("command_search"));
   search_->set_placeholder(tr("What do you want to do? Search features"));
   search_->set_key_text(design::shortcut_text(design::shortcut(design::Shortcut::kCommandPalette)));
   connect(search_, &QAbstractButton::clicked, this, &TopBar::command_search_requested);
-  save_ = new design::ShellButton(design::ShellButton::Variant::kPrimary, tr("Save"), right);
+  save_ = new design::ShellButton(design::ShellButton::Variant::kPrimary, tr("Save"), this);
   save_->setObjectName(QStringLiteral("top_save"));
   connect(save_, &QAbstractButton::clicked, this, &TopBar::save_requested);
-  menu_ = new design::ShellButton(design::ShellButton::Variant::kGhost, QString(), right);
+  menu_ = new design::ShellButton(design::ShellButton::Variant::kGhost, QString(), this);
   menu_->setObjectName(QStringLiteral("menu_button"));
   menu_->set_glyph(design::Glyph::kMore);
   menu_->setAccessibleName(tr("More menus"));
   menu_->setToolTip(tr("More menus"));
   connect(menu_, &QAbstractButton::clicked, this,
           [this] { emit menu_requested(menu_->mapToGlobal(QPoint(0, menu_->height()))); });
-  right_row->addStretch(1);
-  right_row->addWidget(chip_);
-  right_row->addWidget(search_);
-  right_row->addWidget(save_);
-  right_row->addWidget(menu_);
-
-  row->addWidget(left, 1);
-  row->addWidget(tabs_, 0, Qt::AlignVCenter);
-  row->addWidget(right, 1);
   update_visibility();
 }
 
@@ -223,7 +200,9 @@ QString TopBar::document_title() const {
 }
 
 QSize TopBar::sizeHint() const {
-  return {QWidget::sizeHint().width(), design::current().shell_metrics.top_bar_height};
+  return {required_width(0) + title_->sizeHint().width() +
+              (search_->sizeHint().width() - search_->minimumSizeHint().width()),
+          design::current().shell_metrics.top_bar_height};
 }
 
 QSize TopBar::minimumSizeHint() const {
@@ -231,37 +210,103 @@ QSize TopBar::minimumSizeHint() const {
   return {required_width(2), design::current().shell_metrics.top_bar_height};
 }
 
+// 오른쪽 묶음(저장 상태·검색·저장·메뉴)의 폭. 검색 칸은 search_width 로
+int TopBar::right_width(int level, int search_width) const {
+  const int gap = design::current().shell_metrics.top_bar_gap;
+  int w = search_width;
+  if (has_document_ && !chip_->text().isEmpty()) w += chip_->width_for(level >= 1) + gap;
+  if (has_document_) w += gap + save_->sizeHint().width();
+  if (compact_menu_) w += gap + menu_->sizeHint().width();
+  return w;
+}
+
 // level 0 = 전부, 1 = 저장 상태는 점만, 2 = 로고도 사각형만. 파일 이름·검색 글은 그 전에 줄어든다
 int TopBar::required_width(int level) const {
   const design::ShellMetrics& m = design::current().shell_metrics;
   int w = 2 * m.top_bar_padding + logo_->width_for(level >= 2) + m.top_bar_gap;  // + 파일 이름(0)
-  if (has_document_) w += m.top_bar_gap + tabs_->sizeHint().width();
-  w += m.top_bar_gap + search_->minimumSizeHint().width();
-  if (has_document_ && !chip_->text().isEmpty()) w += chip_->width_for(level >= 1) + m.top_bar_gap;
-  if (has_document_) w += m.top_bar_gap + save_->sizeHint().width();
-  if (compact_menu_) w += m.top_bar_gap + menu_->sizeHint().width();
-  return w;
+  if (has_document_) w += tabs_->sizeHint().width() + m.top_bar_gap;
+  return w + right_width(level, search_->minimumSizeHint().width());
 }
 
-void TopBar::fit_to_width() {
+// 폭에 맞춰 저장 상태·로고를 접고 자식을 놓는다: 로고·파일 이름 | 탭(창 가운데, 밀리면 옆으로) |
+// 오른쪽 묶음
+void TopBar::arrange() {
+  if (arranging_) return;
+  arranging_ = true;
+  const design::ShellMetrics& m = design::current().shell_metrics;
   int level = 0;
   while (level < 2 && required_width(level) > width()) ++level;
   chip_->set_compact(level >= 1);
   logo_->set_compact(level >= 2);
+
+  const int gap = m.top_bar_gap;
+  const auto place = [this](QWidget* w, int x, int wd) {
+    const int h = std::min(height(), w->sizeHint().height());
+    w->setGeometry(x, (height() - h) / 2, std::max(0, wd), h);
+  };
+  const int logo_w = logo_->width_for(level >= 2);
+  place(logo_, m.top_bar_padding, logo_w);
+  const int content_left = m.top_bar_padding + logo_w + gap;
+  const int content_right = width() - m.top_bar_padding;
+  const int search_min = search_->minimumSizeHint().width();
+
+  int right_space = content_right - content_left;  // 오른쪽 묶음이 쓸 수 있는 폭
+  if (has_document_) {
+    const int tabs_w = tabs_->sizeHint().width();
+    const int lo = content_left;
+    const int hi = content_right - right_width(level, search_min) - gap - tabs_w;
+    const int tabs_x = std::max(lo, std::min((width() - tabs_w) / 2, hi));
+    place(tabs_, tabs_x, tabs_w);
+    place(title_, content_left, std::min(title_->sizeHint().width(), tabs_x - gap - content_left));
+    right_space = content_right - (tabs_x + tabs_w + gap);
+  } else {
+    place(title_, content_left, 0);
+  }
+  const int search_w = std::clamp(right_space - right_width(level, 0), search_min,
+                                  std::max(search_min, search_->sizeHint().width()));
+  int x = content_right;  // 오른쪽 끝부터
+  if (compact_menu_) {
+    x -= menu_->sizeHint().width();
+    place(menu_, x, menu_->sizeHint().width());
+    x -= gap;
+  }
+  if (has_document_) {
+    x -= save_->sizeHint().width();
+    place(save_, x, save_->sizeHint().width());
+    x -= gap;
+  }
+  x -= search_w;
+  place(search_, x, search_w);
+  if (has_document_ && !chip_->text().isEmpty()) {
+    const int chip_w = chip_->width_for(level >= 1);
+    place(chip_, x - gap - chip_w, chip_w);
+  }
+  arranging_ = false;
 }
 
 void TopBar::resizeEvent(QResizeEvent* event) {
   QWidget::resizeEvent(event);
-  fit_to_width();
+  arrange();
+}
+
+// 자식의 updateGeometry(글·글꼴·접힘 변화)는 레이아웃이 없는 부모에 LayoutRequest 로 온다
+bool TopBar::event(QEvent* event) {
+  if (event->type() == QEvent::LayoutRequest || event->type() == QEvent::FontChange ||
+      event->type() == QEvent::StyleChange) {
+    updateGeometry();
+    arrange();
+  }
+  return QWidget::event(event);
 }
 
 void TopBar::update_visibility() {
   tabs_->setVisible(has_document_);
+  title_->setVisible(has_document_);
   chip_->setVisible(has_document_ && !chip_->text().isEmpty());
   save_->setVisible(has_document_);
   menu_->setVisible(compact_menu_);
   updateGeometry();
-  fit_to_width();
+  arrange();
 }
 
 void TopBar::paintEvent(QPaintEvent*) {
