@@ -1416,6 +1416,22 @@ No files were created.</source>
         <translation>확인</translation>
     </message>
     <message>
+        <source>&amp;Work Tab</source>
+        <translation>작업 탭(&amp;W)</translation>
+    </message>
+    <message>
+        <source>&amp;Annotate</source>
+        <translation>주석(&amp;A)</translation>
+    </message>
+    <message>
+        <source>&amp;Pages</source>
+        <translation>페이지(&amp;P)</translation>
+    </message>
+    <message>
+        <source>Hide the tools to read</source>
+        <translation>읽을 때 도구를 숨깁니다</translation>
+    </message>
+    <message>
         <source>Rotate Right</source>
         <translation>오른쪽으로 회전</translation>
     </message>
@@ -2108,44 +2124,12 @@ Save a repaired copy? The original file is not changed.</source>
         <translation>도구: %1 · Esc 누르면 선택 도구로</translation>
     </message>
     <message>
-        <source>&amp;Workspace</source>
-        <translation>작업 공간(&amp;W)</translation>
-    </message>
-    <message>
-        <source>&amp;All Tools</source>
-        <translation>모든 도구(&amp;A)</translation>
-    </message>
-    <message>
-        <source>&amp;Reading</source>
-        <translation>읽기(&amp;R)</translation>
-    </message>
-    <message>
-        <source>Re&amp;viewing</source>
-        <translation>검토(&amp;V)</translation>
-    </message>
-    <message>
-        <source>&amp;Editing Content</source>
-        <translation>내용 편집(&amp;E)</translation>
-    </message>
-    <message>
-        <source>Show every tool in the toolbar</source>
-        <translation>도구 막대에 모든 도구를 보입니다</translation>
-    </message>
-    <message>
-        <source>Hide the annotation toolbar to read</source>
-        <translation>주석 도구 막대를 숨기고 읽기에 집중합니다</translation>
-    </message>
-    <message>
         <source>Show highlight, note, pen and shape tools</source>
         <translation>형광펜·메모·펜·도형 도구를 보입니다</translation>
     </message>
     <message>
         <source>Show text, image and redaction tools</source>
         <translation>텍스트·이미지·리댁션 도구를 보입니다</translation>
-    </message>
-    <message>
-        <source>Workspace</source>
-        <translation>작업 공간</translation>
     </message>
     <message>
         <source>More</source>
@@ -3131,6 +3115,41 @@ The current file was not changed.</source>
     <message>
         <source>Cannot display</source>
         <translation>표시 불가</translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::TopBar</name>
+    <message>
+        <source>Work tabs</source>
+        <translation>작업 탭</translation>
+    </message>
+    <message>
+        <source>View</source>
+        <translation>보기</translation>
+    </message>
+    <message>
+        <source>Annotate</source>
+        <translation>주석</translation>
+    </message>
+    <message>
+        <source>Edit</source>
+        <translation>편집</translation>
+    </message>
+    <message>
+        <source>Pages</source>
+        <translation>페이지</translation>
+    </message>
+    <message>
+        <source>What do you want to do? Search features</source>
+        <translation>무엇을 할까요? 기능 검색</translation>
+    </message>
+    <message>
+        <source>Save</source>
+        <translation>저장</translation>
+    </message>
+    <message>
+        <source>More menus</source>
+        <translation>메뉴 더 보기</translation>
     </message>
 </context>
 <context>

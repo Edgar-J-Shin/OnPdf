@@ -66,6 +66,34 @@ inline constexpr Rgba kSearchCurrent{255, 140, 0, 150};
 inline constexpr Rgba kInkPreview{200, 0, 120, 200};
 inline constexpr Rgba kRedactionMark{220, 30, 30, 255};  // 리댁션 표시 테두리 (#207)
 inline constexpr Rgba kRedactionCover{0, 0, 0, 255};     // 덮개 기본 색
+// 셸 (Figma "OnPDF UI/UX 제안" 2026-12-15, #323). 상단 바·작업 탭·칩·다크 툴바가 쓴다
+inline constexpr Rgba kShellSurface{255, 255, 255};  // 상단 바·패널 바탕
+inline constexpr Rgba kShellTrack{243, 243, 241};    // #f3f3f1 세그먼트 바탕·검색 칸
+inline constexpr Rgba kShellLine{226, 224, 218};     // #e2e0da 테두리·구분선
+inline constexpr Rgba kShellText{29, 29, 27};        // #1d1d1b
+inline constexpr Rgba kShellMuted{107, 106, 102};    // #6b6a66
+inline constexpr Rgba kBrand{47, 111, 222};          // #2f6fde
+inline constexpr Rgba kBrandText{42, 99, 200};       // #2a63c8 — 글자용 (연파랑 위 4.5:1 보정)
+inline constexpr Rgba kBrandSoft{230, 238, 252};     // #e6eefc
+inline constexpr Rgba kWarnMark{178, 106, 0};        // #b26a00 점·아이콘 (시안 값)
+inline constexpr Rgba kWarnText{160, 95, 0};         // #a05f00 글자용 보정
+inline constexpr Rgba kGoodMark{31, 138, 76};        // #1f8a4c
+inline constexpr Rgba kGoodText{27, 122, 67};        // #1b7a43 글자용 보정
+inline constexpr Rgba kDarkBar{38, 38, 42};          // #26262a 다크 툴바
+inline constexpr Rgba kDarkBarRaised{58, 58, 64};    // #3a3a40 마우스 올림·드롭다운 칸
+inline constexpr Rgba kDarkBarPressed{74, 74, 82};   // #4a4a52 (캡처에서 잰 값)
+inline constexpr Rgba kDarkBarText{242, 242, 240};   // #f2f2f0
+inline constexpr Rgba kDarkBarDivider{85, 85, 92};   // #55555c
+// 셸 다크 모양 (디자인 리뷰 문서의 다크 팔레트 — 같은 역할)
+inline constexpr Rgba kShellSurfaceDark{30, 30, 28};
+inline constexpr Rgba kShellTrackDark{38, 38, 36};
+inline constexpr Rgba kShellLineDark{52, 51, 47};
+inline constexpr Rgba kShellTextDark{236, 235, 230};
+inline constexpr Rgba kShellMutedDark{163, 162, 156};
+inline constexpr Rgba kBrandDark{122, 165, 245};
+inline constexpr Rgba kBrandSoftDark{31, 43, 64};
+inline constexpr Rgba kWarnDark{224, 164, 74};
+inline constexpr Rgba kGoodDark{92, 196, 138};
 }  // namespace primitive
 
 // ---------------------------------------------------------------- ② 의미 토큰
@@ -277,6 +305,241 @@ inline constexpr int kXxl = 32;
   if (platform == Platform::kWindows)
     return {{{{12.0 / 14, 400}, {1.0, 400}, {1.0, 600}, {20.0 / 14, 600}, {28.0 / 14, 600}}}};
   return {{{{10.0 / 13, 400}, {1.0, 400}, {1.0, 700}, {15.0 / 13, 600}, {22.0 / 13, 700}}}};
+}
+
+// ---------------------------------------------------------------- 셸 (#323)
+// 상단 바·작업 탭·패널 탭·칩·다크 툴바처럼 Figma 시안대로 앱이 직접 그리는 창 틀. 문서 영역의
+// ColorRoles 와 섞지 않는다. 플랫폼 공통(시안이 플랫폼을 구분하지 않는다), 모양(라이트·다크)만
+// 다르다. 글자에 쓰는 brand_text·warn_text·good_text 는 시안 색에서 명도만 낮춘 보정값
+// (WCAG AA 4.5:1), 점·아이콘·바탕은 시안 값 그대로다
+
+struct ShellRoles {
+  Rgba surface;               // 상단 바·패널
+  Rgba track;                 // 세그먼트 바탕, 검색 칸
+  Rgba line;                  // 상단 바 아래 선, 검색 칸·배지 테두리
+  Rgba text;                  // 로고·파일 이름
+  Rgba text_muted;            // 기본 탭 글자, 검색 안내 글
+  Rgba brand;                 // 주요 버튼 바탕, 로고 사각형, 포커스 테두리
+  Rgba brand_text;            // 선택된 탭·알약 글자
+  Rgba brand_soft;            // 선택된 알약 탭·주석 도구
+  Rgba on_brand;              // 주요 버튼 글자
+  Rgba warn_mark, warn_text;  // 저장 안 됨: 점 / 글자
+  Rgba good_mark, good_text;  // 저장됨
+  Rgba tab_hover, tab_pressed, tab_selected_bg, tab_shadow;
+  Rgba primary_hover, primary_pressed, primary_busy, primary_disabled_bg;
+  Rgba primary_disabled_text;  // 라이트: 시안의 흰 글자 / 다크: 어두운 바탕에 묻히지 않게 보조
+                               // 글자색
+  // 다크 툴바: 모양과 무관하게 같은 값 (늘 어두운 막대)
+  Rgba dark_bar, dark_raised, dark_pressed, dark_text, dark_divider;
+  Rgba dark_on_bg, dark_on_text;  // 켜짐 = 흰 배경·검은 글자
+  double disabled_opacity_tab = 0.40;
+  double disabled_opacity_tool = 0.35;
+};
+
+[[nodiscard]] constexpr ShellRoles shell_roles(Scheme scheme) {
+  using namespace primitive;
+  const bool light = scheme == Scheme::kLight;
+  ShellRoles s{};
+  s.surface = light ? kShellSurface : kShellSurfaceDark;
+  s.track = light ? kShellTrack : kShellTrackDark;
+  s.line = light ? kShellLine : kShellLineDark;
+  s.text = light ? kShellText : kShellTextDark;
+  s.text_muted = light ? kShellMuted : kShellMutedDark;
+  s.brand = light ? kBrand : kBrandDark;
+  s.brand_text = light ? kBrandText : kBrandDark;
+  s.brand_soft = light ? kBrandSoft : kBrandSoftDark;
+  s.on_brand = light ? kWhite : Rgba{21, 21, 19};
+  s.warn_mark = light ? kWarnMark : kWarnDark;
+  s.warn_text = light ? kWarnText : kWarnDark;
+  s.good_mark = light ? kGoodMark : kGoodDark;
+  s.good_text = light ? kGoodText : kGoodDark;
+  s.tab_hover = light ? Rgba{233, 232, 228} : Rgba{48, 48, 45};
+  s.tab_pressed = light ? Rgba{221, 220, 215} : Rgba{58, 57, 54};
+  s.tab_selected_bg = light ? kWhite : Rgba{58, 57, 54};
+  s.tab_shadow = light ? Rgba{0, 0, 0, 20} : Rgba{0, 0, 0, 0};
+  s.primary_hover = light ? Rgba{40, 98, 199} : Rgba{143, 179, 247};
+  s.primary_pressed = light ? Rgba{34, 83, 173} : Rgba{166, 195, 248};
+  s.primary_busy = light ? Rgba{143, 176, 238} : Rgba{58, 85, 131};
+  s.primary_disabled_bg = light ? Rgba{207, 205, 199} : Rgba{58, 57, 54};
+  s.primary_disabled_text = light ? kWhite : kShellMutedDark;
+  s.dark_bar = kDarkBar;
+  s.dark_raised = kDarkBarRaised;
+  s.dark_pressed = kDarkBarPressed;
+  s.dark_text = kDarkBarText;
+  s.dark_divider = kDarkBarDivider;
+  s.dark_on_bg = kWhite;
+  s.dark_on_text = kShellText;
+  return s;
+}
+
+// 고대비(Windows 고대비·macOS "대비 증가")에서는 셸이 시스템 색으로 돌아간다. theme.cpp 가
+// QPalette 에서 채운다. 선택됨은 색이 아니라 굵기 + 강조 바탕으로 구분된다
+struct SystemColors {
+  Rgba window, window_text, highlight, highlighted_text, mid, disabled_text;
+};
+
+[[nodiscard]] constexpr ShellRoles shell_roles_from_palette(const SystemColors& c) {
+  ShellRoles s{};
+  s.surface = s.track = c.window;
+  s.line = c.mid;
+  s.text = s.text_muted = s.brand_text = c.window_text;
+  s.brand = c.highlight;
+  s.brand_soft = c.window;
+  s.on_brand = c.highlighted_text;
+  s.warn_mark = s.good_mark = c.window_text;
+  s.warn_text = s.good_text = c.window_text;
+  s.tab_hover = s.tab_pressed = s.tab_selected_bg = c.window;
+  s.tab_shadow = c.window.with_alpha(0);
+  s.primary_hover = s.primary_pressed = s.primary_busy = c.highlight;
+  s.primary_disabled_bg = c.window;
+  s.primary_disabled_text = c.disabled_text;
+  s.dark_bar = s.dark_raised = s.dark_pressed = c.window;
+  s.dark_text = c.window_text;
+  s.dark_divider = c.mid;
+  s.dark_on_bg = c.highlight;
+  s.dark_on_text = c.highlighted_text;
+  return s;
+}
+
+// 셸 치수 (논리 px, 시안 값, 플랫폼 공통)
+struct ShellMetrics {
+  int top_bar_height = 52, top_bar_padding = 16, top_bar_gap = 16;
+  int logo_mark = 22, logo_mark_radius = 6, logo_gap = 8;
+  int segment_track_radius = 10, segment_track_padding = 3, segment_gap = 2;
+  int segment_item_radius = 8, segment_item_pad_x = 16, segment_item_pad_y = 5;
+  int pill_radius = 6, pill_pad_x = 6, pill_pad_y = 3, pill_gap = 2;
+  int field_radius = 8, field_pad_l = 12, field_pad_r = 8, field_pad_y = 6, field_gap = 40;
+  int badge_radius = 4, badge_pad_x = 6, badge_pad_y = 1;
+  int primary_radius = 8, primary_pad_x = 14, primary_pad_y = 6;
+  int chip_pad_x = 4, chip_pad_y = 6, chip_dot = 8, chip_gap = 6;
+  int dark_bar_radius = 10, dark_item_radius = 6, dark_item_pad_x = 8, dark_item_pad_y = 3;
+  int status_bar_height = 30;  // 단계 C
+  int focus_ring = 2;          // 시안: 키보드 포커스 2px 파란 테두리
+  int focus_gap = 1;
+};
+
+// 셸 글자: 시안 px 을 macOS 몸글 13 기준 배율로 바꿔 시스템 글꼴 크기에 곱한다 (사용자 글자
+// 크기 존중 — TypeRamp 와 같은 원칙)
+struct ShellTypeStep {
+  double scale;
+  int weight;
+};
+struct ShellType {
+  ShellTypeStep logo{15.0 / 13, 700};
+  ShellTypeStep tab{1.0, 500};
+  ShellTypeStep tab_selected{1.0, 700};
+  ShellTypeStep chip{12.0 / 13, 500};
+  ShellTypeStep field{12.0 / 13, 400};
+  ShellTypeStep badge{11.0 / 13, 500};
+  ShellTypeStep button{1.0, 600};
+};
+
+// 버튼 상태 결정표 (시안 "버튼 상태 가이드"). 우선순위: 비활성 > 처리 중(주요) > 누름 >
+// 선택됨/켜짐 > 마우스 올림 > 기본. 포커스는 다른 상태 위에 테두리만 덧붙인다
+enum class ShellVariant { kWorkTab, kPillTab, kPrimary, kGhost, kDark, kTool };
+
+struct ButtonState {
+  bool hovered = false, pressed = false, checked = false, focused = false;
+  bool enabled = true, busy = false;
+};
+
+struct ButtonVisual {
+  bool has_fill = false;
+  Rgba fill;
+  Rgba text;
+  int weight = 500;
+  bool shadow = false;
+  bool has_ring = false;
+  Rgba ring;
+  double opacity = 1.0;
+};
+
+[[nodiscard]] constexpr ButtonVisual resolve_button(ShellVariant variant, ButtonState st,
+                                                    const ShellRoles& s) {
+  ButtonVisual v{};
+  const auto fill = [&v](Rgba c) {
+    v.has_fill = true;
+    v.fill = c;
+  };
+  switch (variant) {
+    case ShellVariant::kWorkTab:
+      v.text = s.text_muted;
+      if (!st.enabled) {
+        v.opacity = s.disabled_opacity_tab;
+      } else if (st.pressed && !st.checked) {
+        fill(s.tab_pressed);
+        v.text = s.text;  // 회색 글자는 진한 바탕 위에서 4.5:1 이 안 된다 → 본문 색
+      } else if (st.checked) {
+        fill(s.tab_selected_bg);
+        v.text = s.brand_text;
+        v.weight = 700;
+        v.shadow = s.tab_shadow.a > 0;
+      } else if (st.hovered) {
+        fill(s.tab_hover);
+        v.text = s.text;
+      }
+      break;
+    case ShellVariant::kPillTab:
+    case ShellVariant::kTool:
+      v.text = variant == ShellVariant::kTool ? s.text : s.text_muted;
+      if (!st.enabled) {
+        v.opacity =
+            variant == ShellVariant::kTool ? s.disabled_opacity_tool : s.disabled_opacity_tab;
+      } else if (st.checked) {
+        fill(s.brand_soft);
+        v.text = s.brand_text;
+        v.weight = 700;
+      } else if (st.hovered || st.pressed) {
+        fill(s.tab_hover);
+        v.text = s.text;
+      }
+      break;
+    case ShellVariant::kPrimary:
+      v.text = s.on_brand;
+      v.weight = 600;
+      if (!st.enabled) {
+        fill(s.primary_disabled_bg);
+        v.text = s.primary_disabled_text;
+      } else if (st.busy) {
+        fill(s.primary_busy);
+      } else if (st.pressed) {
+        fill(s.primary_pressed);
+      } else if (st.hovered) {
+        fill(s.primary_hover);
+      } else {
+        fill(s.brand);
+      }
+      break;
+    case ShellVariant::kGhost:
+      v.text = s.text;
+      if (!st.enabled) {
+        v.opacity = s.disabled_opacity_tab;
+      } else if (st.pressed) {
+        fill(s.tab_pressed);
+      } else if (st.hovered) {
+        fill(s.tab_hover);
+      }
+      break;
+    case ShellVariant::kDark:
+      v.text = s.dark_text;
+      if (!st.enabled) {
+        v.opacity = s.disabled_opacity_tool;
+      } else if (st.pressed) {
+        fill(s.dark_pressed);
+      } else if (st.checked) {
+        fill(s.dark_on_bg);
+        v.text = s.dark_on_text;
+        v.weight = 700;
+      } else if (st.hovered) {
+        fill(s.dark_raised);
+      }
+      break;
+  }
+  if (st.focused && st.enabled) {
+    v.has_ring = true;
+    v.ring = s.brand;
+  }
+  return v;
 }
 
 // 창 제목 관례.

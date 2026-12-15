@@ -21,9 +21,11 @@
 #include "print_job.h"
 #include "settings.h"
 #include "structure_job.h"
+#include "top_bar.h"
 #include <QColor>
 #include <QImage>
 #include <QMainWindow>
+#include <QMenu>
 #include <QPointer>
 #include <QString>
 #include <QStringList>
@@ -52,6 +54,7 @@ class QSpinBox;
 class QSplitter;
 class QTabWidget;
 class QTimer;
+class QVBoxLayout;
 
 namespace onpdf::app {
 
@@ -109,14 +112,23 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] QAction* full_screen_action() const noexcept { return full_screen_action_; }
   [[nodiscard]] QAction* two_page_action() const noexcept { return two_page_action_; }
   [[nodiscard]] QAction* dark_paper_action() const noexcept { return dark_paper_action_; }
-  // 작업 공간 (UX 계획 3단계): 도구 막대에 보일 도구 묶음
-  enum class Workspace { kAll, kRead, kReview, kEdit };
-  static constexpr int kWorkspaceCount = 4;
-  [[nodiscard]] QAction* workspace_action(Workspace w) const noexcept {
-    return workspace_actions_[static_cast<int>(w)];
+  // 작업 탭 (#323): 상단 바의 보기·주석·편집·페이지. 화면 구성(도구 줄·쪽 정리)을 바꾼다.
+  // 페이지 탭은 문서가 있을 때만. 상단 바·보기 메뉴 동작·쪽 정리 동작이 모두 이 함수로 온다
+  void set_work_tab(WorkTab tab);
+  [[nodiscard]] WorkTab work_tab() const noexcept { return work_tab_; }
+  [[nodiscard]] QAction* work_tab_action(WorkTab tab) const noexcept {
+    return work_tab_actions_[static_cast<int>(tab)];
   }
+  [[nodiscard]] TopBar* top_bar() const noexcept { return top_bar_; }
+  // 메뉴 막대를 숨기는 형태 (Windows): 메뉴는 상단 바 "⋯"·Alt 로 연다. 테스트는 어느
+  // 플랫폼에서든 켜 본다 (macOS 앱은 전역 메뉴 막대를 그대로 쓴다)
+  void set_compact_menu_for_testing(bool on) { set_compact_menu(on); }
+  [[nodiscard]] bool compact_menu() const noexcept { return compact_menu_; }
+  // "⋯"·Alt 가 띄우는 메뉴 (최상위 메뉴들을 하위 메뉴로). 떠 있는 동안만 유효
+  [[nodiscard]] QMenu* more_menu() const noexcept { return more_menu_; }
+  // 도구 줄에 보일 도구 묶음 (작업 탭이 고른다): 보기 = kRead, 주석 = kReview, 편집 = kEdit
+  enum class Workspace { kRead, kReview, kEdit };
   [[nodiscard]] Workspace workspace() const noexcept { return workspace_; }
-  void set_workspace(Workspace w);
   [[nodiscard]] ViewControlBar* view_control_bar() const noexcept { return view_bar_; }
   [[nodiscard]] StartPage* start_page() const noexcept { return start_page_; }
   [[nodiscard]] QAction* print_action() const noexcept { return print_action_; }
@@ -286,9 +298,15 @@ class MainWindow : public QMainWindow {
   void dragEnterEvent(QDragEnterEvent* event) override;
   void dropEvent(QDropEvent* event) override;
   void changeEvent(QEvent* event) override;
+  bool eventFilter(QObject* watched, QEvent* event) override;
 
  private:
   void build_menus();
+  void set_workspace(Workspace w);    // 도구 줄 항목 거르기 (set_work_tab 이 부른다)
+  void show_page_organizer(bool on);  // 쪽 정리 격자 ↔ 문서 보기 (set_work_tab 이 부른다)
+  void set_compact_menu(bool on);
+  void attach_menu_actions(QMenu* menu);  // 숨긴 메뉴 막대의 단축키가 듣도록 동작을 창에 붙인다
+  void show_more_menu(const QPoint& global_pos);
   void set_full_screen(bool on);  // F11 / ⌃⌘F (QKeySequence::FullScreen)
   void update_view_controls();    // 배율 표시·맞춤 체크·활성 상태
   void on_open_action();
@@ -345,7 +363,7 @@ class MainWindow : public QMainWindow {
   void update_selection_toolbar();
   void update_properties_panel();
   void show_undo_notice(const QString& text, std::shared_ptr<const edit::Command> command);
-  void update_save_state();  // 상태 막대 "저장됨 / 저장 안 된 변경 n개" (update_title 이 부른다)
+  void update_save_state();  // 상단 바 칩 "저장됨 / 저장 안 된 변경 n개" (update_title 이 부른다)
   void set_font_notice(const QString& text);  // 빈 문자열이면 숨긴다
   void on_document_changed(const onpdf::engine::ChangeSet& change);
   void on_save();
@@ -556,8 +574,17 @@ class MainWindow : public QMainWindow {
   QLabel* page_total_label_ = nullptr;
   QLabel* status_label_ = nullptr;
   QLabel* link_label_ = nullptr;
-  // 상태 막대 영구 칸 (UX 계획 2·5번): 저장 상태, 글꼴 대체 안내(안내 띠 색, 비면 숨김)
-  QLabel* save_state_label_ = nullptr;
+  // 셸 (#323): 상단 바 + 도구 줄 + (사이드바 | 문서 | 속성 패널). 저장 상태는 상단 바 칩
+  QWidget* shell_root_ = nullptr;
+  QVBoxLayout* shell_column_ = nullptr;
+  TopBar* top_bar_ = nullptr;
+  WorkTab work_tab_ = WorkTab::kView;
+  WorkTab last_document_tab_ = WorkTab::kView;  // 페이지 탭을 나가면 돌아갈 탭
+  QAction* work_tab_actions_[kWorkTabCount] = {};
+  bool syncing_work_tab_ = false;
+  bool compact_menu_ = false;
+  bool alt_pending_ = false;  // Alt 만 눌렸다 (다른 키·마우스 없이 떼면 메뉴)
+  QPointer<QMenu> more_menu_;
   PropertiesPanel* properties_panel_ = nullptr;  // 오른쪽 속성 패널 (UX 4단계)
   QAction* properties_action_ = nullptr;
   QAction* page_organizer_action_ = nullptr;
@@ -592,10 +619,8 @@ class MainWindow : public QMainWindow {
   QAction* full_screen_action_ = nullptr;
   QAction* two_page_action_ = nullptr;
   QAction* dark_paper_action_ = nullptr;
-  QAction* workspace_actions_[4] = {};
-  QToolBar* workspace_toolbar_ = nullptr;
   QList<QAction*> toolbar_entries_;  // 주석 도구 막대의 원래 순서 (작업 공간이 고른 것만 다시 넣는다)
-  Workspace workspace_ = Workspace::kAll;
+  Workspace workspace_ = Workspace::kRead;
   ViewControlBar* view_bar_ = nullptr;
   StartPage* start_page_ = nullptr;
   bool maximized_before_full_screen_ = false;

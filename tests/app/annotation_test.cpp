@@ -146,6 +146,9 @@ TEST_F(AnnotationTest, ToolbarShowsToolsAsIcons) {
     SCOPED_TRACE(action->text().toStdString());
     EXPECT_TRUE(has_ink(action->icon()));
     EXPECT_FALSE(action->toolTip().isEmpty());
+    // 도구 줄에는 작업 탭의 도구만 있다 (#323): 주석 탭 → 없으면 편집 탭
+    window_.set_work_tab(WorkTab::kAnnotate);
+    if (!bar->actions().contains(action)) window_.set_work_tab(WorkTab::kEdit);
     auto* button = qobject_cast<QToolButton*>(bar->widgetForAction(action));
     ASSERT_NE(button, nullptr);
     EXPECT_EQ(button->toolButtonStyle(), Qt::ToolButtonIconOnly);
@@ -390,37 +393,33 @@ TEST_F(AnnotationTest, StatusBarShowsToolAndEscReturnsToSelect) {
   EXPECT_FALSE(label->isVisible());
 }
 
-TEST_F(AnnotationTest, WorkspaceTrimsTheToolbar) {
+TEST_F(AnnotationTest, WorkTabTrimsTheToolbar) {
   ASSERT_TRUE(open("simple.pdf"));
   QToolBar* bar = window_.annotation_toolbar();
   const auto in_bar = [&](AnnotationTool tool) {
     return bar->actions().contains(window_.tool_action(tool));
   };
-  EXPECT_TRUE(in_bar(AnnotationTool::kHighlight));  // 기본: 모든 도구
+  // 편집 탭: 텍스트·이미지·리댁션
+  window_.work_tab_action(WorkTab::kEdit)->trigger();
   EXPECT_TRUE(in_bar(AnnotationTool::kText));
+  EXPECT_FALSE(in_bar(AnnotationTool::kHighlight));
+  EXPECT_FALSE(bar->actions().first()->isSeparator());
+  EXPECT_FALSE(bar->actions().last()->isSeparator());
   use_tool(AnnotationTool::kImage);  // 텍스트 도구는 번들 글꼴이 있을 때만 켜진다
   ASSERT_EQ(view()->tool(), AnnotationTool::kImage);
-  // 검토: 마크업·메모·펜·도형만. 지금 도구(이미지)가 빠지면 선택 도구로
-  window_.workspace_action(MainWindow::Workspace::kReview)->trigger();
+  // 주석 탭: 마크업·메모·펜·도형만. 지금 도구(이미지)가 빠지면 선택 도구로
+  window_.work_tab_action(WorkTab::kAnnotate)->trigger();
+  EXPECT_EQ(window_.work_tab(), WorkTab::kAnnotate);
   EXPECT_EQ(window_.workspace(), MainWindow::Workspace::kReview);
   EXPECT_TRUE(in_bar(AnnotationTool::kHighlight));
   EXPECT_FALSE(in_bar(AnnotationTool::kText));
   EXPECT_FALSE(in_bar(AnnotationTool::kRedact));
   EXPECT_EQ(view()->tool(), AnnotationTool::kSelect);
   EXPECT_TRUE(window_.tool_action(AnnotationTool::kImage)->isEnabled());  // 메뉴에는 그대로
-  // 내용 편집: 텍스트·이미지·리댁션
-  window_.workspace_action(MainWindow::Workspace::kEdit)->trigger();
-  EXPECT_TRUE(in_bar(AnnotationTool::kText));
-  EXPECT_FALSE(in_bar(AnnotationTool::kHighlight));
-  EXPECT_FALSE(bar->actions().first()->isSeparator());
-  EXPECT_FALSE(bar->actions().last()->isSeparator());
-  // 읽기: 도구 막대를 숨긴다
-  window_.workspace_action(MainWindow::Workspace::kRead)->trigger();
-  EXPECT_FALSE(bar->isVisible());
-  window_.workspace_action(MainWindow::Workspace::kAll)->trigger();
   EXPECT_TRUE(bar->isVisible());
-  EXPECT_TRUE(in_bar(AnnotationTool::kHighlight));
-  EXPECT_TRUE(in_bar(AnnotationTool::kText));
+  // 보기 탭: 도구 줄을 숨긴다
+  window_.work_tab_action(WorkTab::kView)->trigger();
+  EXPECT_FALSE(bar->isVisible());
 }
 
 TEST_F(AnnotationTest, AnnotationListFollowsEdits) {

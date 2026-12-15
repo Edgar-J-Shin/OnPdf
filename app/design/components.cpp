@@ -242,6 +242,10 @@ void paint_glyph(QPainter& painter, const QRectF& rect, Glyph glyph, const QColo
       painter.drawPath(polygon_path({{20, 15}, {20, 20}, {15, 20}}, false));
       painter.drawPath(polygon_path({{9, 20}, {4, 20}, {4, 15}}, false));
       break;
+    case Glyph::kMore:  // 가로 점 세 개
+      painter.setBrush(color);
+      for (const double x : {5.5, 12.0, 18.5}) painter.drawEllipse(QPointF(x, 12), 0.9, 0.9);
+      break;
     case Glyph::kDelete:  // 휴지통
       painter.drawLine(QPointF(4, 7), QPointF(20, 7));
       painter.drawPath(polygon_path({{9.5, 7}, {9.5, 4.5}, {14.5, 4.5}, {14.5, 7}}, false));
@@ -320,6 +324,30 @@ class GlyphIconEngine final : public QIconEngine {
 
 QIcon glyph_icon(Glyph glyph) {
   return QIcon(new GlyphIconEngine(glyph));  // QIcon 이 엔진을 소유한다
+}
+
+void paint_key_badge(QPainter& painter, const QRectF& rect, const QString& text,
+                     const Theme& theme) {
+  painter.save();
+  painter.setRenderHint(QPainter::Antialiasing);
+  painter.setPen(QPen(to_qcolor(theme.shell.line), 1));
+  painter.setBrush(to_qcolor(theme.shell.surface));
+  const double r = theme.shell_metrics.badge_radius;
+  painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), r, r);
+  painter.setPen(to_qcolor(theme.shell.text_muted));
+  painter.drawText(rect, Qt::AlignCenter, text);
+  painter.restore();
+}
+
+void paint_focus_ring(QPainter& painter, const QRectF& target, double radius, const Theme& theme) {
+  const double w = theme.shell_metrics.focus_ring;
+  const double grow = theme.shell_metrics.focus_gap + w / 2;
+  painter.save();
+  painter.setRenderHint(QPainter::Antialiasing);
+  painter.setPen(QPen(to_qcolor(theme.shell.brand), w));
+  painter.setBrush(Qt::NoBrush);
+  painter.drawRoundedRect(target.adjusted(-grow, -grow, grow, grow), radius + grow, radius + grow);
+  painter.restore();
 }
 
 void set_field_state(QLineEdit& edit, FieldState state) {

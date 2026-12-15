@@ -25,11 +25,18 @@ struct Theme {
   Metrics metrics;
   Motion motion;
   TypeRamp type;
+  // 셸 (#323): 상단 바·작업 탭 등 시안대로 직접 그리는 창 틀. 고대비면 시스템 색
+  ShellRoles shell;
+  ShellMetrics shell_metrics;
+  ShellType shell_type;
+  bool high_contrast = false;
 };
 
 // 순수 함수: 입력만으로 테마를 만든다 (테스트가 플랫폼·모양을 바꿔 가며 부른다)
+// high_contrast 에 시스템 색을 주면 셸 역할이 그 색으로 바뀐다 (고대비 모드)
 [[nodiscard]] Theme make_theme(Platform platform, Scheme scheme,
-                               std::optional<Rgba> system_accent = std::nullopt);
+                               std::optional<Rgba> system_accent = std::nullopt,
+                               std::optional<SystemColors> high_contrast = std::nullopt);
 
 // 앱 상태(QStyleHints::colorScheme, 앱 팔레트의 강조색)에서 고른 현재 테마
 [[nodiscard]] const Theme& current();
@@ -48,6 +55,9 @@ void install(QApplication& app);
 
 // 글자 단계 (TextRole) 의 글꼴. base 는 보통 위젯의 font()
 [[nodiscard]] QFont font(TextRole role, const QFont& base);
+
+// 셸 글자 단계의 글꼴 (#323)
+[[nodiscard]] QFont shell_font(ShellTypeStep step, const QFont& base);
 
 [[nodiscard]] inline QColor to_qcolor(Rgba c) {
   return QColor(c.r, c.g, c.b, c.a);

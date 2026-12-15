@@ -120,7 +120,7 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
       session_(worker, dispatcher, this),
       force_exit_([](int code) { std::_Exit(code); }) {
   setWindowTitle(design::window_title(QString()));
-  design::apply_window_chrome(*this);  // macOS: 통합 제목·툴바
+  design::apply_window_chrome(*this);
   setAcceptDrops(true);
 
   auto* central = new QWidget(this);
@@ -193,7 +193,22 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   splitter_->setStretchFactor(0, 0);
   splitter_->setStretchFactor(1, 1);
   splitter_->setSizes({200, 700});
-  setCentralWidget(splitter_);
+  // 셸 (#323): 상단 바 → 도구 줄(build_annotation_ui 가 끼운다) → 분할
+  shell_root_ = new QWidget(this);
+  shell_root_->setObjectName(QStringLiteral("shell_root"));
+  shell_column_ = new QVBoxLayout(shell_root_);
+  shell_column_->setContentsMargins(0, 0, 0, 0);
+  shell_column_->setSpacing(0);
+  top_bar_ = new TopBar(shell_root_);
+  shell_column_->addWidget(top_bar_);
+  shell_column_->addWidget(splitter_, 1);
+  setCentralWidget(shell_root_);
+  connect(top_bar_, &TopBar::work_tab_requested, this, &MainWindow::set_work_tab);
+  connect(top_bar_, &TopBar::command_search_requested, this, [this] { open_command_palette(); });
+  connect(top_bar_, &TopBar::save_requested, this, [this] {
+    if (save_action_ != nullptr && save_action_->isEnabled()) save_action_->trigger();
+  });
+  connect(top_bar_, &TopBar::menu_requested, this, &MainWindow::show_more_menu);
 
   outline_highlight_timer_ = new QTimer(this);
   outline_highlight_timer_->setObjectName(QStringLiteral("outline_highlight_timer"));
@@ -221,9 +236,6 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   tool_label_->setObjectName(QStringLiteral("tool_state"));
   tool_label_->hide();
   statusBar()->addPermanentWidget(tool_label_);
-  save_state_label_ = new QLabel(this);
-  save_state_label_->setObjectName(QStringLiteral("save_state"));
-  statusBar()->addPermanentWidget(save_state_label_);
   set_document_status(tr("No document"));
 
   edit_ = new EditController(dispatcher_, this);
@@ -235,6 +247,10 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   });
   connect(structure_job_, &StructureJob::finished, this, &MainWindow::on_structure_finished);
   build_menus();
+  // 상단 바 저장 버튼은 파일 > 저장 동작을 따라간다 (#323)
+  connect(save_action_, &QAction::changed, this,
+          [this] { top_bar_->set_save_enabled(save_action_->isEnabled()); });
+  top_bar_->set_save_enabled(save_action_->isEnabled());
   view_bar_ = new ViewControlBar({zoom_out_action_, zoom_in_action_, fit_width_action_,
                                   fit_page_action_, full_screen_action_},
                                  this);
@@ -636,30 +652,32 @@ void MainWindow::build_menus() {
   page_organizer_done_action_->setObjectName(QStringLiteral("page_organizer_done"));
   page_organizer_done_action_->setStatusTip(tr("Return to the document view"));
   view->addSeparator();
-  // 작업 공간 (UX 계획 3단계): 도구 막대를 하는 일에 맞춰 줄인다. 메뉴의 도구는 늘 다 있다
+  // 작업 탭 (#323): 상단 바의 탭과 같은 동작. 단축키는 Ctrl/⌘+Alt+1~4
   {
-    QMenu* spaces = view->addMenu(tr("&Workspace"));
+    QMenu* tabs = view->addMenu(tr("&Work Tab"));
     auto* group = new QActionGroup(this);
     group->setExclusive(true);
-    const QString names[kWorkspaceCount] = {tr("&All Tools"), tr("&Reading"), tr("Re&viewing"),
-                                            tr("&Editing Content")};
-    const QString tips[kWorkspaceCount] = {
-        tr("Show every tool in the toolbar"), tr("Hide the annotation toolbar to read"),
-        tr("Show highlight, note, pen and shape tools"),
-        tr("Show text, image and redaction tools")};
-    const char* ids[kWorkspaceCount] = {"workspace_all", "workspace_read", "workspace_review",
-                                        "workspace_edit"};
-    for (int i = 0; i < kWorkspaceCount; ++i) {
+    const QString names[kWorkTabCount] = {tr("&View"), tr("&Annotate"), tr("&Edit"), tr("&Pages")};
+    const QString tips[kWorkTabCount] = {
+        tr("Hide the tools to read"), tr("Show highlight, note, pen and shape tools"),
+        tr("Show text, image and redaction tools"),
+        tr("Show all pages as a grid to reorder, rotate, delete and insert them")};
+    const char* ids[kWorkTabCount] = {"work_tab_view_action", "work_tab_annotate_action",
+                                      "work_tab_edit_action", "work_tab_pages_action"};
+    const design::Shortcut keys[kWorkTabCount] = {
+        design::Shortcut::kWorkTab1, design::Shortcut::kWorkTab2, design::Shortcut::kWorkTab3,
+        design::Shortcut::kWorkTab4};
+    for (int i = 0; i < kWorkTabCount; ++i) {
       QAction* a = group->addAction(names[i]);
       a->setCheckable(true);
       a->setChecked(i == 0);
       a->setObjectName(QLatin1String(ids[i]));
       a->setStatusTip(tips[i]);
-      connect(a, &QAction::triggered, this, [this, i](bool on) {
-        if (on) set_workspace(static_cast<Workspace>(i));
-      });
-      spaces->addAction(a);
-      workspace_actions_[i] = a;
+      a->setShortcut(design::shortcut(keys[i]));
+      a->setEnabled(false);  // 문서가 열리면 켠다 (update_title)
+      connect(a, &QAction::triggered, this, [this, i] { set_work_tab(static_cast<WorkTab>(i)); });
+      tabs->addAction(a);
+      work_tab_actions_[i] = a;
     }
   }
   view->addSeparator();
@@ -926,7 +944,10 @@ void MainWindow::update_title() {
     set_page_organizer(false);
   }
   page_organizer_action_->setEnabled(session_.has_document());
+  for (QAction* a : work_tab_actions_)
+    if (a != nullptr) a->setEnabled(session_.has_document());
   if (!session_.has_document()) {
+    top_bar_->clear_document();
     setWindowTitle(design::window_title(QString()));
     design::set_window_document(*this, QString());
     setWindowModified(false);
@@ -936,14 +957,20 @@ void MainWindow::update_title() {
   // [*] 자리에 수정 표시가 붙는다 (macOS 는 닫기 버튼의 점). 형식은 플랫폼 관례
   // (Windows "a.pdf - OnPdf", macOS "a.pdf" + 프록시 아이콘) — design/platform.h
   setWindowTitle(design::window_title(QFileInfo(session_.path()).fileName()));
+  if (top_bar_->document_title() != QFileInfo(session_.path()).fileName() ||
+      !top_bar_->has_document())
+    top_bar_->set_document(QFileInfo(session_.path()).fileName(),
+                           QDir::toNativeSeparators(session_.path()));
   design::set_window_document(*this, session_.path());
   setWindowModified(document_modified());
 }
 
 void MainWindow::update_save_state() {
-  if (save_state_label_ == nullptr) return;
+  if (top_bar_ == nullptr) return;
   QString text;
+  design::StatusChip::Tone tone = design::StatusChip::Tone::kNeutral;
   if (session_.has_document()) {
+    tone = document_modified() ? design::StatusChip::Tone::kWarn : design::StatusChip::Tone::kGood;
     const std::optional<std::size_t> steps = edit_->unsaved_steps();
     if (!document_modified()) {
       text = tr("All changes saved");  // "Saved" 는 저장 완료 알림이 이미 쓴다
@@ -953,11 +980,11 @@ void MainWindow::update_save_state() {
       text = tr("Unsaved changes");  // 저장 지점을 잃었거나 보안 설정만 바뀌었다
     }
   }
-  save_state_label_->setText(text);
+  top_bar_->set_save_state(text, tone);
 }
 
 QString MainWindow::save_state_text() const {
-  return save_state_label_->text();
+  return top_bar_->save_state_text();
 }
 
 void MainWindow::set_font_notice(const QString& text) {
@@ -1436,14 +1463,10 @@ QString short_date(const std::string& pdf_date) {
 }  // namespace
 
 void MainWindow::build_annotation_ui() {
-  // 작업 공간 전환 (UX 계획 3단계): 도구 막대 왼쪽의 글자 버튼 묶음
-  workspace_toolbar_ = addToolBar(tr("Workspace"));
-  workspace_toolbar_->setObjectName(QStringLiteral("workspace_toolbar"));
-  workspace_toolbar_->setMovable(false);
-  workspace_toolbar_->setToolButtonStyle(Qt::ToolButtonTextOnly);
-  for (QAction* a : workspace_actions_)
-    if (a != nullptr) workspace_toolbar_->addAction(a);
-  annotation_toolbar_ = addToolBar(tr("Annotation"));
+  // 도구 줄 (#323): 상단 바 아래. 작업 탭에 맞는 도구만 보인다 (set_workspace). 시안의 탭별
+  // 플로팅 도구 줄(단계 D)이 생기면 그쪽으로 옮긴다
+  annotation_toolbar_ = new QToolBar(tr("Annotation"), shell_root_);
+  shell_column_->insertWidget(1, annotation_toolbar_);
   annotation_toolbar_->setObjectName(QStringLiteral("annotation_toolbar"));
   annotation_toolbar_->setMovable(false);
   // 도구 팔레트 (#208): 메뉴 막대처럼 보이던 글자 버튼 대신 아이콘 버튼. 이름은 툴팁·접근성
@@ -2871,19 +2894,36 @@ void MainWindow::on_shape_requested(int page, engine::AnnotationKind kind, onpdf
       std::vector<std::pair<int, engine::AnnotationSpec>>{{page, std::move(spec)}}));
 }
 
+void MainWindow::set_work_tab(WorkTab tab) {
+  if (syncing_work_tab_) return;
+  // 페이지 탭은 문서가 있어야 한다 — 없으면 고른 탭 표시만 되돌린다
+  if (tab == WorkTab::kPages && !session_.has_document()) tab = last_document_tab_;
+  const QScopedValueRollback<bool> guard(syncing_work_tab_, true);
+  work_tab_ = tab;
+  if (tab != WorkTab::kPages) {
+    last_document_tab_ = tab;
+    static const char* const ids[kWorkTabCount] = {"view", "annotate", "edit", "pages"};
+    settings_->set_work_tab(QLatin1String(ids[static_cast<int>(tab)]));
+  }
+  show_page_organizer(tab == WorkTab::kPages);
+  if (tab == WorkTab::kPages) {
+    if (annotation_toolbar_ != nullptr) annotation_toolbar_->hide();
+  } else {
+    set_workspace(tab == WorkTab::kView       ? Workspace::kRead
+                  : tab == WorkTab::kAnnotate ? Workspace::kReview
+                                              : Workspace::kEdit);
+  }
+  if (QAction* a = work_tab_actions_[static_cast<int>(tab)]; a != nullptr && !a->isChecked())
+    a->setChecked(true);
+  if (top_bar_ != nullptr) top_bar_->set_current_tab(tab);
+}
+
 void MainWindow::set_workspace(Workspace w) {
   workspace_ = w;
-  const int index = static_cast<int>(w);
-  if (workspace_actions_[index] != nullptr && !workspace_actions_[index]->isChecked())
-    workspace_actions_[index]->setChecked(true);
-  static const char* const ids[kWorkspaceCount] = {"all", "read", "review", "edit"};
-  settings_->set_workspace(QLatin1String(ids[index]));
   if (annotation_toolbar_ == nullptr) return;
   // 도구별로 보일 작업 공간
   const auto tool_shown = [w](AnnotationTool tool) {
     switch (w) {
-      case Workspace::kAll:
-        return true;
       case Workspace::kRead:
         return false;
       case Workspace::kReview:
@@ -2898,8 +2938,8 @@ void MainWindow::set_workspace(Workspace w) {
   const auto entry_shown = [&](QAction* a) {
     for (int i = 0; i < kAnnotationToolCount; ++i)
       if (a == tool_actions_[i]) return tool_shown(static_cast<AnnotationTool>(i));
-    if (a == apply_redactions_action_) return w == Workspace::kAll || w == Workspace::kEdit;
-    if (a == delete_annotation_action_) return w == Workspace::kAll || w == Workspace::kReview;
+    if (a == apply_redactions_action_) return w == Workspace::kEdit;
+    if (a == delete_annotation_action_) return w == Workspace::kReview;
     return w != Workspace::kRead;  // 색·두께·불투명도·글자 크기
   };
   for (QAction* a : toolbar_entries_) annotation_toolbar_->removeAction(a);
@@ -3557,6 +3597,18 @@ void MainWindow::on_thumbnail_context_menu(const QPoint& global_pos,
 }
 
 void MainWindow::set_page_organizer(bool on) {
+  // 쪽 정리 = 페이지 탭 (#323). 끄면 마지막 문서 탭으로
+  on = on && session_.has_document();
+  if (syncing_work_tab_) return;
+  if (on != (work_tab_ == WorkTab::kPages)) {
+    set_work_tab(on ? WorkTab::kPages : last_document_tab_);
+  } else {
+    const QScopedValueRollback<bool> guard(syncing_work_tab_, true);
+    show_page_organizer(on);  // 문서가 닫힐 때 격자·동작 체크를 맞춘다
+  }
+}
+
+void MainWindow::show_page_organizer(bool on) {
   on = on && session_.has_document();
   if (page_organizer_action_->isChecked() != on) {
     const QSignalBlocker blocker(page_organizer_action_);
@@ -3762,6 +3814,7 @@ bool MainWindow::start_save(const QString& path, std::function<void()> then) {
     }
   }
   saving_ = true;
+  top_bar_->set_save_busy(true);
   update_edit_actions();
   show_transient(tr("Saving…"));
   const QByteArray utf8 = path.toUtf8();
@@ -3780,6 +3833,7 @@ bool MainWindow::start_save(const QString& path, std::function<void()> then) {
         auto shared = std::make_shared<onpdf::Result<engine::SaveResult>>(std::move(result));
         dispatcher->post_to(self, [path, generation, then, shared](MainWindow* window) {
           window->saving_ = false;
+          window->top_bar_->set_save_busy(false);
           QTimer::singleShot(0, window, [window] {
             window->flush_form_commands();
           });                                                      // 저장 중 쌓인 폼 입력 (#51)
@@ -4966,6 +5020,83 @@ void MainWindow::set_full_screen(bool on) {
   }
 }
 
+// ---------------------------------------------------------------- 메뉴 막대 숨김 (#323)
+
+void MainWindow::set_compact_menu(bool on) {
+  if (compact_menu_ == on) return;
+  compact_menu_ = on;
+  top_bar_->set_compact_menu(on);
+  menuBar()->setVisible(!on);
+  alt_pending_ = false;
+  if (on) {
+    // Qt 는 보이지 않는 메뉴 막대 아래 동작의 단축키를 맞추지 않는다 → 창에 붙인다
+    for (QAction* top : menuBar()->actions())
+      if (QMenu* menu = top->menu()) attach_menu_actions(menu);
+    qApp->installEventFilter(this);  // Alt 단독 누름 감지
+  } else {
+    qApp->removeEventFilter(this);
+  }
+}
+
+void MainWindow::attach_menu_actions(QMenu* menu) {
+  for (QAction* a : menu->actions()) {
+    if (a->isSeparator()) continue;
+    if (QMenu* sub = a->menu()) {
+      attach_menu_actions(sub);
+      continue;
+    }
+    if (!a->shortcut().isEmpty() && !actions().contains(a)) addAction(a);
+  }
+}
+
+void MainWindow::show_more_menu(const QPoint& global_pos) {
+  if (more_menu_ != nullptr) return;
+  // 최상위 메뉴들을 하위 메뉴로 (니모닉이 그대로 듣는다). 동적 메뉴(최근 파일)도 원래 QMenu 다
+  auto* more = new QMenu(this);
+  more->setObjectName(QStringLiteral("more_menu"));
+  more->setAttribute(Qt::WA_DeleteOnClose);
+  more->addActions(menuBar()->actions());
+  more_menu_ = more;
+  more->popup(global_pos);
+}
+
+bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+  // Alt 만 눌렀다 떼면 "⋯" 메뉴 (숨긴 메뉴 막대는 Alt 를 받지 못한다). 이 창의 위젯에서만
+  if (compact_menu_) {
+    switch (event->type()) {
+      case QEvent::KeyPress:
+      case QEvent::KeyRelease: {
+        auto* widget = qobject_cast<QWidget*>(watched);
+        if (widget == nullptr || widget->window() != this) break;
+        auto* key = static_cast<QKeyEvent*>(event);
+        if (key->isAutoRepeat()) break;
+        const bool alt_only =
+            key->key() == Qt::Key_Alt &&
+            (key->modifiers() & ~(Qt::AltModifier | Qt::KeypadModifier)) == Qt::NoModifier;
+        if (event->type() == QEvent::KeyPress) {
+          alt_pending_ = alt_only;
+        } else if (alt_pending_ && key->key() == Qt::Key_Alt) {
+          alt_pending_ = false;
+          design::ShellButton* button = top_bar_->menu_button();
+          show_more_menu(button->mapToGlobal(QPoint(0, button->height())));
+        } else {
+          alt_pending_ = false;
+        }
+        break;
+      }
+      case QEvent::MouseButtonPress:
+      case QEvent::Wheel:
+      case QEvent::WindowDeactivate:
+      case QEvent::FocusOut:
+        alt_pending_ = false;  // Alt+끌기·Alt+Tab 은 메뉴가 아니다
+        break;
+      default:
+        break;
+    }
+  }
+  return QMainWindow::eventFilter(watched, event);
+}
+
 void MainWindow::changeEvent(QEvent* event) {
   QMainWindow::changeEvent(event);
   // macOS 초록 단추·Esc 처럼 메뉴 밖에서 전체 화면을 나가도 체크가 따라간다
@@ -5112,11 +5243,12 @@ void MainWindow::restore_window_state() {
   const bool properties = settings_->properties_panel();
   if (properties_action_ != nullptr) properties_action_->setChecked(properties);
   properties_panel_->setVisible(properties);
-  const QString space = settings_->workspace();
-  set_workspace(space == QLatin1String("read")     ? Workspace::kRead
-                : space == QLatin1String("review") ? Workspace::kReview
-                : space == QLatin1String("edit")   ? Workspace::kEdit
-                                                   : Workspace::kAll);
+  // 작업 탭 (#323): 마지막 탭. 페이지 탭은 문서가 있어야 하므로 보기로 시작한다
+  const QString tab = settings_->work_tab();
+  set_work_tab(tab == QLatin1String("annotate") ? WorkTab::kAnnotate
+               : tab == QLatin1String("edit")   ? WorkTab::kEdit
+                                                : WorkTab::kView);
+  set_compact_menu(design::current().platform == design::Platform::kWindows);
 }
 
 void MainWindow::save_window_state() {
