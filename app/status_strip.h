@@ -39,6 +39,10 @@ struct StatusStripParts {
   QAction* compare = nullptr;
 };
 
+// 셸 색 역할 하나를 가리킨다. 별칭으로 둔다 — MSVC 는 템플릿 인자 안의 멤버 포인터 표기를
+// 해석하지 못한다 (C3083·C2059)
+using ShellRoleField = design::Rgba design::ShellRoles::*;
+
 class StatusStrip : public QObject {
   Q_OBJECT
  public:
@@ -65,10 +69,10 @@ class StatusStrip : public QObject {
 
  private:
   void sync_sidebar_text();
-  void style_label(QLabel* label, design::Rgba design::ShellRoles::* role);
+  void style_label(QLabel* label, ShellRoleField role);
   void restyle();
 
-  std::vector<std::pair<QPointer<QLabel>, design::Rgba design::ShellRoles::*>> styled_;
+  std::vector<std::pair<QPointer<QLabel>, ShellRoleField>> styled_;
 
   QWidget* left_ = nullptr;
   QWidget* right_ = nullptr;

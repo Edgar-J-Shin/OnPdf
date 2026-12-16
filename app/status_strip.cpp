@@ -45,7 +45,7 @@ design::ShellButton* action_button(QAction* action, const QString& label, QWidge
 
 // 상태 바 글: 칩 글꼴, 글자색은 셸 역할 (stylesheet 없이 팔레트로). 역할을 기억해 두었다가
 // 모양(라이트·다크·고대비)이 바뀌면 다시 칠한다
-void StatusStrip::style_label(QLabel* label, design::Rgba design::ShellRoles::* role) {
+void StatusStrip::style_label(QLabel* label, ShellRoleField role) {
   const design::Theme& t = design::current();
   label->setFont(design::shell_font(t.shell_type.chip, label->font()));
   color_label(label, t.shell.*role);
