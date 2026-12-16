@@ -6,7 +6,9 @@
 #include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QKeyEvent>
+#include <QMenu>
 #include <QPainter>
+#include <QPainterPath>
 #include <QRegularExpression>
 #include <algorithm>
 
@@ -263,12 +265,63 @@ void ShellButton::set_action(QAction* action, const QString& text) {
   disconnect(this, &QAbstractButton::clicked, this, nullptr);
   action_ = action;
   action_text_ = text;
+  menu_ = nullptr;
   if (action_ == nullptr) return;
   connect(action_, &QAction::changed, this, &ShellButton::sync_action);
-  connect(this, &QAbstractButton::clicked, this, [this] {
-    if (action_ != nullptr && action_->isEnabled()) action_->trigger();
-  });
+  if (action_->menu() != nullptr) {
+    set_menu(action_->menu());
+  } else {
+    connect(this, &QAbstractButton::clicked, this, [this] {
+      if (action_ == nullptr || !action_->isEnabled()) return;
+      if (action_->isChecked() && off_action_ != nullptr) {
+        off_action_->trigger();
+      } else {
+        action_->trigger();
+      }
+    });
+  }
   sync_action();
+}
+
+void ShellButton::set_menu(QMenu* menu) {
+  disconnect(this, &QAbstractButton::clicked, this, nullptr);
+  menu_ = menu;
+  if (menu_ != nullptr) connect(this, &QAbstractButton::clicked, this, &ShellButton::popup_menu);
+  updateGeometry();
+  update();
+}
+
+void ShellButton::popup_menu() {
+  if (menu_ == nullptr) return;
+  menu_->popup(mapToGlobal(QPoint(0, height() + space::kXs)));  // 자리가 없으면 Qt 가 위로 올린다
+}
+
+void ShellButton::set_swatch(std::optional<engine::Color> color) {
+  if (swatch_ == color) return;
+  swatch_ = color;
+  updateGeometry();
+  update();
+}
+
+void ShellButton::set_icon_only(bool on) {
+  if (icon_only_ == on) return;
+  icon_only_ = on;
+  updateGeometry();
+  update();
+}
+
+void ShellButton::set_danger(bool on) {
+  danger_ = on;
+  update();
+}
+
+void ShellButton::set_raised(bool on) {
+  raised_ = on;
+  update();
+}
+
+QString ShellButton::label() const {
+  return icon_only_ && glyph_ ? QString() : text();
 }
 
 void ShellButton::sync_action() {
@@ -318,14 +371,23 @@ QSize ShellButton::sizeHint() const {
   const QFont f = label_font();
   const int line = QFontMetrics(f).height();
   const bool dark = variant_ == Variant::kDark;
-  const int pad_x = small_ ? m.chip_pad_x : dark ? m.dark_item_pad_x : m.primary_pad_x;
-  const int pad_y = small_ ? m.chip_pad_y : dark ? m.dark_item_pad_y : m.primary_pad_y;
-  if (text().isEmpty() && glyph_) {  // 아이콘만: 정사각형
-    const int side = std::max(line, t.metrics.toolbar_icon) + 2 * pad_y;
-    return {side, side};
+  const bool tight = dark || variant_ == Variant::kTool;  // 떠 있는 막대의 항목
+  const int pad_x = small_ ? m.chip_pad_x : tight ? m.dark_item_pad_x : m.primary_pad_x;
+  const int pad_y = small_ ? m.chip_pad_y : tight ? m.dark_item_pad_y : m.primary_pad_y;
+  const int arrow = menu_ != nullptr ? space::kXs + m.menu_arrow : 0;
+  const QString shown = label();
+  if (shown.isEmpty() && swatch_) {  // 색 버튼: 동그라미 + 켜짐 테두리 자리
+    const int side = m.tool_swatch + 2 * space::kXs;
+    return {side + arrow, std::max(side, line + 2 * pad_y)};
   }
-  int w = text_width(f, text()) + 2 * pad_x;
+  if (shown.isEmpty() && glyph_) {  // 아이콘만: 정사각형
+    const int side = std::max(line, t.metrics.toolbar_icon) + 2 * pad_y;
+    return {side + arrow, side};
+  }
+  if (shown.isEmpty() && menu_ != nullptr) return {m.menu_arrow + 2 * pad_x, line + 2 * pad_y};
+  int w = text_width(f, shown) + 2 * pad_x + arrow;
   if (glyph_) w += t.metrics.toolbar_icon + space::kXs;
+  if (swatch_) w += m.swatch_dot + space::kXs;
   if (!key_text_.isEmpty()) w += m.chip_gap + text_width(f, key_text_);
   return {w, line + 2 * pad_y};
 }
@@ -333,21 +395,63 @@ QSize ShellButton::sizeHint() const {
 void ShellButton::paintEvent(QPaintEvent*) {
   const Theme& t = current();
   const ShellMetrics& m = t.shell_metrics;
-  const ButtonVisual v = resolve_button(shell_variant(), button_state(), t.shell);
-  const double radius = variant_ == Variant::kDark ? m.dark_item_radius : m.primary_radius;
+  const QString shown = label();
+  const bool swatch_only = swatch_.has_value() && shown.isEmpty();
+  ButtonVisual v = resolve_button(shell_variant(), button_state(), t.shell);
+  if (swatch_only && isChecked()) v.has_fill = false;  // 켜짐은 동그라미 둘레 테두리로 보인다
+  if (danger_ && variant_ == Variant::kDark && !isChecked()) v.text = t.shell.dark_danger;
+  if (raised_ && variant_ == Variant::kDark && !v.has_fill) {
+    v.has_fill = true;
+    v.fill = t.shell.dark_raised;
+  }
+  const bool tight = variant_ == Variant::kDark || variant_ == Variant::kTool;
+  const double radius = tight ? m.dark_item_radius : m.primary_radius;
   QPainter p(this);
   p.setOpacity(v.opacity);
   // 포커스 테두리가 들어갈 자리를 안쪽에 남기지 않는다 — 테두리는 안쪽으로 그린다
   paint_button_background(p, QRectF(rect()), radius, v, t);
   QRectF content = rect();
+  if (menu_ != nullptr) {  // 펼침 화살표: 오른쪽 끝 (글이 없으면 가운데)
+    const double a = m.menu_arrow;
+    const bool alone = shown.isEmpty() && !glyph_ && !swatch_;
+    const double pad = alone ? (width() - a) / 2.0 : space::kXs + 2.0;
+    const double left = width() - pad - a;
+    const double top = height() / 2.0 - a / 4.0;
+    QPainterPath arrow;
+    arrow.moveTo(left, top);
+    arrow.lineTo(left + a, top);
+    arrow.lineTo(left + a / 2, top + a / 2);
+    arrow.closeSubpath();
+    p.fillPath(arrow, to_qcolor(v.text));
+    content.setRight(width() - space::kXs - a);
+  }
+  if (swatch_) {
+    const double d = swatch_only ? m.tool_swatch : m.swatch_dot;
+    QRectF dot(0, 0, d, d);
+    if (swatch_only) {
+      dot.moveCenter(content.center());
+    } else {
+      const double total = d + space::kXs + text_width(label_font(), shown);
+      dot.moveCenter(QPointF(content.center().x() - total / 2 + d / 2, content.center().y()));
+      content.setLeft(dot.right() + space::kXs);
+      content.setRight(dot.left() + total);
+    }
+    const bool ringed = swatch_only && isChecked();
+    // 다크 막대에서는 글자색 테두리 — 검은색 견본이 막대에 묻히지 않게
+    const bool bright_edge = ringed || variant_ == Variant::kDark;
+    p.setPen(QPen(to_qcolor(bright_edge ? v.text : t.colors.swatch_border), ringed ? 2 : 1));
+    p.setBrush(QColor(swatch_->r, swatch_->g, swatch_->b));
+    const double half = ringed ? 1.0 : 0.5;
+    p.drawEllipse(dot.adjusted(half, half, -half, -half));
+  }
   if (glyph_) {
     const double icon = t.metrics.toolbar_icon;
     QRectF icon_rect(0, 0, icon, icon);
-    if (text().isEmpty()) {
+    if (shown.isEmpty()) {
       icon_rect.moveCenter(content.center());
     } else {
       const QFont f = label_font();
-      const double total = icon + space::kXs + text_width(f, text());
+      const double total = icon + space::kXs + text_width(f, shown);
       icon_rect.moveCenter(
           QPointF(content.center().x() - total / 2 + icon / 2, content.center().y()));
       content.setLeft(icon_rect.right() + space::kXs);
@@ -355,7 +459,7 @@ void ShellButton::paintEvent(QPaintEvent*) {
     }
     paint_glyph(p, icon_rect, *glyph_, to_qcolor(v.text));
   }
-  if (!text().isEmpty()) {
+  if (!shown.isEmpty()) {
     QFont f = label_font();
     // 다크 막대·작은 버튼은 보통 굵기 (켜짐 등 상태 굵기는 결정표가 올린다)
     const int base_weight = small_ || variant_ == Variant::kDark ? t.shell_type.chip.weight
@@ -364,14 +468,14 @@ void ShellButton::paintEvent(QPaintEvent*) {
     p.setFont(f);
     p.setPen(to_qcolor(v.text));
     if (key_text_.isEmpty()) {
-      p.drawText(content, Qt::AlignCenter, text());
+      p.drawText(content, Qt::AlignCenter, shown);
     } else {
       // 글 + 흐린 단축키를 한 덩어리로 가운데에
-      const double label_w = text_width(label_font(), text());
+      const double label_w = text_width(label_font(), shown);
       const double keys_w = text_width(label_font(), key_text_);
       const double total = label_w + m.chip_gap + keys_w;
       QRectF label(content.center().x() - total / 2, content.top(), label_w + 1, content.height());
-      p.drawText(label, Qt::AlignVCenter | Qt::AlignLeft, text());
+      p.drawText(label, Qt::AlignVCenter | Qt::AlignLeft, shown);
       QFont keys_font = label_font();
       p.setFont(keys_font);
       p.setOpacity(v.opacity * 0.7);

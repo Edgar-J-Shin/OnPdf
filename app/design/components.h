@@ -42,7 +42,7 @@ void paint_handle(QPainter& painter, const QPointF& center, const Theme& theme =
 // ---- 컨트롤 ----
 [[nodiscard]] QIcon color_swatch_icon(engine::Color color, const Theme& theme = current());
 
-// 툴바·메뉴 아이콘 (#208). 앞의 11개는 주석 도구(AnnotationTool)와 같은 순서다.
+// 툴바·메뉴 아이콘 (#208). 도구와 잇는 표는 tool_glyph(tool_strip.h).
 // 24×24 격자의 선 그림(둥근 끝·이음)이라 어떤 크기·화면 배율에서도 또렷하다
 enum class Glyph {
   kSelect,
@@ -67,8 +67,9 @@ enum class Glyph {
   kFitPage,         // 쪽 맞춤: 쪽 + 네 귀퉁이
   kFullScreen,      // 전체 화면: 바깥으로 벌어진 네 귀퉁이
   kMore,            // 메뉴 더 보기 (#323): 가로 점 세 개
+  kEraser,          // 지우개 (#330): 기울인 지우개 + 바닥 선
 };
-inline constexpr int kGlyphCount = static_cast<int>(Glyph::kMore) + 1;
+inline constexpr int kGlyphCount = static_cast<int>(Glyph::kEraser) + 1;
 
 // rect 가운데 정사각형에 color 로 그린다 (스페시먼·테스트는 테마를 골라 직접 부른다)
 void paint_glyph(QPainter& painter, const QRectF& rect, Glyph glyph, const QColor& color);

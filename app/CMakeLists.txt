@@ -17,9 +17,12 @@ add_library(onpdf_app_lib STATIC
   command_palette.h command_palette.cpp
   recent_commands.h recent_commands.cpp
   context_menus.h context_menus.cpp
+  floating_bar.h floating_bar.cpp
   view_control_bar.h view_control_bar.cpp
+  tool_strip.h tool_strip.cpp
   start_page.h start_page.cpp
   annotation_panel.h annotation_panel.cpp
+  selection_layout.h selection_layout.cpp
   selection_toolbar.h selection_toolbar.cpp
   properties_panel.h properties_panel.cpp
   undo_notice.h undo_notice.cpp

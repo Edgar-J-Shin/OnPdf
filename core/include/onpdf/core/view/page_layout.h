@@ -30,6 +30,9 @@ class PageLayout {
   explicit PageLayout(std::vector<engine::PageSize> pages_pt, LayoutOptions options = {});
 
   void set_scale_q(int scale_q);
+  // 첫 줄 위에 더 두는 여백 (문서 px): 문서 위에 떠 있는 도구 줄이 쪽 윗부분을 가리지 않게 (#330)
+  void set_top_inset(double inset);
+  [[nodiscard]] double top_margin() const noexcept { return options_.margin + top_inset_; }
   [[nodiscard]] int scale_q() const noexcept { return scale_q_; }
   [[nodiscard]] double scale() const noexcept;
   [[nodiscard]] const LayoutOptions& options() const noexcept { return options_; }
@@ -71,6 +74,7 @@ class PageLayout {
   LayoutOptions options_;
   int columns_ = 1;
   int scale_q_ = 64;
+  double top_inset_ = 0.0;
   std::vector<double> row_tops_;  // 크기 rows+1, row_tops_[rows] = 마지막 줄 bottom + gap
   std::vector<double> lefts_;     // 쪽마다 x (문서 px)
   double max_row_width_px_ = 0.0;

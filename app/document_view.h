@@ -60,10 +60,11 @@ enum class AnnotationTool {
   kCircle,
   kText,
   kImage,
-  kRedact  // 리댁션 표시 (#207): 사각형 드래그 또는 글자 드래그 → 줄별 사각형
+  kRedact,  // 리댁션 표시 (#207): 사각형 드래그 또는 글자 드래그 → 줄별 사각형
+  kEraser   // 지우개 (#330): 누른 주석 하나를 지운다
 };
-constexpr int kAnnotationToolCount = 11;
-static_assert(kAnnotationToolCount == static_cast<int>(AnnotationTool::kRedact) + 1,
+constexpr int kAnnotationToolCount = 12;
+static_assert(kAnnotationToolCount == static_cast<int>(AnnotationTool::kEraser) + 1,
               "도구를 추가하면 수를 맞춘다");
 // 마크업 요청: (쪽, 줄별 사각형(쪽 포인트))
 using MarkupItems = std::vector<std::pair<int, std::vector<onpdf::Rect>>>;
@@ -210,6 +211,15 @@ class DocumentView : public QAbstractScrollArea {
   [[nodiscard]] double zoom() const noexcept { return zoom_; }
   // 두 쪽 보기 (UX 계획 2단계): 한 줄에 쪽 두 개. 보던 쪽을 유지하고 맞춤 배율을 다시 계산한다
   void set_two_page(bool on);
+  // 위쪽에 떠 있는 도구 줄이 가리는 높이 (#330, 논리 px). 문서 위 여백을 그만큼 늘리고 쪽 이동도 그
+  // 아래에 맞춘다. 스크롤 값은 그대로라 읽던 자리(reading_position)가 바뀌지 않는다
+  void set_top_inset(int inset);
+  [[nodiscard]] int top_inset() const noexcept { return top_inset_; }
+  // 지우개가 가리키는 주석 (쪽, id)
+  [[nodiscard]] const std::optional<std::pair<int, std::string>>& hovered_annotation()
+      const noexcept {
+    return hovered_annot_;
+  }
   [[nodiscard]] bool two_page() const noexcept { return two_page_; }
   // 어두운 종이 (UX 계획 2단계, 결정 2): 쪽 그림의 색을 뒤집어 보인다. 화면에서만 바뀌고 문서·
   // 인쇄·내보내기는 그대로다. 선택·검색·주석 강조는 뒤집지 않는다
@@ -277,7 +287,7 @@ class DocumentView : public QAbstractScrollArea {
   // 오른쪽 클릭 (UX 계획 4단계, #328). 선택 도구면 누른 주석·텍스트 상자·이미지를 먼저 고르고(빈
   // 곳이면 선택을 풀고) 보낸다. page = -1 은 쪽 밖이거나 키보드 메뉴 키 — pt 를 쓰지 않는다
   void context_menu_requested(const QPoint& global_pos, int page, onpdf::Point pt);
-  void link_hovered(const QString& target);            // 빈 문자열 = 호버 해제
+  void link_hovered(const QString& target);  // 빈 문자열 = 호버 해제
   // ---- 주석 (MainWindow 가 Command 로 바꾼다) ----
   void markup_requested(onpdf::engine::AnnotationKind kind, const onpdf::app::MarkupItems& items);
   void note_requested(int page, onpdf::Point pt);  // 쪽 포인트 (쪽 안으로 클램프됨)
@@ -290,6 +300,9 @@ class DocumentView : public QAbstractScrollArea {
   // 편집 뒤 같은 NM 을 다시 골랐다 (사용자 조작이 아니므로 상태 표시줄 안내를 덮지 않는다)
   void annotation_reselected(const onpdf::engine::AnnotationInfo& info);
   void annotation_delete_requested(int page, const QString& id);
+  // 지우개 (#330): 누른 주석 / 누른 자리에 지울 수 없는 것(링크·폼 칸 등)만 있다
+  void annotation_erase_requested(int page, const QString& id);
+  void erase_refused();
   // 펜·도형·메모 이동 (#217, 쪽 포인트 Δ): 끌기 / 화살표 키
   void annotation_move_requested(int page, const QString& id, onpdf::Point delta);
   void annotation_nudge_requested(int page, const QString& id, onpdf::Point delta);
@@ -373,13 +386,15 @@ class DocumentView : public QAbstractScrollArea {
                       bool cancelled);
   [[nodiscard]] const engine::AnnotationInfo* annotation_at(
       int page, onpdf::Point pt) const;  // 위에 그려진 것 먼저
-  void request_text_boxes();             // 주석과 같은 범위의 텍스트 상자 목록
+  // 지울 수 없는 주석(링크·팝업 등)이 그 자리에 있나 (#330)
+  [[nodiscard]] bool locked_annotation_at(int page, onpdf::Point pt) const;
+  void request_text_boxes();  // 주석과 같은 범위의 텍스트 상자 목록
   void on_text_boxes(int page, int generation,
                      std::shared_ptr<const std::vector<engine::PageObjectInfo>> list,
                      bool cancelled);
   [[nodiscard]] std::string text_box_id_at(
       int page, onpdf::Point pt) const;  // 뒤(위)에 있는 것 먼저. 없으면 빈 문자열
-  void select_text_box_internal(int page, const SelectedTextBox& box);  // 선택 + 신호 (#141)
+  void select_text_box_internal(int page, const SelectedTextBox& box);         // 선택 + 신호 (#141)
   void select_annotation_internal(int page, const engine::AnnotationInfo& a);  // 다른 선택은 해제
   void select_for_context_menu(QPointF viewport_pos);  // 오른쪽 클릭 선택 규칙 (#328)
   [[nodiscard]] std::optional<SelectedTextBox> text_box_by_id(int page,
@@ -477,7 +492,9 @@ class DocumentView : public QAbstractScrollArea {
   // 기존 텍스트 줄 (#65)
   std::unordered_map<int, std::shared_ptr<const std::vector<engine::TextLineInfo>>> line_cache_;
   std::unordered_map<int, engine::TaskHandle> line_requested_;
-  std::optional<std::pair<int, std::string>> hovered_line_;  // (쪽, 줄 id)
+  std::optional<std::pair<int, std::string>> hovered_line_;   // (쪽, 줄 id)
+  std::optional<std::pair<int, std::string>> hovered_annot_;  // 지우개 아래의 주석 (쪽, id)
+  int top_inset_ = 0;
   std::optional<SelectedLine> selected_line_;
   QTimer line_edit_timer_;  // 문단에 속한 줄의 두 번 클릭 수정은 세 번째 클릭을 기다린다 (#248)
   void request_text_lines();
