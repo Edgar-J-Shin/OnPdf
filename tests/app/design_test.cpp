@@ -280,9 +280,11 @@ TEST(DesignShell, RolesMeetWcagAA) {
     EXPECT_GE(contrast_ratio(s.brand_text, s.brand_soft), 4.5);
     for (Rgba bg : {s.brand, s.primary_hover, s.primary_pressed})
       EXPECT_GE(contrast_ratio(s.on_brand, bg), 4.5);
-    // 다크 툴바 (단계 D 에서 쓴다 — 값은 지금 고정)
+    // 다크 툴바
     for (Rgba bg : {s.dark_bar, s.dark_raised, s.dark_pressed})
       EXPECT_GE(contrast_ratio(s.dark_text, bg), 4.5);
+    for (Rgba bg : {s.dark_bar, s.dark_raised})  // 삭제: 평소·마우스 올림 (#330)
+      EXPECT_GE(contrast_ratio(s.dark_danger, bg), 4.5);
     EXPECT_GE(contrast_ratio(s.dark_on_text, s.dark_on_bg), 4.5);
     // 비글자: 포커스 테두리·상태 점 3:1 (WCAG 1.4.11)
     for (Rgba mark : {s.brand, s.warn_mark, s.good_mark})
@@ -425,7 +427,8 @@ TEST(DesignShell, HighContrastUsesSystemColors) {
                  s.dark_text,
                  s.dark_divider,
                  s.dark_on_bg,
-                 s.dark_on_text})
+                 s.dark_on_text,
+                 s.dark_danger})
     EXPECT_TRUE(is_system(c));
   EXPECT_GE(contrast_ratio(s.text, s.surface), 7.0);
   // 보통 때는 시안 색

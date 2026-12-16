@@ -284,6 +284,13 @@
     </message>
 </context>
 <context>
+    <name>onpdf::app::FloatingBar</name>
+    <message>
+        <source>More</source>
+        <translation>더 보기</translation>
+    </message>
+</context>
+<context>
     <name>onpdf::app::MainWindow</name>
     <message>
         <source>Open a file or drop it here (%1)</source>
@@ -1424,6 +1431,10 @@ No files were created.</source>
         <translation>검색</translation>
     </message>
     <message>
+        <source>Links and form fields cannot be erased</source>
+        <translation>링크와 폼 칸은 지울 수 없습니다</translation>
+    </message>
+    <message>
         <source>Cu&amp;t</source>
         <translation>잘라내기(&amp;T)</translation>
     </message>
@@ -1486,6 +1497,22 @@ No files were created.</source>
     <message>
         <source>Hide the tools to read</source>
         <translation>읽을 때 도구를 숨깁니다</translation>
+    </message>
+    <message>
+        <source>Er&amp;aser</source>
+        <translation>지우개(&amp;A)</translation>
+    </message>
+    <message>
+        <source>Delete the annotation you click</source>
+        <translation>누른 주석을 지웁니다</translation>
+    </message>
+    <message>
+        <source>Copy</source>
+        <translation>복사</translation>
+    </message>
+    <message>
+        <source>Before/After</source>
+        <translation>전후 비교</translation>
     </message>
     <message>
         <source>There is no text or image on the clipboard to paste</source>
@@ -2966,6 +2993,13 @@ The current file was not changed.</source>
     </message>
 </context>
 <context>
+    <name>onpdf::app::SelectionToolbar</name>
+    <message>
+        <source>Selection tools</source>
+        <translation>선택 도구 막대</translation>
+    </message>
+</context>
+<context>
     <name>onpdf::app::SettingsDialog</name>
     <message>
         <source>Preferences</source>
@@ -3261,6 +3295,17 @@ The current file was not changed.</source>
     <message>
         <source>Cannot display</source>
         <translation>표시 불가</translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::ToolStrip</name>
+    <message>
+        <source>Tools</source>
+        <translation>도구</translation>
+    </message>
+    <message>
+        <source>Shapes</source>
+        <translation>도형</translation>
     </message>
 </context>
 <context>

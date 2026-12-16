@@ -148,4 +148,23 @@ TEST(PageLayout, TwoColumnsFitUsesTheWholeRow) {
 }
 
 }  // namespace
+// 위에 떠 있는 도구 줄의 자리 (#330): 첫 줄만 내려가고 간격·폭은 그대로, 쪽 맞춤은 남은 높이로
+TEST(PageLayout, TopInsetShiftsRowsAndShrinksFitPage) {
+  PageLayout layout({{100, 200}, {100, 200}}, {10, 20});
+  const double height = layout.total_height();
+  const double gap = layout.page_rect(1).y - layout.page_rect(0).y;
+  layout.set_top_inset(50);
+  EXPECT_DOUBLE_EQ(layout.top_margin(), 70.0);
+  EXPECT_DOUBLE_EQ(layout.page_rect(0).y, 70.0);
+  EXPECT_DOUBLE_EQ(layout.page_rect(1).y - layout.page_rect(0).y, gap);
+  EXPECT_DOUBLE_EQ(layout.total_height(), height + 50);
+  EXPECT_EQ(layout.page_at(0.0), 0);
+  EXPECT_EQ(layout.fit_page_scale_q(10000, 50 + 20 + 20 + 1 + 200, 1), kScaleQuantum);
+  EXPECT_EQ(layout.fit_width_scale_q(20 + 20 + 1 + 100), kScaleQuantum);
+  layout.set_scale_q(2 * kScaleQuantum);
+  EXPECT_DOUBLE_EQ(layout.page_rect(0).y, 70.0) << "배율과 무관한 화면 여백";
+  layout.set_top_inset(0);
+  EXPECT_DOUBLE_EQ(layout.page_rect(0).y, 20.0);
+}
+
 }  // namespace onpdf::view

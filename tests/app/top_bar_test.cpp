@@ -13,6 +13,7 @@
 #include "input_helpers.h"
 #include "main_window.h"
 #include "settings.h"
+#include "tool_strip.h"
 #include "ui_dispatcher.h"
 #include <QAction>
 #include <QApplication>
@@ -180,7 +181,7 @@ class TopBarTest : public ::testing::Test {
   }
   bool idle() { return !window_.edit_controller()->busy() && !window_.saving(); }
   bool in_tool_strip(AnnotationTool tool) {
-    return window_.annotation_toolbar()->actions().contains(window_.tool_action(tool));
+    return window_.tool_strip()->tool_button(tool) != nullptr;
   }
   void click_tab(const char* name) {
     auto* item = bar()->findChild<QAbstractButton*>(QLatin1String(name));
@@ -329,7 +330,7 @@ TEST_F(TopBarTest, FitsInANarrowWindow) {
 
 TEST_F(TopBarTest, WorkTabsSwitchToolStripAndPageOrganizer) {
   ASSERT_TRUE(open("simple.pdf"));
-  QToolBar* tools = window_.annotation_toolbar();
+  ToolStrip* tools = window_.tool_strip();
   // 기본: 보기 — 도구 줄 숨김
   EXPECT_EQ(window_.work_tab(), WorkTab::kView);
   EXPECT_EQ(bar()->current_tab(), WorkTab::kView);
@@ -343,9 +344,9 @@ TEST_F(TopBarTest, WorkTabsSwitchToolStripAndPageOrganizer) {
   EXPECT_TRUE(tools->isVisible());
   EXPECT_TRUE(in_tool_strip(AnnotationTool::kHighlight));
   EXPECT_FALSE(in_tool_strip(AnnotationTool::kText));
-  // 도구 줄은 상단 바 바로 아래
-  EXPECT_EQ(tools->mapTo(&window_, QPoint(0, 0)).y(),
-            bar()->mapTo(&window_, QPoint(0, 0)).y() + bar()->height());
+  // 도구 줄은 문서 보기 안에 뜬다 (#330)
+  EXPECT_EQ(tools->parentWidget(), window_.document_view()->viewport());
+  EXPECT_EQ(tools->y() + tools->shadow_extent(), design::current().shell_metrics.tool_strip_margin);
 
   click_tab("work_tab_edit");
   EXPECT_EQ(window_.work_tab(), WorkTab::kEdit);

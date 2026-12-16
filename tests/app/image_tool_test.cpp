@@ -8,6 +8,7 @@
 #include "document_view.h"
 #include "image_import.h"
 #include "main_window.h"
+#include "selection_toolbar.h"
 #include "ui_dispatcher.h"
 #include <QAbstractButton>
 #include <QAction>
@@ -182,6 +183,11 @@ TEST_F(ImageToolTest, MoveResizeDeleteAndUndo) {
   ASSERT_TRUE(window_.add_image_file(write_png("a.png", 100, 50), 0, {100, 400}, false));
   ASSERT_TRUE(wait_images(0, 1));
   ASSERT_TRUE(spin_until([&] { return view()->selected_object().has_value(); }));
+  // 선택 막대 (#330): OnPdf 이미지는 삭제만 (교체·회전은 다음 단계)
+  SelectionToolbar* bar = window_.selection_toolbar();
+  ASSERT_TRUE(spin_until([&] { return bar->isVisible(); }));
+  ASSERT_EQ(bar->buttons().size(), 1);
+  EXPECT_EQ(bar->buttons().first().action, window_.delete_annotation_action());
   // 몸통 드래그 → 이동
   settle_clicks();
   drag(vp(0, 150, 425), vp(0, 190, 455));
@@ -232,6 +238,8 @@ TEST_F(ImageToolTest, ExistingImageIsSelectableButLocked) {
   EXPECT_EQ(view()->selected_object()->kind, engine::ObjectKind::kImage);
   EXPECT_TRUE(view()->selected_object_locked());
   EXPECT_FALSE(window_.delete_annotation_action()->isEnabled()) << "삭제 버튼도 꺼진다";
+  test::pump_events(300);
+  EXPECT_FALSE(window_.selection_toolbar()->isVisible()) << "할 일이 없으면 막대도 없다";
 
   int attempts = 0;
   QObject::connect(view(), &DocumentView::locked_object_edit_attempted, [&] { ++attempts; });

@@ -15,6 +15,7 @@
 #include "design/theme.h"
 #include <QAbstractButton>
 #include <QList>
+#include <QMenu>
 #include <QPointer>
 #include <QString>
 #include <QWidget>
@@ -108,6 +109,20 @@ class ShellButton : public ShellButtonBase {
   // 같고, 누르면 동작을 실행한다. 체크 상태는 버튼이 스스로 바꾸지 않는다
   void set_action(QAction* action, const QString& text = {});
   [[nodiscard]] QAction* action() const { return action_; }
+  // 켜져 있을 때 누르면 action() 대신 이것을 실행한다 — 켜진 도구를 다시 누르면 선택 도구로 (#330)
+  void set_off_action(QAction* action) { off_action_ = action; }
+  // 펼침 목록 (#330): 글 뒤에 화살표를 그리고, 누르면 목록을 버튼 아래에 편다. 동작이 하위 메뉴를
+  // 가졌으면 set_action 이 그 메뉴를 쓴다. 메뉴는 소유하지 않는다
+  void set_menu(QMenu* menu);
+  [[nodiscard]] QMenu* menu() const { return menu_; }
+  // 글 앞(글이 없으면 가운데)의 색 동그라미 — 지금 색. 글 없는 색 버튼은 켜지면 테두리로 감싼다
+  void set_swatch(std::optional<engine::Color> color);
+  [[nodiscard]] std::optional<engine::Color> swatch() const { return swatch_; }
+  // 글 대신 글리프만 (좁은 도구 줄). 글리프가 없으면 그대로 글을 그린다
+  void set_icon_only(bool on);
+  [[nodiscard]] bool icon_only() const noexcept { return icon_only_; }
+  void set_danger(bool on);  // 되돌리기 어려운 동작 (다크 막대의 삭제)
+  void set_raised(bool on);  // 값을 고르는 칸처럼 바탕을 깐다 (다크 막대의 크기)
   // 글 뒤에 흐리게 붙는 단축키 ("패널 열기  F4")
   void set_key_text(const QString& keys);
   [[nodiscard]] QString key_text() const { return key_text_; }
@@ -127,13 +142,21 @@ class ShellButton : public ShellButtonBase {
   [[nodiscard]] ShellVariant shell_variant() const;
   [[nodiscard]] QFont label_font() const;
   void sync_action();
+  void popup_menu();
+  [[nodiscard]] QString label() const;  // 그릴 글 (icon_only 면 비어 있다)
   Variant variant_;
   std::optional<Glyph> glyph_;
   QPointer<QAction> action_;
+  QPointer<QAction> off_action_;
+  QPointer<QMenu> menu_;
+  std::optional<engine::Color> swatch_;
   QString action_text_;  // 비어 있으면 동작의 글
   QString key_text_;
   bool busy_ = false;
   bool small_ = false;
+  bool icon_only_ = false;
+  bool danger_ = false;
+  bool raised_ = false;
 };
 
 class SearchField : public ShellButtonBase {

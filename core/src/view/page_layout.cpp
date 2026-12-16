@@ -35,6 +35,13 @@ double PageLayout::row_width_pt(int row) const noexcept {
   return w;
 }
 
+void PageLayout::set_top_inset(double inset) {
+  inset = std::max(0.0, inset);
+  if (top_inset_ == inset) return;
+  top_inset_ = inset;
+  rebuild();
+}
+
 void PageLayout::rebuild() {
   const int rows = row_count();
   row_tops_.assign(static_cast<std::size_t>(rows) + 1, 0.0);
@@ -51,7 +58,7 @@ void PageLayout::rebuild() {
     row_widths[static_cast<std::size_t>(row)] = w;
     max_row_width_px_ = std::max(max_row_width_px_, w);
   }
-  double y = options_.margin;
+  double y = top_margin();
   for (int row = 0; row < rows; ++row) {
     row_tops_[static_cast<std::size_t>(row)] = y;
     double x = options_.margin +
@@ -157,7 +164,7 @@ int PageLayout::fit_page_scale_q(double viewport_w, double viewport_h, int page)
   const double width_pt = row_width_pt(row);
   const double gaps = columns_ > 1 && page_count() > 1 ? options_.gap : 0.0;
   const double aw = std::max(1.0, viewport_w - 2.0 * options_.margin - gaps - 1.0);
-  const double ah = std::max(1.0, viewport_h - 2.0 * options_.margin - 1.0);
+  const double ah = std::max(1.0, viewport_h - 2.0 * options_.margin - top_inset_ - 1.0);
   // 가장 넓은 줄도 뷰 너비 안에 들어가게 상한을 둔다. 아니면 가로 스크롤바가 생겼다 사라지며
   // 리사이즈 → relayout 진동이 일어난다
   const double cap = max_row_width_pt_ > 0.0 ? aw / max_row_width_pt_ : aw / width_pt;

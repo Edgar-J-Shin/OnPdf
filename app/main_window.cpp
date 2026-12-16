@@ -54,6 +54,7 @@
 #include "status_strip.h"
 #include "structure_options_dialog.h"
 #include "thumbnail_panel.h"
+#include "tool_strip.h"
 #include "undo_notice.h"
 #include "view_control_bar.h"
 #include <QAbstractButton>
@@ -68,7 +69,6 @@
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
-#include <QDoubleValidator>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QEventLoop>
@@ -85,6 +85,7 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPixmap>
 #include <QPointer>
@@ -102,7 +103,6 @@
 #include <QStringList>
 #include <QTimer>
 #include <QToolBar>
-#include <QToolButton>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -339,6 +339,11 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
           &MainWindow::on_annotation_edit_requested);
   connect(view_, &DocumentView::annotation_delete_requested, this,
           [this](int, const QString&) { delete_selected_annotation(); });
+  // 지우개 (#330): 권한은 도구가, 실행 중인 편집은 annotation_edits_allowed_ 가 막는다
+  connect(view_, &DocumentView::annotation_erase_requested, this,
+          [this](int page, const QString& id) { delete_annotation(page, id.toStdString()); });
+  connect(view_, &DocumentView::erase_refused, this,
+          [this] { show_transient(tr("Links and form fields cannot be erased")); });
   connect(edit_, &EditController::state_changed, this, [this] {
     if (edit_->busy()) set_action(QStringLiteral("edit"));  // (#131)
     update_edit_actions();
@@ -1185,7 +1190,7 @@ void MainWindow::update_edit_actions() {
        !view_->selected_object_locked()) ||
       (content_edits_allowed_ && view_->selected_line().has_value() &&
        view_->selected_line()->info.editable));
-  color_button_->setEnabled(can_annotate);
+  tool_strip_->set_color_enabled(can_annotate);
   // 텍스트 추가는 내용 수정 권한(비트 4) + 번들 폰트. 바쁨·저장·인쇄 중 요청은
   // annotation_edits_allowed_ 와 같은 규칙으로 막는다
   if (QAction* text_tool = tool_actions_[static_cast<int>(AnnotationTool::kText)];
@@ -1254,11 +1259,11 @@ void MainWindow::update_edit_actions() {
       view_->set_tool(AnnotationTool::kSelect);
     }
   }
-  if (width_button_ != nullptr) {
+  {
     const auto selected = view_->selected_annotation();
     const bool width_ok = can_annotate && (!selected || has_border_width(selected->kind));
-    width_button_->setEnabled(width_ok);
-    opacity_button_->setEnabled(can_annotate);
+    tool_strip_->width_button()->setEnabled(width_ok);
+    tool_strip_->opacity_button()->setEnabled(can_annotate);
     width_menu_->menuAction()->setEnabled(width_ok);
     opacity_menu_->menuAction()->setEnabled(can_annotate);
   }
@@ -1585,30 +1590,14 @@ QString short_date(const std::string& pdf_date) {
 }  // namespace
 
 void MainWindow::build_annotation_ui() {
-  // 도구 줄 (#323): 상단 바 아래. 작업 탭에 맞는 도구만 보인다 (set_workspace). 시안의 탭별
-  // 플로팅 도구 줄(단계 D)이 생기면 그쪽으로 옮긴다
-  annotation_toolbar_ = new QToolBar(tr("Annotation"), shell_root_);
-  shell_column_->insertWidget(1, annotation_toolbar_);
-  annotation_toolbar_->setObjectName(QStringLiteral("annotation_toolbar"));
-  annotation_toolbar_->setMovable(false);
-  // 도구 팔레트 (#208): 메뉴 막대처럼 보이던 글자 버튼 대신 아이콘 버튼. 이름은 툴팁·접근성
-  // 이름·주석 메뉴에 그대로 남는다. 아이콘 크기는 플랫폼 관례(Windows 20 / macOS 18)
-  annotation_toolbar_->setToolButtonStyle(Qt::ToolButtonIconOnly);
-  {
-    const int icon = design::current().metrics.toolbar_icon;
-    annotation_toolbar_->setIconSize(QSize(icon, icon));
-  }
-  static_assert(
-      static_cast<int>(design::Glyph::kRedact) == static_cast<int>(AnnotationTool::kRedact) &&
-          static_cast<int>(design::Glyph::kRedact) + 1 == kAnnotationToolCount,
-      "도구 글리프는 AnnotationTool 순서를 따른다");
+  // 도구·색·두께·투명도 동작은 주석 메뉴에 있고, 떠 있는 도구 줄(#330)과 선택 막대가 같이 쓴다
   QMenu* menu = menuBar()->addMenu(tr("A&nnotate"));
   tool_group_ = new QActionGroup(this);
   tool_group_->setExclusive(true);
   const QString names[kAnnotationToolCount] = {tr("&Select"),    tr("&Highlight"), tr("&Underline"),
                                                tr("Stri&keout"), tr("&Note"),      tr("&Pen"),
                                                tr("&Rectangle"), tr("&Ellipse"),   tr("&Text"),
-                                               tr("Ima&ge"),     tr("Re&dact")};
+                                               tr("Ima&ge"),     tr("Re&dact"),    tr("Er&aser")};
   const QString tips[kAnnotationToolCount] = {
       tr("Select text or pick an annotation"),
       tr("Highlight the dragged text"),
@@ -1620,14 +1609,15 @@ void MainWindow::build_annotation_ui() {
       tr("Ellipse in the dragged area"),
       tr("Text box at the clicked spot (becomes page content)"),
       tr("Choose a file and place the image at the clicked spot"),
-      tr("Mark text or an area to remove from the document (Apply Redactions removes it)")};
+      tr("Mark text or an area to remove from the document (Apply Redactions removes it)"),
+      tr("Delete the annotation you click")};
   const char* tool_ids[kAnnotationToolCount] = {
       "tool_select", "tool_highlight", "tool_underline", "tool_strikeout",
       "tool_note",   "tool_pen",       "tool_rectangle", "tool_ellipse",
-      "tool_text",   "tool_image",     "tool_redact"};
+      "tool_text",   "tool_image",     "tool_redact",    "tool_eraser"};
   for (int i = 0; i < kAnnotationToolCount; ++i) {
-    QAction* action =
-        tool_group_->addAction(design::glyph_icon(static_cast<design::Glyph>(i)), names[i]);
+    QAction* action = tool_group_->addAction(
+        design::glyph_icon(tool_glyph(static_cast<AnnotationTool>(i))), names[i]);
     action->setCheckable(true);
     action->setStatusTip(tips[i]);
     name_action(action, tool_ids[i]);
@@ -1645,105 +1635,38 @@ void MainWindow::build_annotation_ui() {
         ensure_font_catalog();  // 줄 수정 전에 미리 (#73)
     });
     tool_actions_[i] = action;
-    annotation_toolbar_->addAction(action);
     menu->addAction(action);
   }
-  annotation_toolbar_->addSeparator();
   menu->addSeparator();
-  color_button_ = new QToolButton(annotation_toolbar_);
-  color_button_->setObjectName(QStringLiteral("annotation_color"));
-  color_button_->setToolTip(tr("Annotation color"));
-  color_button_->setPopupMode(QToolButton::InstantPopup);
-  color_button_->setToolButtonStyle(Qt::ToolButtonIconOnly);  // 색 견본이 곧 값
-  auto* palette = new QMenu(color_button_);
-  QMenu* color_menu = menu->addMenu(tr("&Color"));
+  // 색·두께·투명도: 선택이 있으면 그 주석, 없으면 새 도형·펜의 기본값
+  color_menu_ = menu->addMenu(tr("&Color"));
   for (int i = 0; i < kPaletteSize; ++i) {
     const engine::Color c = kPalette[i];
-    for (QMenu* m : {palette, color_menu}) {
-      QAction* a = m->addAction(color_icon(c), tr(kPaletteNames[i]));
-      if (m == color_menu) a->setObjectName(QStringLiteral("color_%1").arg(i));
-      connect(a, &QAction::triggered, this, [this, c] { set_annotation_color(c); });
-    }
+    QAction* a = color_menu_->addAction(color_icon(c), tr(kPaletteNames[i]));
+    a->setObjectName(QStringLiteral("color_%1").arg(i));
+    connect(a, &QAction::triggered, this, [this, c] { set_annotation_color(c); });
   }
-  color_button_->setMenu(palette);
-  update_color_icon();
-  annotation_toolbar_->addWidget(color_button_);
-  // 두께 ▾ (도형·펜) · 불투명도 ▾ — 선택이 있으면 그 주석, 없으면 새 도형·펜의 기본값 (색 버튼과
-  // 같은 규칙)
-  width_button_ = new QToolButton(annotation_toolbar_);
-  width_button_->setObjectName(QStringLiteral("annotation_width"));
-  width_button_->setToolTip(tr("Line width (shapes and pen)"));
-  width_button_->setPopupMode(QToolButton::InstantPopup);
-  width_button_->setIcon(design::glyph_icon(design::Glyph::kLineWidth));
-  width_button_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);  // 아이콘 + 현재 값
-  auto* width_popup = new QMenu(width_button_);
-  QMenu* width_menu = width_menu_ = menu->addMenu(tr("&Width"));
+  width_menu_ = menu->addMenu(tr("&Width"));
   for (double w : {1.0, 2.0, 4.0, 8.0}) {
-    for (QMenu* m : {width_popup, width_menu}) {
-      QAction* a = m->addAction(tr("%1 pt").arg(w));
-      a->setData(w);
-      if (m == width_menu) a->setObjectName(QStringLiteral("width_%1").arg(w));
-      connect(a, &QAction::triggered, this, [this, w] { set_annotation_border_width(w); });
-    }
+    QAction* a = width_menu_->addAction(tr("%1 pt").arg(w));
+    a->setData(w);
+    a->setObjectName(QStringLiteral("width_%1").arg(w));
+    connect(a, &QAction::triggered, this, [this, w] { set_annotation_border_width(w); });
   }
-  width_button_->setMenu(width_popup);
-  annotation_toolbar_->addWidget(width_button_);
-  opacity_button_ = new QToolButton(annotation_toolbar_);
-  opacity_button_->setObjectName(QStringLiteral("annotation_opacity"));
-  opacity_button_->setToolTip(tr("Opacity"));
-  opacity_button_->setPopupMode(QToolButton::InstantPopup);
-  opacity_button_->setIcon(design::glyph_icon(design::Glyph::kOpacity));
-  opacity_button_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-  auto* opacity_popup = new QMenu(opacity_button_);
-  QMenu* opacity_menu = opacity_menu_ = menu->addMenu(tr("&Opacity"));
+  opacity_menu_ = menu->addMenu(tr("&Opacity"));
   for (int percent : {25, 50, 75, 100}) {
     const auto alpha = static_cast<std::uint8_t>((percent * 255 + 50) / 100);
-    for (QMenu* m : {opacity_popup, opacity_menu}) {
-      QAction* a = m->addAction(tr("%1%").arg(percent));
-      a->setData(percent);
-      if (m == opacity_menu) a->setObjectName(QStringLiteral("opacity_%1").arg(percent));
-      connect(a, &QAction::triggered, this, [this, alpha] { set_annotation_opacity(alpha); });
-    }
+    QAction* a = opacity_menu_->addAction(tr("%1%").arg(percent));
+    a->setData(percent);
+    a->setObjectName(QStringLiteral("opacity_%1").arg(percent));
+    connect(a, &QAction::triggered, this, [this, alpha] { set_annotation_opacity(alpha); });
   }
-  opacity_button_->setMenu(opacity_popup);
-  annotation_toolbar_->addWidget(opacity_button_);
-  // 텍스트 크기 (텍스트 도구 전용)
-  text_size_combo_ = new QComboBox(annotation_toolbar_);
-  text_size_combo_->setObjectName(QStringLiteral("text_size"));
-  text_size_combo_->setToolTip(tr("Text size"));
-  for (int pt : {8, 10, 12, 14, 18, 24, 36, 48, 72})
-    text_size_combo_->addItem(tr("%1 pt").arg(pt), pt);
-  // 직접 입력 (#141): 목록에 없는 크기(10.5pt 등)도 넣을 수 있다. 입력은 "12.5" 또는 "12.5 pt"
-  text_size_combo_->setEditable(true);
-  text_size_combo_->setInsertPolicy(QComboBox::NoInsert);
-  auto* size_validator = new QDoubleValidator(kMinTextSize, kMaxTextSize, 2, text_size_combo_);
-  size_validator->setNotation(QDoubleValidator::StandardNotation);
-  text_size_combo_->setValidator(nullptr);  // "pt" 접미가 붙은 표시 문자열도 허용 — 파싱 때 검사
-  (void)size_validator;
-  text_size_combo_->setMinimumContentsLength(6);
-  text_size_combo_->setCurrentIndex(5);  // 24pt
-  connect(text_size_combo_, &QComboBox::currentIndexChanged, this, [this](int index) {
-    if (index < 0 || syncing_text_size_) return;
-    set_text_size(text_size_combo_->itemData(index).toDouble());
-  });
-  connect(text_size_combo_->lineEdit(), &QLineEdit::editingFinished, this, [this] {
-    if (syncing_text_size_) return;
-    if (const auto typed = parse_text_size(text_size_combo_->currentText())) {
-      set_text_size(*typed);
-    } else {
-      update_property_buttons();  // 못 읽으면 현재 값으로 되돌린다
-    }
-  });
-  annotation_toolbar_->addWidget(text_size_combo_);
-  update_property_buttons();
-  annotation_toolbar_->addSeparator();
-  delete_annotation_action_ = annotation_toolbar_->addAction(
-      design::glyph_icon(design::Glyph::kDelete), tr("Delete Annotation"), this,
-      [this] { delete_selected_annotation(); });
+  delete_annotation_action_ =
+      menu->addAction(design::glyph_icon(design::Glyph::kDelete), tr("Delete Annotation"), this,
+                      [this] { delete_selected_annotation(); });
   delete_annotation_action_->setStatusTip(tr("Delete the selected annotation (Delete)"));
   name_action(delete_annotation_action_, "delete_annotation");
   delete_annotation_action_->setEnabled(false);
-  menu->addAction(delete_annotation_action_);
   // 서식 스포이트 (#319): 주석의 색·불투명도·두께를 다른 주석으로
   copy_style_action_ =
       menu->addAction(tr("Copy S&tyle"), this, [this] { copy_annotation_style(); });
@@ -1760,16 +1683,14 @@ void MainWindow::build_annotation_ui() {
   paste_style_action_->setEnabled(false);
   menu->addSeparator();
   // 리댁션 (#207): 표시 → 적용
-  annotation_toolbar_->addSeparator();
-  apply_redactions_action_ = annotation_toolbar_->addAction(
-      design::glyph_icon(design::Glyph::kApplyRedaction), tr("Apply Redactions…"), this,
-      [this] { on_apply_redactions(); });
+  apply_redactions_action_ =
+      menu->addAction(design::glyph_icon(design::Glyph::kApplyRedaction), tr("Apply Redactions…"),
+                      this, [this] { on_apply_redactions(); });
   apply_redactions_action_->setObjectName(QStringLiteral("apply_redactions"));
   apply_redactions_action_->setStatusTip(
       tr("Remove the text and images under the redaction marks from the document"));
   set_hint(apply_redactions_action_, apply_redactions_action_->statusTip());
   apply_redactions_action_->setEnabled(false);
-  menu->addAction(apply_redactions_action_);
   clear_redaction_marks_action_ =
       menu->addAction(tr("Clear Redaction Marks"), this, [this] { on_clear_redaction_marks(); });
   clear_redaction_marks_action_->setObjectName(QStringLiteral("clear_redaction_marks"));
@@ -1777,7 +1698,6 @@ void MainWindow::build_annotation_ui() {
   clear_redaction_marks_action_->setEnabled(false);
   connect(view_, &DocumentView::redaction_marks_changed, this,
           &MainWindow::on_redaction_marks_changed);
-  toolbar_entries_ = annotation_toolbar_->actions();  // 작업 공간이 이 순서로 다시 넣는다
   menu->addSeparator();
   const engine::AnnotationKind kinds[3] = {engine::AnnotationKind::kHighlight,
                                            engine::AnnotationKind::kUnderline,
@@ -1799,10 +1719,21 @@ void MainWindow::build_annotation_ui() {
                            : i == 1 ? design::Glyph::kUnderline
                                     : design::Glyph::kStrikeOut));
   }
-  // 선택 옆 도구 막대 (UX 계획 4단계): 글자 선택 → 마크업·복사, 주석 선택 → 색·삭제
+  build_tool_strip();
+  // 선택 막대·속성 패널·오른쪽 클릭 메뉴의 색 ▾·글자 크기 ▾ — 동작 이름이 있는 하위 메뉴
   selection_color_action_ = new QAction(tr("Annotation color"), this);
   selection_color_action_->setObjectName(QStringLiteral("selection_color"));
-  selection_color_action_->setMenu(color_button_->menu());
+  selection_color_action_->setMenu(color_menu_);
+  auto* size_menu = new QMenu(this);
+  for (int i = 0; i < text_size_combo_->count(); ++i) {
+    const double size = text_size_combo_->itemData(i).toDouble();
+    QAction* a = size_menu->addAction(text_size_combo_->itemText(i));
+    a->setData(size);
+    connect(a, &QAction::triggered, this, [this, size] { set_text_size(size); });
+  }
+  selection_size_action_ = new QAction(tr("Text size"), this);
+  selection_size_action_->setObjectName(QStringLiteral("selection_text_size"));
+  selection_size_action_->setMenu(size_menu);
   edit_note_action_ = new QAction(tr("Edit Note..."), this);
   edit_note_action_->setObjectName(QStringLiteral("edit_note"));
   connect(edit_note_action_, &QAction::triggered, this, [this] {
@@ -1833,10 +1764,76 @@ void MainWindow::build_annotation_ui() {
           &MainWindow::schedule_selection_toolbar);
   connect(view_, &DocumentView::zoom_changed, this, &MainWindow::schedule_selection_toolbar);
   connect(view_, &DocumentView::tool_changed, this, &MainWindow::schedule_selection_toolbar);
+  connect(view_, &DocumentView::text_box_selected, this, &MainWindow::schedule_selection_toolbar);
+  connect(view_, &DocumentView::text_box_reselected, this, &MainWindow::schedule_selection_toolbar);
+  connect(view_, &DocumentView::text_line_selected, this, &MainWindow::schedule_selection_toolbar);
+  // 스크롤·편집 중에는 숨겼다가 멈추면 다시 띄운다 (시안)
   connect(view_->verticalScrollBar(), &QScrollBar::valueChanged, this,
-          &MainWindow::update_selection_toolbar);
+          &MainWindow::schedule_selection_toolbar);
   connect(view_->horizontalScrollBar(), &QScrollBar::valueChanged, this,
-          &MainWindow::update_selection_toolbar);
+          &MainWindow::schedule_selection_toolbar);
+  connect(edit_, &EditController::state_changed, this, &MainWindow::schedule_selection_toolbar);
+}
+
+// 탭별 도구 줄 (#330): 문서 viewport 위 가운데. 보일지·자리는 place_tool_strip 이 정한다
+void MainWindow::build_tool_strip() {
+  ToolStripActions actions;
+  std::copy(std::begin(tool_actions_), std::end(tool_actions_), actions.tools.begin());
+  actions.apply_redactions = apply_redactions_action_;
+  actions.color = color_menu_;
+  actions.width = width_menu_;
+  actions.opacity = opacity_menu_;
+  tool_strip_ = new ToolStrip(actions, view_->viewport());
+  connect(tool_strip_, &ToolStrip::color_picked, this,
+          [this](const engine::Color& color) { set_annotation_color(color); });
+  connect(view_, &DocumentView::tool_changed, this, [this](AnnotationTool tool) {
+    tool_strip_->set_tool(tool);
+    place_tool_strip();  // 텍스트 도구면 글자 크기 칸이 더해진다
+  });
+  update_color_icon();
+  // 텍스트 크기 (텍스트 도구 전용)
+  text_size_combo_ = tool_strip_->text_size_combo();
+  for (int pt : {8, 10, 12, 14, 18, 24, 36, 48, 72})
+    text_size_combo_->addItem(tr("%1 pt").arg(pt), pt);
+  // 직접 입력 (#141): 목록에 없는 크기(10.5pt 등)도 넣을 수 있다. 입력은 "12.5" 또는 "12.5 pt" —
+  // 검사는 parse_text_size
+  text_size_combo_->setEditable(true);
+  text_size_combo_->setInsertPolicy(QComboBox::NoInsert);
+  text_size_combo_->setMinimumContentsLength(6);
+  text_size_combo_->setCurrentIndex(5);  // 24pt
+  connect(text_size_combo_, &QComboBox::currentIndexChanged, this, [this](int index) {
+    if (index < 0 || syncing_text_size_) return;
+    set_text_size(text_size_combo_->itemData(index).toDouble());
+  });
+  connect(text_size_combo_->lineEdit(), &QLineEdit::editingFinished, this, [this] {
+    if (syncing_text_size_) return;
+    if (const auto typed = parse_text_size(text_size_combo_->currentText())) {
+      set_text_size(*typed);
+    } else {
+      update_property_buttons();  // 못 읽으면 현재 값으로 되돌린다
+    }
+  });
+  update_property_buttons();
+}
+
+void MainWindow::place_tool_strip() {
+  if (tool_strip_ == nullptr) return;
+  const bool wanted = tool_strip_->mode() != ToolStrip::Mode::kNone && session_.has_document() &&
+                      view_->has_document() && !page_organizer_visible() && !reading_mode_;
+  const design::ShellMetrics& m = design::current().shell_metrics;
+  const int width = view_->viewport()->width();
+  if (!wanted || !tool_strip_->fit(width - 2 * design::space::kXs)) {
+    tool_strip_->hide();
+    view_->set_top_inset(0);
+    return;
+  }
+  const QSize size = tool_strip_->sizeHint();
+  const int shadow = tool_strip_->shadow_extent();
+  tool_strip_->setGeometry((width - size.width()) / 2, m.tool_strip_margin - shadow, size.width(),
+                           size.height());
+  tool_strip_->show();
+  tool_strip_->raise();
+  view_->set_top_inset(m.tool_strip_margin + size.height() - 2 * shadow);
 }
 
 void MainWindow::schedule_selection_toolbar() {
@@ -1855,7 +1852,7 @@ void MainWindow::show_undo_notice(const QString& text,
 void MainWindow::update_properties_panel() {
   if (properties_panel_ == nullptr) return;
   if (const auto annot = view_->selected_annotation()) {
-    selection_color_action_->setIcon(color_button_->icon());
+    selection_color_action_->setIcon(color_icon(annotation_color_));
     edit_note_action_->setEnabled(annotation_edits_allowed_ &&
                                   annot->kind == engine::AnnotationKind::kText);
     properties_panel_->show_annotation(view_->selected_annotation_page(), *annot);
@@ -1868,7 +1865,9 @@ void MainWindow::update_properties_panel() {
 void MainWindow::update_selection_toolbar() {
   update_properties_panel();
   if (selection_toolbar_ == nullptr) return;
-  if (reading_mode_) {  // 읽기 모드: 떠 있는 도구를 숨긴다 (#326)
+  // 읽기 모드(#326)·편집 실행 중·오른쪽 클릭 메뉴가 열린 동안에는 띄우지 않는다. 편집이 끝나면
+  // state_changed 가 다시 부른다
+  if (reading_mode_ || edit_->busy() || context_menu_open_ || page_organizer_visible()) {
     selection_toolbar_->hide();
     return;
   }
@@ -1878,28 +1877,98 @@ void MainWindow::update_selection_toolbar() {
     return;
   }
   QRectF anchor;
-  QList<QAction*> actions;
+  SelectionTarget target = SelectionTarget::kNone;
+  std::optional<engine::Color> color;
+  double text_size = 0.0;
   const auto add_rect = [&](int page, const onpdf::Rect& r) {
     const QPointF a = view_->page_point_to_viewport(page, {r.x, r.y});
     const QPointF b = view_->page_point_to_viewport(page, {r.x + r.w, r.y + r.h});
     anchor = anchor.united(QRectF(a, b).normalized());
   };
   if (view_->has_selection()) {
+    target = SelectionTarget::kGlyphs;
     for (const auto& [page, rects] : view_->selection_markup_items())
       for (const onpdf::Rect& r : rects) add_rect(page, r);
-    actions = {markup_selection_actions_[0], markup_selection_actions_[1],
-               markup_selection_actions_[2], copy_action_};
   } else if (const auto annot = view_->selected_annotation()) {
+    target = has_border_width(annot->kind) ? SelectionTarget::kShape : SelectionTarget::kMarkup;
     add_rect(view_->selected_annotation_page(), annot->rect);
-    selection_color_action_->setIcon(color_button_->icon());
-    actions = {selection_color_action_, delete_annotation_action_};
+    if (annot->has_color) color = annot->color;
+  } else if (const auto line = view_->selected_line();
+             line && line->info.editable && session_.handle().info().signature_count == 0) {
+    target = SelectionTarget::kText;
+    const bool paragraph = line->paragraph && line->info.paragraph != nullptr;
+    add_rect(line->page, paragraph ? line->info.paragraph->bbox : line->info.bbox);
+    text_size = line->info.font_size;
+    color = paragraph ? line->info.paragraph->color : line->info.color;
+  } else if (const auto object = view_->selected_object()) {
+    add_rect(object->page, object->bbox);
+    if (object->kind == engine::ObjectKind::kText) {
+      target = SelectionTarget::kText;
+      text_size = object->font_size;
+      color = object->color;
+    } else {
+      target =
+          view_->selected_object_locked() ? SelectionTarget::kLockedImage : SelectionTarget::kImage;
+    }
   }
-  if (actions.isEmpty() || anchor.isEmpty()) {
+  const bool text_target = target == SelectionTarget::kText;
+  selection_color_action_->setEnabled(text_target ? content_edits_allowed_
+                                                  : annotation_edits_allowed_);
+  selection_size_action_->setEnabled(content_edits_allowed_);
+  QList<SelectionButton> buttons;
+  for (const SelectionEntry& entry : selection_layout(target)) {
+    SelectionButton b{entry, nullptr, QString(), std::nullopt};
+    switch (entry.item) {
+      case SelectionItem::kHighlight:
+        b.action = markup_selection_actions_[0];
+        b.text = tr("Highlight");
+        break;
+      case SelectionItem::kUnderline:
+        b.action = markup_selection_actions_[1];
+        b.text = tr("Underline");
+        break;
+      case SelectionItem::kStrikeOut:
+        b.action = markup_selection_actions_[2];
+        b.text = tr("Strikeout");
+        break;
+      case SelectionItem::kCopy:
+        b.action = copy_action_;
+        b.text = tr("Copy");
+        break;
+      case SelectionItem::kTextSize:
+        b.action = selection_size_action_;
+        b.text = tr("%1 pt").arg(QString::number(text_size, 'g', 4));
+        break;
+      case SelectionItem::kColor:
+        b.action = selection_color_action_;
+        b.text = tr("Color");
+        b.swatch = color;
+        break;
+      case SelectionItem::kCompare:
+        b.action = compare_action_;
+        b.text = tr("Before/After");
+        break;
+      case SelectionItem::kWidth:
+        b.action = width_menu_->menuAction();
+        b.text = tr("Width");
+        break;
+      case SelectionItem::kOpacity:
+        b.action = opacity_menu_->menuAction();
+        b.text = tr("Opacity");
+        break;
+      case SelectionItem::kDelete:
+        b.action = delete_annotation_action_;
+        b.text = tr("Delete");
+        break;
+    }
+    buttons.push_back(b);
+  }
+  if (buttons.isEmpty() || anchor.isEmpty()) {
     selection_toolbar_->hide();
     return;
   }
-  selection_toolbar_->set_actions(actions);
-  selection_toolbar_->show_near(anchor.toAlignedRect());
+  selection_toolbar_->set_buttons(buttons);
+  selection_toolbar_->show_near(anchor.toAlignedRect(), view_->top_inset());
 }
 
 QAction* MainWindow::tool_action(AnnotationTool tool) const {
@@ -1907,8 +1976,7 @@ QAction* MainWindow::tool_action(AnnotationTool tool) const {
 }
 
 void MainWindow::update_color_icon() {
-  color_button_->setIcon(color_icon(annotation_color_));
-  color_button_->setText(tr("Color"));
+  if (tool_strip_ != nullptr) tool_strip_->set_colors(annotation_color_, text_color_);
 }
 
 void MainWindow::update_property_buttons() {
@@ -1919,18 +1987,21 @@ void MainWindow::update_property_buttons() {
     const double shown = line ? line->info.font_size : selected ? selected->font_size : text_size_;
     show_text_size(shown);
   }
-  if (width_button_ == nullptr || opacity_button_ == nullptr) return;
+  if (tool_strip_ == nullptr) return;
+  design::ShellButton* const width = tool_strip_->width_button();
+  design::ShellButton* const opacity = tool_strip_->opacity_button();
   // 선택이 있으면 그 주석의 값, 없으면 새 도형·펜의 기본값
   if (auto selected = view_->selected_annotation(); selected) {
     const bool unknown = selected->has_bs && !selected->has_border;  // /BS /W 는 읽을 수 없다
-    width_button_->setText(has_border_width(selected->kind) && !unknown
-                               ? width_text(selected->has_border ? selected->border_width : 1.0)
-                               : tr("Width"));
-    opacity_button_->setText(opacity_text(selected->opacity));
+    width->setText(has_border_width(selected->kind) && !unknown
+                       ? width_text(selected->has_border ? selected->border_width : 1.0)
+                       : tr("Width"));
+    opacity->setText(opacity_text(selected->opacity));
   } else {
-    width_button_->setText(width_text(shape_border_width_));
-    opacity_button_->setText(opacity_text(shape_alpha_ / 255.0));
+    width->setText(width_text(shape_border_width_));
+    opacity->setText(opacity_text(shape_alpha_ / 255.0));
   }
+  place_tool_strip();  // 값의 글 폭이 바뀌었을 수 있다
 }
 
 void MainWindow::set_annotation_border_width(double width) {
@@ -3164,12 +3235,15 @@ void MainWindow::set_work_tab(WorkTab tab) {
     settings_->set_work_tab(QLatin1String(ids[static_cast<int>(tab)]));
   }
   show_page_organizer(tab == WorkTab::kPages);
-  if (tab == WorkTab::kPages) {
-    if (annotation_toolbar_ != nullptr) annotation_toolbar_->hide();
-  } else {
-    set_workspace(tab == WorkTab::kView       ? Workspace::kRead
-                  : tab == WorkTab::kAnnotate ? Workspace::kReview
-                                              : Workspace::kEdit);
+  if (tab != WorkTab::kPages) {
+    const ToolStrip::Mode mode = tab == WorkTab::kView       ? ToolStrip::Mode::kNone
+                                 : tab == WorkTab::kAnnotate ? ToolStrip::Mode::kAnnotate
+                                                             : ToolStrip::Mode::kEdit;
+    // 지금 도구가 이 탭에 없으면 선택 도구로
+    const AnnotationTool tool = view_->tool();
+    if (tool != AnnotationTool::kSelect && !ToolStrip::offers(mode, tool))
+      tool_actions_[0]->trigger();
+    tool_strip_->set_mode(mode);
   }
   if (QAction* a = work_tab_actions_[static_cast<int>(tab)]; a != nullptr && !a->isChecked())
     a->setChecked(true);
@@ -3179,6 +3253,8 @@ void MainWindow::set_work_tab(WorkTab tab) {
   if (status_strip_ != nullptr) status_strip_->set_work_tab(tab);
   update_page_selection_status();
   place_view_bar();
+  place_tool_strip();
+  schedule_selection_toolbar();
 }
 
 // ---------------------------------------------------------------- 탭별 왼쪽 패널 (#326)
@@ -3263,6 +3339,7 @@ void MainWindow::set_reading_mode(bool on) {
   }
   update_selection_toolbar();
   place_view_bar();
+  place_tool_strip();
 }
 
 void MainWindow::place_view_bar() {
@@ -3272,14 +3349,10 @@ void MainWindow::place_view_bar() {
   const design::ShellMetrics& m = design::current().shell_metrics;
   const QSize viewport = view_->viewport()->size();
   // 좁으면 단계적으로 줄이고, 그래도 안 들어가면 숨긴다
-  int level = 0;
-  const int room = viewport.width() - 2 * design::space::kS;
-  while (level < ViewControlBar::kMaxLevel && view_bar_->required_width(level) > room) ++level;
-  if (!wanted || view_bar_->required_width(level) > room) {
+  if (!wanted || !view_bar_->fit(viewport.width() - 2 * design::space::kS)) {
     view_bar_->hide();
     return;
   }
-  view_bar_->set_level(level);
   const QSize size = view_bar_->sizeHint();
   const int margin =
       std::min(m.float_bar_margin, std::max(0, viewport.height() - size.height()) / 2);
@@ -3287,49 +3360,6 @@ void MainWindow::place_view_bar() {
                          viewport.height() - size.height() - margin, size.width(), size.height());
   view_bar_->show();
   view_bar_->raise();
-}
-
-void MainWindow::set_workspace(Workspace w) {
-  workspace_ = w;
-  if (annotation_toolbar_ == nullptr) return;
-  // 도구별로 보일 작업 공간
-  const auto tool_shown = [w](AnnotationTool tool) {
-    switch (w) {
-      case Workspace::kRead:
-        return false;
-      case Workspace::kReview:
-        return tool != AnnotationTool::kText && tool != AnnotationTool::kImage &&
-               tool != AnnotationTool::kRedact;
-      case Workspace::kEdit:
-        return tool == AnnotationTool::kSelect || tool == AnnotationTool::kText ||
-               tool == AnnotationTool::kImage || tool == AnnotationTool::kRedact;
-    }
-    return true;
-  };
-  const auto entry_shown = [&](QAction* a) {
-    for (int i = 0; i < kAnnotationToolCount; ++i)
-      if (a == tool_actions_[i]) return tool_shown(static_cast<AnnotationTool>(i));
-    if (a == apply_redactions_action_) return w == Workspace::kEdit;
-    if (a == delete_annotation_action_) return w == Workspace::kReview;
-    return w != Workspace::kRead;  // 색·두께·불투명도·글자 크기
-  };
-  for (QAction* a : toolbar_entries_) annotation_toolbar_->removeAction(a);
-  QAction* pending_separator = nullptr;
-  bool any = false;
-  for (QAction* a : toolbar_entries_) {
-    if (a->isSeparator()) {
-      if (any) pending_separator = a;  // 다음에 보일 항목이 있을 때만 넣는다
-      continue;
-    }
-    if (!entry_shown(a)) continue;
-    if (pending_separator != nullptr) annotation_toolbar_->addAction(pending_separator);
-    pending_separator = nullptr;
-    annotation_toolbar_->addAction(a);
-    any = true;
-  }
-  annotation_toolbar_->setVisible(any);
-  // 지금 도구가 이 작업 공간에 없으면 선택 도구로
-  if (!tool_shown(view_->tool()) && tool_actions_[0] != nullptr) tool_actions_[0]->trigger();
 }
 
 void MainWindow::update_tool_state(AnnotationTool tool) {
@@ -3385,11 +3415,15 @@ bool MainWindow::delete_selected_annotation() {
   if (!selected)
     return delete_selected_text_box();  // 툴바 "주석 삭제" 는 선택한 텍스트 상자에도 동작한다
   if (!delete_annotation_action_->isEnabled()) return false;
-  if (!warn_signature_once()) return false;
-  const int page = view_->selected_annotation_page();
-  auto command = std::make_shared<edit::RemoveAnnotationCommand>(page, selected->id);
-  if (!edit_->run(command)) return false;
+  if (!delete_annotation(view_->selected_annotation_page(), selected->id)) return false;
   view_->clear_annotation_selection();  // 거절되면 선택을 남긴다
+  return true;
+}
+
+bool MainWindow::delete_annotation(int page, const std::string& id) {
+  if (!annotation_edits_allowed_ || !warn_signature_once()) return false;
+  auto command = std::make_shared<edit::RemoveAnnotationCommand>(page, id);
+  if (!edit_->run(command)) return false;
   show_undo_notice(tr("Deleted the annotation"), command);
   return true;
 }
@@ -4139,7 +4173,7 @@ void MainWindow::populate_view_menu(QMenu* menu,
         shared = markup_selection_actions_[2];
         break;
       case MenuItem::kColor:
-        selection_color_action_->setIcon(color_button_->icon());
+        selection_color_action_->setIcon(color_icon(annotation_color_));
         shared = selection_color_action_;
         break;
       case MenuItem::kOpacity:
@@ -4227,7 +4261,11 @@ void MainWindow::on_view_context_menu(const QPoint& global_pos, int page, onpdf:
   std::optional<std::pair<int, onpdf::Point>> clicked;
   if (page >= 0) clicked = std::make_pair(page, pt);
   populate_view_menu(&menu, clicked);
-  menu.exec(global_pos);
+  {
+    const QScopedValueRollback<bool> guard(context_menu_open_, true);
+    menu.exec(global_pos);
+  }
+  schedule_selection_toolbar();
 }
 
 void MainWindow::on_document_changed(const onpdf::engine::ChangeSet& change) {
@@ -5350,7 +5388,7 @@ void MainWindow::reset_search() {
 
 CommandPalette* MainWindow::open_command_palette() {
   // 열 때마다 새로 모은다: 최근 문서·활성 상태가 바뀌어 있다. 팔레트 자신은 뺀다
-  QList<PaletteCommand> commands = collect_commands(*menuBar(), {annotation_toolbar_});
+  QList<PaletteCommand> commands = collect_commands(*menuBar(), {});
   commands.removeIf(
       [this](const PaletteCommand& c) { return c.action == command_palette_action_; });
   auto* palette = new CommandPalette(std::move(commands), settings_->recent_commands(), this);
@@ -5616,6 +5654,7 @@ void MainWindow::update_view_controls() {
   fit_page_action_->setChecked(has && view_->zoom_mode() == ZoomMode::kFitPage);
   view_bar_->set_zoom(view_->zoom(), has);
   place_view_bar();
+  place_tool_strip();
 }
 
 void MainWindow::set_full_screen(bool on) {
@@ -5675,7 +5714,14 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
   if (view_ != nullptr && watched == view_->viewport() &&
       (event->type() == QEvent::Resize || event->type() == QEvent::Show)) {
     place_view_bar();
+    place_tool_strip();
+    schedule_selection_toolbar();
   }
+  // 고른 것을 끌어 옮기는 동안에는 선택 막대를 숨긴다 — 버튼을 놓으면 타이머가 다시 띄운다 (#330)
+  if (selection_toolbar_ != nullptr && selection_toolbar_->isVisible() &&
+      event->type() == QEvent::MouseMove && watched == view_->viewport() &&
+      static_cast<QMouseEvent*>(event)->buttons() != Qt::NoButton)
+    schedule_selection_toolbar();
   // 읽기 모드: 문서에서 Esc — 도구·선택이 Esc 를 쓸 일이 없을 때만 읽기 모드를 끝낸다
   if (reading_mode_ && watched == view_ && event->type() == QEvent::KeyPress) {
     auto* key = static_cast<QKeyEvent*>(event);
@@ -5756,9 +5802,9 @@ void MainWindow::apply_settings() {
   }
   if (const engine::Color c = settings_->annotation_color(); c != annotation_color_) {
     annotation_color_ = c;
-    if (color_button_ != nullptr) update_color_icon();
   }
   text_color_ = settings_->text_color();
+  update_color_icon();
   if (const double size = settings_->text_size(); size != text_size_) {
     text_size_ = size;
     properties_changed = true;

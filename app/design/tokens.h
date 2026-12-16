@@ -67,23 +67,24 @@ inline constexpr Rgba kInkPreview{200, 0, 120, 200};
 inline constexpr Rgba kRedactionMark{220, 30, 30, 255};  // 리댁션 표시 테두리 (#207)
 inline constexpr Rgba kRedactionCover{0, 0, 0, 255};     // 덮개 기본 색
 // 셸 (Figma "OnPDF UI/UX 제안" 2026-12-15, #323). 상단 바·작업 탭·칩·다크 툴바가 쓴다
-inline constexpr Rgba kShellSurface{255, 255, 255};  // 상단 바·패널 바탕
-inline constexpr Rgba kShellTrack{243, 243, 241};    // #f3f3f1 세그먼트 바탕·검색 칸
-inline constexpr Rgba kShellLine{226, 224, 218};     // #e2e0da 테두리·구분선
-inline constexpr Rgba kShellText{29, 29, 27};        // #1d1d1b
-inline constexpr Rgba kShellMuted{107, 106, 102};    // #6b6a66
-inline constexpr Rgba kBrand{47, 111, 222};          // #2f6fde
-inline constexpr Rgba kBrandText{42, 99, 200};       // #2a63c8 — 글자용 (연파랑 위 4.5:1 보정)
-inline constexpr Rgba kBrandSoft{230, 238, 252};     // #e6eefc
-inline constexpr Rgba kWarnMark{178, 106, 0};        // #b26a00 점·아이콘 (시안 값)
-inline constexpr Rgba kWarnText{160, 95, 0};         // #a05f00 글자용 보정
-inline constexpr Rgba kGoodMark{31, 138, 76};        // #1f8a4c
-inline constexpr Rgba kGoodText{27, 122, 67};        // #1b7a43 글자용 보정
-inline constexpr Rgba kDarkBar{38, 38, 42};          // #26262a 다크 툴바
-inline constexpr Rgba kDarkBarRaised{58, 58, 64};    // #3a3a40 마우스 올림·드롭다운 칸
-inline constexpr Rgba kDarkBarPressed{74, 74, 82};   // #4a4a52 (캡처에서 잰 값)
-inline constexpr Rgba kDarkBarText{242, 242, 240};   // #f2f2f0
-inline constexpr Rgba kDarkBarDivider{85, 85, 92};   // #55555c
+inline constexpr Rgba kShellSurface{255, 255, 255};   // 상단 바·패널 바탕
+inline constexpr Rgba kShellTrack{243, 243, 241};     // #f3f3f1 세그먼트 바탕·검색 칸
+inline constexpr Rgba kShellLine{226, 224, 218};      // #e2e0da 테두리·구분선
+inline constexpr Rgba kShellText{29, 29, 27};         // #1d1d1b
+inline constexpr Rgba kShellMuted{107, 106, 102};     // #6b6a66
+inline constexpr Rgba kBrand{47, 111, 222};           // #2f6fde
+inline constexpr Rgba kBrandText{42, 99, 200};        // #2a63c8 — 글자용 (연파랑 위 4.5:1 보정)
+inline constexpr Rgba kBrandSoft{230, 238, 252};      // #e6eefc
+inline constexpr Rgba kWarnMark{178, 106, 0};         // #b26a00 점·아이콘 (시안 값)
+inline constexpr Rgba kWarnText{160, 95, 0};          // #a05f00 글자용 보정
+inline constexpr Rgba kGoodMark{31, 138, 76};         // #1f8a4c
+inline constexpr Rgba kGoodText{27, 122, 67};         // #1b7a43 글자용 보정
+inline constexpr Rgba kDarkBar{38, 38, 42};           // #26262a 다크 툴바
+inline constexpr Rgba kDarkBarRaised{58, 58, 64};     // #3a3a40 마우스 올림·드롭다운 칸
+inline constexpr Rgba kDarkBarPressed{74, 74, 82};    // #4a4a52 (캡처에서 잰 값)
+inline constexpr Rgba kDarkBarText{242, 242, 240};    // #f2f2f0
+inline constexpr Rgba kDarkBarDivider{85, 85, 92};    // #55555c
+inline constexpr Rgba kDarkBarDanger{255, 143, 130};  // #ff8f82 삭제 (#330, 캡처에서 잰 값)
 // 셸 다크 모양 (디자인 리뷰 문서의 다크 팔레트 — 같은 역할)
 inline constexpr Rgba kShellSurfaceDark{30, 30, 28};
 inline constexpr Rgba kShellTrackDark{38, 38, 36};
@@ -332,6 +333,7 @@ struct ShellRoles {
   // 다크 툴바: 모양과 무관하게 같은 값 (늘 어두운 막대)
   Rgba dark_bar, dark_raised, dark_pressed, dark_text, dark_divider;
   Rgba dark_on_bg, dark_on_text;  // 켜짐 = 흰 배경·검은 글자
+  Rgba dark_danger;               // 되돌리기 어려운 동작(삭제)의 글자 (#330)
   double disabled_opacity_tab = 0.40;
   double disabled_opacity_tool = 0.35;
 };
@@ -369,6 +371,7 @@ struct ShellRoles {
   s.dark_divider = kDarkBarDivider;
   s.dark_on_bg = kWhite;
   s.dark_on_text = kShellText;
+  s.dark_danger = kDarkBarDanger;
   return s;
 }
 
@@ -394,7 +397,7 @@ struct SystemColors {
   s.primary_disabled_bg = c.window;
   s.primary_disabled_text = c.disabled_text;
   s.dark_bar = s.dark_raised = s.dark_pressed = c.window;
-  s.dark_text = c.window_text;
+  s.dark_text = s.dark_danger = c.window_text;
   s.dark_divider = c.mid;
   s.dark_on_bg = c.highlight;
   s.dark_on_text = c.highlighted_text;
@@ -417,11 +420,14 @@ struct ShellMetrics {
   int panel_tab_pad = 8;
   int float_bar_pad = 6, float_bar_gap = 2, float_bar_divider_gap = 6, float_bar_margin = 24;
   int status_bar_height = 30;  // 단계 C
+  // 탭별 도구 줄 (#330, 단계 D): viewport 위 여백, 그림자가 들어갈 둘레, 색 동그라미, 펼침 화살표
+  int tool_strip_margin = 12, tool_strip_shadow = 6, tool_swatch = 18;
+  int swatch_dot = 12, menu_arrow = 6;
   // 명령 팔레트 (#328, 단계 J): 창 크기, 입력 줄 높이, 항목(아이콘 칸·안쪽 여백·목록 둘레), 하단 줄
   int palette_width = 640, palette_height = 394, palette_input_height = 54;
   int palette_row_icon = 28, palette_row_pad = 12, palette_row_pad_y = 7, palette_list_pad = 8;
   int palette_footer_height = 36;
-  int focus_ring = 2;          // 시안: 키보드 포커스 2px 파란 테두리
+  int focus_ring = 2;  // 시안: 키보드 포커스 2px 파란 테두리
   int focus_gap = 1;
 };
 

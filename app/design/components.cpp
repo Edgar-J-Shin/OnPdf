@@ -246,6 +246,12 @@ void paint_glyph(QPainter& painter, const QRectF& rect, Glyph glyph, const QColo
       painter.setBrush(color);
       for (const double x : {5.5, 12.0, 18.5}) painter.drawEllipse(QPointF(x, 12), 0.9, 0.9);
       break;
+    case Glyph::kEraser:  // 기울인 지우개 + 바닥 선
+      painter.drawPath(
+          polygon_path({{8.5, 20}, {3.5, 15}, {14, 4.5}, {20.5, 11}, {11.5, 20}}, true));
+      painter.drawLine(QPointF(8.5, 10), QPointF(15, 16.5));
+      painter.drawLine(QPointF(11.5, 20), QPointF(20.5, 20));
+      break;
     case Glyph::kDelete:  // 휴지통
       painter.drawLine(QPointF(4, 7), QPointF(20, 7));
       painter.drawPath(polygon_path({{9.5, 7}, {9.5, 4.5}, {14.5, 4.5}, {14.5, 7}}, false));

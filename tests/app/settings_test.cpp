@@ -14,6 +14,7 @@
 #include "outline_panel.h"
 #include "settings_dialog.h"
 #include "side_panel.h"
+#include "tool_strip.h"
 #include "ui_dispatcher.h"
 #include <QAction>
 #include <QApplication>
@@ -29,7 +30,6 @@
 #include <QPushButton>
 #include <QSpinBox>
 #include <QTimer>
-#include <QToolButton>
 #include <chrono>
 #include <filesystem>
 #include <gtest/gtest.h>
@@ -203,7 +203,7 @@ TEST_F(SettingsTest, EditDefaultsApplyToWindowAndNewShapes) {
   EXPECT_EQ(w.shape_alpha(), 128);
   EXPECT_EQ(w.annotation_color(), (engine::Color{255, 0, 0, 255}));
   EXPECT_EQ(w.text_size_combo()->currentData().toInt(), 48);
-  EXPECT_TRUE(w.width_button()->text().contains(QStringLiteral("4")));
+  EXPECT_TRUE(w.tool_strip()->width_button()->text().contains(QStringLiteral("4")));
 
   ASSERT_TRUE(open("simple.pdf"));
   w.tool_action(AnnotationTool::kSquare)->trigger();
@@ -221,12 +221,12 @@ TEST_F(SettingsTest, EditDefaultsApplyToWindowAndNewShapes) {
 
 TEST_F(SettingsTest, ToolbarChangesPersist) {
   MainWindow& w = make_window();
-  QAction* eight = action_with_data(w.width_button()->menu(), 8.0);
+  QAction* eight = action_with_data(w.tool_strip()->width_button()->menu(), 8.0);
   ASSERT_NE(eight, nullptr);
   eight->trigger();
   EXPECT_EQ(w.shape_border_width(), 8.0);
   EXPECT_EQ(Settings().border_width(), 8.0);
-  QAction* quarter = action_with_data(w.opacity_button()->menu(), 25);
+  QAction* quarter = action_with_data(w.tool_strip()->opacity_button()->menu(), 25);
   ASSERT_NE(quarter, nullptr);
   quarter->trigger();
   EXPECT_EQ(Settings().opacity_percent(), 25);

@@ -11,6 +11,7 @@
 #include "dialog_helpers.h"
 #include "document_view.h"
 #include "main_window.h"
+#include "selection_toolbar.h"
 #include "ui_dispatcher.h"
 #include <QAction>
 #include <QApplication>
@@ -199,6 +200,18 @@ TEST_F(TextLineToolTest, SizeComboAndPaletteApplyToSelectedLine) {
   EXPECT_EQ(view()->selected_line()->info.id, info.id);
   EXPECT_EQ(window_.text_size_combo()->currentData().toInt(), 18)
       << "콤보는 선택한 줄의 크기를 비춘다";
+  // 선택 막대 (#330): 고칠 수 있는 줄이면 지금 크기·색, 수정할 수 없는 줄에는 뜨지 않는다
+  SelectionToolbar* bar = window_.selection_toolbar();
+  ASSERT_TRUE(spin_until([&] { return bar->isVisible(); }));
+  ASSERT_EQ(bar->buttons().size(), 3);
+  EXPECT_EQ(bar->buttons().at(0).entry.item, SelectionItem::kTextSize);
+  EXPECT_TRUE(bar->buttons().at(0).text.contains(QStringLiteral("18")));
+  EXPECT_EQ(bar->buttons().at(1).swatch, info.color);
+  click(center_of(0, *line_containing(0, QStringLiteral("Invisible OCR layer text"))));
+  test::pump_events(300);
+  EXPECT_FALSE(bar->isVisible());
+  click(center_of(0, info));
+  ASSERT_TRUE(view()->selected_line().has_value());
   window_.set_text_size(36);
   ASSERT_TRUE(spin_until([&] {
     return idle() && view()->text_objects(0) && view()->text_objects(0)->size() == 1 &&

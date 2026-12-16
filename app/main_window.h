@@ -48,7 +48,6 @@ class QPrinter;
 class QToolBar;
 class QActionGroup;
 class QComboBox;
-class QToolButton;
 class QProgressDialog;
 class QSpinBox;
 class QSplitter;
@@ -70,6 +69,7 @@ class AnnotationPanel;
 class SelectionToolbar;
 class PropertiesPanel;
 class UndoNotice;
+class ToolStrip;
 class ViewControlBar;
 
 class MainWindow : public QMainWindow {
@@ -141,9 +141,6 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] bool compact_menu() const noexcept { return compact_menu_; }
   // "⋯"·Alt 가 띄우는 메뉴 (최상위 메뉴들을 하위 메뉴로). 떠 있는 동안만 유효
   [[nodiscard]] QMenu* more_menu() const noexcept { return more_menu_; }
-  // 도구 줄에 보일 도구 묶음 (작업 탭이 고른다): 보기 = kRead, 주석 = kReview, 편집 = kEdit
-  enum class Workspace { kRead, kReview, kEdit };
-  [[nodiscard]] Workspace workspace() const noexcept { return workspace_; }
   [[nodiscard]] ViewControlBar* view_control_bar() const noexcept { return view_bar_; }
   [[nodiscard]] StartPage* start_page() const noexcept { return start_page_; }
   [[nodiscard]] QAction* print_action() const noexcept { return print_action_; }
@@ -178,11 +175,8 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] QAction* delete_annotation_action() const noexcept {
     return delete_annotation_action_;
   }
-  [[nodiscard]] QToolBar* annotation_toolbar() const noexcept { return annotation_toolbar_; }
+  [[nodiscard]] ToolStrip* tool_strip() const noexcept { return tool_strip_; }
   [[nodiscard]] engine::Color annotation_color() const noexcept { return annotation_color_; }
-  [[nodiscard]] QToolButton* color_button() const noexcept { return color_button_; }
-  [[nodiscard]] QToolButton* width_button() const noexcept { return width_button_; }
-  [[nodiscard]] QToolButton* opacity_button() const noexcept { return opacity_button_; }
   [[nodiscard]] double shape_border_width() const noexcept {
     return shape_border_width_;
   }  // 새 도형·펜 두께
@@ -214,6 +208,7 @@ class MainWindow : public QMainWindow {
   void set_annotation_opacity(std::uint8_t alpha);
   bool add_markup_from_selection(engine::AnnotationKind kind);
   bool delete_selected_annotation();
+  bool delete_annotation(int page, const std::string& id);  // 실행 취소 안내까지 (지우개와 공용)
   // 서식 스포이트 (#319): 고른 주석의 색·불투명도·두께를 복사해 두었다가 다른 주석에 한 단계로
   // 입힌다
   bool copy_annotation_style();
@@ -323,7 +318,6 @@ class MainWindow : public QMainWindow {
 
  private:
   void build_menus();
-  void set_workspace(Workspace w);    // 도구 줄 항목 거르기 (set_work_tab 이 부른다)
   void show_page_organizer(bool on);  // 쪽 정리 격자 ↔ 문서 보기 (set_work_tab 이 부른다)
   void set_compact_menu(bool on);
   void attach_menu_actions(QMenu* menu);  // 숨긴 메뉴 막대의 단축키가 듣도록 동작을 창에 붙인다
@@ -346,7 +340,9 @@ class MainWindow : public QMainWindow {
   void on_search_closed();
   void update_search_status();
   void refresh_search_results();  // 결과 목록을 세션에서 다시 읽는다 (스로틀 타이머·즉시)
-  void place_view_bar();          // 보기 플로팅 바: 보일지·단계·자리 (#326)
+  void build_tool_strip();
+  void place_tool_strip();  // 탭별 도구 줄: 보일지·단계·자리 (#330)
+  void place_view_bar();    // 보기 플로팅 바: 보일지·단계·자리 (#326)
   // 탭별 왼쪽 패널 기억 (#326)
   struct PanelState {
     bool visible = true;
@@ -633,8 +629,10 @@ class MainWindow : public QMainWindow {
   QAction* edit_note_action_ = nullptr;
   UndoNotice* undo_notice_ = nullptr;  // 지운 뒤 5초 "실행 취소" 안내 (UX 5단계)
   std::weak_ptr<const edit::Command> undo_notice_command_;  // 안내가 되돌릴 Command
-  SelectionToolbar* selection_toolbar_ = nullptr;  // 선택 옆 도구 막대 (UX 4단계)
-  QAction* selection_color_action_ = nullptr;  // 그 막대의 주석 색 ▾ (색 버튼과 같은 메뉴)
+  SelectionToolbar* selection_toolbar_ = nullptr;           // 선택 옆 도구 막대 (UX 4단계)
+  QAction* selection_color_action_ = nullptr;               // 그 막대의 색 ▾ (주석 메뉴의 색 목록)
+  QAction* selection_size_action_ = nullptr;                // 그 막대의 글자 크기 ▾
+  bool context_menu_open_ = false;
   QTimer* selection_toolbar_timer_ = nullptr;
   QLabel* tool_label_ = nullptr;  // 선택 외 도구를 쓰는 중이면 그 이름 (UX 개선 계획 3단계)
   QLabel* font_notice_label_ = nullptr;
@@ -668,8 +666,6 @@ class MainWindow : public QMainWindow {
   QAction* full_screen_action_ = nullptr;
   QAction* two_page_action_ = nullptr;
   QAction* dark_paper_action_ = nullptr;
-  QList<QAction*> toolbar_entries_;  // 주석 도구 막대의 원래 순서 (작업 공간이 고른 것만 다시 넣는다)
-  Workspace workspace_ = Workspace::kRead;
   ViewControlBar* view_bar_ = nullptr;
   StartPage* start_page_ = nullptr;
   bool maximized_before_full_screen_ = false;
@@ -734,17 +730,15 @@ class MainWindow : public QMainWindow {
   engine::OutputSecurity pending_merge_security_;  // (#195) 재시도도 같은 결과 보안
   int merge_password_attempts_ = 0;
   std::map<std::string, QStringList>
-      merge_password_alternates_;  // 입력 경로(UTF-8) → 암호가 틀리면 시도할 다음 후보 (#204)
-  QToolBar* annotation_toolbar_ = nullptr;
+      merge_password_alternates_;    // 입력 경로(UTF-8) → 암호가 틀리면 시도할 다음 후보 (#204)
+  ToolStrip* tool_strip_ = nullptr;  // 탭별 떠 있는 도구 줄 (#330)
   QActionGroup* tool_group_ = nullptr;
   QAction* tool_actions_[kAnnotationToolCount] = {};  // AnnotationTool 순서
-  QToolButton* color_button_ = nullptr;
-  QToolButton* width_button_ = nullptr;  // 두께 ▾ (도형·펜)
+  QMenu* color_menu_ = nullptr;
   QMenu* width_menu_ = nullptr;
   QMenu* opacity_menu_ = nullptr;
   bool selection_status_shown_ =
       false;  // 상태 표시줄이 선택 정보를 보이는 중 — 해제 때 그것만 지운다 (안내 문구는 남긴다)
-  QToolButton* opacity_button_ = nullptr;  // 불투명도 ▾
   double shape_border_width_ = 2.0;
   std::uint8_t shape_alpha_ = 255;
   std::shared_ptr<const edit::FontFace> text_font_;  // 새 텍스트 글꼴 (불변, Command 와 공유)
@@ -757,7 +751,7 @@ class MainWindow : public QMainWindow {
       fallback_cache_;                              // "경로#면" → 글꼴, 최근 8개
   std::weak_ptr<edit::Command> pending_line_edit_;  // 실행 중인 줄 수정 Command (#65)
   QString pending_font_notice_;  // 다시 선택되면 상태 막대 영구 칸에 (UX 계획 5번)
-  QString pending_line_notice_;                     // 새 상자가 선택된 뒤 보여 줄 안내 (대체 글꼴)
+  QString pending_line_notice_;  // 새 상자가 선택된 뒤 보여 줄 안내 (대체 글꼴)
   QString text_font_path_;
   QComboBox* text_size_combo_ = nullptr;
   double text_size_ = 24.0;

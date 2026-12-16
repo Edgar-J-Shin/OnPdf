@@ -142,6 +142,7 @@ if(ONPDF_BUILD_APP)
     app/command_palette_test.cpp
     app/context_menu_test.cpp
     app/view_control_bar_test.cpp
+    app/selection_layout_test.cpp
     app/start_page_test.cpp
     app/sidebar_test.cpp
     app/print_test.cpp

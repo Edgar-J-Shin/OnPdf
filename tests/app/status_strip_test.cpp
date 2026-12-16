@@ -16,6 +16,7 @@
 #include "properties_panel.h"
 #include "side_panel.h"
 #include "thumbnail_panel.h"
+#include "tool_strip.h"
 #include "ui_dispatcher.h"
 #include "view_control_bar.h"
 #include <QAction>
@@ -26,7 +27,6 @@
 #include <QPalette>
 #include <QSet>
 #include <QStatusBar>
-#include <QToolBar>
 #include <gtest/gtest.h>
 
 namespace onpdf::app {
@@ -226,14 +226,14 @@ TEST_F(StatusStripTest, ReadingModeHidesPanelsAndRestoresThem) {
   ASSERT_TRUE(window_.reading_mode_action()->isEnabled());
   window_.set_work_tab(WorkTab::kAnnotate);
   ASSERT_TRUE(window_.sidebar()->isVisible());
-  ASSERT_TRUE(window_.annotation_toolbar()->isVisible());
+  ASSERT_TRUE(window_.tool_strip()->isVisible());
   QWidget* panel_before = window_.sidebar()->currentWidget();
 
   window_.reading_mode_action()->trigger();
   EXPECT_TRUE(window_.reading_mode());
   EXPECT_EQ(window_.work_tab(), WorkTab::kView);
   EXPECT_FALSE(window_.sidebar()->isVisible());
-  EXPECT_FALSE(window_.annotation_toolbar()->isVisible());
+  EXPECT_FALSE(window_.tool_strip()->isVisible());
   EXPECT_TRUE(window_.top_bar()->isVisible());
   ASSERT_TRUE(spin_until([&] { return bar()->isVisible(); }));
   design::ShellButton* reading = bar()->button_for(window_.reading_mode_action());
@@ -247,7 +247,7 @@ TEST_F(StatusStripTest, ReadingModeHidesPanelsAndRestoresThem) {
   EXPECT_EQ(window_.work_tab(), WorkTab::kAnnotate);
   EXPECT_TRUE(window_.sidebar()->isVisible());
   EXPECT_EQ(window_.sidebar()->currentWidget(), panel_before);
-  EXPECT_TRUE(window_.annotation_toolbar()->isVisible());
+  EXPECT_TRUE(window_.tool_strip()->isVisible());
 
   // Esc 로 끈다 (문서에 포커스, 도구·선택 없음)
   window_.set_reading_mode(true);
