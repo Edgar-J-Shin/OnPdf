@@ -51,6 +51,7 @@ enum class Shortcut {
   kWorkTab2,
   kWorkTab3,
   kWorkTab4,
+  kReadingMode,  // Win: F9   mac: ⌃⌘R — #326
 };
 
 [[nodiscard]] QKeySequence shortcut(Shortcut which, Platform platform = host_platform());

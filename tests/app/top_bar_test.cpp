@@ -10,6 +10,7 @@
 #include "design/shell_widgets.h"
 #include "dialog_helpers.h"
 #include "document_view.h"
+#include "input_helpers.h"
 #include "main_window.h"
 #include "settings.h"
 #include "ui_dispatcher.h"
@@ -35,25 +36,9 @@ using onpdf::test::ScopedTempDir;
 using onpdf::test::spin_until;
 using onpdf::test::testdata;
 
-// Qt Test 모듈 없이: 위젯 가운데를 왼쪽 단추로 누르고 뗀다 / 키를 보낸다
-void click(QWidget* w) {
-  const QPointF pos(w->width() / 2.0, w->height() / 2.0);
-  const QPointF global = w->mapToGlobal(pos);
-  QMouseEvent press(QEvent::MouseButtonPress, pos, global, Qt::LeftButton, Qt::LeftButton,
-                    Qt::NoModifier);
-  QApplication::sendEvent(w, &press);
-  QMouseEvent release(QEvent::MouseButtonRelease, pos, global, Qt::LeftButton, Qt::NoButton,
-                      Qt::NoModifier);
-  QApplication::sendEvent(w, &release);
-}
-void key(QWidget* w, QEvent::Type type, Qt::Key k, Qt::KeyboardModifiers mods = Qt::NoModifier) {
-  QKeyEvent ev(type, k, mods);
-  QApplication::sendEvent(w, &ev);
-}
-void key_click(QWidget* w, Qt::Key k) {
-  key(w, QEvent::KeyPress, k);
-  key(w, QEvent::KeyRelease, k);
-}
+using onpdf::test::click;
+using onpdf::test::key;
+using onpdf::test::key_click;
 
 // ---------------------------------------------------------------- 위젯 단독
 

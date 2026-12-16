@@ -6,24 +6,23 @@
 
 #include "../test_support.h"
 #include "annotation_dialog.h"
+#include "annotation_panel.h"
 #include "dialog_helpers.h"
 #include "document_view.h"
-#include "annotation_panel.h"
 #include "main_window.h"
 #include "properties_panel.h"
 #include "selection_toolbar.h"
+#include "side_panel.h"
 #include "thumbnail_panel.h"
 #include "ui_dispatcher.h"
 #include <QAbstractButton>
 #include <QAction>
 #include <QApplication>
-#include <QTabWidget>
-#include <QTreeWidget>
+#include <QContextMenuEvent>
 #include <QEventLoop>
-#include <QLabel>
 #include <QKeyEvent>
 #include <QKeySequence>
-#include <QContextMenuEvent>
+#include <QLabel>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMouseEvent>
@@ -33,6 +32,7 @@
 #include <QTimer>
 #include <QToolBar>
 #include <QToolButton>
+#include <QTreeWidget>
 #include <algorithm>
 #include <cmath>
 #include <filesystem>

@@ -45,7 +45,6 @@ constexpr const char* kKeySessionAction = "session/last_action";
 constexpr const char* kKeySessionVersion = "session/version";
 constexpr const char* kKeyGeometry = "window/geometry";
 constexpr const char* kKeySplitter = "window/splitter";
-constexpr const char* kKeySidebarVisible = "window/sidebar_visible";
 constexpr const char* kKeyTwoPage = "view/two_page";
 constexpr const char* kKeyWorkspace = "view/workspace";  // 옛 키 (#301) — work_tab 으로 옮긴다
 constexpr const char* kKeyWorkTab = "general/work_tab";
@@ -241,14 +240,6 @@ void Settings::set_sidebar_start(SidebarStart start) {
   write(kKeySidebarStart, QString::fromLatin1(s));
 }
 
-bool Settings::sidebar_visible() const {
-  return read_bool(kKeySidebarVisible, true);
-}
-
-void Settings::set_sidebar_visible(bool visible) {
-  write(kKeySidebarVisible, visible);
-}
-
 QString Settings::work_tab() const {
   const QString s = read_string(kKeyWorkTab, QStringLiteral("view")).toLower();
   for (const char* id : {"view", "annotate", "edit", "pages"})
@@ -258,6 +249,16 @@ QString Settings::work_tab() const {
 
 void Settings::set_work_tab(const QString& id) {
   write(kKeyWorkTab, id);
+}
+
+QString Settings::panel_state(const QString& tab_id) const {
+  const QByteArray key = QByteArrayLiteral("shell/panel_") + tab_id.toLatin1();
+  return read_string(key.constData(), QString());
+}
+
+void Settings::set_panel_state(const QString& tab_id, const QString& state) {
+  const QByteArray key = QByteArrayLiteral("shell/panel_") + tab_id.toLatin1();
+  write(key.constData(), state);
 }
 
 bool Settings::two_page() const {

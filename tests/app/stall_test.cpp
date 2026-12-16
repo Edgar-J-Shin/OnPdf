@@ -9,6 +9,7 @@
 #include "document_view.h"
 #include "main_window.h"
 #include "print_job.h"
+#include "side_panel.h"
 #include "thumbnail_panel.h"
 #include "ui_dispatcher.h"
 #include <QAbstractButton>
@@ -21,7 +22,6 @@
 #include <QPrinter>
 #include <QStatusBar>
 #include <QStringList>
-#include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <algorithm>

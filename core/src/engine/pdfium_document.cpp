@@ -2773,8 +2773,11 @@ Result<view::PageSearchResult> PdfiumDocument::search_page(int page_index,
   std::sort(result.ranges.begin(), result.ranges.end(),
             [](const view::TextRange& a, const view::TextRange& b) { return a.start < b.start; });
   result.rects.reserve(result.ranges.size());
-  for (const view::TextRange& range : result.ranges)
+  result.contexts.reserve(result.ranges.size());
+  for (const view::TextRange& range : result.ranges) {
     result.rects.push_back(index->selection_rects(range));
+    result.contexts.push_back(view::make_hit_context(*index, range));
+  }
   return result;
 }
 

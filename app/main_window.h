@@ -52,7 +52,6 @@ class QToolButton;
 class QProgressDialog;
 class QSpinBox;
 class QSplitter;
-class QTabWidget;
 class QTimer;
 class QVBoxLayout;
 
@@ -62,7 +61,9 @@ class CommandPalette;
 class CompareDialog;
 class DocumentView;
 class OutlinePanel;
-class SearchBar;
+class SearchPanel;
+class SidePanel;
+class StatusStrip;
 class StartPage;
 class ThumbnailPanel;
 class AnnotationPanel;
@@ -85,11 +86,19 @@ class MainWindow : public QMainWindow {
   CommandPalette* open_command_palette();
   // 테스트용 접근자
   [[nodiscard]] DocumentView* document_view() const noexcept { return view_; }
-  [[nodiscard]] SearchBar* search_bar() const noexcept { return search_bar_; }
+  [[nodiscard]] SearchPanel* search_panel() const noexcept { return search_panel_; }
   [[nodiscard]] QString save_state_text() const;
   [[nodiscard]] QString font_notice_text() const;
   [[nodiscard]] const view::SearchSession* search_session() const noexcept { return search_.get(); }
-  [[nodiscard]] QTabWidget* sidebar() const noexcept { return sidebar_; }
+  [[nodiscard]] SidePanel* sidebar() const noexcept { return sidebar_; }
+  [[nodiscard]] StatusStrip* status_strip() const noexcept { return status_strip_; }
+  // 읽기 모드 (#326): 좌·우 패널과 도구를 숨긴 문서 전용 상태. 보기 탭으로 가고, 끄면 돌아온다
+  void set_reading_mode(bool on);
+  [[nodiscard]] bool reading_mode() const noexcept { return reading_mode_; }
+  [[nodiscard]] QAction* reading_mode_action() const noexcept { return reading_mode_action_; }
+  [[nodiscard]] QAction* one_page_action() const noexcept { return one_page_action_; }
+  [[nodiscard]] QAction* zoom_in_action() const noexcept { return zoom_in_action_; }
+  [[nodiscard]] QAction* zoom_out_action() const noexcept { return zoom_out_action_; }
   [[nodiscard]] OutlinePanel* outline_panel() const noexcept { return outline_panel_; }
   [[nodiscard]] ThumbnailPanel* thumbnail_panel() const noexcept { return thumbnail_panel_; }
   [[nodiscard]] AnnotationPanel* annotation_panel() const noexcept { return annotation_panel_; }
@@ -324,6 +333,18 @@ class MainWindow : public QMainWindow {
   void on_find_previous();
   void on_search_closed();
   void update_search_status();
+  void refresh_search_results();  // 결과 목록을 세션에서 다시 읽는다 (스로틀 타이머·즉시)
+  void place_view_bar();          // 보기 플로팅 바: 보일지·단계·자리 (#326)
+  // 탭별 왼쪽 패널 기억 (#326)
+  struct PanelState {
+    bool visible = true;
+    int panel = 0;
+  };
+  void load_panel_states();
+  void store_panel_state();             // 지금 패널 상태를 현재 문서 탭의 기억으로 (+ 설정)
+  void apply_panel_state(WorkTab tab);  // 그 탭의 기억대로 패널을 놓는다
+  void show_sidebar(bool visible);      // 동작 체크 + 표시만 (기억하지 않는다)
+  void update_page_selection_status();  // 페이지 탭 상태 바 "N쪽 · M쪽 선택됨"
   void on_current_page_changed(int page);
   void load_outline(bool switch_tab);  // switch_tab: 목차가 있으면 목차 탭으로 (문서를 열 때만)
   // ---- 쪽 꾸밈 (#260) ----
@@ -604,9 +625,20 @@ class MainWindow : public QMainWindow {
   QAction* select_all_action_ = nullptr;
   QAction* find_next_action_ = nullptr;
   QAction* find_previous_action_ = nullptr;
-  SearchBar* search_bar_ = nullptr;
+  SearchPanel* search_panel_ = nullptr;
+  StatusStrip* status_strip_ = nullptr;
+  QTimer* search_results_timer_ = nullptr;
+  PanelState panel_state_[3];
+  // Ctrl/⌘+F 가 검색 탭으로 바꾸기 전 모습 — Esc 로 돌아간다 (기억에는 넣지 않는다)
+  std::optional<PanelState> search_restore_;
+  bool applying_panel_state_ = false;
+  bool reading_mode_ = false;
+  bool syncing_reading_ = false;
+  WorkTab reading_return_tab_ = WorkTab::kView;
+  QAction* reading_mode_action_ = nullptr;
+  QAction* one_page_action_ = nullptr;
   QSplitter* splitter_ = nullptr;
-  QTabWidget* sidebar_ = nullptr;
+  SidePanel* sidebar_ = nullptr;
   ThumbnailPanel* thumbnail_panel_ = nullptr;
   AnnotationPanel* annotation_panel_ = nullptr;
   OutlinePanel* outline_panel_ = nullptr;

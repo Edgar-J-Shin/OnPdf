@@ -161,6 +161,8 @@ if(ONPDF_BUILD_APP)
     app/render_process_test.cpp
     app/design_test.cpp
     app/top_bar_test.cpp
+    app/side_panel_test.cpp
+    app/status_strip_test.cpp
     app/redaction_tool_test.cpp
     app/outline_edit_test.cpp
     app/page_decorations_test.cpp

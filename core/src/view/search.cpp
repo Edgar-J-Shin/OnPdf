@@ -20,6 +20,48 @@ TextRange map_source_range(const PageTextIndex& index, SourceRange source) {
   return b > a ? TextRange{a, b} : TextRange{};
 }
 
+HitContext make_hit_context(const PageTextIndex& index, TextRange range) {
+  constexpr int kBefore = 30;
+  constexpr int kAfter = 60;
+  const int count = index.char_count();
+  if (range.empty() || range.start < 0 || range.end > count) return {};
+  const int from = std::max(0, range.start - kBefore);
+  const int to = std::min(count, range.end + kAfter);
+  HitContext context;
+  std::string& out = context.text;
+  int match_end = 0;
+  int line = -1;
+  // 공백(제어 문자·줄 경계 포함)은 하나로 접는다. 일치 안의 첫 글자 앞 공백은 일치 밖에 둔다
+  const auto blank = [&out] {
+    if (!out.empty() && out.back() != ' ') out.push_back(' ');
+  };
+  for (int i = from; i < to; ++i) {
+    const int li = index.line_of(i);
+    if (line >= 0 && li != line) blank();
+    line = li;
+    if (i == range.end) match_end = static_cast<int>(out.size());
+    const TextChar& c = index.chars[static_cast<std::size_t>(i)];
+    const char32_t code = c.generated ? U' ' : c.code;
+    const bool is_blank = code <= 0x20 || code == 0x7F || code == 0xA0 || code == 0x3000;
+    if (i == range.start) {
+      if (is_blank) blank();  // 일치가 공백으로 시작하면 그 공백은 일치 밖에 둔다
+      context.match_start = static_cast<int>(out.size());
+      if (is_blank) continue;
+    }
+    if (is_blank) {
+      blank();
+    } else {
+      append_utf8(out, code);
+    }
+  }
+  if (to == range.end) match_end = static_cast<int>(out.size());
+  while (!out.empty() && out.back() == ' ') out.pop_back();
+  match_end = std::min(match_end, static_cast<int>(out.size()));
+  context.match_start = std::min(context.match_start, match_end);
+  context.match_size = match_end - context.match_start;
+  return context;
+}
+
 std::string normalize_query(std::string_view utf8) {
   std::string out;
   out.reserve(utf8.size());
@@ -207,6 +249,7 @@ void SearchSession::on_page_done(int generation, int page, Result<PageSearchResu
     if (total_ + r.ranges.size() > max_hits_) {
       r.ranges.resize(max_hits_ - total_);
       if (r.rects.size() > r.ranges.size()) r.rects.resize(r.ranges.size());
+      if (r.contexts.size() > r.ranges.size()) r.contexts.resize(r.ranges.size());
       truncated_ = true;
     }
     total_ += r.ranges.size();
@@ -268,6 +311,28 @@ std::size_t SearchSession::current_ordinal() const {
     break;
   }
   return n;
+}
+
+bool SearchSession::select(int page, std::size_t index_on_page) {
+  const auto it = results_.find(page);
+  if (it == results_.end() || index_on_page >= it->second.ranges.size()) return false;
+  wrapped_ = false;
+  current_ = SearchHit{page, it->second.ranges[index_on_page]};
+  current_automatic_ = false;
+  if (on_current_changed) on_current_changed();
+  return true;
+}
+
+const std::vector<HitContext>* SearchSession::contexts_on(int page) const {
+  const auto it = results_.find(page);
+  return it == results_.end() ? nullptr : &it->second.contexts;
+}
+
+std::vector<int> SearchSession::pages_with_hits() const {
+  std::vector<int> pages;
+  pages.reserve(results_.size());
+  for (const auto& [page, r] : results_) pages.push_back(page);
+  return pages;
 }
 
 bool SearchSession::next() {
