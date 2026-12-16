@@ -34,6 +34,76 @@ TEST(Search, MapSourceRangeSkipsLineBreaks) {
   EXPECT_EQ(map_source_range(PageTextIndex{}, {0, 3}), (TextRange{}));
 }
 
+// 줄마다 글을 받아 인덱스를 만든다 (UTF-32 글자 하나 = 인덱스 글자 하나)
+PageTextIndex index_of_lines(const std::vector<std::u32string>& lines) {
+  PageTextIndex idx;
+  int at = 0;
+  for (const std::u32string& line : lines) {
+    const int start = at;
+    for (const char32_t code : line) {
+      TextChar c;
+      c.code = code;
+      c.source_index = at;
+      c.box = {at * 10.0, 0, 10, 12};
+      idx.chars.push_back(c);
+      ++at;
+    }
+    idx.lines.push_back({{start, at}, {start * 10.0, 0, (at - start) * 10.0, 12}});
+  }
+  return idx;
+}
+
+std::string matched(const HitContext& c) {
+  return c.text.substr(static_cast<std::size_t>(c.match_start),
+                       static_cast<std::size_t>(c.match_size));
+}
+
+TEST(Search, HitContextMarksTheMatchInsideOneLine) {
+  const PageTextIndex idx = index_of_lines({U"The quick brown fox", U"jumps over the lazy dog"});
+  // "brown" = [10, 15)
+  HitContext c = make_hit_context(idx, {10, 15});
+  EXPECT_EQ(c.text, "The quick brown fox jumps over the lazy dog");  // 줄 경계는 공백
+  EXPECT_EQ(matched(c), "brown");
+  // 줄 첫머리의 결과: 앞 줄과 붙지 않는다
+  c = make_hit_context(idx, {19, 24});
+  EXPECT_EQ(matched(c), "jumps");
+  EXPECT_EQ(c.text.substr(0, static_cast<std::size_t>(c.match_start)), "The quick brown fox ");
+  // 줄에 걸친 결과: 가운데 줄 경계가 공백 하나
+  c = make_hit_context(idx, {16, 24});
+  EXPECT_EQ(matched(c), "fox jumps");
+  // 쪽 처음·끝
+  EXPECT_EQ(matched(make_hit_context(idx, {0, 3})), "The");
+  c = make_hit_context(idx, {39, 42});
+  EXPECT_EQ(matched(c), "dog");
+  EXPECT_EQ(c.match_start + c.match_size, static_cast<int>(c.text.size()));
+}
+
+TEST(Search, HitContextKeepsHangulWholeAndLimitsLength) {
+  std::u32string before(50, U'가');
+  std::u32string after(100, U'다');
+  const PageTextIndex idx = index_of_lines({before + U"계약서" + after});
+  const HitContext c = make_hit_context(idx, {50, 53});
+  EXPECT_EQ(matched(c), "계약서");
+  // 앞 30 글자·뒤 60 글자 (한글 3바이트)
+  EXPECT_EQ(c.match_start, 30 * 3);
+  EXPECT_EQ(static_cast<int>(c.text.size()), (30 + 3 + 60) * 3);
+}
+
+TEST(Search, HitContextFoldsBlanksAndRejectsBadRanges) {
+  const PageTextIndex idx = index_of_lines({U"a \t  b\u00A0\u3000c"});
+  const HitContext c = make_hit_context(idx, {5, 6});  // "b"
+  EXPECT_EQ(c.text, "a b c");
+  EXPECT_EQ(matched(c), "b");
+  // 일치가 공백으로 시작해도 앞 낱말과 붙지 않는다
+  const HitContext lead = make_hit_context(idx, {1, 6});  // " \t  b"
+  EXPECT_EQ(lead.text, "a b c");
+  EXPECT_EQ(matched(lead), "b");
+  EXPECT_EQ(make_hit_context(idx, {3, 3}), HitContext{});
+  EXPECT_EQ(make_hit_context(idx, {-1, 2}), HitContext{});
+  EXPECT_EQ(make_hit_context(idx, {0, 99}), HitContext{});
+  EXPECT_EQ(make_hit_context(PageTextIndex{}, {0, 1}), HitContext{});
+}
+
 TEST(Search, NormalizeQuery) {
   EXPECT_EQ(normalize_query("  page  "), "page");
   EXPECT_EQ(normalize_query("a\xC2\xA0"
@@ -72,6 +142,7 @@ class FakeExecutor {
     for (int i = 0; i < hits; ++i) {
       r.ranges.push_back({i * 10, i * 10 + 3});
       r.rects.push_back({Rect{static_cast<double>(i) * 10, 0, 30, 12}});
+      r.contexts.push_back({"p" + std::to_string(page) + " hit " + std::to_string(i), 0, 2});
     }
     p.cb(std::move(r));
   }
@@ -155,6 +226,43 @@ TEST(SearchSession, NextPreviousAndWrapOnlyAfterSearchEnds) {
   EXPECT_EQ(s.rects_on(1)->size(), 2u);
   EXPECT_EQ(s.current_rects().size(), 1u);
   EXPECT_FALSE(s.current_is_automatic());
+}
+
+TEST(SearchSession, SelectPicksAHitFromTheListAndExposesContexts) {
+  FakeExecutor fake;
+  SearchSession s(fake.executor(), 4);
+  int current_changes = 0;
+  s.on_current_changed = [&] { ++current_changes; };
+  s.start("x", {}, 3, 0);
+  fake.complete(0, 2);
+  fake.complete(1, 0);
+  fake.complete(2, 3);
+  EXPECT_EQ(s.pages_with_hits(), (std::vector<int>{0, 2}));
+  ASSERT_NE(s.contexts_on(2), nullptr);
+  ASSERT_EQ(s.contexts_on(2)->size(), s.hits_on(2)->size());
+  EXPECT_EQ((*s.contexts_on(2))[1].text, "p2 hit 1");
+  EXPECT_EQ(s.contexts_on(1), nullptr);
+
+  const int before = current_changes;
+  ASSERT_TRUE(s.select(2, 1));
+  EXPECT_EQ(current_changes, before + 1);
+  EXPECT_EQ(s.current(), (SearchHit{2, {10, 13}}));
+  EXPECT_EQ(s.current_ordinal(), 4u);
+  EXPECT_FALSE(s.current_is_automatic());
+  // 없는 결과
+  EXPECT_FALSE(s.select(2, 3));
+  EXPECT_FALSE(s.select(1, 0));
+  EXPECT_EQ(s.current(), (SearchHit{2, {10, 13}}));
+}
+
+TEST(SearchSession, TruncationKeepsContextsInStepWithHits) {
+  FakeExecutor fake;
+  SearchSession s(fake.executor(), 4, 3);
+  s.start("x", {}, 1, 0);
+  fake.complete(0, 5);
+  ASSERT_NE(s.contexts_on(0), nullptr);
+  EXPECT_EQ(s.hits_on(0)->size(), 3u);
+  EXPECT_EQ(s.contexts_on(0)->size(), 3u);
 }
 
 TEST(SearchSession, RestartCancelsAndIgnoresLateResults) {

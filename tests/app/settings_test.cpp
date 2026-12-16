@@ -11,7 +11,9 @@
 #include "document_view.h"
 #include "i18n.h"
 #include "main_window.h"
+#include "outline_panel.h"
 #include "settings_dialog.h"
+#include "side_panel.h"
 #include "ui_dispatcher.h"
 #include <QAction>
 #include <QApplication>
@@ -26,7 +28,6 @@
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QSpinBox>
-#include <QTabWidget>
 #include <QTimer>
 #include <QToolButton>
 #include <chrono>
@@ -262,22 +263,36 @@ TEST_F(SettingsTest, ViewOptionsPersist) {
 }
 
 TEST_F(SettingsTest, WindowStateRestored) {
+  // 왼쪽 패널은 작업 탭마다 기억한다 (#326). "기억" 이면 보기 탭은 접혀 시작한다
+  Settings().set_sidebar_start(SidebarStart::kLast);
   {
     MainWindow& w = make_window();
     w.resize(640, 480);
-    ASSERT_TRUE(w.sidebar_action()->isChecked());
-    w.sidebar_action()->trigger();  // 숨김
-    EXPECT_FALSE(w.sidebar()->isVisible());
+    ASSERT_FALSE(w.sidebar_action()->isChecked());
+    w.sidebar_action()->trigger();  // 보임
+    EXPECT_TRUE(w.sidebar()->isVisible());
+    w.sidebar()->setCurrentWidget(w.outline_panel());
     w.close();
     QApplication::processEvents();
     window_.reset();
   }
-  EXPECT_FALSE(Settings().sidebar_visible());
-  MainWindow& again = make_window();
-  EXPECT_EQ(again.size(), QSize(640, 480));
-  EXPECT_FALSE(again.sidebar_action()->isChecked());
-  EXPECT_FALSE(again.sidebar()->isVisible());
-  window_.reset();
+  EXPECT_EQ(Settings().panel_state(QStringLiteral("view")), QStringLiteral("1:contents"));
+  {
+    MainWindow& again = make_window();
+    EXPECT_EQ(again.size(), QSize(640, 480));
+    EXPECT_TRUE(again.sidebar_action()->isChecked());
+    EXPECT_TRUE(again.sidebar()->isVisible());
+    EXPECT_EQ(again.sidebar()->currentWidget(), again.outline_panel());
+    window_.reset();
+  }
+  // "항상 숨김" 은 마지막 상태를 덮는다
+  Settings().set_sidebar_start(SidebarStart::kHidden);
+  {
+    MainWindow& hidden = make_window();
+    EXPECT_FALSE(hidden.sidebar_action()->isChecked());
+    EXPECT_FALSE(hidden.sidebar()->isVisible());
+    window_.reset();
+  }
 
   // "항상 보임" 이면 마지막 상태와 무관하게 보인다. 저장된 창 상태가 없으면 기본 크기
   Settings().reset_all();

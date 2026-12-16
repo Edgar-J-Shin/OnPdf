@@ -10,6 +10,7 @@
 #include <QApplication>
 #include <QDialog>
 #include <QMetaObject>
+#include <QSettings>
 #include <QTemporaryDir>
 #include <QtGlobal>
 #include <chrono>
@@ -29,8 +30,13 @@ class FreshSettingsPerTest : public ::testing::EmptyTestEventListener {
  public:
   explicit FreshSettingsPerTest(QString dir) : dir_(std::move(dir)) {}
   void OnTestStart(const ::testing::TestInfo&) override {
-    onpdf::app::Settings::set_default_path(dir_ +
-                                           QStringLiteral("/settings-%1.ini").arg(++serial_));
+    const QString path = dir_ + QStringLiteral("/settings-%1.ini").arg(++serial_);
+    onpdf::app::Settings::set_default_path(path);
+    // 기본 탭(보기)은 왼쪽 패널이 접혀 시작한다 (#326). 기존 테스트는 사이드바가 보인다고
+    // 가정하므로 "시작할 때 사이드바 = 보임" 으로 둔다 — 접힌 기본값을 보는 테스트는 이 키를 지우고
+    // 창을 만든다
+    QSettings(path, QSettings::IniFormat)
+        .setValue(QStringLiteral("general/sidebar"), QStringLiteral("visible"));
   }
 
  private:

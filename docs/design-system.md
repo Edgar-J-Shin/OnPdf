@@ -196,4 +196,18 @@ Figma 시안 "OnPDF UI/UX 제안"(파일 `3jxTXNkZ1qfpCmuKhJB3iP`)의 화면 틀
    시스템 팔레트 색(`shell_roles_from_palette`)으로 바뀌고, 선택된 탭은 굵기 + 테두리로 구분한다.
 7. **접근성.** 탭 항목·버튼은 `QAbstractButton` 이라 접근성 이름·포커스가 표준 경로를 탄다. 탭
    묶음은 탭 순서에서 한 칸(고른 항목)이고 좌우 화살표로 옮긴다.
+8. **직접 배치.** 직접 그리는 위젯의 폭은 글꼴에 따라 달라 중첩 `QLayout` 의 실제 최소 폭이
+   선언과 어긋난다(#325 CI). 상단 바·보기 플로팅 바는 `required_width(level)` 을 스스로 계산하고
+   `arrange()` 로 자식을 놓는다 — 폭이 모자라면 단계(`level`)를 올려 덜 중요한 것부터 숨긴다.
+   테스트는 고정 px 이 아니라 위젯이 말한 폭으로 본다.
+9. **2단계 위젯(#326).**
+   - `SidePanel`: 알약 탭(`TabStrip::kPill`, objectName `panel_tabs`) + 쌓인 패널. 고른 탭을 다시
+     누르면 `collapse_requested`. 오른쪽 1px 선(`shell.line`)만 직접 그린다.
+   - `SearchPanel`: 입력칸(네이티브) + 결과 목록. 항목은 두 줄("N쪽" `text_muted` / 문맥, 일치는
+     굵게 `brand_text`)을 delegate 가 그린다.
+   - `ViewControlBar`: 문서 viewport 아래 가운데에 뜨는 다크 막대(`shell.dark_bar`, 구분선
+     `dark_divider`, 치수 `float_bar_*`). 버튼은 `ShellButton(kDark)` + `set_action` — 글·체크·
+     활성은 QAction 을 따른다. 라이트·다크와 무관하게 같은 색.
+   - `StatusStrip`: `QStatusBar` 는 그대로 두고(임시 메시지 유지) 왼쪽·오른쪽 위젯만 채운다.
+     버튼은 `ShellButton(kGhost)` 작은 크기(`set_small`) + 흐린 단축키 글(`set_key_text`).
 

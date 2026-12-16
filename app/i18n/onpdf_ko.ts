@@ -1416,6 +1416,22 @@ No files were created.</source>
         <translation>확인</translation>
     </message>
     <message>
+        <source>Search</source>
+        <translation>검색</translation>
+    </message>
+    <message>
+        <source>&amp;One-Page View</source>
+        <translation>한 쪽 보기(&amp;O)</translation>
+    </message>
+    <message>
+        <source>R&amp;eading Mode</source>
+        <translation>읽기 모드(&amp;E)</translation>
+    </message>
+    <message>
+        <source>Hide the panels and tools and show only the document</source>
+        <translation>패널과 도구를 숨기고 문서만 보여 줍니다</translation>
+    </message>
+    <message>
         <source>&amp;Work Tab</source>
         <translation>작업 탭(&amp;W)</translation>
     </message>
@@ -2819,7 +2835,15 @@ The current file was not changed.</source>
     </message>
 </context>
 <context>
-    <name>onpdf::app::SearchBar</name>
+    <name>onpdf::app::SearchPanel</name>
+    <message>
+        <source>Page %1: %2</source>
+        <translation>%1쪽: %2</translation>
+    </message>
+    <message>
+        <source>Page %1</source>
+        <translation>%1쪽</translation>
+    </message>
     <message>
         <source>Find in document</source>
         <translation>문서에서 찾기</translation>
@@ -2849,8 +2873,8 @@ The current file was not changed.</source>
         <translation>닫기 (Esc)</translation>
     </message>
     <message>
-        <source>Find</source>
-        <translation>찾기</translation>
+        <source>Search results</source>
+        <translation>검색 결과</translation>
     </message>
     <message>
         <source>No text</source>
@@ -3037,6 +3061,13 @@ The current file was not changed.</source>
     </message>
 </context>
 <context>
+    <name>onpdf::app::SidePanel</name>
+    <message>
+        <source>Panel tabs</source>
+        <translation>패널 탭</translation>
+    </message>
+</context>
+<context>
     <name>onpdf::app::StartPage</name>
     <message>
         <source>Open a PDF to read, annotate and edit it.</source>
@@ -3061,6 +3092,49 @@ The current file was not changed.</source>
     <message>
         <source>You can also drop a PDF anywhere in this window.</source>
         <translation>PDF를 이 창 아무 곳에나 끌어 놓아도 열립니다.</translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::StatusStrip</name>
+    <message>
+        <source>Page</source>
+        <translation>페이지</translation>
+    </message>
+    <message>
+        <source>Open panel</source>
+        <translation>패널 열기</translation>
+    </message>
+    <message>
+        <source>Full screen</source>
+        <translation>전체 화면</translation>
+    </message>
+    <message>
+        <source>Before/after</source>
+        <translation>전후 비교</translation>
+    </message>
+    <message>
+        <source>Original backed up</source>
+        <translation>원본 백업됨</translation>
+    </message>
+    <message>
+        <source>Close panel</source>
+        <translation>패널 닫기</translation>
+    </message>
+    <message>
+        <source>Two-page view</source>
+        <translation>두 쪽 보기</translation>
+    </message>
+    <message>
+        <source>Continuous scroll</source>
+        <translation>연속 스크롤</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n page(s)</source>
+        <translation><numerusform>%n쪽</numerusform></translation>
+    </message>
+    <message numerus="yes">
+        <source>%n selected</source>
+        <translation><numerusform>%n쪽 선택됨</numerusform></translation>
     </message>
 </context>
 <context>
@@ -3162,8 +3236,32 @@ The current file was not changed.</source>
 <context>
     <name>onpdf::app::ViewControlBar</name>
     <message>
+        <source>View controls</source>
+        <translation>보기 조절</translation>
+    </message>
+    <message>
         <source>Zoom level</source>
         <translation>배율</translation>
+    </message>
+    <message>
+        <source>Fit width</source>
+        <translation>너비 맞춤</translation>
+    </message>
+    <message>
+        <source>One page</source>
+        <translation>한 쪽</translation>
+    </message>
+    <message>
+        <source>Two pages</source>
+        <translation>두 쪽</translation>
+    </message>
+    <message>
+        <source>Reading mode</source>
+        <translation>읽기 모드</translation>
+    </message>
+    <message>
+        <source>Dark paper</source>
+        <translation>어두운 종이</translation>
     </message>
 </context>
 </TS>

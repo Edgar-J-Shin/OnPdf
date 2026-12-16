@@ -13,12 +13,12 @@
 #include "file_open_filter.h"
 #include "main_window.h"
 #include "outline_panel.h"
+#include "side_panel.h"
 #include "start_page.h"
 #include "thumbnail_panel.h"
 #include "ui_dispatcher.h"
 #include "undo_notice.h"
 #include "view_control_bar.h"
-#include <QPushButton>
 #include <QAbstractButton>
 #include <QAbstractItemModel>
 #include <QAction>
@@ -32,6 +32,7 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPrinter>
+#include <QPushButton>
 #include <QSpinBox>
 #include <QStatusBar>
 #include <QTimer>
@@ -198,7 +199,7 @@ TEST_F(EditTest, ViewControlsFollowZoomMode) {
   window_.fit_width_action()->trigger();
   EXPECT_TRUE(window_.fit_width_action()->isChecked());
   EXPECT_FALSE(window_.fit_page_action()->isChecked());
-  for (QAction* item : bar->zoom_button()->menu()->actions()) {
+  for (QAction* item : bar->zoom_menu()->actions()) {
     if (item->text() == QStringLiteral("200%")) item->trigger();
   }
   EXPECT_EQ(bar->zoom_text(), QStringLiteral("200%"));

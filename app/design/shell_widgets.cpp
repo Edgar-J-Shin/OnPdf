@@ -1,11 +1,13 @@
 #include "design/shell_widgets.h"
 
+#include <QAction>
 #include <QEnterEvent>
 #include <QEvent>
 #include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QPainter>
+#include <QRegularExpression>
 #include <algorithm>
 
 namespace onpdf::app::design {
@@ -251,20 +253,80 @@ ShellVariant ShellButton::shell_variant() const {
   return ShellVariant::kTool;
 }
 
+QFont ShellButton::label_font() const {
+  const Theme& t = current();
+  return shell_font(small_ ? t.shell_type.chip : t.shell_type.button, font());
+}
+
+void ShellButton::set_action(QAction* action, const QString& text) {
+  if (action_ != nullptr) disconnect(action_, nullptr, this, nullptr);
+  disconnect(this, &QAbstractButton::clicked, this, nullptr);
+  action_ = action;
+  action_text_ = text;
+  if (action_ == nullptr) return;
+  connect(action_, &QAction::changed, this, &ShellButton::sync_action);
+  connect(this, &QAbstractButton::clicked, this, [this] {
+    if (action_ != nullptr && action_->isEnabled()) action_->trigger();
+  });
+  sync_action();
+}
+
+void ShellButton::sync_action() {
+  if (action_ == nullptr) return;
+  QString label = action_text_;
+  if (label.isEmpty()) {
+    label = action_->text();
+    label.remove(QLatin1Char('&'));
+    // 한국어 번역의 "(&S)" 꼴 니모닉은 통째로 뺀다
+    static const QRegularExpression mnemonic(QStringLiteral("\\s*\\(\\w\\)$"));
+    label.remove(mnemonic);
+    if (label.endsWith(QStringLiteral("..."))) label.chop(3);
+    if (label.endsWith(QChar(0x2026))) label.chop(1);
+  }
+  if (!(glyph_ && text().isEmpty() && action_text_.isEmpty())) setText(label);
+  setAccessibleName(label);
+  setToolTip(label);
+  setEnabled(action_->isEnabled());
+  setCheckable(action_->isCheckable());
+  setChecked(action_->isChecked());
+  updateGeometry();
+  update();
+}
+
+// 동작에 묶인 버튼은 동작의 체크 상태만 따른다 (눌러서 스스로 뒤집지 않는다)
+void ShellButton::nextCheckState() {
+  if (action_ == nullptr) ShellButtonBase::nextCheckState();
+}
+
+void ShellButton::set_key_text(const QString& keys) {
+  if (key_text_ == keys) return;
+  key_text_ = keys;
+  updateGeometry();
+  update();
+}
+
+void ShellButton::set_small(bool small) {
+  if (small_ == small) return;
+  small_ = small;
+  updateGeometry();
+  update();
+}
+
 QSize ShellButton::sizeHint() const {
   const Theme& t = current();
   const ShellMetrics& m = t.shell_metrics;
-  const QFont f = shell_font(t.shell_type.button, font());
+  const QFont f = label_font();
   const int line = QFontMetrics(f).height();
   const bool dark = variant_ == Variant::kDark;
-  const int pad_x = dark ? m.dark_item_pad_x : m.primary_pad_x;
-  const int pad_y = dark ? m.dark_item_pad_y : m.primary_pad_y;
+  const int pad_x = small_ ? m.chip_pad_x : dark ? m.dark_item_pad_x : m.primary_pad_x;
+  const int pad_y = small_ ? m.chip_pad_y : dark ? m.dark_item_pad_y : m.primary_pad_y;
   if (text().isEmpty() && glyph_) {  // 아이콘만: 정사각형
     const int side = std::max(line, t.metrics.toolbar_icon) + 2 * pad_y;
     return {side, side};
   }
   int w = text_width(f, text()) + 2 * pad_x;
   if (glyph_) w += t.metrics.toolbar_icon + space::kXs;
+  if (!key_text_.isEmpty()) w += m.chip_gap + text_width(f, key_text_);
   return {w, line + 2 * pad_y};
 }
 
@@ -284,7 +346,7 @@ void ShellButton::paintEvent(QPaintEvent*) {
     if (text().isEmpty()) {
       icon_rect.moveCenter(content.center());
     } else {
-      const QFont f = shell_font(t.shell_type.button, font());
+      const QFont f = label_font();
       const double total = icon + space::kXs + text_width(f, text());
       icon_rect.moveCenter(
           QPointF(content.center().x() - total / 2 + icon / 2, content.center().y()));
@@ -294,11 +356,30 @@ void ShellButton::paintEvent(QPaintEvent*) {
     paint_glyph(p, icon_rect, *glyph_, to_qcolor(v.text));
   }
   if (!text().isEmpty()) {
-    QFont f = shell_font(t.shell_type.button, font());
-    f.setWeight(static_cast<QFont::Weight>(std::max(v.weight, t.shell_type.button.weight)));
+    QFont f = label_font();
+    // 다크 막대·작은 버튼은 보통 굵기 (켜짐 등 상태 굵기는 결정표가 올린다)
+    const int base_weight = small_ || variant_ == Variant::kDark ? t.shell_type.chip.weight
+                                                                 : t.shell_type.button.weight;
+    f.setWeight(static_cast<QFont::Weight>(std::max(v.weight, base_weight)));
     p.setFont(f);
     p.setPen(to_qcolor(v.text));
-    p.drawText(content, Qt::AlignCenter, text());
+    if (key_text_.isEmpty()) {
+      p.drawText(content, Qt::AlignCenter, text());
+    } else {
+      // 글 + 흐린 단축키를 한 덩어리로 가운데에
+      const double label_w = text_width(label_font(), text());
+      const double keys_w = text_width(label_font(), key_text_);
+      const double total = label_w + m.chip_gap + keys_w;
+      QRectF label(content.center().x() - total / 2, content.top(), label_w + 1, content.height());
+      p.drawText(label, Qt::AlignVCenter | Qt::AlignLeft, text());
+      QFont keys_font = label_font();
+      p.setFont(keys_font);
+      p.setOpacity(v.opacity * 0.7);
+      p.drawText(
+          QRectF(label.left() + label_w + m.chip_gap, content.top(), keys_w + 1, content.height()),
+          Qt::AlignVCenter | Qt::AlignLeft, key_text_);
+      p.setOpacity(v.opacity);
+    }
   }
   if (v.has_ring) {
     const double inset = m.focus_ring + m.focus_gap;

@@ -12,7 +12,7 @@ add_library(onpdf_app_lib STATIC
   document_session.h document_session.cpp
   document_tile_source.h document_tile_source.cpp
   document_view.h document_view.cpp
-  search_bar.h search_bar.cpp
+  search_panel.h search_panel.cpp
   command_match.h command_match.cpp
   command_palette.h command_palette.cpp
   view_control_bar.h view_control_bar.cpp
@@ -40,6 +40,8 @@ add_library(onpdf_app_lib STATIC
   design/components.h design/components.cpp
   design/shell_widgets.h design/shell_widgets.cpp
   top_bar.h top_bar.cpp
+  side_panel.h side_panel.cpp
+  status_strip.h status_strip.cpp
   crash_handler.h crash_handler.cpp
   crash_report.h crash_report.cpp
   settings.h settings.cpp

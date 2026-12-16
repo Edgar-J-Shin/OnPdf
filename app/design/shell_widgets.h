@@ -15,10 +15,12 @@
 #include "design/theme.h"
 #include <QAbstractButton>
 #include <QList>
+#include <QPointer>
 #include <QString>
 #include <QWidget>
 #include <optional>
 
+class QAction;
 class QHBoxLayout;
 
 namespace onpdf::app::design {
@@ -102,6 +104,15 @@ class ShellButton : public ShellButtonBase {
   // 처리 중 (주요 버튼): 옅은 색으로 그리고 누름을 무시한다
   void set_busy(bool busy);
   [[nodiscard]] bool is_busy() const noexcept { return busy_; }
+  // QAction 을 따라간다 (#326): 글(니모닉 & 제거 — text 를 주면 그 글)·툴팁·활성·체크가 동작과 늘
+  // 같고, 누르면 동작을 실행한다. 체크 상태는 버튼이 스스로 바꾸지 않는다
+  void set_action(QAction* action, const QString& text = {});
+  [[nodiscard]] QAction* action() const { return action_; }
+  // 글 뒤에 흐리게 붙는 단축키 ("패널 열기  F4")
+  void set_key_text(const QString& keys);
+  [[nodiscard]] QString key_text() const { return key_text_; }
+  // 작은 크기 (상태 바): 칩 글꼴·칩 여백
+  void set_small(bool small);
   [[nodiscard]] QSize sizeHint() const override;
   [[nodiscard]] QSize minimumSizeHint() const override { return sizeHint(); }
 
@@ -110,12 +121,19 @@ class ShellButton : public ShellButtonBase {
   [[nodiscard]] bool hitButton(const QPoint& pos) const override;
   void keyPressEvent(QKeyEvent* event) override;
   [[nodiscard]] bool busy() const override { return busy_; }
+  void nextCheckState() override;
 
  private:
   [[nodiscard]] ShellVariant shell_variant() const;
+  [[nodiscard]] QFont label_font() const;
+  void sync_action();
   Variant variant_;
   std::optional<Glyph> glyph_;
+  QPointer<QAction> action_;
+  QString action_text_;  // 비어 있으면 동작의 글
+  QString key_text_;
   bool busy_ = false;
+  bool small_ = false;
 };
 
 class SearchField : public ShellButtonBase {

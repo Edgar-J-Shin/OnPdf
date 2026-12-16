@@ -50,13 +50,14 @@ class Settings : public QObject {
   void set_last_zoom(ZoomKind kind, double zoom);
   [[nodiscard]] SidebarStart sidebar_start() const;
   void set_sidebar_start(SidebarStart start);
-  [[nodiscard]] bool sidebar_visible() const;  // 마지막 상태
-  void set_sidebar_visible(bool visible);
   // 보기 설정 (UX 계획 2단계): 두 쪽 보기·어두운 종이. 마지막 상태, 기본은 둘 다 꺼짐
   // 작업 탭 (#323): "view"·"annotate"·"edit"·"pages" (모르는 값은 "view"). 옛 작업 공간 키
   // (view/workspace: all·read·review·edit)는 처음 읽을 때 한 번 옮기고 지운다
   [[nodiscard]] QString work_tab() const;
   void set_work_tab(const QString& id);
+  // 작업 탭별 왼쪽 패널 (#326): "<0|1>:<thumbnails|contents|annotations|search>". 없으면 빈 값
+  [[nodiscard]] QString panel_state(const QString& tab_id) const;
+  void set_panel_state(const QString& tab_id, const QString& state);
   [[nodiscard]] bool two_page() const;
   void set_two_page(bool on);
   [[nodiscard]] bool dark_paper() const;

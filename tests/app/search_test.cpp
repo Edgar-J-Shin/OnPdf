@@ -5,7 +5,7 @@
 #include "dialog_helpers.h"
 #include "document_view.h"
 #include "main_window.h"
-#include "search_bar.h"
+#include "search_panel.h"
 #include "ui_dispatcher.h"
 #include <QApplication>
 #include <QEventLoop>
@@ -29,20 +29,20 @@ void press(QWidget* w, int key, Qt::KeyboardModifiers mods = Qt::NoModifier) {
   QApplication::sendEvent(w, &down);
 }
 
-TEST(SearchBar, DebouncesAndEmitsKeys) {
-  SearchBar bar;
+TEST(SearchPanel, DebouncesAndEmitsKeys) {
+  SearchPanel bar;
   int queries = 0, next = 0, prev = 0, closed = 0;
   QString last;
-  QObject::connect(&bar, &SearchBar::query_changed, &bar,
+  QObject::connect(&bar, &SearchPanel::query_changed, &bar,
                    [&](const QString& q, view::SearchOptions) {
                      ++queries;
                      last = q;
                    });
-  QObject::connect(&bar, &SearchBar::next_requested, &bar, [&] { ++next; });
-  QObject::connect(&bar, &SearchBar::previous_requested, &bar, [&] { ++prev; });
-  QObject::connect(&bar, &SearchBar::closed, &bar, [&] { ++closed; });
+  QObject::connect(&bar, &SearchPanel::next_requested, &bar, [&] { ++next; });
+  QObject::connect(&bar, &SearchPanel::previous_requested, &bar, [&] { ++prev; });
+  QObject::connect(&bar, &SearchPanel::closed, &bar, [&] { ++closed; });
+  bar.show();
   bar.open_with({});
-  EXPECT_TRUE(bar.isVisible());
   bar.line_edit()->setText(QStringLiteral("p"));
   bar.line_edit()->setText(QStringLiteral("pa"));
   bar.line_edit()->setText(QStringLiteral("page"));
@@ -60,8 +60,7 @@ TEST(SearchBar, DebouncesAndEmitsKeys) {
   EXPECT_EQ(queries, 2);
   EXPECT_EQ(last, QStringLiteral("test"));
   press(bar.line_edit(), Qt::Key_Escape);
-  EXPECT_EQ(closed, 1);
-  EXPECT_FALSE(bar.isVisible());
+  EXPECT_EQ(closed, 1);  // 패널을 접을지는 MainWindow 가 정한다 (#326)
 }
 
 class SearchFlowTest : public ::testing::Test {
@@ -83,8 +82,8 @@ class SearchFlowTest : public ::testing::Test {
   }
   bool search(const QString& q) {
     window_.open_find();
-    window_.search_bar()->line_edit()->setText(q);
-    press(window_.search_bar()->line_edit(), Qt::Key_Return);  // 디바운스 생략 + 첫 next
+    window_.search_panel()->line_edit()->setText(q);
+    press(window_.search_panel()->line_edit(), Qt::Key_Return);  // 디바운스 생략 + 첫 next
     return spin_until([&] { return !window_.search_session()->searching(); });
   }
   const view::SearchSession& s() const { return *window_.search_session(); }
@@ -102,11 +101,11 @@ TEST_F(SearchFlowTest, FindsNavigatesAndWraps) {
   // 입력 직후 Enter 는 검색을 시작할 뿐(결과는 비동기) — 첫 결과가 자동으로 현재가 된다
   EXPECT_EQ(s().current_ordinal(), 1u);
   EXPECT_EQ(s().current()->page, 0);
-  EXPECT_EQ(window_.search_bar()->status_text(), QStringLiteral("1 / 2"));
-  press(window_.search_bar()->line_edit(), Qt::Key_Return);  // 다음
+  EXPECT_EQ(window_.search_panel()->status_text(), QStringLiteral("1 / 2"));
+  press(window_.search_panel()->line_edit(), Qt::Key_Return);  // 다음
   EXPECT_EQ(s().current_ordinal(), 2u);
   EXPECT_EQ(s().current()->page, 1);
-  EXPECT_EQ(window_.search_bar()->status_text(), QStringLiteral("2 / 2"));
+  EXPECT_EQ(window_.search_panel()->status_text(), QStringLiteral("2 / 2"));
   {
     // 결과가 뷰포트 안에 보인다 (이미 보이면 스크롤하지 않으므로 현재 쪽은 배율·창 크기에 따라
     // 다르다)
@@ -119,10 +118,10 @@ TEST_F(SearchFlowTest, FindsNavigatesAndWraps) {
     EXPECT_GE(tl.y(), 0.0);
     EXPECT_LE(br.y(), view->viewport()->height());
   }
-  press(window_.search_bar()->line_edit(), Qt::Key_Return);  // 끝에서 순환
+  press(window_.search_panel()->line_edit(), Qt::Key_Return);  // 끝에서 순환
   EXPECT_EQ(s().current_ordinal(), 1u);
   EXPECT_TRUE(s().wrapped());
-  press(window_.search_bar()->line_edit(), Qt::Key_Return,
+  press(window_.search_panel()->line_edit(), Qt::Key_Return,
         Qt::ShiftModifier);  // 처음에서 끝으로 순환
   EXPECT_EQ(s().current_ordinal(), 2u);
   EXPECT_TRUE(s().wrapped());
@@ -135,9 +134,9 @@ TEST_F(SearchFlowTest, FindsNavigatesAndWraps) {
   // 하이라이트 사각형이 결과에 실려 있다 (쪽 인덱스 없이)
   EXPECT_FALSE(s().current_rects().empty());
   // Esc → 검색 해제
-  press(window_.search_bar()->line_edit(), Qt::Key_Escape);
+  press(window_.search_panel()->line_edit(), Qt::Key_Escape);
   EXPECT_FALSE(s().active());
-  EXPECT_FALSE(window_.search_bar()->isVisible());
+  EXPECT_FALSE(window_.search_panel()->isVisible());
 }
 
 TEST_F(SearchFlowTest, KoreanAndNoResults) {
@@ -150,22 +149,22 @@ TEST_F(SearchFlowTest, KoreanAndNoResults) {
   EXPECT_EQ(window_.document_view()->text_index(0)->text(s().current()->range), "한글");
   ASSERT_TRUE(search(QStringLiteral("없는단어")));
   EXPECT_EQ(s().total(), 0u);
-  EXPECT_EQ(window_.search_bar()->status_text(), QStringLiteral("결과 없음"));
+  EXPECT_EQ(window_.search_panel()->status_text(), QStringLiteral("결과 없음"));
 }
 
 TEST_F(SearchFlowTest, ScannedDocumentReportsNoText) {
   ASSERT_TRUE(open("scanned.pdf"));
   ASSERT_TRUE(search(QStringLiteral("a")));
   EXPECT_TRUE(s().no_text());
-  EXPECT_EQ(window_.search_bar()->status_text(), QStringLiteral("텍스트 없음"));
+  EXPECT_EQ(window_.search_panel()->status_text(), QStringLiteral("텍스트 없음"));
 }
 
 TEST_F(SearchFlowTest, LargeDocumentSearchStaysResponsive) {
   ASSERT_TRUE(open("large-1000.pdf"));
   const auto t0 = std::chrono::steady_clock::now();
   window_.open_find();
-  window_.search_bar()->line_edit()->setText(QStringLiteral("Page 5"));
-  press(window_.search_bar()->line_edit(), Qt::Key_Return);
+  window_.search_panel()->line_edit()->setText(QStringLiteral("Page 5"));
+  press(window_.search_panel()->line_edit(), Qt::Key_Return);
   // 검색 중에도 뷰가 응답해야 한다: 바로 쪽 이동 가능
   window_.document_view()->go_to_page(700);
   EXPECT_EQ(window_.document_view()->current_page(), 700);
@@ -207,31 +206,31 @@ TEST_F(SearchFlowTest, ReplacingDocumentRestartsSearch) {
 TEST_F(SearchFlowTest, ReopenAfterEscapeSearchesAgain) {
   ASSERT_TRUE(open("simple.pdf"));
   ASSERT_TRUE(search(QStringLiteral("page")));
-  press(window_.search_bar()->line_edit(), Qt::Key_Escape);
+  press(window_.search_panel()->line_edit(), Qt::Key_Escape);
   EXPECT_FALSE(s().active());
   // 같은 입력이 남아 있는 채로 다시 열면 바로 검색이 다시 시작되어야 한다 (리뷰 W1)
   window_.open_find();
   ASSERT_TRUE(spin_until([&] { return s().active() && !s().searching(); }));
   EXPECT_EQ(s().total(), 2u);
-  EXPECT_EQ(window_.search_bar()->status_text(), QStringLiteral("1 / 2"));
+  EXPECT_EQ(window_.search_panel()->status_text(), QStringLiteral("1 / 2"));
 }
 
 TEST_F(SearchFlowTest, EscapeDuringDebounceDoesNotSearch) {
   ASSERT_TRUE(open("simple.pdf"));
   window_.open_find();
-  window_.search_bar()->line_edit()->setText(QStringLiteral("page"));
-  press(window_.search_bar()->line_edit(), Qt::Key_Escape);  // 디바운스 중 닫기 (리뷰 W2)
-  pump_events(SearchBar::kDebounceMs * 2);
+  window_.search_panel()->line_edit()->setText(QStringLiteral("page"));
+  press(window_.search_panel()->line_edit(), Qt::Key_Escape);  // 디바운스 중 닫기 (리뷰 W2)
+  pump_events(SearchPanel::kDebounceMs * 2);
   EXPECT_FALSE(s().active());
-  EXPECT_FALSE(window_.search_bar()->isVisible());
+  EXPECT_FALSE(window_.search_panel()->isVisible());
 }
 
 TEST_F(SearchFlowTest, SearchDoesNotStarveTextIndexing) {
   // 검색 중에도 새로 스크롤한 쪽의 텍스트 인덱스가 로드되어야 한다 (리뷰 W4: kLow 굶김)
   ASSERT_TRUE(open("large-1000.pdf"));
   window_.open_find();
-  window_.search_bar()->line_edit()->setText(QStringLiteral("Page"));
-  press(window_.search_bar()->line_edit(), Qt::Key_Return);
+  window_.search_panel()->line_edit()->setText(QStringLiteral("Page"));
+  press(window_.search_panel()->line_edit(), Qt::Key_Return);
   window_.document_view()->go_to_page(800);
   ASSERT_TRUE(
       spin_until([&] { return window_.document_view()->text_index(800) != nullptr; }, 10000));

@@ -413,6 +413,9 @@ struct ShellMetrics {
   int primary_radius = 8, primary_pad_x = 14, primary_pad_y = 6;
   int chip_pad_x = 4, chip_pad_y = 6, chip_dot = 8, chip_gap = 6;
   int dark_bar_radius = 10, dark_item_radius = 6, dark_item_pad_x = 8, dark_item_pad_y = 3;
+  // 2단계 (#326): 패널 탭 둘레 여백, 플로팅 바(안쪽 여백·항목 간격·구분선 둘레·viewport 아래 여백)
+  int panel_tab_pad = 8;
+  int float_bar_pad = 6, float_bar_gap = 2, float_bar_divider_gap = 6, float_bar_margin = 24;
   int status_bar_height = 30;  // 단계 C
   int focus_ring = 2;          // 시안: 키보드 포커스 2px 파란 테두리
   int focus_gap = 1;

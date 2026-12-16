@@ -7,6 +7,7 @@
 #include "document_view.h"
 #include "main_window.h"
 #include "outline_panel.h"
+#include "side_panel.h"
 #include "thumbnail_panel.h"
 #include "ui_dispatcher.h"
 #include <QAction>
@@ -21,7 +22,6 @@
 #include <QScrollBar>
 #include <QSpinBox>
 #include <QStatusBar>
-#include <QTabWidget>
 #include <QTimer>
 #include <QTreeView>
 #include <QWheelEvent>

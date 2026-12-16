@@ -43,10 +43,12 @@
 #include "properties_panel.h"
 #include "qt_image.h"
 #include "redaction_dialog.h"
-#include "search_bar.h"
+#include "search_panel.h"
 #include "selection_toolbar.h"
 #include "settings_dialog.h"
+#include "side_panel.h"
 #include "start_page.h"
+#include "status_strip.h"
 #include "structure_options_dialog.h"
 #include "thumbnail_panel.h"
 #include "undo_notice.h"
@@ -95,7 +97,6 @@
 #include <QSplitter>
 #include <QStatusBar>
 #include <QStringList>
-#include <QTabWidget>
 #include <QTimer>
 #include <QToolBar>
 #include <QToolButton>
@@ -127,12 +128,10 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   auto* column = new QVBoxLayout(central);
   column->setContentsMargins(0, 0, 0, 0);
   column->setSpacing(0);
-  search_bar_ = new SearchBar(central);
   view_ = new DocumentView(central);
   // 키 표기는 플랫폼 형식 (Windows "Ctrl+O" / macOS "⌘O")
   view_->clear_document(tr("Open a file or drop it here (%1)")
                             .arg(design::shortcut_text(QKeySequence(QKeySequence::Open))));
-  column->addWidget(search_bar_);
   column->addWidget(view_, 1);
   // 시작 화면 (UX 계획 2단계): 문서가 없을 때 뷰 대신 보인다 (update_title 이 바꾼다)
   start_page_ = new StartPage(central);
@@ -165,21 +164,37 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
           [this](const QString& path) { open_file(path); });
 
   // 사이드바(썸네일·목차) | 문서
-  sidebar_ = new QTabWidget(this);
-  sidebar_->setDocumentMode(true);
+  // 왼쪽 패널 (#326): 알약 탭 썸네일·목차·주석·검색
+  sidebar_ = new SidePanel(this);
   thumbnail_panel_ = new ThumbnailPanel(sidebar_);
   outline_panel_ = new OutlinePanel(sidebar_);
-  sidebar_->addTab(thumbnail_panel_, tr("Thumbnails"));
-  sidebar_->addTab(outline_panel_, tr("Contents"));
+  sidebar_->add_panel(thumbnail_panel_, tr("Thumbnails"), QStringLiteral("panel_tab_thumbnails"));
+  sidebar_->add_panel(outline_panel_, tr("Contents"), QStringLiteral("panel_tab_contents"));
   // 주석 목록 (UX 개선 계획 3단계): 탭이 보일 때만 읽는다
   annotation_panel_ = new AnnotationPanel(sidebar_);
-  sidebar_->addTab(annotation_panel_, tr("Annotations"));
+  sidebar_->add_panel(annotation_panel_, tr("Annotations"),
+                      QStringLiteral("panel_tab_annotations"));
+  search_panel_ = new SearchPanel(sidebar_);
+  sidebar_->add_panel(search_panel_, tr("Search"), QStringLiteral("panel_tab_search"));
   connect(annotation_panel_, &AnnotationPanel::annotation_activated, this,
           &MainWindow::on_annotation_listed);
-  connect(sidebar_, &QTabWidget::currentChanged, this, [this](int index) {
+  connect(sidebar_, &SidePanel::currentChanged, this, [this](int index) {
     if (sidebar_->widget(index) == annotation_panel_) annotation_panel_->tab_shown();
+    if (sidebar_->widget(index) == search_panel_) {
+      search_panel_->line_edit()->setFocus(Qt::OtherFocusReason);
+      // 검색 탭을 직접 골랐다 — 입력이 남아 있으면 바로 검색 (Ctrl/⌘+F 와 같은 결과)
+      if (search_ && !search_->active() && !search_panel_->query().trimmed().isEmpty())
+        on_search_query(search_panel_->query(), search_panel_->options());
+    }
+    if (!applying_panel_state_) search_restore_.reset();  // 직접 고른 탭이 새 기준이다
+    store_panel_state();
   });
-  sidebar_->setMinimumWidth(140);
+  // 고른 탭을 다시 누르면 접는다 (F4 와 같은 경로)
+  connect(sidebar_, &SidePanel::collapse_requested, this, [this] {
+    if (sidebar_action_ != nullptr && sidebar_action_->isChecked()) sidebar_action_->trigger();
+  });
+  sidebar_->setMinimumWidth(std::max(140, sidebar_->tabs()->sizeHint().width() +
+                                              2 * design::current().shell_metrics.panel_tab_pad));
   sidebar_->setMaximumWidth(400);
   splitter_ = new QSplitter(Qt::Horizontal, this);
   splitter_->addWidget(sidebar_);
@@ -223,19 +238,14 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   page_total_label_ = new QLabel(this);
   status_label_ = new QLabel(this);
   link_label_ = new QLabel(this);
-  statusBar()->addWidget(page_spin_);
-  statusBar()->addWidget(page_total_label_);
-  statusBar()->addWidget(status_label_, 1);
-  statusBar()->addPermanentWidget(link_label_);
+  // 상태 바의 자리는 메뉴(동작)를 만든 뒤 StatusStrip 이 잡는다 (#326)
   font_notice_label_ = new QLabel(this);
   font_notice_label_->setObjectName(QStringLiteral("font_notice"));
   design::style_notice_banner(*font_notice_label_);
   font_notice_label_->hide();
-  statusBar()->addPermanentWidget(font_notice_label_);
   tool_label_ = new QLabel(this);
   tool_label_->setObjectName(QStringLiteral("tool_state"));
   tool_label_->hide();
-  statusBar()->addPermanentWidget(tool_label_);
   set_document_status(tr("No document"));
 
   edit_ = new EditController(dispatcher_, this);
@@ -251,13 +261,29 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   connect(save_action_, &QAction::changed, this,
           [this] { top_bar_->set_save_enabled(save_action_->isEnabled()); });
   top_bar_->set_save_enabled(save_action_->isEnabled());
-  view_bar_ = new ViewControlBar({zoom_out_action_, zoom_in_action_, fit_width_action_,
-                                  fit_page_action_, full_screen_action_},
-                                 this);
-  statusBar()->addPermanentWidget(view_bar_);
+  status_strip_ = new StatusStrip(
+      {page_spin_, page_total_label_, status_label_, link_label_, font_notice_label_, tool_label_,
+       zoom_out_action_, zoom_in_action_, sidebar_action_, full_screen_action_, compare_action_},
+      this);
+  statusBar()->addWidget(status_strip_->left(), 1);
+  statusBar()->addPermanentWidget(status_strip_->right());
+  // 보기 플로팅 바 (#326): 문서 viewport 아래 가운데. 자리는 place_view_bar 가 잡는다
+  view_bar_ =
+      new ViewControlBar({zoom_out_action_, zoom_in_action_, fit_width_action_, one_page_action_,
+                          two_page_action_, reading_mode_action_, dark_paper_action_},
+                         view_->viewport());
+  view_bar_->hide();
+  view_->viewport()->installEventFilter(this);
+  view_->installEventFilter(this);  // 읽기 모드의 Esc
   connect(view_bar_, &ViewControlBar::zoom_requested, this, [this](double zoom) {
     if (view_->has_document()) view_->set_zoom(zoom);
   });
+  connect(page_grid_->list()->selectionModel(), &QItemSelectionModel::selectionChanged, this,
+          [this] { update_page_selection_status(); });
+  search_results_timer_ = new QTimer(this);
+  search_results_timer_->setSingleShot(true);
+  search_results_timer_->setInterval(100);
+  connect(search_results_timer_, &QTimer::timeout, this, &MainWindow::refresh_search_results);
   update_view_controls();  // 문서 없음: 배율 동작을 끄고 시작한다
   build_annotation_ui();
   connect(edit_, &EditController::document_changed, this, &MainWindow::on_document_changed);
@@ -362,10 +388,13 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   });
   connect(view_, &DocumentView::link_activated, this, &MainWindow::on_link_activated);
   connect(view_, &DocumentView::link_hovered, this, &MainWindow::on_link_hovered);
-  connect(search_bar_, &SearchBar::query_changed, this, &MainWindow::on_search_query);
-  connect(search_bar_, &SearchBar::next_requested, this, &MainWindow::on_find_next);
-  connect(search_bar_, &SearchBar::previous_requested, this, &MainWindow::on_find_previous);
-  connect(search_bar_, &SearchBar::closed, this, &MainWindow::on_search_closed);
+  connect(search_panel_, &SearchPanel::query_changed, this, &MainWindow::on_search_query);
+  connect(search_panel_, &SearchPanel::next_requested, this, &MainWindow::on_find_next);
+  connect(search_panel_, &SearchPanel::previous_requested, this, &MainWindow::on_find_previous);
+  connect(search_panel_, &SearchPanel::closed, this, &MainWindow::on_search_closed);
+  connect(search_panel_, &SearchPanel::result_activated, this, [this](int page, std::size_t index) {
+    if (search_) search_->select(page, index);
+  });
   connect(thumbnail_panel_, &ThumbnailPanel::page_activated, this, [this](int page) {
     if (view_->has_document()) view_->go_to_page(page);
   });
@@ -410,7 +439,7 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
       outline_highlight_timer_->start();
     }
   });
-  connect(sidebar_, &QTabWidget::currentChanged, this, [this] { update_outline_highlight(); });
+  connect(sidebar_, &SidePanel::currentChanged, this, [this] { update_outline_highlight(); });
   connect(page_spin_, &QSpinBox::valueChanged, this, [this](int value) {
     if (view_->has_document() && view_->current_page() != value - 1) view_->go_to_page(value - 1);
   });
@@ -597,6 +626,21 @@ void MainWindow::build_menus() {
   two_page_action_->setObjectName(QStringLiteral("two_page"));
   two_page_action_->setCheckable(true);
   two_page_action_->setStatusTip(tr("Show two pages side by side"));
+  // 한 쪽 보기 (#326): 두 쪽 보기의 반대 — 플로팅 바의 "한 쪽" 버튼이 쓴다
+  one_page_action_ = view->addAction(tr("&One-Page View"), this, [this] {
+    if (two_page_action_->isChecked()) {
+      two_page_action_->trigger();
+    } else {
+      one_page_action_->setChecked(true);  // 이미 한 쪽: 체크를 지킨다
+    }
+  });
+  one_page_action_->setObjectName(QStringLiteral("one_page"));
+  one_page_action_->setCheckable(true);
+  one_page_action_->setChecked(true);
+  connect(two_page_action_, &QAction::toggled, this, [this](bool on) {
+    one_page_action_->setChecked(!on);
+    if (status_strip_ != nullptr) status_strip_->set_two_page(on);
+  });
   dark_paper_action_ = view->addAction(tr("&Dark Paper"), this, [this](bool on) {
     view_->set_dark_paper(on);
     settings_->set_dark_paper(on);
@@ -605,6 +649,13 @@ void MainWindow::build_menus() {
   dark_paper_action_->setCheckable(true);
   dark_paper_action_->setStatusTip(
       tr("Show pages with inverted colors on screen only (printing and saving are unchanged)"));
+  reading_mode_action_ =
+      view->addAction(tr("R&eading Mode"), design::shortcut(design::Shortcut::kReadingMode), this,
+                      [this](bool on) { set_reading_mode(on); });
+  reading_mode_action_->setObjectName(QStringLiteral("reading_mode"));
+  reading_mode_action_->setCheckable(true);
+  reading_mode_action_->setEnabled(false);  // 문서가 열리면 켠다 (update_title)
+  reading_mode_action_->setStatusTip(tr("Hide the panels and tools and show only the document"));
   properties_action_ = view->addAction(tr("P&roperties Panel"), this, [this](bool on) {
     properties_panel_->setVisible(on);
     settings_->set_properties_panel(on);
@@ -685,7 +736,8 @@ void MainWindow::build_menus() {
       view->addAction(tr("&Sidebar"), design::shortcut(design::Shortcut::kToggleSidebar), this,
                       [this](bool checked) {
                         sidebar_->setVisible(checked);
-                        settings_->set_sidebar_visible(checked);  // (#129)
+                        search_restore_.reset();
+                        store_panel_state();  // 탭별 기억 (#326)
                         if (checked) update_outline_highlight();
                       });
   sidebar_action_->setCheckable(true);
@@ -819,8 +871,8 @@ void MainWindow::on_opened(const QString& path, int page_count) {
   load_outline(true);
   reset_search();
   // 검색 바가 열려 있으면 새 문서에서 같은 검색어로 다시 찾는다
-  if (search_bar_->isVisible() && !search_bar_->query().trimmed().isEmpty()) {
-    on_search_query(search_bar_->query(), search_bar_->options());
+  if (sidebar_->currentWidget() == search_panel_ && !search_panel_->query().trimmed().isEmpty()) {
+    on_search_query(search_panel_->query(), search_panel_->options());
   }
   refresh_status();
   show_hazard_notice();  // 렌더 위험 쪽이 있으면 한 번 알린다 (#121)
@@ -946,6 +998,8 @@ void MainWindow::update_title() {
   page_organizer_action_->setEnabled(session_.has_document());
   for (QAction* a : work_tab_actions_)
     if (a != nullptr) a->setEnabled(session_.has_document());
+  if (reading_mode_action_ != nullptr) reading_mode_action_->setEnabled(session_.has_document());
+  if (!session_.has_document() && reading_mode_) set_reading_mode(false);
   if (!session_.has_document()) {
     top_bar_->clear_document();
     setWindowTitle(design::window_title(QString()));
@@ -1163,6 +1217,8 @@ void MainWindow::update_edit_actions() {
   revert_action_->setEnabled(session_.has_document() && !saving_ && !edit_->busy() &&
                              backup::exists_for(session_.path()));
   compare_action_->setEnabled(session_.has_document() && !saving_ && !edit_->busy());
+  if (status_strip_ != nullptr)
+    status_strip_->set_backup(session_.has_document() && backup::exists_for(session_.path()));
 }
 
 void MainWindow::rotate_current_page(int quarter_turns) {
@@ -1733,6 +1789,10 @@ void MainWindow::update_properties_panel() {
 void MainWindow::update_selection_toolbar() {
   update_properties_panel();
   if (selection_toolbar_ == nullptr) return;
+  if (reading_mode_) {  // 읽기 모드: 떠 있는 도구를 숨긴다 (#326)
+    selection_toolbar_->hide();
+    return;
+  }
   if (QApplication::mouseButtons() != Qt::NoButton) {  // 아직 끌고 있다
     selection_toolbar_->hide();
     selection_toolbar_timer_->start();
@@ -2898,6 +2958,12 @@ void MainWindow::set_work_tab(WorkTab tab) {
   if (syncing_work_tab_) return;
   // 페이지 탭은 문서가 있어야 한다 — 없으면 고른 탭 표시만 되돌린다
   if (tab == WorkTab::kPages && !session_.has_document()) tab = last_document_tab_;
+  // 읽기 모드에서 탭을 고르면 읽기 모드를 끝내고 그 탭으로 간다 (#326)
+  if (reading_mode_ && !syncing_reading_) {
+    reading_return_tab_ = tab;
+    set_reading_mode(false);
+    return;
+  }
   const QScopedValueRollback<bool> guard(syncing_work_tab_, true);
   work_tab_ = tab;
   if (tab != WorkTab::kPages) {
@@ -2916,6 +2982,119 @@ void MainWindow::set_work_tab(WorkTab tab) {
   if (QAction* a = work_tab_actions_[static_cast<int>(tab)]; a != nullptr && !a->isChecked())
     a->setChecked(true);
   if (top_bar_ != nullptr) top_bar_->set_current_tab(tab);
+  // 2단계 (#326): 탭별 왼쪽 패널·상태 바 묶음·보기 플로팅 바
+  if (tab != WorkTab::kPages && !reading_mode_) apply_panel_state(tab);
+  if (status_strip_ != nullptr) status_strip_->set_work_tab(tab);
+  update_page_selection_status();
+  place_view_bar();
+}
+
+// ---------------------------------------------------------------- 탭별 왼쪽 패널 (#326)
+
+namespace {
+constexpr const char* kTabIds[3] = {"view", "annotate", "edit"};
+constexpr const char* kPanelIds[4] = {"thumbnails", "contents", "annotations", "search"};
+}  // namespace
+
+void MainWindow::load_panel_states() {
+  // 기본: 보기 = 접힘, 주석 = 주석 목록, 편집 = 썸네일
+  panel_state_[0] = {false, 0};
+  panel_state_[1] = {true, sidebar_->indexOf(annotation_panel_)};
+  panel_state_[2] = {true, 0};
+  for (int i = 0; i < 3; ++i) {
+    const QStringList parts =
+        settings_->panel_state(QLatin1String(kTabIds[i])).split(QLatin1Char(':'));
+    if (parts.size() != 2) continue;
+    for (int panel = 0; panel < 4; ++panel) {
+      if (parts[1] != QLatin1String(kPanelIds[panel])) continue;
+      // 검색 탭으로 시작하지 않는다 (입력이 비어 있다) — 썸네일로
+      panel_state_[i] = {parts[0] == QLatin1String("1"), panel == 3 ? 0 : panel};
+    }
+  }
+}
+
+void MainWindow::store_panel_state() {
+  if (applying_panel_state_ || reading_mode_ || work_tab_ == WorkTab::kPages ||
+      sidebar_action_ == nullptr)
+    return;
+  const int tab = static_cast<int>(work_tab_);
+  panel_state_[tab] = {sidebar_action_->isChecked(), std::clamp(sidebar_->currentIndex(), 0, 3)};
+  settings_->set_panel_state(QLatin1String(kTabIds[tab]),
+                             QStringLiteral("%1:%2")
+                                 .arg(panel_state_[tab].visible ? 1 : 0)
+                                 .arg(QLatin1String(kPanelIds[panel_state_[tab].panel])));
+}
+
+void MainWindow::show_sidebar(bool visible) {
+  if (sidebar_action_ != nullptr && sidebar_action_->isChecked() != visible)
+    sidebar_action_->setChecked(visible);  // 동작을 트리거하지 않는다 (기억하지 않는다)
+  sidebar_->setVisible(visible);
+  if (visible) update_outline_highlight();
+}
+
+void MainWindow::apply_panel_state(WorkTab tab) {
+  if (tab == WorkTab::kPages || sidebar_ == nullptr) return;
+  const QScopedValueRollback<bool> guard(applying_panel_state_, true);
+  const PanelState state = panel_state_[static_cast<int>(tab)];
+  sidebar_->setCurrentIndex(state.panel);
+  show_sidebar(state.visible);
+  search_restore_.reset();
+}
+
+void MainWindow::update_page_selection_status() {
+  if (status_strip_ == nullptr || page_grid_ == nullptr) return;
+  const bool pages = work_tab_ == WorkTab::kPages && session_.has_document();
+  status_strip_->set_page_selection(
+      pages ? view_->page_count() : 0,
+      pages ? static_cast<int>(page_grid_->selected_pages().size()) : 0);
+}
+
+// ---------------------------------------------------------------- 읽기 모드·보기 플로팅 바 (#326)
+
+void MainWindow::set_reading_mode(bool on) {
+  on = on && session_.has_document();
+  if (reading_mode_action_ != nullptr && reading_mode_action_->isChecked() != on) {
+    reading_mode_action_->setChecked(on);  // triggered 가 아니라 다시 들어오지 않는다
+  }
+  if (reading_mode_ == on || syncing_reading_) return;
+  const QScopedValueRollback<bool> guard(syncing_reading_, true);
+  if (on) {
+    reading_return_tab_ = work_tab_ == WorkTab::kPages ? last_document_tab_ : work_tab_;
+    set_work_tab(WorkTab::kView);
+    reading_mode_ = true;  // 이 뒤로 패널 변화는 기억하지 않는다
+    show_sidebar(false);
+    properties_panel_->hide();
+  } else {
+    reading_mode_ = false;
+    set_work_tab(reading_return_tab_);  // 그 탭의 패널 기억대로 돌아온다
+    properties_panel_->setVisible(properties_action_ != nullptr && properties_action_->isChecked());
+  }
+  update_selection_toolbar();
+  place_view_bar();
+}
+
+void MainWindow::place_view_bar() {
+  if (view_bar_ == nullptr) return;
+  const bool wanted = work_tab_ == WorkTab::kView && session_.has_document() &&
+                      view_->has_document() && !page_organizer_visible();
+  const design::ShellMetrics& m = design::current().shell_metrics;
+  const QSize viewport = view_->viewport()->size();
+  // 좁으면 단계적으로 줄이고, 그래도 안 들어가면 숨긴다
+  int level = 0;
+  const int room = viewport.width() - 2 * design::space::kS;
+  while (level < ViewControlBar::kMaxLevel && view_bar_->required_width(level) > room) ++level;
+  if (!wanted || view_bar_->required_width(level) > room) {
+    view_bar_->hide();
+    return;
+  }
+  view_bar_->set_level(level);
+  const QSize size = view_bar_->sizeHint();
+  const int margin =
+      std::min(m.float_bar_margin, std::max(0, viewport.height() - size.height()) / 2);
+  view_bar_->setGeometry((viewport.width() - size.width()) / 2,
+                         viewport.height() - size.height() - margin, size.width(), size.height());
+  view_bar_->show();
+  view_bar_->raise();
 }
 
 void MainWindow::set_workspace(Workspace w) {
@@ -3619,7 +3798,6 @@ void MainWindow::show_page_organizer(bool on) {
   view_->setVisible(!on && session_.has_document());
   page_organizer_->setVisible(on);
   if (on) {
-    search_bar_->hide();
     page_grid_->set_current_page(std::max(0, view_->current_page()));
     page_grid_->list()->setFocus();
   } else {
@@ -3734,9 +3912,9 @@ void MainWindow::on_document_changed(const onpdf::engine::ChangeSet& change) {
       show_transient(tr("Redaction marks on the rotated pages were cleared"));
   }
   // 검색 결과 사각형은 이전 모양 기준 → 같은 검색어로 다시 찾는다
-  if (search_ && search_->active() && !search_bar_->query().trimmed().isEmpty()) {
+  if (search_ && search_->active() && !search_panel_->query().trimmed().isEmpty()) {
     reset_search();
-    on_search_query(search_bar_->query(), search_bar_->options());
+    on_search_query(search_panel_->query(), search_panel_->options());
   }
   if (last_image_command_ && !last_image_command_->object_id().empty() && pending_image_) {
     // 방금 넣은 이미지: 선택 도구로 돌아가 그 이미지를 고른다 (목록이 새로 오면)
@@ -4439,7 +4617,9 @@ void MainWindow::load_outline(bool switch_tab) {
   // 편집 뒤 재로드(#256)는 옛 트리를 둔 채 바꿔 끼운다 — 펼침·선택·스크롤을 이어 받는다
   if (switch_tab) outline_panel_->set_outline(nullptr);
   // 주석 탭은 사용자가 고른 탭이라 문서를 바꿔도 그대로 둔다 (UX 3단계)
-  const bool keep_annotations = sidebar_->currentWidget() == annotation_panel_;
+  // 주석 목록·검색 탭을 보고 있었으면 그대로 둔다
+  const bool keep_annotations =
+      sidebar_->currentWidget() == annotation_panel_ || sidebar_->currentWidget() == search_panel_;
   if (switch_tab && !keep_annotations) sidebar_->setCurrentWidget(thumbnail_panel_);
   UiDispatcher* dispatcher = &dispatcher_;
   QPointer<MainWindow> self(this);
@@ -4461,7 +4641,8 @@ void MainWindow::load_outline(bool switch_tab) {
           // 문서를 열 때: 목차가 있으면 목차 탭, 없으면 썸네일 탭. 편집 뒤 재로드는 탭을 그대로
           // 둔다
           // 목차를 읽는 사이 사용자가 주석 탭을 골랐으면 그대로 둔다
-          if (switch_tab && window->sidebar_->currentWidget() != window->annotation_panel_) {
+          if (switch_tab && window->sidebar_->currentWidget() != window->annotation_panel_ &&
+              window->sidebar_->currentWidget() != window->search_panel_) {
             window->sidebar_->setCurrentWidget(
                 outline && !outline->empty() ? static_cast<QWidget*>(window->outline_panel_)
                                              : static_cast<QWidget*>(window->thumbnail_panel_));
@@ -4749,6 +4930,9 @@ void MainWindow::update_outline_highlight() {
 
 void MainWindow::reset_search() {
   view_->set_search(nullptr);
+  // 결과 목록은 세션을 비소유로 본다 — 세션을 없애기 전에 먼저 비운다 (#326)
+  search_results_timer_->stop();
+  search_panel_->set_results(nullptr);
   search_.reset();  // 진행 중 작업 취소, 늦은 콜백은 세션 수명 확인으로 무시
   if (!session_.has_document()) {
     update_search_status();
@@ -4814,10 +4998,22 @@ void MainWindow::open_find() {
     if (!selected.contains(QLatin1Char('\n')) && selected.size() <= 100)
       initial = selected.trimmed();
   }
-  search_bar_->open_with(initial);
+  // 검색은 왼쪽 패널의 검색 탭 (#326). 쪽 정리 화면이면 문서 탭으로 돌아가고, 접힌 패널이면 연다
+  // (그때는 Esc 로 다시 접는다)
+  if (work_tab_ == WorkTab::kPages) set_work_tab(last_document_tab_);
+  if (sidebar_->currentWidget() != search_panel_ || !sidebar_->isVisible()) {
+    const QScopedValueRollback<bool> guard(applying_panel_state_, true);  // 기억하지 않는다
+    if (!search_restore_) {  // Esc 로 돌아갈 모습 (접힘 또는 보던 탭)
+      search_restore_ = PanelState{sidebar_->isVisible(), sidebar_->currentIndex()};
+      if (sidebar_->currentWidget() == search_panel_) search_restore_->panel = 0;
+    }
+    show_sidebar(true);
+    sidebar_->setCurrentWidget(search_panel_);
+  }
+  search_panel_->open_with(initial);
   // 다시 열었는데 입력이 그대로라 textChanged 가 오지 않는 경우: 비활성 세션이면 바로 검색
-  if (search_ && !search_->active() && !search_bar_->query().trimmed().isEmpty()) {
-    on_search_query(search_bar_->query(), search_bar_->options());
+  if (search_ && !search_->active() && !search_panel_->query().trimmed().isEmpty()) {
+    on_search_query(search_panel_->query(), search_panel_->options());
   }
 }
 
@@ -4859,16 +5055,48 @@ void MainWindow::on_find_previous() {
 
 void MainWindow::on_search_closed() {
   if (search_) search_->clear();
+  // Ctrl/⌘+F 로 열었으면 그 전 모습(접힘 또는 보던 탭)으로 돌아간다. 검색 탭을 직접 골랐으면 머문다
+  if (search_restore_) {
+    const QScopedValueRollback<bool> guard(applying_panel_state_, true);
+    sidebar_->setCurrentIndex(search_restore_->panel);
+    show_sidebar(search_restore_->visible);
+  }
+  search_restore_.reset();
   view_->setFocus();
 }
 
 void MainWindow::update_search_status() {
   if (!search_) {
-    search_bar_->set_status(0, 0, false, false, false);
+    search_panel_->set_status(0, 0, false, false, false);
+    refresh_search_results();
     return;
   }
-  search_bar_->set_status(search_->current_ordinal(), search_->total(), search_->searching(),
-                          search_->truncated(), search_->no_text());
+  search_panel_->set_status(search_->current_ordinal(), search_->total(), search_->searching(),
+                            search_->truncated(), search_->no_text());
+  // 결과 목록: 검색 중에는 쪽마다 다시 채우지 않게 모아서, 비었거나 끝났으면 바로
+  if (search_->total() == 0 || !search_->searching()) {
+    refresh_search_results();
+  } else if (!search_results_timer_->isActive()) {
+    search_results_timer_->start();
+  }
+}
+
+void MainWindow::refresh_search_results() {
+  search_results_timer_->stop();
+  search_panel_->set_results(search_.get());
+  const auto hit = search_ ? search_->current() : std::nullopt;
+  if (!hit) {
+    search_panel_->set_current(-1, 0);
+    return;
+  }
+  const auto* hits = search_->hits_on(hit->page);
+  const auto it = hits != nullptr ? std::find(hits->begin(), hits->end(), hit->range)
+                                  : decltype(hits->begin()){};
+  if (hits == nullptr || it == hits->end()) {  // 잘려 나간 결과 등: 다른 줄을 고르지 않는다
+    search_panel_->set_current(-1, 0);
+    return;
+  }
+  search_panel_->set_current(hit->page, static_cast<std::size_t>(it - hits->begin()));
 }
 
 void MainWindow::on_password_required(const QString& path) {
@@ -5001,11 +5229,13 @@ void MainWindow::on_zoom_changed(double) {
 void MainWindow::update_view_controls() {
   if (view_bar_ == nullptr) return;
   const bool has = session_.has_document() && view_->has_document();
+  if (status_strip_ != nullptr) status_strip_->set_zoom(view_->zoom(), has);
   for (QAction* action : {zoom_in_action_, zoom_out_action_, fit_width_action_, fit_page_action_})
     action->setEnabled(has);
   fit_width_action_->setChecked(has && view_->zoom_mode() == ZoomMode::kFitWidth);
   fit_page_action_->setChecked(has && view_->zoom_mode() == ZoomMode::kFitPage);
   view_bar_->set_zoom(view_->zoom(), has);
+  place_view_bar();
 }
 
 void MainWindow::set_full_screen(bool on) {
@@ -5061,6 +5291,21 @@ void MainWindow::show_more_menu(const QPoint& global_pos) {
 }
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+  // 보기 플로팅 바는 viewport 크기를 따라간다 (#326)
+  if (view_ != nullptr && watched == view_->viewport() &&
+      (event->type() == QEvent::Resize || event->type() == QEvent::Show)) {
+    place_view_bar();
+  }
+  // 읽기 모드: 문서에서 Esc — 도구·선택이 Esc 를 쓸 일이 없을 때만 읽기 모드를 끝낸다
+  if (reading_mode_ && watched == view_ && event->type() == QEvent::KeyPress) {
+    auto* key = static_cast<QKeyEvent*>(event);
+    if (key->key() == Qt::Key_Escape && key->modifiers() == Qt::NoModifier &&
+        view_->tool() == AnnotationTool::kSelect && !view_->has_selection() &&
+        !view_->selected_annotation()) {
+      set_reading_mode(false);
+      return true;
+    }
+  }
   // Alt 만 눌렀다 떼면 "⋯" 메뉴 (숨긴 메뉴 막대는 Alt 를 받지 못한다). 이 창의 위젯에서만
   if (compact_menu_) {
     switch (event->type()) {
@@ -5219,24 +5464,27 @@ void MainWindow::restore_window_state() {
   if (geometry.isEmpty() || !restoreGeometry(geometry)) resize(900, 1000);
   const QByteArray splitter = settings_->splitter_state();
   if (!splitter.isEmpty()) splitter_->restoreState(splitter);
-  bool visible = true;
+  // 왼쪽 패널 (#326): 탭마다 기억한다. "시작할 때 사이드바" 설정이 보임·숨김이면 시작 탭만 덮는다
+  load_panel_states();
+  const QString start_tab = settings_->work_tab();
+  const int start_index = start_tab == QLatin1String("annotate") ? 1
+                          : start_tab == QLatin1String("edit")   ? 2
+                                                                 : 0;
   switch (settings_->sidebar_start()) {
     case SidebarStart::kVisible:
-      visible = true;
+      panel_state_[start_index].visible = true;
       break;
     case SidebarStart::kHidden:
-      visible = false;
+      panel_state_[start_index].visible = false;
       break;
     case SidebarStart::kLast:
-      visible = settings_->sidebar_visible();
       break;
   }
-  if (sidebar_action_ != nullptr) sidebar_action_->setChecked(visible);  // 액션을 트리거하지 않는다
-  sidebar_->setVisible(visible);
   // 보기 설정 (UX 계획 2단계)
   const bool two_page = settings_->two_page();
   const bool dark = settings_->dark_paper();
   if (two_page_action_ != nullptr) two_page_action_->setChecked(two_page);
+  if (status_strip_ != nullptr) status_strip_->set_two_page(two_page);
   if (dark_paper_action_ != nullptr) dark_paper_action_->setChecked(dark);
   view_->set_two_page(two_page);
   view_->set_dark_paper(dark);
