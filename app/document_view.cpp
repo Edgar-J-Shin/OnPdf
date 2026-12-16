@@ -1485,6 +1485,18 @@ void DocumentView::select_text_box_internal(int page, const SelectedTextBox& box
   emit text_box_selected(true, *selected_text_);
 }
 
+void DocumentView::select_annotation_internal(int page, const engine::AnnotationInfo& a) {
+  if (selected_text_ || reselect_text_page_ >= 0)
+    clear_text_box_selection();  // 주석과 텍스트 상자를 동시에 고르지 않는다 (리뷰 W3)
+  clear_line_selection();
+  const int previous_page = selected_annot_ ? selected_annot_->page : -1;
+  selected_annot_ = SelectedAnnotation{page, a};
+  clear_selection();
+  if (previous_page >= 0 && previous_page != page) update_page(previous_page);
+  update_page(page);
+  emit annotation_selected(true, a);  // 부르는 쪽의 사본 — 수신자가 선택을 바꿔도 안전하다
+}
+
 void DocumentView::clear_text_box_selection() {
   const bool pending = reselect_text_page_ >= 0;
   reselect_text_page_ = -1;
@@ -2487,18 +2499,10 @@ void DocumentView::mousePressEvent(QMouseEvent* event) {
     if (auto hit = page_point_at(event->position())) {
       const auto [page, pt] = *hit;
       if (const engine::AnnotationInfo* a = annotation_at(page, pt)) {
-        if (selected_text_ || reselect_text_page_ >= 0)
-          clear_text_box_selection();  // 주석과 텍스트 상자를 동시에 고르지 않는다 (리뷰 W3)
-        clear_line_selection();
         const bool same =
             selected_annot_ && selected_annot_->page == page && selected_annot_->info.id == a->id;
-        const int previous_page = selected_annot_ ? selected_annot_->page : -1;
         const engine::AnnotationInfo info = *a;  // 캐시가 바뀌어도 안전하게 복사
-        selected_annot_ = SelectedAnnotation{page, info};
-        clear_selection();
-        if (previous_page >= 0 && previous_page != page) update_page(previous_page);
-        update_page(page);
-        emit annotation_selected(true, info);
+        select_annotation_internal(page, info);
         if (same && click_count_ == 2) {
           emit annotation_edit_requested(page, info);
           drag_ = Drag::kNone;
@@ -2866,30 +2870,68 @@ void DocumentView::leaveEvent(QEvent* event) {
   }
 }
 
+bool DocumentView::selection_contains(int page, onpdf::Point pt) const {
+  if (selection_.empty() || !selection_.contains_page(page)) return false;
+  const view::PageTextIndex* index = text_index(page);
+  if (index == nullptr) return false;
+  const view::TextRange range = selection_.range_on(page, index->char_count());
+  for (const onpdf::Rect& r : index->selection_rects(range))
+    if (r.contains(pt)) return true;
+  return false;
+}
+
+bool DocumentView::has_text_at(int page, onpdf::Point pt) const {
+  if (text_line_at(page, pt) != nullptr) return true;
+  const view::PageTextIndex* index = text_index(page);
+  return index != nullptr && index->hit_test(pt).has_value();
+}
+
+void DocumentView::select_for_context_menu(QPointF viewport_pos) {
+  const auto hit = page_point_at(viewport_pos);
+  if (has_selection()) {
+    // 선택 안을 누르면 그 글자에 대한 메뉴, 밖이면 선택을 풀고 누른 자리의 대상을 고른다
+    if (hit && selection_contains(hit->first, hit->second)) return;
+    clear_selection();
+  }
+  if (hit) {
+    const auto [page, pt] = *hit;
+    if (const engine::AnnotationInfo* a = annotation_at(page, pt)) {
+      const bool already =
+          selected_annot_ && selected_annot_->page == page && selected_annot_->info.id == a->id;
+      if (!already) {
+        const engine::AnnotationInfo info = *a;  // 수신자가 캐시를 바꿀 수 있다
+        select_annotation_internal(page, info);
+      }
+      return;
+    }
+    if (widget_at(page, pt) != nullptr) return;  // 폼 칸: 선택을 바꾸지 않는다
+    if (auto box = text_box_at(page, pt)) {
+      clear_annotation_selection();
+      clear_line_selection();
+      const bool already = selected_text_ && selected_text_->page == page &&
+                           selected_text_->kind == box->kind && selected_text_->box == box->box;
+      if (!already) select_text_box_internal(page, *box);
+      return;
+    }
+  }
+  // 빈 곳: 이전 선택에 작용하는 메뉴가 나오지 않게 푼다 (편집 뒤 재선택을 기다리던 것도)
+  clear_annotation_selection();
+  clear_text_box_selection();
+  clear_line_selection();
+}
+
 void DocumentView::contextMenuEvent(QContextMenuEvent* event) {
   event->accept();
   if (!layout_) return;
-  // 선택 도구로 주석을 오른쪽 클릭하면 먼저 그 주석을 고른다: 메뉴가 그 주석에 대한 것이 된다.
-  // 글자 선택이 있으면 그대로 둔다 (선택한 글자에 대한 메뉴)
-  if (tool_ == AnnotationTool::kSelect && drag_ == Drag::kNone && !has_selection()) {
-    if (auto hit = page_point_at(QPointF(event->pos()))) {
-      const auto [page, pt] = *hit;
-      const engine::AnnotationInfo* a = annotation_at(page, pt);
-      const bool already = a != nullptr && selected_annot_ && selected_annot_->page == page &&
-                           selected_annot_->info.id == a->id;
-      if (a != nullptr && !already) {
-        if (selected_text_ || reselect_text_page_ >= 0) clear_text_box_selection();
-        clear_line_selection();
-        const int previous_page = selected_annot_ ? selected_annot_->page : -1;
-        const engine::AnnotationInfo info = *a;
-        selected_annot_ = SelectedAnnotation{page, info};
-        if (previous_page >= 0 && previous_page != page) update_page(previous_page);
-        update_page(page);
-        emit annotation_selected(true, info);
-      }
-    }
+  if (event->reason() == QContextMenuEvent::Keyboard) {  // 메뉴 키: 지금 선택에 대한 메뉴
+    emit context_menu_requested(event->globalPos(), -1, {});
+    return;
   }
-  emit context_menu_requested(event->globalPos());
+  const QPointF pos(event->pos());
+  if (tool_ == AnnotationTool::kSelect && drag_ == Drag::kNone) select_for_context_menu(pos);
+  const auto hit = page_point_at(pos);
+  emit context_menu_requested(event->globalPos(), hit ? hit->first : -1,
+                              hit ? hit->second : onpdf::Point{});
 }
 
 bool DocumentView::viewportEvent(QEvent* event) {

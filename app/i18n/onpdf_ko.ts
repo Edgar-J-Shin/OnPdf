@@ -82,8 +82,24 @@
         <translation>명령 이름 입력 (초성도 됩니다)</translation>
     </message>
     <message>
+        <source>Initial consonants</source>
+        <translation>초성 검색</translation>
+    </message>
+    <message>
+        <source>Searching by the first consonant of each Korean syllable</source>
+        <translation>한글 음절의 첫 자음으로 찾는 중입니다</translation>
+    </message>
+    <message>
         <source>No matching commands</source>
         <translation>맞는 명령이 없습니다</translation>
+    </message>
+    <message>
+        <source>↑↓ Move    Enter Run    Esc Close</source>
+        <translation>↑↓ 이동    Enter 실행    Esc 닫기</translation>
+    </message>
+    <message>
+        <source>Recently used</source>
+        <translation>최근 사용</translation>
     </message>
 </context>
 <context>
@@ -356,14 +372,6 @@
     <message>
         <source>&amp;Redo</source>
         <translation>다시 실행(&amp;R)</translation>
-    </message>
-    <message>
-        <source>Paste &amp;Image</source>
-        <translation>이미지 붙여넣기(&amp;V)</translation>
-    </message>
-    <message>
-        <source>Place the clipboard image at the center of the current page</source>
-        <translation>클립보드의 이미지를 현재 쪽 가운데에 놓는다</translation>
     </message>
     <message>
         <source>&amp;Copy</source>
@@ -1022,10 +1030,6 @@ Please use other characters.</source>
         <translation>직접 입력…</translation>
     </message>
     <message>
-        <source>There is no image on the clipboard</source>
-        <translation>클립보드에 이미지가 없습니다</translation>
-    </message>
-    <message>
         <source>This line shares an object with another line and cannot be edited separately</source>
         <translation>이 줄은 다른 줄과 한 객체라 따로 고칠 수 없습니다</translation>
     </message>
@@ -1420,6 +1424,42 @@ No files were created.</source>
         <translation>검색</translation>
     </message>
     <message>
+        <source>Cu&amp;t</source>
+        <translation>잘라내기(&amp;T)</translation>
+    </message>
+    <message>
+        <source>Copy the selected text box and remove it from the page</source>
+        <translation>고른 텍스트 상자를 복사하고 쪽에서 지웁니다</translation>
+    </message>
+    <message>
+        <source>&amp;Paste</source>
+        <translation>붙여넣기(&amp;P)</translation>
+    </message>
+    <message>
+        <source>Place the clipboard image or text at the center of the current page</source>
+        <translation>클립보드의 이미지나 글을 현재 쪽 가운데에 놓습니다</translation>
+    </message>
+    <message>
+        <source>Turn the current page 90° to the right</source>
+        <translation>현재 쪽을 오른쪽으로 90° 돌립니다</translation>
+    </message>
+    <message>
+        <source>Turn the current page 90° to the left</source>
+        <translation>현재 쪽을 왼쪽으로 90° 돌립니다</translation>
+    </message>
+    <message>
+        <source>Delete the selected pages (undo brings them back)</source>
+        <translation>고른 쪽을 지웁니다 (실행 취소로 되돌릴 수 있습니다)</translation>
+    </message>
+    <message>
+        <source>Add the pages of another PDF after the current page</source>
+        <translation>다른 PDF 의 쪽을 현재 쪽 뒤에 넣습니다</translation>
+    </message>
+    <message>
+        <source>Put page numbers, headers, footers and a text or image watermark on many pages</source>
+        <translation>여러 쪽에 쪽 번호·머리말·꼬리말과 글·이미지 워터마크를 한 번에 넣습니다</translation>
+    </message>
+    <message>
         <source>&amp;One-Page View</source>
         <translation>한 쪽 보기(&amp;O)</translation>
     </message>
@@ -1448,6 +1488,22 @@ No files were created.</source>
         <translation>읽을 때 도구를 숨깁니다</translation>
     </message>
     <message>
+        <source>There is no text or image on the clipboard to paste</source>
+        <translation>클립보드에 붙여넣을 글이나 이미지가 없습니다</translation>
+    </message>
+    <message>
+        <source>The text on the clipboard is too long to paste into a page</source>
+        <translation>클립보드의 글이 한 쪽에 붙여넣기에는 너무 깁니다</translation>
+    </message>
+    <message>
+        <source>Paste</source>
+        <translation>붙여넣기</translation>
+    </message>
+    <message>
+        <source>There is no text here that can be edited</source>
+        <translation>이 자리에는 고칠 수 있는 글이 없습니다</translation>
+    </message>
+    <message>
         <source>Rotate Right</source>
         <translation>오른쪽으로 회전</translation>
     </message>
@@ -1462,6 +1518,18 @@ No files were created.</source>
     <message>
         <source>Insert Pages from File (After)...</source>
         <translation>파일에서 쪽 삽입 (뒤에)...</translation>
+    </message>
+    <message>
+        <source>Edit Text...</source>
+        <translation>텍스트 편집...</translation>
+    </message>
+    <message>
+        <source>Add Note...</source>
+        <translation>메모 달기...</translation>
+    </message>
+    <message>
+        <source>This image cannot be changed</source>
+        <translation>이 이미지는 바꿀 수 없습니다</translation>
     </message>
     <message numerus="yes">
         <source>Added page decorations to %n page(s)</source>
@@ -3130,11 +3198,15 @@ The current file was not changed.</source>
     </message>
     <message numerus="yes">
         <source>%n page(s)</source>
-        <translation><numerusform>%n쪽</numerusform></translation>
+        <translation>
+            <numerusform>%n쪽</numerusform>
+        </translation>
     </message>
     <message numerus="yes">
         <source>%n selected</source>
-        <translation><numerusform>%n쪽 선택됨</numerusform></translation>
+        <translation>
+            <numerusform>%n쪽 선택됨</numerusform>
+        </translation>
     </message>
 </context>
 <context>

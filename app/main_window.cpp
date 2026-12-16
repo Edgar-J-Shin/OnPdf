@@ -19,6 +19,7 @@
 #include "onpdf/edit/redaction_commands.h"
 #include "onpdf/edit/rotate_page.h"
 #include "onpdf/edit/text_box_commands.h"
+#include "onpdf/edit/text_layout.h"
 #include "onpdf/edit/text_line_commands.h"
 
 #include "annotation_dialog.h"
@@ -26,6 +27,7 @@
 #include "backup_store.h"
 #include "command_palette.h"
 #include "compare_dialog.h"
+#include "context_menus.h"
 #include "crash_handler.h"
 #include "crash_report.h"
 #include "design/components.h"
@@ -42,6 +44,7 @@
 #include "print_preview_dialog.h"
 #include "properties_panel.h"
 #include "qt_image.h"
+#include "recent_commands.h"
 #include "redaction_dialog.h"
 #include "search_panel.h"
 #include "selection_toolbar.h"
@@ -382,10 +385,7 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   stall_timer_->start();
   connect(view_, &DocumentView::page_refused, this, &MainWindow::on_page_refused);
   connect(view_, &DocumentView::tool_blocked, this, &MainWindow::on_tool_blocked);
-  connect(view_, &DocumentView::selection_changed, this, [this](bool has) {
-    copy_action_->setEnabled(has);
-    update_edit_actions();
-  });
+  connect(view_, &DocumentView::selection_changed, this, [this] { update_edit_actions(); });
   connect(view_, &DocumentView::link_activated, this, &MainWindow::on_link_activated);
   connect(view_, &DocumentView::link_hovered, this, &MainWindow::on_link_hovered);
   connect(search_panel_, &SearchPanel::query_changed, this, &MainWindow::on_search_query);
@@ -456,6 +456,17 @@ MainWindow::~MainWindow() {
   view_->set_search(nullptr);  // 세션이 먼저 사라지므로 뷰가 댕글 포인터를 들지 않게
 }
 
+namespace {
+// 명령의 고정 이름: 팔레트의 최근 사용과 테스트가 쓴다 (#328). 번역·단축키와 무관하다
+void name_action(QAction* action, const char* id) {
+  action->setObjectName(QLatin1String(id));
+}
+// 팔레트 둘째 줄 설명 (statusTip 은 권한이 없을 때 이유로 덮인다)
+void set_hint(QAction* action, const QString& hint) {
+  action->setProperty(kPaletteHintProperty, hint);
+}
+}  // namespace
+
 void MainWindow::build_menus() {
   QMenu* file = menuBar()->addMenu(tr("&File"));
   QAction* open =
@@ -465,44 +476,57 @@ void MainWindow::build_menus() {
   connect(recent_menu_, &QMenu::aboutToShow, this, &MainWindow::rebuild_recent_menu);
   rebuild_recent_menu();
   open->setStatusTip(tr("Open a PDF file"));
+  name_action(open, "open");
+  set_hint(open, tr("Open a PDF file"));
   save_action_ = file->addAction(tr("&Save"), QKeySequence::Save, this, &MainWindow::on_save);
   save_as_action_ =
       file->addAction(tr("Save &As..."), QKeySequence::SaveAs, this, &MainWindow::on_save_as);
+  name_action(save_action_, "save");
+  name_action(save_as_action_, "save_as");
   // 원본 백업·되돌리기 (#315): 처음 덮어써 저장할 때 원래 파일을 한 벌 남겨 둔다
   revert_action_ =
       file->addAction(tr("Re&vert to Original..."), this, &MainWindow::on_revert_action);
   revert_action_->setObjectName(QStringLiteral("revert_original"));
   revert_action_->setStatusTip(
       tr("Put back the file as it was before you first saved over it, from the backup copy"));
+  set_hint(revert_action_, revert_action_->statusTip());
   revert_action_->setEnabled(false);
   file->addSeparator();
   merge_action_ = file->addAction(tr("&Merge..."), this, &MainWindow::on_merge_action);
   merge_action_->setStatusTip(
       tr("Combine several PDFs into one file (keeps the first document's outline and forms)"));
+  name_action(merge_action_, "merge");
+  set_hint(merge_action_, merge_action_->statusTip());
   split_action_ = file->addAction(tr("Spli&t..."), this, &MainWindow::on_split_action);
   split_action_->setStatusTip(tr("Split the current document every N pages"));
+  name_action(split_action_, "split");
+  set_hint(split_action_, split_action_->statusTip());
   split_action_->setEnabled(false);
   repair_action_ =
       file->addAction(tr("Save a Repaired Cop&y..."), this, &MainWindow::on_repair_action);
   repair_action_->setObjectName(QStringLiteral("repair_action"));
   repair_action_->setStatusTip(
       tr("Rewrite a damaged document into a clean copy (the original file is not changed)"));
+  set_hint(repair_action_, repair_action_->statusTip());
   repair_action_->setEnabled(false);
   file->addSeparator();
   security_action_ =
       file->addAction(tr("Document Sec&urity..."), this, &MainWindow::on_security_action);
   security_action_->setObjectName(QStringLiteral("security_action"));
   security_action_->setStatusTip(tr("Set, change or remove the document's passwords"));
+  set_hint(security_action_, security_action_->statusTip());
   security_action_->setEnabled(false);
   file->addSeparator();
   print_action_ =
       file->addAction(tr("&Print..."), QKeySequence::Print, this, &MainWindow::on_print);
+  name_action(print_action_, "print");
   print_action_->setEnabled(false);
   file->addSeparator();
   // 종료는 창 닫기로: closeEvent 에서 저장 확인을 거친다 (마지막 창이 닫히면 앱이 끝난다)
   QAction* quit = file->addAction(tr("&Quit"), design::shortcut(design::Shortcut::kQuit), this,
                                   &QWidget::close);
   quit->setMenuRole(QAction::QuitRole);
+  name_action(quit, "quit");
 
   QMenu* edit = menuBar()->addMenu(tr("&Edit"));
   undo_action_ = edit->addAction(tr("&Undo"), QKeySequence::Undo, this, [this] {
@@ -514,16 +538,27 @@ void MainWindow::build_menus() {
     }
   });
   redo_action_ = edit->addAction(tr("&Redo"), QKeySequence::Redo, this, [this] { edit_->redo(); });
+  name_action(undo_action_, "undo");
+  name_action(redo_action_, "redo");
   edit->addSeparator();
-  paste_action_ =
-      edit->addAction(tr("Paste &Image"), QKeySequence::Paste, this, [this] { paste_image(); });
-  paste_action_->setObjectName(QStringLiteral("paste_image"));
-  paste_action_->setStatusTip(tr("Place the clipboard image at the center of the current page"));
-  edit->addSeparator();
+  // 잘라내기 (#328): OnPdf 텍스트 상자만 — 다른 프로그램의 글은 줄 수정으로 지운다
+  cut_action_ =
+      edit->addAction(tr("Cu&t"), QKeySequence::Cut, this, [this] { cut_selected_text_box(); });
+  name_action(cut_action_, "cut");
+  set_hint(cut_action_, tr("Copy the selected text box and remove it from the page"));
+  cut_action_->setEnabled(false);
   copy_action_ = edit->addAction(tr("&Copy"), QKeySequence::Copy, this, &MainWindow::on_copy);
+  name_action(copy_action_, "copy");
   copy_action_->setEnabled(false);
+  paste_action_ =
+      edit->addAction(tr("&Paste"), QKeySequence::Paste, this, [this] { paste_clipboard(); });
+  name_action(paste_action_, "paste_image");
+  paste_action_->setStatusTip(
+      tr("Place the clipboard image or text at the center of the current page"));
+  set_hint(paste_action_, paste_action_->statusTip());
   select_all_action_ = edit->addAction(tr("Select &All on Page"), QKeySequence::SelectAll, this,
                                        &MainWindow::on_select_all);
+  name_action(select_all_action_, "select_all");
   // 문단 선택 (#248): 텍스트 도구로 고른 줄이 문단에 속하면 문단 전체로 (세 번 클릭과 같다)
   select_paragraph_action_ = edit->addAction(tr("Select &Paragraph"), this, [this] {
     if (!view_->select_paragraph())
@@ -538,11 +573,14 @@ void MainWindow::build_menus() {
   add_bookmark_action_->setShortcut(design::shortcut(design::Shortcut::kAddBookmark));
   add_bookmark_action_->setEnabled(false);
   edit->addSeparator();
-  edit->addAction(tr("&Find..."), QKeySequence::Find, this, &MainWindow::open_find);
+  name_action(edit->addAction(tr("&Find..."), QKeySequence::Find, this, &MainWindow::open_find),
+              "find");
   find_next_action_ =
       edit->addAction(tr("Find &Next"), QKeySequence::FindNext, this, &MainWindow::on_find_next);
   find_previous_action_ = edit->addAction(tr("Find &Previous"), QKeySequence::FindPrevious, this,
                                           &MainWindow::on_find_previous);
+  name_action(find_next_action_, "find_next");
+  name_action(find_previous_action_, "find_previous");
   edit->addSeparator();
   command_palette_action_ = edit->addAction(
       tr("Co&mmand Palette..."), design::shortcut(design::Shortcut::kCommandPalette), this,
@@ -563,6 +601,10 @@ void MainWindow::build_menus() {
   rotate_ccw_action_ =
       page->addAction(tr("Rotate &Left"), design::shortcut(design::Shortcut::kRotateLeft), this,
                       [this] { rotate_current_page(3); });
+  name_action(rotate_cw_action_, "rotate_right");
+  name_action(rotate_ccw_action_, "rotate_left");
+  set_hint(rotate_cw_action_, tr("Turn the current page 90° to the right"));
+  set_hint(rotate_ccw_action_, tr("Turn the current page 90° to the left"));
   page->addSeparator();
   // Delete 단축키는 썸네일 목록이 직접 처리한다 (목록 밖에서는 현재 쪽). 메뉴에 단축키를 두면
   // 목록의 키와 겹친다
@@ -576,17 +618,26 @@ void MainWindow::build_menus() {
   page->addSeparator();
   insert_pages_action_ =
       page->addAction(tr("&Insert Pages from File..."), this, &MainWindow::on_insert_pages_action);
+  name_action(delete_pages_action_, "delete_pages");
+  name_action(move_up_action_, "move_up");
+  name_action(move_down_action_, "move_down");
+  name_action(insert_pages_action_, "insert_pages");
+  set_hint(delete_pages_action_, tr("Delete the selected pages (undo brings them back)"));
+  set_hint(insert_pages_action_, tr("Add the pages of another PDF after the current page"));
   // 쪽 추출 (#313): 고른 쪽만 새 PDF 로 (원본 불변)
   extract_pages_action_ = page->addAction(tr("E&xtract Pages..."), this,
                                           [this] { on_extract_pages_action(target_pages()); });
   extract_pages_action_->setObjectName(QStringLiteral("extract_pages"));
   extract_pages_action_->setStatusTip(tr("Save the selected pages as a new PDF"));
+  set_hint(extract_pages_action_, extract_pages_action_->statusTip());
   extract_pages_action_->setEnabled(false);
   page->addSeparator();
   // 쪽 꾸밈 (#260): 쪽 번호·머리말·꼬리말·워터마크
   page_decorations_action_ = page->addAction(tr("Page Numbers, Headers && &Watermark..."), this,
                                              &MainWindow::open_page_decorations);
   page_decorations_action_->setObjectName(QStringLiteral("page_decorations_action"));
+  set_hint(page_decorations_action_,
+           tr("Put page numbers, headers, footers and a text or image watermark on many pages"));
   page_decorations_action_->setEnabled(false);
 
   QMenu* view = menuBar()->addMenu(tr("&View"));
@@ -601,8 +652,9 @@ void MainWindow::build_menus() {
                                      [this] { view_->set_zoom_mode(ZoomMode::kFitPage); });
   fit_page_action_->setObjectName(QStringLiteral("fit_page"));
   fit_page_action_->setCheckable(true);
-  view->addAction(tr("&Actual Size"), design::shortcut(design::Shortcut::kActualSize), this,
-                  [this] { view_->set_zoom(1.0); });
+  name_action(view->addAction(tr("&Actual Size"), design::shortcut(design::Shortcut::kActualSize),
+                              this, [this] { view_->set_zoom(1.0); }),
+              "actual_size");
   view->addSeparator();
   zoom_in_action_ = view->addAction(design::glyph_icon(design::Glyph::kZoomIn), tr("Zoom &In"),
                                     QKeySequence::ZoomIn, this, [this] { view_->zoom_in(); });
@@ -626,6 +678,7 @@ void MainWindow::build_menus() {
   two_page_action_->setObjectName(QStringLiteral("two_page"));
   two_page_action_->setCheckable(true);
   two_page_action_->setStatusTip(tr("Show two pages side by side"));
+  set_hint(two_page_action_, two_page_action_->statusTip());
   // 한 쪽 보기 (#326): 두 쪽 보기의 반대 — 플로팅 바의 "한 쪽" 버튼이 쓴다
   one_page_action_ = view->addAction(tr("&One-Page View"), this, [this] {
     if (two_page_action_->isChecked()) {
@@ -649,6 +702,7 @@ void MainWindow::build_menus() {
   dark_paper_action_->setCheckable(true);
   dark_paper_action_->setStatusTip(
       tr("Show pages with inverted colors on screen only (printing and saving are unchanged)"));
+  set_hint(dark_paper_action_, dark_paper_action_->statusTip());
   reading_mode_action_ =
       view->addAction(tr("R&eading Mode"), design::shortcut(design::Shortcut::kReadingMode), this,
                       [this](bool on) { set_reading_mode(on); });
@@ -656,6 +710,7 @@ void MainWindow::build_menus() {
   reading_mode_action_->setCheckable(true);
   reading_mode_action_->setEnabled(false);  // 문서가 열리면 켠다 (update_title)
   reading_mode_action_->setStatusTip(tr("Hide the panels and tools and show only the document"));
+  set_hint(reading_mode_action_, reading_mode_action_->statusTip());
   properties_action_ = view->addAction(tr("P&roperties Panel"), this, [this](bool on) {
     properties_panel_->setVisible(on);
     settings_->set_properties_panel(on);
@@ -664,6 +719,7 @@ void MainWindow::build_menus() {
   properties_action_->setObjectName(QStringLiteral("properties_panel_toggle"));
   properties_action_->setCheckable(true);
   properties_action_->setStatusTip(tr("Show the selected annotation's details on the right"));
+  set_hint(properties_action_, properties_action_->statusTip());
   page_organizer_action_ =
       view->addAction(tr("&Organize Pages"), this, [this](bool on) { set_page_organizer(on); });
   page_organizer_action_->setObjectName(QStringLiteral("page_organizer_toggle"));
@@ -671,6 +727,7 @@ void MainWindow::build_menus() {
   page_organizer_action_->setEnabled(false);
   page_organizer_action_->setStatusTip(
       tr("Show all pages as a grid to reorder, rotate, delete and insert them"));
+  set_hint(page_organizer_action_, page_organizer_action_->statusTip());
   page->insertAction(page->actions().value(0), page_organizer_action_);
   // 전후 비교 (#317): 원본과 지금 문서를 나란히
   compare_action_ =
@@ -680,6 +737,7 @@ void MainWindow::build_menus() {
   compare_action_->setEnabled(false);
   compare_action_->setStatusTip(
       tr("Show the original file and the current document side by side, page by page"));
+  set_hint(compare_action_, compare_action_->statusTip());
   page->insertSeparator(page->actions().value(1));
   // 쪽 도구 모음: 격자에서 고른 쪽에 적용된다 (target_pages)
   delete_pages_action_->setIcon(design::glyph_icon(design::Glyph::kDelete));
@@ -724,6 +782,7 @@ void MainWindow::build_menus() {
       a->setChecked(i == 0);
       a->setObjectName(QLatin1String(ids[i]));
       a->setStatusTip(tips[i]);
+      set_hint(a, tips[i]);
       a->setShortcut(design::shortcut(keys[i]));
       a->setEnabled(false);  // 문서가 열리면 켠다 (update_title)
       connect(a, &QAction::triggered, this, [this, i] { set_work_tab(static_cast<WorkTab>(i)); });
@@ -740,6 +799,7 @@ void MainWindow::build_menus() {
                         store_panel_state();  // 탭별 기억 (#326)
                         if (checked) update_outline_highlight();
                       });
+  name_action(sidebar_action_, "sidebar");
   sidebar_action_->setCheckable(true);
   sidebar_action_->setChecked(true);
 
@@ -747,13 +807,14 @@ void MainWindow::build_menus() {
   QAction* report_folder = help->addAction(tr("Open &Report Folder"), this,
                                            &MainWindow::open_report_folder);  // (#131)
   report_folder->setObjectName(QStringLiteral("open_report_folder"));
-  help->addAction(tr("&About OnPdf"), this, [this] {
+  QAction* about = help->addAction(tr("&About OnPdf"), this, [this] {
     QMessageBox::about(this, tr("About OnPdf"),
                        tr("OnPdf %1 — PDF viewer and editor based on PDFium\nApache License 2.0\n\n"
                           "PDFium %2 · Qt %3")
                            .arg(QApplication::applicationVersion(), pdfium_version(),
                                 QString::fromLatin1(qVersion())));
   });
+  name_action(about, "about");
 }
 
 void MainWindow::screenshot_after_render(const QString& png_path) {
@@ -1107,6 +1168,8 @@ void MainWindow::update_edit_actions() {
     tool_actions_[0]->setChecked(true);
     view_->set_tool(AnnotationTool::kSelect);
   }
+  // 복사는 글자 선택이나 고른 텍스트 상자, 잘라내기는 고른 상자만 (#328)
+  copy_action_->setEnabled(view_->has_selection() || view_->selected_text_box().has_value());
   for (QAction* action : markup_selection_actions_) {
     if (action != nullptr) action->setEnabled(idle && can_annotate && view_->has_selection());
   }
@@ -1140,6 +1203,9 @@ void MainWindow::update_edit_actions() {
                                 : QString());
     content_edits_allowed_ = idle && can_edit_contents;
     if (paste_action_ != nullptr) paste_action_->setEnabled(can_edit_contents);
+    // 상자 안의 글자를 골랐으면 끈다: 일부만 골랐는데 상자가 통째로 지워지지 않게
+    cut_action_->setEnabled(content_edits_allowed_ && !view_->has_selection() &&
+                            view_->selected_text_box().has_value());
     view_->set_text_editable(content_edits_allowed_);  // 이동·크기 조절 (글꼴과 무관)
     view_->set_nudge_enabled(can_edit_contents);       // 화살표는 바쁜 동안에도 받아 모은다
     if (QAction* image_tool = tool_actions_[static_cast<int>(AnnotationTool::kImage)];
@@ -1555,11 +1621,17 @@ void MainWindow::build_annotation_ui() {
       tr("Text box at the clicked spot (becomes page content)"),
       tr("Choose a file and place the image at the clicked spot"),
       tr("Mark text or an area to remove from the document (Apply Redactions removes it)")};
+  const char* tool_ids[kAnnotationToolCount] = {
+      "tool_select", "tool_highlight", "tool_underline", "tool_strikeout",
+      "tool_note",   "tool_pen",       "tool_rectangle", "tool_ellipse",
+      "tool_text",   "tool_image",     "tool_redact"};
   for (int i = 0; i < kAnnotationToolCount; ++i) {
     QAction* action =
         tool_group_->addAction(design::glyph_icon(static_cast<design::Glyph>(i)), names[i]);
     action->setCheckable(true);
     action->setStatusTip(tips[i]);
+    name_action(action, tool_ids[i]);
+    set_hint(action, tips[i]);
     action->setChecked(i == 0);
     connect(action, &QAction::triggered, this, [this, i](bool checked) {
       if (!checked) return;
@@ -1589,6 +1661,7 @@ void MainWindow::build_annotation_ui() {
     const engine::Color c = kPalette[i];
     for (QMenu* m : {palette, color_menu}) {
       QAction* a = m->addAction(color_icon(c), tr(kPaletteNames[i]));
+      if (m == color_menu) a->setObjectName(QStringLiteral("color_%1").arg(i));
       connect(a, &QAction::triggered, this, [this, c] { set_annotation_color(c); });
     }
   }
@@ -1609,6 +1682,7 @@ void MainWindow::build_annotation_ui() {
     for (QMenu* m : {width_popup, width_menu}) {
       QAction* a = m->addAction(tr("%1 pt").arg(w));
       a->setData(w);
+      if (m == width_menu) a->setObjectName(QStringLiteral("width_%1").arg(w));
       connect(a, &QAction::triggered, this, [this, w] { set_annotation_border_width(w); });
     }
   }
@@ -1627,6 +1701,7 @@ void MainWindow::build_annotation_ui() {
     for (QMenu* m : {opacity_popup, opacity_menu}) {
       QAction* a = m->addAction(tr("%1%").arg(percent));
       a->setData(percent);
+      if (m == opacity_menu) a->setObjectName(QStringLiteral("opacity_%1").arg(percent));
       connect(a, &QAction::triggered, this, [this, alpha] { set_annotation_opacity(alpha); });
     }
   }
@@ -1666,6 +1741,7 @@ void MainWindow::build_annotation_ui() {
       design::glyph_icon(design::Glyph::kDelete), tr("Delete Annotation"), this,
       [this] { delete_selected_annotation(); });
   delete_annotation_action_->setStatusTip(tr("Delete the selected annotation (Delete)"));
+  name_action(delete_annotation_action_, "delete_annotation");
   delete_annotation_action_->setEnabled(false);
   menu->addAction(delete_annotation_action_);
   // 서식 스포이트 (#319): 주석의 색·불투명도·두께를 다른 주석으로
@@ -1691,6 +1767,7 @@ void MainWindow::build_annotation_ui() {
   apply_redactions_action_->setObjectName(QStringLiteral("apply_redactions"));
   apply_redactions_action_->setStatusTip(
       tr("Remove the text and images under the redaction marks from the document"));
+  set_hint(apply_redactions_action_, apply_redactions_action_->statusTip());
   apply_redactions_action_->setEnabled(false);
   menu->addAction(apply_redactions_action_);
   clear_redaction_marks_action_ =
@@ -1710,10 +1787,12 @@ void MainWindow::build_annotation_ui() {
   const QKeySequence keys[3] = {QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_H),
                                 QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_U),
                                 QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_K)};
+  const char* sel_ids[3] = {"highlight_selection", "underline_selection", "strikeout_selection"};
   for (int i = 0; i < 3; ++i) {
     const engine::AnnotationKind kind = kinds[i];
     markup_selection_actions_[i] = menu->addAction(
         sel_names[i], keys[i], this, [this, kind] { add_markup_from_selection(kind); });
+    name_action(markup_selection_actions_[i], sel_ids[i]);
     markup_selection_actions_[i]->setEnabled(false);
     markup_selection_actions_[i]->setIcon(
         design::glyph_icon(i == 0   ? design::Glyph::kHighlight
@@ -2234,7 +2313,7 @@ void MainWindow::on_text_requested(int page, onpdf::Point pt) {
   }
 }
 
-bool MainWindow::add_text(int page, onpdf::Point pt, const QString& utf8) {
+bool MainWindow::add_text(int page, onpdf::Point pt, const QString& utf8, double width) {
   if (!text_edits_allowed_ || !view_->has_document() || text_font_ == nullptr) return false;
   if (utf8.trimmed().isEmpty()) return false;
   if (!warn_signature_once()) return false;
@@ -2246,6 +2325,7 @@ bool MainWindow::add_text(int page, onpdf::Point pt, const QString& utf8) {
   spec.color.a = 255;
   spec.utf8 = utf8.normalized(QString::NormalizationForm_C).toUtf8().toStdString();
   spec.face = text_font_;
+  spec.width = width;
   return edit_->run(std::make_shared<edit::AddTextCommand>(std::move(spec)));
 }
 
@@ -2538,25 +2618,137 @@ void MainWindow::settle_form_edits() {
   disconnect(connection);
 }
 
-bool MainWindow::paste_image() {
+bool MainWindow::paste_clipboard(std::optional<std::pair<int, onpdf::Point>> at) {
   if (!content_edits_allowed_ || !view_->has_document()) return false;
   const QMimeData* mime = QApplication::clipboard()->mimeData();
-  const int page = std::max(0, view_->current_page());
+  const int page = at ? at->first : std::max(0, view_->current_page());
+  // 메뉴가 열려 있는 동안 앞선 편집이 끝나 쪽이 줄었을 수 있다
+  if (page >= session_.handle().info().page_count) return false;
+  if (view_->refused_pages().contains(page)) {  // 표시할 수 없는 쪽 (#121)
+    on_tool_blocked(page);
+    return false;
+  }
   const engine::PageSize size =
       session_.handle().info().page_sizes.at(static_cast<std::size_t>(page));
-  const onpdf::Point center{size.width / 2, size.height / 2};
+  const onpdf::Point where = at ? at->second : onpdf::Point{size.width / 2, size.height / 2};
   if (mime != nullptr && mime->hasImage()) {
     const QImage image = qvariant_cast<QImage>(mime->imageData());
-    if (!image.isNull()) return add_image(image, page, center, true);
+    if (!image.isNull()) return add_image(image, page, where, true);
   }
   if (mime != nullptr && mime->hasUrls()) {
     for (const QUrl& url : mime->urls()) {
       const QString path = url.toLocalFile();
-      if (looks_like_image_file(path)) return add_image_file(path, page, center, true);
+      if (looks_like_image_file(path)) return add_image_file(path, page, where, true);
     }
   }
-  show_transient(tr("There is no image on the clipboard"));
+  if (mime != nullptr && mime->hasText()) return paste_text(mime->text(), page, at);
+  show_transient(tr("There is no text or image on the clipboard to paste"));
   return false;
+}
+
+bool MainWindow::paste_text(const QString& clipboard_text, int page,
+                            std::optional<std::pair<int, onpdf::Point>> at) {
+  constexpr int kMaxPasteLength = 20'000;  // 한 쪽에 놓을 글. 더 길면 배치·임베딩이 창을 세운다
+  if (clipboard_text.size() > kMaxPasteLength) {
+    show_transient(tr("The text on the clipboard is too long to paste into a page"));
+    return false;
+  }
+  QString text = clipboard_text.normalized(QString::NormalizationForm_C);
+  text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+  text.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+  while (text.endsWith(QLatin1Char('\n'))) text.chop(1);  // 줄째 복사한 글의 끝 줄바꿈
+  if (text.trimmed().isEmpty()) {
+    show_transient(tr("There is no text or image on the clipboard to paste"));
+    return false;
+  }
+  if (text_font_ == nullptr) {
+    show_transient(tr("The bundled font is missing, so text cannot be added"));
+    return false;
+  }
+  const std::u32string missing = text_font_->missing(text.toUtf8().toStdString());
+  if (!missing.empty()) {
+    QMessageBox box(QMessageBox::Warning, tr("Paste"),
+                    tr("Some characters are not in the font: %1\nPlease use other characters.")
+                        .arg(QString::fromStdU32String(missing.substr(0, 10))),
+                    QMessageBox::Ok, this);
+    box.setObjectName(QStringLiteral("text_missing_glyphs"));
+    box.exec();
+    return false;
+  }
+  // 긴 줄은 쪽 안에서 줄을 바꾼다. 자리를 누르지 않았으면 쪽 가운데에 맞춘다
+  constexpr double kMargin = 36.0, kMinWidth = 72.0;
+  const engine::PageSize size =
+      session_.handle().info().page_sizes.at(static_cast<std::size_t>(page));
+  const std::string utf8 = text.toUtf8().toStdString();
+  const auto measure = [&](double width) {
+    return edit::layout_text(*text_font_, utf8, text_size_, {}, 1.2, width);
+  };
+  double natural = 0.0;
+  for (const auto& line : measure(0.0).lines) natural = std::max(natural, line.width);
+  const double room =
+      std::max(kMinWidth, at ? size.width - kMargin - at->second.x : size.width - 2 * kMargin);
+  const double width = natural > room ? room : 0.0;
+  onpdf::Point where;
+  if (at) {
+    where = at->second;
+  } else {
+    where.x = std::max(0.0, (size.width - std::min(natural, room)) / 2);
+    where.y = std::max(0.0, (size.height - measure(width).bbox.h) / 2);
+  }
+  return add_text(page, where, text, width);
+}
+
+bool MainWindow::cut_selected_text_box() {
+  const auto selected = view_->selected_text_box();
+  if (!selected || view_->has_selection()) return false;
+  const QString text = QString::fromStdString(selected->text);
+  // 지우기가 거절되면(서명 경고 취소 등) 클립보드를 건드리지 않는다
+  if (!delete_selected_text_box()) return false;
+  QGuiApplication::clipboard()->setText(text);
+  return true;
+}
+
+void MainWindow::edit_text_at(int page, onpdf::Point pt) {
+  if (!text_edits_allowed_ || text_font_ == nullptr || !view_->has_document()) return;
+  if (const auto box = view_->text_box_at(page, pt);
+      box && box->kind == engine::ObjectKind::kText) {
+    on_text_edit_requested(page, *box);
+    return;
+  }
+  // 줄 id 는 같은 문서 바이트에서만 유효하다 → 지금 바이트로 새로 받고, 그동안 편집했으면 버린다
+  QPointer<MainWindow> self(this);
+  UiDispatcher* dispatcher = &dispatcher_;
+  const int document = document_generation_;
+  const int edits = edit_generation_;
+  session_.handle().load_text_lines(
+      page, engine::Priority::kHigh,
+      [self, dispatcher, page, pt, document,
+       edits](onpdf::Result<std::vector<engine::TextLineInfo>> result) {  // 워커 스레드
+        if (!result && (result.error().code == onpdf::ErrorCode::kCancelled ||
+                        result.error().code == onpdf::ErrorCode::kInvalidState))
+          return;  // 문서가 닫혔다
+        std::optional<engine::TextLineInfo> line;
+        if (result) {
+          for (auto it = result->rbegin(); it != result->rend(); ++it) {
+            if (!it->bbox.contains(pt)) continue;
+            line = std::move(*it);
+            break;
+          }
+        }
+        dispatcher->post_to(
+            self, [page, document, edits, line = std::move(line)](MainWindow* window) {
+              if (document != window->document_generation_ || edits != window->edit_generation_)
+                return;
+              if (QApplication::activeModalWidget() != nullptr) return;  // 그새 다른 창을 열었다
+              if (!line) {
+                window->show_transient(tr("There is no text here that can be edited"));
+              } else if (line->paragraph != nullptr) {
+                window->on_text_paragraph_edit_requested(page, *line);
+              } else {
+                window->on_text_line_edit_requested(page, *line);
+              }
+            });
+      });
 }
 
 void MainWindow::on_text_width_requested(int page, const QString& box, double left_x,
@@ -3736,42 +3928,70 @@ void MainWindow::on_structure_finished(bool cancelled) {
     QDesktopServices::openUrl(QUrl::fromLocalFile(structure_folder_));
 }
 
-void MainWindow::on_thumbnail_context_menu(const QPoint& global_pos,
-                                           const std::vector<int>& pages) {
-  if (pages.empty() || !view_->has_document()) return;
-  const bool enabled = delete_pages_action_->isEnabled();
-  QMenu menu(this);
-  menu.setObjectName(QStringLiteral("thumbnail_menu"));
-  QAction* del = menu.addAction(tr("Delete Pages"), this, [this, pages] { delete_pages(pages); });
-  QAction* cw = menu.addAction(tr("Rotate Right"), this, [this, pages] { rotate_pages(pages, 1); });
-  QAction* ccw = menu.addAction(tr("Rotate Left"), this, [this, pages] { rotate_pages(pages, 3); });
-  menu.addSeparator();
-  const int before = pages.front();
-  const int after = pages.back() + 1;
-  QAction* ins_before =
-      menu.addAction(tr("Insert Pages from File (Before)..."), this, [this, before] {
-        const QString path = QFileDialog::getOpenFileName(
-            this, tr("PDF to Insert Pages From"),
-            start_dir(DirKind::kInsert, QFileInfo(session_.path()).absolutePath()),
-            tr("PDF documents (*.pdf)"));
-        if (path.isEmpty()) return;
-        remember_dir(DirKind::kInsert, path);
-        insert_pages_from(path, before);
-      });
-  QAction* ins_after = menu.addAction(tr("Insert Pages from File (After)..."), this, [this, after] {
+void MainWindow::populate_thumbnail_menu(QMenu* menu, const std::vector<int>& pages) {
+  if (pages.empty()) return;
+  const bool editable = delete_pages_action_->isEnabled();
+  const auto insert_at = [this](int index) {
     const QString path = QFileDialog::getOpenFileName(
         this, tr("PDF to Insert Pages From"),
         start_dir(DirKind::kInsert, QFileInfo(session_.path()).absolutePath()),
         tr("PDF documents (*.pdf)"));
     if (path.isEmpty()) return;
     remember_dir(DirKind::kInsert, path);
-    insert_pages_from(path, after);
-  });
-  for (QAction* action : {del, cw, ccw, ins_before, ins_after}) action->setEnabled(enabled);
-  menu.addSeparator();
-  QAction* extract = menu.addAction(tr("Extract Pages..."), this,
-                                    [this, pages] { on_extract_pages_action(pages); });
-  extract->setEnabled(extract_pages_action_->isEnabled());
+    insert_pages_from(path, index);
+  };
+  const auto make = [&](MenuItem item, QMenu* target) -> QAction* {
+    QAction* a = nullptr;
+    switch (item) {
+      case MenuItem::kRotateRight:
+        a = target->addAction(tr("Rotate Right"), this, [this, pages] { rotate_pages(pages, 1); });
+        break;
+      case MenuItem::kRotateLeft:
+        a = target->addAction(tr("Rotate Left"), this, [this, pages] { rotate_pages(pages, 3); });
+        break;
+      case MenuItem::kDelete:
+        a = target->addAction(design::glyph_icon(design::Glyph::kDelete), tr("Delete Pages"), this,
+                              [this, pages] { delete_pages(pages); });
+        break;
+      case MenuItem::kInsertBefore:
+        a = target->addAction(tr("Insert Pages from File (Before)..."), this,
+                              [insert_at, index = pages.front()] { insert_at(index); });
+        break;
+      case MenuItem::kInsertAfter:
+        a = target->addAction(tr("Insert Pages from File (After)..."), this,
+                              [insert_at, index = pages.back() + 1] { insert_at(index); });
+        break;
+      case MenuItem::kExtract:
+        a = target->addAction(tr("Extract Pages..."), this,
+                              [this, pages] { on_extract_pages_action(pages); });
+        a->setEnabled(extract_pages_action_->isEnabled());
+        return a;
+      default:
+        return nullptr;
+    }
+    a->setEnabled(editable);
+    return a;
+  };
+  const MenuLayout layout = menu_layout(MenuTarget::kThumbnail);
+  for (MenuItem item : layout.primary) {
+    if (item == MenuItem::kSeparator) {
+      menu->addSeparator();
+    } else {
+      make(item, menu);
+    }
+  }
+  menu->addSeparator();
+  QMenu* more = menu->addMenu(tr("More"));
+  more->setObjectName(QStringLiteral("thumbnail_menu_more"));
+  for (MenuItem item : layout.more) make(item, more);
+}
+
+void MainWindow::on_thumbnail_context_menu(const QPoint& global_pos,
+                                           const std::vector<int>& pages) {
+  if (pages.empty() || !view_->has_document()) return;
+  QMenu menu(this);
+  menu.setObjectName(QStringLiteral("thumbnail_menu"));
+  populate_thumbnail_menu(&menu, pages);
   menu.exec(global_pos);
 }
 
@@ -3810,56 +4030,208 @@ bool MainWindow::page_organizer_visible() const {
   return page_organizer_ != nullptr && !page_organizer_->isHidden();
 }
 
-void MainWindow::populate_view_menu(QMenu* menu) {
-  // 자주 쓰는 것만 위에 (7개 이하), 나머지는 "더 보기" 아래로
-  QList<QAction*> primary;
-  QList<QAction*> more;
+std::optional<std::pair<int, onpdf::Point>> MainWindow::note_anchor(
+    std::optional<std::pair<int, onpdf::Point>> clicked) const {
+  if (!view_->has_selection()) return clicked;
+  // 글자 선택: 선택이 끝나는 줄의 오른쪽 위 (글을 덜 가린다)
+  const int page = view_->selection().end().page;
+  const view::PageTextIndex* index = view_->text_index(page);
+  if (index == nullptr) return clicked;
+  const auto rects = index->selection_rects(view_->selection().range_on(page, index->char_count()));
+  if (rects.empty()) return clicked;
+  return std::make_pair(page, onpdf::Point{rects.back().right(), rects.back().y});
+}
+
+void MainWindow::populate_view_menu(QMenu* menu,
+                                    std::optional<std::pair<int, onpdf::Point>> clicked) {
+  // 자주 쓰는 것만 위에 (7개 이하), 나머지는 "더 보기" 아래로. 배치는 context_menus.h 의 표
+  const auto object = view_->selected_object();
+  const auto annotation = view_->selected_annotation();
+  MenuTarget target = MenuTarget::kPage;
   if (view_->has_selection()) {
-    primary = {copy_action_, markup_selection_actions_[0], markup_selection_actions_[1],
-               markup_selection_actions_[2], nullptr, select_all_action_};
-    more = {zoom_in_action_, zoom_out_action_, fit_width_action_, fit_page_action_};
-  } else if (view_->selected_annotation().has_value()) {
-    selection_color_action_->setIcon(color_button_->icon());
-    primary = {selection_color_action_,
-               opacity_menu_->menuAction(),
-               width_menu_->menuAction(),
-               nullptr,
-               copy_style_action_,
-               paste_style_action_,
-               nullptr,
-               delete_annotation_action_};
-    more = {select_all_action_, zoom_in_action_, zoom_out_action_, fit_width_action_,
-            fit_page_action_};
-  } else {
-    primary = {select_all_action_, nullptr, zoom_in_action_, zoom_out_action_, fit_width_action_,
-               fit_page_action_, nullptr, rotate_cw_action_, rotate_ccw_action_};
-    more = {full_screen_action_, print_action_};
+    target = MenuTarget::kTextSelection;
+  } else if (annotation) {
+    target = MenuTarget::kAnnotation;
+  } else if (object && object->kind == engine::ObjectKind::kText) {
+    target = MenuTarget::kTextBox;
+  } else if (object) {
+    target = view_->selected_object_locked() ? MenuTarget::kLockedImage : MenuTarget::kImage;
   }
-  for (QAction* action : primary) {
-    if (action == nullptr) {
-      menu->addSeparator();
-    } else {
-      menu->addAction(action);
+  const bool refused = clicked && view_->refused_pages().contains(clicked->first);  // (#121)
+
+  // 항목 하나를 넣는다. 지금 뜻이 없는 항목(누른 자리에 글이 없는 "텍스트 편집" 등)은 넣지 않는다
+  const auto add = [&](MenuItem item, QMenu* to) -> bool {
+    QAction* shared = nullptr;
+    switch (item) {
+      case MenuItem::kSeparator:
+        return false;
+      case MenuItem::kCut:
+        shared = cut_action_;
+        break;
+      case MenuItem::kCopy:
+        shared = copy_action_;
+        break;
+      case MenuItem::kPaste: {
+        if (!clicked) {
+          shared = paste_action_;
+          break;
+        }
+        // 누른 자리에 붙인다 (단축키는 쪽 가운데라 여기에 적지 않는다)
+        QAction* a =
+            to->addAction(tr("Paste"), this, [this, clicked] { paste_clipboard(clicked); });
+        a->setObjectName(QStringLiteral("menu_paste"));
+        a->setEnabled(paste_action_->isEnabled() && !refused);
+        return true;
+      }
+      case MenuItem::kEditText: {
+        QAction* a = nullptr;
+        if (target == MenuTarget::kTextBox) {
+          a = to->addAction(tr("Edit Text..."), this, [this] {
+            if (const auto box = view_->selected_text_box())
+              on_text_edit_requested(box->page, *box);
+          });
+        } else {
+          if (!clicked || !view_->has_text_at(clicked->first, clicked->second)) return false;
+          a = to->addAction(tr("Edit Text..."), this,
+                            [this, clicked] { edit_text_at(clicked->first, clicked->second); });
+        }
+        a->setObjectName(QStringLiteral("menu_edit_text"));
+        a->setEnabled(text_edits_allowed_ && !refused);
+        return true;
+      }
+      case MenuItem::kAddNote: {
+        const auto at = note_anchor(clicked);
+        if (!at) return false;
+        QAction* a = to->addAction(design::glyph_icon(design::Glyph::kNote), tr("Add Note..."),
+                                   this, [this, at] { on_note_requested(at->first, at->second); });
+        a->setObjectName(QStringLiteral("menu_add_note"));
+        a->setEnabled(annotation_edits_allowed_ && !refused);
+        return true;
+      }
+      case MenuItem::kLockedNotice: {
+        QAction* a = to->addAction(tr("This image cannot be changed"));
+        a->setObjectName(QStringLiteral("menu_locked_image"));
+        a->setEnabled(false);
+        return true;
+      }
+      case MenuItem::kDelete: {
+        if (target == MenuTarget::kAnnotation) {
+          shared = delete_annotation_action_;
+          break;
+        }
+        QAction* a = to->addAction(design::glyph_icon(design::Glyph::kDelete), tr("Delete"), this,
+                                   [this] { delete_selected_text_box(); });
+        a->setObjectName(QStringLiteral("menu_delete"));
+        a->setEnabled(content_edits_allowed_);
+        return true;
+      }
+      case MenuItem::kEditNote:
+        if (!annotation || annotation->kind != engine::AnnotationKind::kText) return false;
+        shared = edit_note_action_;
+        break;
+      case MenuItem::kHighlight:
+        shared = markup_selection_actions_[0];
+        break;
+      case MenuItem::kUnderline:
+        shared = markup_selection_actions_[1];
+        break;
+      case MenuItem::kStrikeOut:
+        shared = markup_selection_actions_[2];
+        break;
+      case MenuItem::kColor:
+        selection_color_action_->setIcon(color_button_->icon());
+        shared = selection_color_action_;
+        break;
+      case MenuItem::kOpacity:
+        shared = opacity_menu_->menuAction();
+        break;
+      case MenuItem::kWidth:
+        shared = width_menu_->menuAction();
+        break;
+      case MenuItem::kCopyStyle:
+        shared = copy_style_action_;
+        break;
+      case MenuItem::kPasteStyle:
+        shared = paste_style_action_;
+        break;
+      case MenuItem::kRotateRight:
+        shared = rotate_cw_action_;
+        break;
+      case MenuItem::kRotateLeft:
+        shared = rotate_ccw_action_;
+        break;
+      case MenuItem::kSelectAll:
+        shared = select_all_action_;
+        break;
+      case MenuItem::kZoomIn:
+        shared = zoom_in_action_;
+        break;
+      case MenuItem::kZoomOut:
+        shared = zoom_out_action_;
+        break;
+      case MenuItem::kFitWidth:
+        shared = fit_width_action_;
+        break;
+      case MenuItem::kFitPage:
+        shared = fit_page_action_;
+        break;
+      case MenuItem::kFullScreen:
+        shared = full_screen_action_;
+        break;
+      case MenuItem::kPrint:
+        shared = print_action_;
+        break;
+      case MenuItem::kExtract:
+      case MenuItem::kInsertBefore:
+      case MenuItem::kInsertAfter:
+        return false;  // 썸네일 전용
     }
-  }
-  if (!more.isEmpty()) {
+    if (shared == nullptr) return false;
+    to->addAction(shared);
+    return true;
+  };
+  // 빠진 항목 때문에 구분선이 처음·끝이나 연달아 오지 않게 한다
+  const auto fill = [&add](QMenu* to, const std::vector<MenuItem>& items) {
+    bool pending = false;
+    bool any = false;
+    for (MenuItem item : items) {
+      if (item == MenuItem::kSeparator) {
+        pending = any;
+        continue;
+      }
+      QAction* separator = pending ? to->addSeparator() : nullptr;
+      if (add(item, to)) {
+        any = true;
+        pending = false;
+      } else if (separator != nullptr) {
+        to->removeAction(separator);
+        separator->deleteLater();
+      }
+    }
+  };
+  const MenuLayout layout = menu_layout(target);
+  fill(menu, layout.primary);
+  if (!layout.more.empty()) {
     menu->addSeparator();
-    QMenu* sub = menu->addMenu(tr("More"));
-    sub->setObjectName(QStringLiteral("view_menu_more"));
-    sub->addActions(more);
+    QMenu* more = menu->addMenu(tr("More"));
+    more->setObjectName(QStringLiteral("view_menu_more"));
+    fill(more, layout.more);
   }
 }
 
-void MainWindow::on_view_context_menu(const QPoint& global_pos) {
+void MainWindow::on_view_context_menu(const QPoint& global_pos, int page, onpdf::Point pt) {
   if (!view_->has_document()) return;
   if (selection_toolbar_ != nullptr) selection_toolbar_->hide();  // 메뉴와 겹치지 않게
   QMenu menu(this);
   menu.setObjectName(QStringLiteral("view_menu"));
-  populate_view_menu(&menu);
+  std::optional<std::pair<int, onpdf::Point>> clicked;
+  if (page >= 0) clicked = std::make_pair(page, pt);
+  populate_view_menu(&menu, clicked);
   menu.exec(global_pos);
 }
 
 void MainWindow::on_document_changed(const onpdf::engine::ChangeSet& change) {
+  ++edit_generation_;
   pending_insert_.reset();
   if (!change.outline_changed) decorations_absent_for_.reset();  // (#264) 내용이 바뀌었다
   if (change.structural) warn_if_numbers_stale();
@@ -4981,7 +5353,12 @@ CommandPalette* MainWindow::open_command_palette() {
   QList<PaletteCommand> commands = collect_commands(*menuBar(), {annotation_toolbar_});
   commands.removeIf(
       [this](const PaletteCommand& c) { return c.action == command_palette_action_; });
-  auto* palette = new CommandPalette(std::move(commands), this);
+  auto* palette = new CommandPalette(std::move(commands), settings_->recent_commands(), this);
+  // 최근 사용 (#328): 이름 있는 고정 명령만 — 최근 파일 항목은 이름이 없어 남지 않는다
+  connect(palette, &CommandPalette::command_run, this, [this](const QString& id) {
+    if (!id.isEmpty())
+      settings_->set_recent_commands(push_recent(settings_->recent_commands(), id));
+  });
   palette->setAttribute(Qt::WA_DeleteOnClose);
   palette->open();
   palette->line_edit()->setFocus();
@@ -5163,7 +5540,10 @@ void MainWindow::on_first_view_rendered() {
 
 void MainWindow::on_copy() {
   bool truncated = false;
-  const QString text = view_->selected_text(&truncated);
+  QString text = view_->selected_text(&truncated);
+  if (text.isEmpty()) {  // 고른 텍스트 상자의 글 (#328)
+    if (const auto box = view_->selected_text_box()) text = QString::fromStdString(box->text);
+  }
   if (text.isEmpty()) return;
   QGuiApplication::clipboard()->setText(text);
   const auto count = text.toUcs4().size();

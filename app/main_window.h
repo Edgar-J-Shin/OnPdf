@@ -113,8 +113,14 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] QToolBar* page_toolbar() const noexcept { return page_toolbar_; }
   void set_page_organizer(bool on);
   [[nodiscard]] bool page_organizer_visible() const;
-  // 문서 보기의 오른쪽 클릭 메뉴를 채운다: 지금 선택에 맞는 7개 이하 + "더 보기" (UX 계획 4단계)
-  void populate_view_menu(QMenu* menu);
+  // 문서 보기의 오른쪽 클릭 메뉴를 채운다: 지금 선택에 맞는 7개 이하 + "더 보기" (UX 계획 4단계,
+  // 배치 표는 context_menus.h — #328). clicked = 누른 (쪽, 쪽 포인트), 없으면(메뉴 키·쪽 밖) 지점이
+  // 필요한 항목을 뺀다
+  void populate_view_menu(QMenu* menu,
+                          std::optional<std::pair<int, onpdf::Point>> clicked = std::nullopt);
+  // 썸네일·쪽 정리 격자의 오른쪽 클릭 메뉴 (고른 쪽들에 적용)
+  void populate_thumbnail_menu(QMenu* menu, const std::vector<int>& pages);
+  [[nodiscard]] QAction* cut_action() const noexcept { return cut_action_; }
   [[nodiscard]] QAction* sidebar_action() const noexcept { return sidebar_action_; }
   [[nodiscard]] QAction* fit_width_action() const noexcept { return fit_width_action_; }
   [[nodiscard]] QAction* fit_page_action() const noexcept { return fit_page_action_; }
@@ -219,7 +225,8 @@ class MainWindow : public QMainWindow {
   bool add_note(int page, onpdf::Point pt, const QString& contents);
   // ---- 텍스트 추가 (#45). 번들 폰트가 없으면 도구 비활성 ----
   // 텍스트 상자 생성: 대화상자 없이 (테스트용·on_text_requested 가 부른다). 시작하면 true
-  bool add_text(int page, onpdf::Point pt, const QString& utf8);
+  // width 는 줄을 바꿀 상자 폭 (pt), 0 이면 줄바꿈 없음
+  bool add_text(int page, onpdf::Point pt, const QString& utf8, double width = 0.0);
   bool set_text_font(const QString& path);  // 번들 폰트 교체 (테스트: 저장소 서브셋 폰트)
   bool delete_selected_text_box();  // 선택한 쪽 객체(텍스트 상자·이미지) 삭제 (Delete 키·툴바와
                                     // 같은 경로). 시작하면 true
@@ -228,8 +235,13 @@ class MainWindow : public QMainWindow {
   // 부른다). 시작하면 true
   bool add_image_file(const QString& path, int page, onpdf::Point origin, bool center);
   bool add_image(const QImage& image, int page, onpdf::Point origin, bool center);
-  // 클립보드의 이미지(또는 이미지 파일 URL)를 현재 쪽 가운데에 놓는다. 시작하면 true
-  bool paste_image();
+  // 클립보드의 이미지(또는 이미지 파일 URL), 없으면 글을 놓는다 (#328): at 이 있으면 그 자리,
+  // 없으면 현재 쪽 가운데. 시작하면 true
+  bool paste_clipboard(std::optional<std::pair<int, onpdf::Point>> at = std::nullopt);
+  // 고른 OnPdf 텍스트 상자를 지우고 그 글을 클립보드로. 지우기가 거절되면 클립보드 불변
+  bool cut_selected_text_box();
+  // 그 자리의 글을 고치는 입력 창 (#328): 고른 OnPdf 상자 → 문단 → 줄. 선택 도구에서도 된다
+  void edit_text_at(int page, onpdf::Point pt);
   // 폼 채우기 (#51). 선택지(콤보·목록)는 메뉴가 이 함수를 부른다 (테스트도)
   bool choose_form_option(int page, const engine::FieldRef& ref, std::vector<int> indices);
   // 열린 오버레이 편집기를 확정하고 폼 편집이 끝날 때까지 기다린다 (저장·닫기·인쇄 전)
@@ -505,7 +517,12 @@ class MainWindow : public QMainWindow {
   void move_selection(int delta);  // 위로(-1)·아래로(+1) 이동
   bool warn_signature_once();      // 서명 문서의 첫 구조 편집: 계속하면 true
   void on_thumbnail_context_menu(const QPoint& global_pos, const std::vector<int>& pages);
-  void on_view_context_menu(const QPoint& global_pos);
+  void on_view_context_menu(const QPoint& global_pos, int page, onpdf::Point pt);
+  // 메모를 놓을 자리: 글자 선택이 있으면 선택 끝 줄의 오른쪽 위, 없으면 누른 자리
+  [[nodiscard]] std::optional<std::pair<int, onpdf::Point>> note_anchor(
+      std::optional<std::pair<int, onpdf::Point>> clicked) const;
+  bool paste_text(const QString& clipboard_text, int page,
+                  std::optional<std::pair<int, onpdf::Point>> at);
   void on_print();
   // 인쇄 금지 문서의 권한(소유자) 암호 해제 (#23): 안내 → maybe_save → 암호 → 같은 파일을 다시 연다
   void offer_print_unlock();
@@ -794,6 +811,7 @@ class MainWindow : public QMainWindow {
   bool form_in_flight_ = false;  // 대기열에서 보낸 폼 Command 가 워커에서 도는 중 (settle 은 이것만
                                  // 기다린다)  // 권한(fill_forms)만. 바쁜 동안은 대기열에 쌓는다
   QAction* paste_action_ = nullptr;
+  QAction* cut_action_ = nullptr;  // (#328)
   engine::Color text_color_{0, 0, 0,
                             255};  // 새 텍스트 색 (기본 검정; 색 팔레트가 주석 색과 함께 바꾼다)
   bool updating_actions_ = false;  // update_edit_actions 재진입 차단
@@ -836,6 +854,7 @@ class MainWindow : public QMainWindow {
   engine::TaskHandle outline_task_;  // 진행 중인 목차 로드 (문서 교체 시 취소)
   int outline_generation_ =
       0;  // 목차 로드마다 증가 (문서 열기·구조 편집 뒤 재로드). 늦게 온 목차를 버린다
+  int edit_generation_ = 0;  // 문서가 바뀔 때마다 증가 (편집·취소) — 줄 id 를 쓰는 비동기 요청용
   int document_generation_ = 0;  // 문서를 열 때마다 증가. 늦게 온 저장·위치 변환 결과를 버린다
   std::unique_ptr<view::SearchSession> search_;
   int search_scroll_anchor_ =

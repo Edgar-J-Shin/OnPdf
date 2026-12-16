@@ -121,6 +121,10 @@ class Settings : public QObject {
   void add_recent(const QString& path);      // 절대 경로로 정규화, 중복 제거, 최대 10
   void clear_recent();
   static constexpr int kMaxRecent = 10;
+  // 명령 팔레트의 최근 사용 (#328): 동작 objectName, 최근이 앞. 상태라 "기본값으로" 가 지우지
+  // 않는다
+  [[nodiscard]] QStringList recent_commands() const;
+  void set_recent_commands(const QStringList& ids);
 
   void reset_preferences();  // 일반·편집·고급 → 기본값 ("기본값으로")
   void reset_all();          // 전부 (테스트)

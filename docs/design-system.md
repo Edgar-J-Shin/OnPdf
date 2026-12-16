@@ -210,4 +210,11 @@ Figma 시안 "OnPDF UI/UX 제안"(파일 `3jxTXNkZ1qfpCmuKhJB3iP`)의 화면 틀
      활성은 QAction 을 따른다. 라이트·다크와 무관하게 같은 색.
    - `StatusStrip`: `QStatusBar` 는 그대로 두고(임시 메시지 유지) 왼쪽·오른쪽 위젯만 채운다.
      버튼은 `ShellButton(kGhost)` 작은 크기(`set_small`) + 흐린 단축키 글(`set_key_text`).
-
+10. **3단계(#328): 명령 팔레트·오른쪽 클릭 메뉴.**
+   - `CommandPalette`: 네이티브 `QDialog` 틀 안을 셸 색으로 그린다(치수 `palette_*`). 목록은
+     `QListView` + delegate — 구역 제목 행은 고를 수 없고, 고른 줄은 `brand_soft` 바탕 + `brand_text`
+     굵은 이름, 설명은 대비 때문에 `text`. 글은 팔레트를 바꾸지 않고 그때그때 토큰으로 칠한다.
+   - 메뉴·도구 동작에는 **고정 `objectName`** 을 준다(최근 사용의 열쇠, 겹치면 테스트가 실패한다).
+     둘째 줄 설명은 `palette_hint` 속성 — `statusTip` 은 쓸 수 없는 이유로 덮이기 때문이다.
+   - 오른쪽 클릭 메뉴는 네이티브 `QMenu` 다. 무엇을 어떤 순서로 보일지는 `context_menus.h` 의 표
+     (`menu_layout`)만 고친다: 위 7개 이하 + "더 보기". 아직 할 수 없는 일은 넣지 않는다.
