@@ -15,6 +15,8 @@ add_library(onpdf_app_lib STATIC
   search_panel.h search_panel.cpp
   command_match.h command_match.cpp
   command_palette.h command_palette.cpp
+  recent_commands.h recent_commands.cpp
+  context_menus.h context_menus.cpp
   view_control_bar.h view_control_bar.cpp
   start_page.h start_page.cpp
   annotation_panel.h annotation_panel.cpp

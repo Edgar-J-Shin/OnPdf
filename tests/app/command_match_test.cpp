@@ -44,5 +44,16 @@ TEST(CommandMatchTest, PrefersWordStartsAndContiguousRuns) {
   EXPECT_GT(*match_command(U"쪽", U"쪽 번호"), *match_command(U"ㅉ", U"쪽 번호"));
 }
 
+TEST(CommandMatchTest, InitialsQueryIsConsonantsOnly) {
+  EXPECT_TRUE(is_initials_query(U"ㅎㅈ"));
+  EXPECT_TRUE(is_initials_query(U"ㅉ ㅂㅎ"));
+  EXPECT_FALSE(is_initials_query(U"회전"));
+  EXPECT_FALSE(is_initials_query(U"ㅎ전"));
+  EXPECT_FALSE(is_initials_query(U"ㅏ"));
+  EXPECT_FALSE(is_initials_query(U"rotate"));
+  EXPECT_FALSE(is_initials_query(U""));
+  EXPECT_FALSE(is_initials_query(U"  "));
+}
+
 }  // namespace
 }  // namespace onpdf::app

@@ -129,6 +129,8 @@ class DocumentView : public QAbstractScrollArea {
       int page) const;  // 캐시에 있을 때만
   [[nodiscard]] const std::vector<engine::PageObjectInfo>* page_objects(
       int page) const;  // 캐시에 있을 때만
+  // 그 지점의 OnPdf 텍스트 상자 또는 이미지 (위에 그려진 것 먼저, 받아 둔 쪽만)
+  [[nodiscard]] std::optional<SelectedTextBox> text_box_at(int page, onpdf::Point pt) const;
   // 텍스트 상자가 선택돼 있을 때만 (이미지 선택은 selected_object)
   [[nodiscard]] std::optional<SelectedObject> selected_text_box() const {
     if (selected_text_ && selected_text_->kind == engine::ObjectKind::kText) return selected_text_;
@@ -228,6 +230,9 @@ class DocumentView : public QAbstractScrollArea {
   void clear_selection();
   [[nodiscard]] const view::PageTextIndex* text_index(int page) const;  // 캐시에 있을 때만
   [[nodiscard]] const view::TextSelection& selection() const noexcept { return selection_; }
+  // 그 지점이 글자 선택 안인가 / 글자(추출 글자 또는 줄) 위인가 — 받아 둔 쪽만 (오른쪽 클릭, #328)
+  [[nodiscard]] bool selection_contains(int page, onpdf::Point pt) const;
+  [[nodiscard]] bool has_text_at(int page, onpdf::Point pt) const;
 
   // ---- 검색 ----
   // 하이라이트할 검색 세션 (비소유). nullptr 이면 검색 하이라이트 없음
@@ -269,8 +274,9 @@ class DocumentView : public QAbstractScrollArea {
   void selection_changed(bool has_selection);
   void text_index_ready(int page);
   void link_activated(const onpdf::view::Link& link);  // 안전 검사 전. 수신자가 is_safe_uri 로 판단
-  // 오른쪽 클릭 (UX 계획 4단계). 선택 도구로 주석 위를 누르면 그 주석을 먼저 고른 뒤 보낸다
-  void context_menu_requested(const QPoint& global_pos);
+  // 오른쪽 클릭 (UX 계획 4단계, #328). 선택 도구면 누른 주석·텍스트 상자·이미지를 먼저 고르고(빈
+  // 곳이면 선택을 풀고) 보낸다. page = -1 은 쪽 밖이거나 키보드 메뉴 키 — pt 를 쓰지 않는다
+  void context_menu_requested(const QPoint& global_pos, int page, onpdf::Point pt);
   void link_hovered(const QString& target);            // 빈 문자열 = 호버 해제
   // ---- 주석 (MainWindow 가 Command 로 바꾼다) ----
   void markup_requested(onpdf::engine::AnnotationKind kind, const onpdf::app::MarkupItems& items);
@@ -373,8 +379,9 @@ class DocumentView : public QAbstractScrollArea {
                      bool cancelled);
   [[nodiscard]] std::string text_box_id_at(
       int page, onpdf::Point pt) const;  // 뒤(위)에 있는 것 먼저. 없으면 빈 문자열
-  [[nodiscard]] std::optional<SelectedTextBox> text_box_at(int page, onpdf::Point pt) const;
   void select_text_box_internal(int page, const SelectedTextBox& box);  // 선택 + 신호 (#141)
+  void select_annotation_internal(int page, const engine::AnnotationInfo& a);  // 다른 선택은 해제
+  void select_for_context_menu(QPointF viewport_pos);  // 오른쪽 클릭 선택 규칙 (#328)
   [[nodiscard]] std::optional<SelectedTextBox> text_box_by_id(int page,
                                                               const std::string& box) const;
   void cancel_text_drag();

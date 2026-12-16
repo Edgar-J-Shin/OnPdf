@@ -19,4 +19,7 @@ namespace onpdf::app {
 // 한글 음절의 초성을 호환 자모(U+3131~)로. 음절이 아니면 0.
 [[nodiscard]] char32_t hangul_initial(char32_t syllable);
 
+// 질의가 초성으로만 되어 있는가 — 공백을 뺀 글자가 하나 이상이고 전부 ㄱ~ㅎ ("초성 검색" 표시용)
+[[nodiscard]] bool is_initials_query(std::u32string_view query);
+
 }  // namespace onpdf::app

@@ -1,0 +1,61 @@
+#pragma once
+
+// 오른쪽 클릭 메뉴의 배치 표 (#328, Figma 시안 "오른쪽 클릭 메뉴"). 누른 대상마다 무엇을 어떤
+// 순서로 보일지만 정한다 — 동작을 잇는 일은 MainWindow 가 한다. Qt 를 쓰지 않아 표만 따로
+// 테스트한다. 아직 할 수 없는 일(이미지 교체·회전·저장, 쪽 복제 등)은 표에 넣지 않는다.
+
+#include <vector>
+
+namespace onpdf::app {
+
+enum class MenuTarget {
+  kTextSelection,  // 글자 선택
+  kTextBox,        // OnPdf 텍스트 상자
+  kImage,          // OnPdf 가 넣은 이미지
+  kLockedImage,    // 원래 문서에 있던 이미지 (#57 — 바꿀 수 없다)
+  kAnnotation,
+  kPage,  // 빈 곳·선택 없는 글자
+  kThumbnail,
+};
+inline constexpr int kMenuTargetCount = 7;
+
+enum class MenuItem {
+  kSeparator,
+  kCut,
+  kCopy,
+  kPaste,
+  kEditText,
+  kHighlight,
+  kUnderline,
+  kStrikeOut,
+  kAddNote,
+  kEditNote,
+  kColor,
+  kOpacity,
+  kWidth,
+  kCopyStyle,
+  kPasteStyle,
+  kLockedNotice,
+  kRotateRight,
+  kRotateLeft,
+  kExtract,
+  kInsertBefore,
+  kInsertAfter,
+  kDelete,
+  kSelectAll,
+  kZoomIn,
+  kZoomOut,
+  kFitWidth,
+  kFitPage,
+  kFullScreen,
+  kPrint,
+};
+
+struct MenuLayout {
+  std::vector<MenuItem> primary;  // 구분선을 뺀 7개 이하
+  std::vector<MenuItem> more;     // "더 보기" 하위 메뉴
+};
+
+[[nodiscard]] MenuLayout menu_layout(MenuTarget target);
+
+}  // namespace onpdf::app

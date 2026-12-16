@@ -50,6 +50,14 @@ char32_t hangul_initial(char32_t syllable) {
   return kInitials[(syllable - kSyllableFirst) / kSyllablesPerInitial];
 }
 
+bool is_initials_query(std::u32string_view query) {
+  const std::u32string q = strip(query);
+  if (q.empty()) return false;
+  for (char32_t c : q)
+    if (!is_initial_jamo(c)) return false;
+  return true;
+}
+
 std::optional<int> match_command(std::u32string_view query, std::u32string_view label) {
   const std::u32string q = strip(query);
   if (q.empty()) return 0;

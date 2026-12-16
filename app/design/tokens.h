@@ -417,6 +417,10 @@ struct ShellMetrics {
   int panel_tab_pad = 8;
   int float_bar_pad = 6, float_bar_gap = 2, float_bar_divider_gap = 6, float_bar_margin = 24;
   int status_bar_height = 30;  // 단계 C
+  // 명령 팔레트 (#328, 단계 J): 창 크기, 입력 줄 높이, 항목(아이콘 칸·안쪽 여백·목록 둘레), 하단 줄
+  int palette_width = 640, palette_height = 394, palette_input_height = 54;
+  int palette_row_icon = 28, palette_row_pad = 12, palette_row_pad_y = 7, palette_list_pad = 8;
+  int palette_footer_height = 36;
   int focus_ring = 2;          // 시안: 키보드 포커스 2px 파란 테두리
   int focus_gap = 1;
 };

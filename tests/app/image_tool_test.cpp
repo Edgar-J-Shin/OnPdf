@@ -298,9 +298,9 @@ TEST_F(ImageToolTest, PasteFromClipboardCentersOnCurrentPage) {
   EXPECT_NEAR(pasted.bbox.x + pasted.bbox.w / 2, 306, 1.0) << "쪽 가운데";
   EXPECT_NEAR(pasted.bbox.y + pasted.bbox.h / 2, 396, 1.0);
   EXPECT_NEAR(pasted.bbox.w, 100, 0.5);
-  // 이미지가 없으면 안내만
-  QApplication::clipboard()->setText(QStringLiteral("text only"));
-  EXPECT_FALSE(window_.paste_image());
+  // 붙일 것이 없으면 안내만 (글 붙여넣기는 context_menu_test)
+  QApplication::clipboard()->clear();
+  EXPECT_FALSE(window_.paste_clipboard());
   EXPECT_TRUE(window_.statusBar()->currentMessage().contains(QStringLiteral("클립보드")));
 }
 

@@ -51,6 +51,7 @@ constexpr const char* kKeyWorkTab = "general/work_tab";
 constexpr const char* kKeyDarkPaper = "view/dark_paper";
 constexpr const char* kKeyPropertiesPanel = "view/properties_panel";
 constexpr const char* kKeyRecent = "files/recent";
+constexpr const char* kKeyRecentCommands = "shell/recent_commands";
 
 QString& default_path_storage() {
   static QString path;
@@ -513,6 +514,14 @@ void Settings::add_recent(const QString& path) {
 
 void Settings::clear_recent() {
   write(kKeyRecent, QStringList{});
+}
+
+QStringList Settings::recent_commands() const {
+  return store_->value(QLatin1String(kKeyRecentCommands)).toStringList();
+}
+
+void Settings::set_recent_commands(const QStringList& ids) {
+  write(kKeyRecentCommands, ids);
 }
 
 // ---------------------------------------------------------------- 초기화·동기화
