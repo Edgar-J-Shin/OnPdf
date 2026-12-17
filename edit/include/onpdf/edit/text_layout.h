@@ -3,6 +3,7 @@
 // 여러 줄 텍스트 배치 (PDFium 없음). 줄 = '\n' 분리, 기준선 = origin.y + ascent + i × line_spacing
 // × size. 자동 줄바꿈 없음(P1). 좌표는 쪽 포인트
 
+#include "onpdf/core/engine/text_object.h"  // ParagraphAlign
 #include "onpdf/core/geometry.h"
 #include "onpdf/edit/font_face.h"
 
@@ -27,10 +28,11 @@ struct TextLayout {
 };
 
 // max_width > 0 이면 그 폭 안에서 줄을 나눈다 (#49): 공백 경계 우선(줄 끝 공백은 버림), 한 단어가
-// 넘치면 글자 단위
+// 넘치면 글자 단위. 가운데·오른쪽 정렬(#331)의 기준 폭은 max_width, 0 이면 가장 긴 줄
 [[nodiscard]] TextLayout layout_text(const FontFace& face, std::string_view utf8, double size_pt,
                                      Point origin_pt, double line_spacing = 1.2,
-                                     double max_width = 0.0);
+                                     double max_width = 0.0,
+                                     engine::ParagraphAlign align = engine::ParagraphAlign::kLeft);
 
 // 코드 포인트 → UTF-8
 [[nodiscard]] std::string encode_utf8(std::u32string_view text);

@@ -288,5 +288,127 @@ TEST(TextBoxCommands, ExecuteUndoRedoOnPdfium) {
   EXPECT_TRUE(legacy_back);
 }
 
+// ---------------------------------------------------------------- 글꼴·정렬 (#331)
+
+std::shared_ptr<const FontFace> other_font() {
+  auto face = FontFace::load(testdata("fonts") / "NotoSansCJKkr-subset.otf");
+  EXPECT_TRUE(face);
+  return face ? *face : nullptr;
+}
+
+TextRestyle aligned(engine::ParagraphAlign align) {
+  TextRestyle r;
+  r.align = align;
+  return r;
+}
+
+TEST(TextBoxCommands, AlignedBoxStaysPutAcrossEdits) {
+  for (const bool real : {false, true}) {
+    SCOPED_TRACE(real ? "PDFium" : "fake");
+    FakeDocument fake({{612, 792}});
+    auto pdf = engine::PdfiumDocument::open(testdata("empty-page.pdf"));
+    ASSERT_TRUE(pdf);
+    engine::EditableDocument& doc = real ? static_cast<engine::EditableDocument&>(*pdf) : fake;
+    TextBoxSpec spec = box(0, "한글 텍스트\n한글", {72, 100}, 20);
+    spec.width = 300;
+    AddTextCommand add(spec);
+    ASSERT_TRUE(add.execute(doc));
+    ReplaceTextBoxCommand center(0, add.box_id(), test_font(), std::nullopt, std::nullopt,
+                                 std::nullopt, std::nullopt, std::nullopt,
+                                 aligned(engine::ParagraphAlign::kCenter));
+    EXPECT_EQ(center.id(), "format_line");
+    ASSERT_TRUE(center.execute(doc));
+    auto objects = doc.text_objects(0);
+    ASSERT_TRUE(objects);
+    ASSERT_EQ(objects->size(), 2u);
+    EXPECT_EQ((*objects)[0].align, engine::ParagraphAlign::kCenter);
+    const double first = (*objects)[0].baseline_origin.x, second = (*objects)[1].baseline_origin.x;
+    EXPECT_GT(first, 72.0 + 50);
+    EXPECT_GT(second, first) << "짧은 줄이 더 안쪽";
+    // 다시 고쳐도 자리가 밀리지 않는다 (상자 왼쪽 끝 = 기준선 − px)
+    for (int i = 0; i < 2; ++i) {
+      ReplaceTextBoxCommand color(0, add.box_id(), test_font(), std::nullopt, std::nullopt,
+                                  engine::Color{0, 0, 200, 255});
+      ASSERT_TRUE(color.execute(doc));
+      objects = doc.text_objects(0);
+      EXPECT_NEAR((*objects)[0].baseline_origin.x, first, 0.01);
+      EXPECT_EQ((*objects)[0].align, engine::ParagraphAlign::kCenter) << "정렬 유지";
+      ASSERT_TRUE(color.undo(doc));
+    }
+    ReplaceTextBoxCommand right(0, add.box_id(), test_font(), std::nullopt, std::nullopt,
+                                std::nullopt, std::nullopt, std::nullopt,
+                                aligned(engine::ParagraphAlign::kRight));
+    ASSERT_TRUE(right.execute(doc));
+    objects = doc.text_objects(0);
+    EXPECT_NEAR((*objects)[0].baseline_origin.x - 72.0, (first - 72.0) * 2.0, 0.02);
+    ASSERT_TRUE(right.undo(doc));
+    ASSERT_TRUE(center.undo(doc));
+    objects = doc.text_objects(0);
+    EXPECT_NEAR((*objects)[0].baseline_origin.x, 72.0, 0.01);
+    EXPECT_EQ((*objects)[0].align, engine::ParagraphAlign::kLeft);
+    ASSERT_TRUE(center.execute(doc));
+    EXPECT_NEAR((*doc.text_objects(0))[0].baseline_origin.x, first, 0.01);
+  }
+}
+
+TEST(TextBoxCommands, NewFontKeepsBaselineAndUndoRestoresTheOldObjects) {
+  auto pdf = engine::PdfiumDocument::open(testdata("empty-page.pdf"));
+  ASSERT_TRUE(pdf);
+  AddTextCommand add(box(0, "한글 텍스트"));
+  ASSERT_TRUE(add.execute(*pdf));
+  const auto render = [&] {
+    auto bmp = pdf->render_page(0, {});
+    EXPECT_TRUE(bmp);
+    return bmp->pixels;
+  };
+  const auto before = render();
+  const auto old = pdf->text_objects(0)->front();
+  TextRestyle restyle;
+  restyle.face = other_font();
+  // 앱이 옛 글꼴을 찾지 못했어도(여기서는 새 글꼴을 옛 글꼴로 넘긴다) 취소는 원래 객체다
+  ReplaceTextBoxCommand change(0, add.box_id(), test_font(), std::nullopt, 30.0, std::nullopt,
+                               std::nullopt, std::nullopt, restyle);
+  ASSERT_TRUE(change.execute(*pdf));
+  auto objects = pdf->text_objects(0);
+  ASSERT_EQ(objects->size(), 1u);
+  EXPECT_NE((*objects)[0].font_name, old.font_name);
+  EXPECT_NE((*objects)[0].id, old.id);
+  EXPECT_EQ((*objects)[0].box, old.box);
+  EXPECT_EQ((*objects)[0].text, "한글 텍스트");
+  EXPECT_NEAR((*objects)[0].font_size, 30.0, 0.01);
+  EXPECT_NEAR((*objects)[0].baseline_origin.y, old.baseline_origin.y, 0.01) << "기준선 유지";
+  const auto after = render();
+  ASSERT_TRUE(change.undo(*pdf));
+  EXPECT_EQ(render(), before);
+  EXPECT_EQ(pdf->text_objects(0)->front().id, old.id);
+  ASSERT_TRUE(change.execute(*pdf));
+  EXPECT_EQ(render(), after);
+  change.discard(*pdf);
+}
+
+// 옛 글을 다시 붙이지 못한 취소는 새 글을 되살린다: 두 글이 겹치거나 둘 다 사라지지 않는다 (리뷰
+// W2)
+TEST(TextBoxCommands, NewFontUndoFailureKeepsTheNewText) {
+  FakeDocument doc({{612, 792}});
+  AddTextCommand add(box(0, "한글 텍스트"));
+  ASSERT_TRUE(add.execute(doc));
+  const std::string old_id = doc.text_objects(0)->front().id;
+  TextRestyle restyle;
+  restyle.face = other_font();
+  ReplaceTextBoxCommand change(0, add.box_id(), test_font(), std::nullopt, std::nullopt,
+                               std::nullopt, std::nullopt, std::nullopt, restyle);
+  ASSERT_TRUE(change.execute(doc));
+  const auto changed = *doc.text_objects(0);
+  ASSERT_EQ(changed.size(), 1u);
+  doc.fail_next_reattach = 1;
+  EXPECT_FALSE(change.undo(doc));
+  ASSERT_EQ(doc.text_objects(0)->size(), 1u);
+  EXPECT_EQ(doc.text_objects(0)->front().id, changed.front().id);
+  ASSERT_TRUE(change.undo(doc)) << "다시 시도하면 된다";
+  ASSERT_EQ(doc.text_objects(0)->size(), 1u);
+  EXPECT_EQ(doc.text_objects(0)->front().id, old_id);
+  change.discard(doc);
+}
+
 }  // namespace
 }  // namespace onpdf::edit

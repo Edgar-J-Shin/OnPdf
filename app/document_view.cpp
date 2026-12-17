@@ -1228,6 +1228,17 @@ void DocumentView::select_after_refresh(int page, const std::string& key) {
   reselect_announce_ = true;
 }
 
+std::vector<engine::TextRunInfo> DocumentView::SelectedObject::style_runs() const {
+  if (!runs.empty()) return runs;
+  engine::TextRunInfo run;
+  run.text = text;
+  run.font_name = font_name;
+  run.font_size = font_size;
+  run.color = color;
+  run.original_font = original_font;
+  return {run};
+}
+
 std::optional<DocumentView::SelectedTextBox> DocumentView::text_box_by_id(
     int page, const std::string& box) const {
   const auto* objects = page_objects(page);
@@ -1269,6 +1280,8 @@ std::optional<DocumentView::SelectedTextBox> DocumentView::text_box_by_id(
       first = false;
       out.original_font = t.original_font;
       out.font_name = t.font_name;
+      out.align = t.align;
+      out.width = t.width;
     } else {
       const double x0 = std::min(out.bbox.x, t.bbox.x), y0 = std::min(out.bbox.y, t.bbox.y);
       const double x1 = std::max(out.bbox.right(), t.bbox.right()),

@@ -253,5 +253,65 @@ TEST(DetachedObjects, PageIndexFollowsStructuralEdits) {
   doc->drop_detached(*d4);
   EXPECT_EQ(doc->detached_count(), 0);
 }
+// ---------------------------------------------------------------- 회전·교체·순서 (#331)
+
+TEST(ObjectCommands, RotateReplaceReorderOnFake) {
+  FakeDocument doc({{612, 792}});
+  AddImageCommand first(0, pixels_spec({0, 100, 40, 80}));
+  AddImageCommand second(0, pixels_spec({100, 100, 80, 60}));
+  ASSERT_TRUE(first.execute(doc));
+  ASSERT_TRUE(second.execute(doc));
+  const std::string id = first.object_id();
+
+  UndoStack stack;
+  const auto run = [&](std::shared_ptr<Command> c) {
+    ASSERT_TRUE(c->execute(doc));
+    stack.push(std::move(c));
+  };
+  // 왼쪽 끝에 붙은 40×80 을 돌리면 80×40 → 쪽 안으로 옮겨진다
+  run(std::make_shared<RotateObjectCommand>(0, id));
+  EXPECT_EQ(doc.images_on(0)[0].turns, 1);
+  EXPECT_DOUBLE_EQ(doc.images_on(0)[0].rect.x, 0);
+  EXPECT_DOUBLE_EQ(doc.images_on(0)[0].rect.w, 80);
+  run(std::make_shared<RotateObjectCommand>(0, id));  // 연타는 한 단계로
+  EXPECT_EQ(doc.images_on(0)[0].turns, 2);
+  auto rotate = stack.undo_target();
+  ASSERT_TRUE(rotate->undo(doc));
+  EXPECT_EQ(doc.images_on(0)[0].turns, 0);
+  EXPECT_EQ(doc.images_on(0)[0].rect, (Rect{0, 100, 40, 80}));
+  ASSERT_TRUE(rotate->execute(doc));
+  EXPECT_EQ(doc.images_on(0)[0].turns, 2);
+
+  engine::JpegBytes jpeg;
+  jpeg.width = 30;
+  jpeg.height = 20;
+  ReplaceImageCommand replace(0, id, jpeg);
+  EXPECT_FALSE(replace.undo(doc));
+  ASSERT_TRUE(replace.execute(doc));
+  EXPECT_EQ(doc.images_on(0)[0].filter, "DCTDecode");
+  EXPECT_EQ(doc.images_on(0)[0].id, id) << "id 유지";
+  ASSERT_TRUE(replace.undo(doc));
+  EXPECT_EQ(doc.images_on(0)[0].filter, "FlateDecode");
+  ASSERT_TRUE(replace.execute(doc));
+  EXPECT_EQ(doc.document_state_count(), 1) << "다시 실행은 앞선 토큰을 놓는다";
+  replace.discard(doc);
+  EXPECT_EQ(doc.document_state_count(), 0);
+
+  doc.reorder_hides = true;
+  ReorderObjectCommand back(0, second.object_id(), engine::ObjectOrder::kToBack);
+  ASSERT_TRUE(back.execute(doc));
+  EXPECT_TRUE(back.hidden());
+  EXPECT_EQ(doc.images_on(0)[0].id, second.object_id());
+  ASSERT_TRUE(back.undo(doc));
+  EXPECT_EQ(doc.images_on(0)[0].id, id);
+  ASSERT_TRUE(back.execute(doc));
+  ReorderObjectCommand again(0, second.object_id(), engine::ObjectOrder::kToBack);
+  auto refused = again.execute(doc);
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().message, engine::kOrderUnchanged);
+  back.discard(doc);
+  EXPECT_EQ(doc.document_state_count(), 0);
+}
+
 }  // namespace
 }  // namespace onpdf::edit

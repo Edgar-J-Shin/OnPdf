@@ -338,7 +338,9 @@ void ShellButton::sync_action() {
   }
   if (!(glyph_ && text().isEmpty() && action_text_.isEmpty())) setText(label);
   setAccessibleName(label);
-  setToolTip(label);
+  // 꺼져 있으면 왜 꺼졌는지도 (#331)
+  const QString reason = action_->isEnabled() ? QString() : action_->statusTip();
+  setToolTip(reason.isEmpty() ? label : label + QLatin1Char('\n') + reason);
   setEnabled(action_->isEnabled());
   setCheckable(action_->isCheckable());
   setChecked(action_->isChecked());

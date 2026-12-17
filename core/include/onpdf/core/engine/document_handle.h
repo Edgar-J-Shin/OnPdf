@@ -163,6 +163,12 @@ class DocumentHandle {
       std::vector<RedactionMark> marks, RedactionOptions options,
       Priority priority = Priority::kHigh) const;
 
+  // 이미지의 원래 그림 (#331, 내보내기). 문서를 바꾸지 않는다
+  TaskHandle extract_image(int page_index, std::string id, Priority priority,
+                           std::function<void(Result<ImageSource>)> on_done) const;
+  [[nodiscard]] std::future<Result<ImageSource>> extract_image(
+      int page_index, std::string id, Priority priority = Priority::kHigh) const;
+
   // ---- 편집·저장 ----
   // 문서를 바꾼다 (edit::Command 실행 전용 — 다른 경로로 문서를 바꾸지 않는다). edit 는 워커
   // 스레드에서 실행된다. kHigh: 다음 화면 타일보다 먼저 끝나 새 상태로 그려진다. 계약은 render_page

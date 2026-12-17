@@ -4,7 +4,8 @@
 // 실행 취소는 줄별 객체 id 로 지운다. 재실행은 같은 id·같은 서브셋 key(문서가 폰트를 재사용).
 // Command 는 PDFium·HarfBuzz 가변 객체를 쥐지 않는다 (FontFace 는 불변 공유)
 
-#include "onpdf/core/engine/annotation.h"  // Color
+#include "onpdf/core/engine/annotation.h"   // Color
+#include "onpdf/core/engine/text_object.h"  // ParagraphAlign
 #include "onpdf/core/geometry.h"
 #include "onpdf/edit/command.h"
 #include "onpdf/edit/font_face.h"
@@ -25,6 +26,7 @@ struct TextBoxSpec {
   double letter_spacing =
       0.0;  // 원 줄 자간(pt) — 기존 줄을 고친 상자의 재수정이 마크 ls 를 이어 간다 (#77)
   std::shared_ptr<const FontFace> face;
+  engine::ParagraphAlign align = engine::ParagraphAlign::kLeft;  // (#331) 양쪽 맞춤은 왼쪽으로
 };
 
 class AddTextCommand final : public Command {

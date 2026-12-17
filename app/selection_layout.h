@@ -2,7 +2,7 @@
 
 // 선택 막대의 배치 표 (#330, Figma 시안 "선택한 대상에 따라 바뀌는 UI"). 고른 대상마다 무엇을 어떤
 // 순서로 보일지만 정한다 — 동작을 잇는 일은 MainWindow 가 한다. Qt 를 쓰지 않아 표만 따로
-// 테스트한다. 아직 할 수 없는 일(글꼴·정렬·이미지 교체 등)은 표에 넣지 않는다 — 누를 수 없는
+// 테스트한다. 아직 할 수 없는 일(굵게·자르기·대체 텍스트 등)은 표에 넣지 않는다 — 누를 수 없는
 // 버튼을 늘어놓지 않는다.
 
 #include <vector>
@@ -25,9 +25,17 @@ enum class SelectionItem {
   kUnderline,
   kStrikeOut,
   kCopy,
+  kFont,  // (#331)
   kTextSize,
   kColor,  // 텍스트·주석 색
+  kAlign,
+  kCopyStyle,
+  kPasteStyle,  // 복사한 스타일이 있을 때만 MainWindow 가 넣는다
   kCompare,
+  kReplaceImage,
+  kRotateImage,
+  kSendToBack,
+  kExportImage,
   kWidth,
   kOpacity,
   kDelete,

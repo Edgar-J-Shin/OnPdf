@@ -203,10 +203,10 @@ TEST_F(TextLineToolTest, SizeComboAndPaletteApplyToSelectedLine) {
   // 선택 막대 (#330): 고칠 수 있는 줄이면 지금 크기·색, 수정할 수 없는 줄에는 뜨지 않는다
   SelectionToolbar* bar = window_.selection_toolbar();
   ASSERT_TRUE(spin_until([&] { return bar->isVisible(); }));
-  ASSERT_EQ(bar->buttons().size(), 3);
-  EXPECT_EQ(bar->buttons().at(0).entry.item, SelectionItem::kTextSize);
-  EXPECT_TRUE(bar->buttons().at(0).text.contains(QStringLiteral("18")));
-  EXPECT_EQ(bar->buttons().at(1).swatch, info.color);
+  ASSERT_EQ(bar->buttons().size(), 6) << "복사한 스타일이 없으면 붙여넣기는 없다";
+  EXPECT_EQ(bar->buttons().at(1).entry.item, SelectionItem::kTextSize);
+  EXPECT_TRUE(bar->buttons().at(1).text.contains(QStringLiteral("18")));
+  EXPECT_EQ(bar->buttons().at(2).swatch, info.color);
   click(center_of(0, *line_containing(0, QStringLiteral("Invisible OCR layer text"))));
   test::pump_events(300);
   EXPECT_FALSE(bar->isVisible());

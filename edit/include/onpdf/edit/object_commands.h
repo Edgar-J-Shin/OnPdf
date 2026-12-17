@@ -85,4 +85,60 @@ class RemoveObjectsCommand final : public Command {
   bool executed_ = false;
 };
 
+// OnPdf 이미지를 시계 방향으로 90° × turns 돌린다 (#331). 쪽 밖으로 나가면 안으로 옮긴다 (첫 실행이
+// 정한 이동을 취소·다시 실행이 그대로 쓴다). 연타는 하나로 합친다
+class RotateObjectCommand final : public Command {
+ public:
+  RotateObjectCommand(int page, std::string id, int turns = 1);
+  [[nodiscard]] std::string_view id() const noexcept override { return "rotate_object"; }
+  Result<engine::ChangeSet> execute(engine::EditableDocument& doc) override;
+  Result<engine::ChangeSet> undo(engine::EditableDocument& doc) override;
+  bool merge_with(const Command& next) override;
+  [[nodiscard]] int turns() const noexcept { return turns_; }
+  [[nodiscard]] Point shift() const noexcept { return shift_; }
+
+ private:
+  int page_;
+  std::string object_id_;
+  int turns_;
+  Point shift_;
+  bool executed_ = false;
+};
+
+// OnPdf 이미지의 그림 바꾸기 (#331): 자리·회전·순서·id 는 그대로. 취소 = 상태 토큰 복원
+class ReplaceImageCommand final : public Command {
+ public:
+  ReplaceImageCommand(int page, std::string id, engine::ImageSource source);
+  [[nodiscard]] std::string_view id() const noexcept override { return "replace_image"; }
+  Result<engine::ChangeSet> execute(engine::EditableDocument& doc) override;
+  Result<engine::ChangeSet> undo(engine::EditableDocument& doc) override;
+  void discard(engine::EditableDocument& doc) noexcept override;
+  [[nodiscard]] const std::string& object_id() const noexcept { return object_id_; }
+
+ private:
+  int page_;
+  std::string object_id_;
+  engine::ImageSource source_;  // 다시 실행에 쓴다
+  engine::DocumentStateId before_ = 0;
+};
+
+// OnPdf 이미지를 쪽의 모든 내용 뒤로 / 위로 (#331). 취소 = 상태 토큰 복원
+class ReorderObjectCommand final : public Command {
+ public:
+  ReorderObjectCommand(int page, std::string id, engine::ObjectOrder order);
+  [[nodiscard]] std::string_view id() const noexcept override { return "reorder_object"; }
+  Result<engine::ChangeSet> execute(engine::EditableDocument& doc) override;
+  Result<engine::ChangeSet> undo(engine::EditableDocument& doc) override;
+  void discard(engine::EditableDocument& doc) noexcept override;
+  [[nodiscard]] engine::ObjectOrder order() const noexcept { return order_; }
+  [[nodiscard]] bool hidden() const noexcept { return hidden_; }  // 다른 내용에 완전히 가려졌다
+
+ private:
+  int page_;
+  std::string object_id_;
+  engine::ObjectOrder order_;
+  engine::DocumentStateId before_ = 0;
+  bool hidden_ = false;
+};
+
 }  // namespace onpdf::edit

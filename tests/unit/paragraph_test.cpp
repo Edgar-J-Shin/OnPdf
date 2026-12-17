@@ -399,6 +399,56 @@ TEST(ParagraphEdit, CommandOnFakeDocument) {
   cmd.discard(doc);
 }
 
+// 글꼴·정렬 바꾸기 (#331): 원본 글꼴로 그릴 수 있는 문단도 새 글꼴로 다시 줄바꿈, 정렬은 마크에
+// 남아 재수정이 이어 간다
+TEST(ParagraphEdit, NewFontAndAlignment) {
+  auto doc = engine::PdfiumDocument::open(testdata("text-paragraphs.pdf"));
+  ASSERT_TRUE(doc);
+  auto para = paragraph_with(*doc, "quick brown");
+  ASSERT_NE(para, nullptr);
+  const auto before = doc->render_page(0, {})->pixels;
+  edit::TextRestyle restyle;
+  restyle.face = test_face();
+  restyle.align = engine::ParagraphAlign::kCenter;
+  edit::ReplaceParagraphCommand cmd(0, para->id, std::nullopt, std::nullopt, std::nullopt, nullptr,
+                                    faces_for(*para), true, false, restyle);
+  EXPECT_EQ(cmd.id(), "format_paragraph");
+  auto done = cmd.execute(*doc);
+  ASSERT_TRUE(done) << done.error().message;
+  auto now = doc->text_paragraph(0, cmd.box());
+  ASSERT_TRUE(now);
+  EXPECT_EQ(now->alignment, engine::ParagraphAlign::kCenter);
+  EXPECT_EQ(now->text, para->text);
+  EXPECT_NEAR(now->width, para->width, 0.1);
+  EXPECT_NEAR(now->first_indent, 0.0, 0.01);
+  for (const auto& run : now->runs) EXPECT_FALSE(run.original_font);
+  // 줄마다 가운데가 문단 가운데 (문단 왼쪽은 원래 첫 줄 들여쓰기 전 자리)
+  std::map<int, Rect> rows;
+  for (const auto& o : box_objects(*doc, cmd.box())) {
+    const int row = static_cast<int>(std::lround(o.baseline_origin.y));
+    auto [it, fresh] = rows.try_emplace(row, o.bbox);
+    if (!fresh) it->second = it->second.united(o.bbox);
+  }
+  ASSERT_GE(rows.size(), 2u);
+  const double center = rows.begin()->second.x + rows.begin()->second.w / 2.0;
+  for (const auto& [row, rect] : rows) EXPECT_NEAR(rect.x + rect.w / 2.0, center, 3.0) << row;
+  // 재수정: 정렬 유지, 왼쪽으로 되돌리면 같은 폭
+  edit::TextRestyle left;
+  left.align = engine::ParagraphAlign::kLeft;
+  edit::ReplaceParagraphCommand again(0, cmd.box(), std::nullopt, std::nullopt, std::nullopt,
+                                      nullptr, {}, true, false, left);
+  ASSERT_TRUE(again.execute(*doc));
+  now = doc->text_paragraph(0, again.box());
+  EXPECT_EQ(now->alignment, engine::ParagraphAlign::kLeft);
+  EXPECT_NEAR(now->bbox.x, para->bbox.x, 2.0);
+  ASSERT_TRUE(again.undo(*doc));
+  ASSERT_TRUE(cmd.undo(*doc));
+  EXPECT_EQ(doc->render_page(0, {})->pixels, before);
+  ASSERT_TRUE(cmd.execute(*doc));
+  cmd.discard(*doc);
+  again.discard(*doc);
+}
+
 // ------------------------------------------------------------------ 2차 (#252)
 
 TEST(Paragraphs, DetectsCenterAndRightButNotNumberColumns) {

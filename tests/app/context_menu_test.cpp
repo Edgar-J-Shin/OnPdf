@@ -184,7 +184,9 @@ TEST_F(ContextMenuTest, ImagesOfferDeleteOrExplainWhyNot) {
   ASSERT_TRUE(window_.add_image(image, 0, {300, 600}, true));
   ASSERT_TRUE(spin_until([&] { return ready(0) && objects(0) == 1; }));
   view()->clear_text_box_selection();
-  EXPECT_EQ(right_click(0, {300, 600}), (QStringList{"menu_delete"}));
+  EXPECT_EQ(right_click(0, {300, 600}),
+            (QStringList{"replace_image", "rotate_image", "export_image", "image_to_front",
+                         "image_to_back", "menu_delete"}));
   ASSERT_TRUE(view()->selected_object().has_value());
   QMenu menu;
   window_.populate_view_menu(&menu);

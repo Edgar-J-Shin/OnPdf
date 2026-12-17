@@ -63,6 +63,23 @@ TEST(FontCatalog, MatchPrefersRegularThenGlyfAndFiltersCff) {
   EXPECT_TRUE(catalog.match("", true).empty());
 }
 
+// #331: 우리가 넣은 글꼴은 PostScript 이름으로 되찾는다 — 패밀리 이름과 모양이 달라도
+TEST(FontCatalog, MatchFindsExactPostScriptNames) {
+  std::vector<FontEntry> entries = {
+      {"/f/times.ttf", 0, "Times New Roman", "Regular", false, false, 3000, 400},
+      {"/f/timesbd.ttf", 0, "Times New Roman", "Bold", false, false, 3000, 700},
+      {"/f/timescff.otf", 0, "Times CFF", "Bold", true, false, 3000, 700}};
+  entries[0].postscript = "TimesNewRomanPSMT";
+  entries[1].postscript = "TimesNewRomanPS-BoldMT";
+  entries[2].postscript = "TimesCFF-Heavy";
+  const FontCatalog catalog = FontCatalog::from_entries(entries);
+  const auto bold = catalog.match("TimesNewRomanPS-BoldMT", true, FontStyle{700, false});
+  ASSERT_FALSE(bold.empty());
+  EXPECT_EQ(bold[0]->path, "/f/timesbd.ttf");
+  EXPECT_FALSE(catalog.match("TimesCFF-Heavy", true, FontStyle{700, false}).empty());
+  EXPECT_TRUE(catalog.match("TimesCFF-Heavy", false, FontStyle{700, false}).empty());
+}
+
 TEST(FontCatalog, DefaultHangulSansFollowsPreferenceAndCffFlag) {
   const FontCatalog catalog = FontCatalog::from_entries(fake_entries());
   const FontEntry* with_cff = catalog.default_hangul_sans(true);

@@ -18,12 +18,14 @@ TEST(SelectionLayout, ShowsOnlyWhatTheTargetSupports) {
   using enum SelectionItem;
   using Items = std::vector<SelectionItem>;
   EXPECT_EQ(items(SelectionTarget::kGlyphs), (Items{kHighlight, kUnderline, kStrikeOut, kCopy}));
-  EXPECT_EQ(items(SelectionTarget::kText), (Items{kTextSize, kColor, kCompare}));
-  EXPECT_EQ(items(SelectionTarget::kImage), (Items{kDelete}));
+  EXPECT_EQ(items(SelectionTarget::kText),
+            (Items{kFont, kTextSize, kColor, kAlign, kCopyStyle, kPasteStyle, kCompare}));
+  EXPECT_EQ(items(SelectionTarget::kImage),
+            (Items{kReplaceImage, kRotateImage, kSendToBack, kExportImage, kDelete}));
   EXPECT_EQ(items(SelectionTarget::kMarkup), (Items{kColor, kOpacity, kDelete}));
   EXPECT_EQ(items(SelectionTarget::kShape), (Items{kColor, kWidth, kOpacity, kDelete}));
   EXPECT_TRUE(items(SelectionTarget::kNone).empty());
-  EXPECT_TRUE(items(SelectionTarget::kLockedImage).empty()) << "원래 이미지는 아직 할 일이 없다";
+  EXPECT_EQ(items(SelectionTarget::kLockedImage), (Items{kExportImage})) << "#57: 꺼낼 수만 있다";
 }
 
 TEST(SelectionLayout, GroupsAreContiguousAndSomethingAlwaysStays) {

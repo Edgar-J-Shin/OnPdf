@@ -3,6 +3,7 @@
 #include <QFile>
 #include <QImageReader>
 #include <QMimeDatabase>
+#include <QSaveFile>
 #include <QStringList>
 #include <algorithm>
 #include <cstring>
@@ -96,6 +97,39 @@ Rect place_image(engine::PageSize page, Point origin, int pixel_width, int pixel
   x = std::clamp(x, 0.0, std::max(0.0, page.width - w));
   y = std::clamp(y, 0.0, std::max(0.0, page.height - h));
   return {x, y, w, h};
+}
+
+QString image_source_suffix(const engine::ImageSource& image) {
+  return std::holds_alternative<engine::JpegBytes>(image) ? QStringLiteral("jpg")
+                                                          : QStringLiteral("png");
+}
+
+Result<void> write_image_file(const engine::ImageSource& image, const QString& path) {
+  QSaveFile file(path);
+  const auto io_error = [&file] {
+    return make_error(ErrorCode::kIoError, file.errorString().toStdString());
+  };
+  if (!file.open(QIODevice::WriteOnly)) return io_error();
+  if (const auto* jpeg = std::get_if<engine::JpegBytes>(&image)) {
+    const auto size = static_cast<qint64>(jpeg->bytes.size());
+    if (file.write(reinterpret_cast<const char*>(jpeg->bytes.data()), size) != size)
+      return io_error();
+  } else {
+    const auto& pixels = std::get<engine::ImagePixels>(image);
+    if (pixels.width <= 0 || pixels.height <= 0 ||
+        pixels.bgra.size() !=
+            static_cast<std::size_t>(pixels.width) * static_cast<std::size_t>(pixels.height) * 4)
+      return make_error(ErrorCode::kInvalidArgument, "image has no pixels");
+    QImage out(pixels.bgra.data(), pixels.width, pixels.height, pixels.width * 4,
+               QImage::Format_ARGB32);
+    bool opaque = true;
+    for (std::size_t i = 3; opaque && i < pixels.bgra.size(); i += 4)
+      opaque = pixels.bgra[i] == 255;
+    if (opaque) out = out.convertToFormat(QImage::Format_RGB32);  // 쓸모없는 알파 채널을 뺀다
+    if (!out.save(&file, "PNG")) return io_error();
+  }
+  if (!file.commit()) return io_error();
+  return {};
 }
 
 QString image_file_filter() {
