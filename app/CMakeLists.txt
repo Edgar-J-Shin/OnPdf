@@ -22,11 +22,14 @@ add_library(onpdf_app_lib STATIC
   tool_strip.h tool_strip.cpp
   start_page.h start_page.cpp
   annotation_panel.h annotation_panel.cpp
+  annotation_index.h annotation_index.cpp
+  annotation_cards.h annotation_cards.cpp
   selection_layout.h selection_layout.cpp
   selection_toolbar.h selection_toolbar.cpp
   font_popup.h font_popup.cpp
   main_window_objects.cpp
   properties_panel.h properties_panel.cpp
+  right_panel.h right_panel.cpp
   undo_notice.h undo_notice.cpp
   outline_panel.h outline_panel.cpp
   thumbnail_panel.h thumbnail_panel.cpp

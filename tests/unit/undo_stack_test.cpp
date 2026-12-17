@@ -42,6 +42,27 @@ TEST(UndoStack, UndoRedoOrder) {
   EXPECT_FALSE(stack.is_clean());
 }
 
+// 최근 실행 (#334): 적용된 것만 최신순
+TEST(UndoStack, RecentListsAppliedCommandsNewestFirst) {
+  UndoStack stack(3);
+  EXPECT_TRUE(stack.recent(5).empty());
+  for (int i = 1; i <= 4; ++i) stack.push(cmd(i));  // 상한 3: 1 이 밀려난다
+  auto recent = stack.recent(5);
+  ASSERT_EQ(recent.size(), 3u);
+  EXPECT_EQ(tag_of(recent[0]), 4);
+  EXPECT_EQ(tag_of(recent[2]), 2);
+  EXPECT_EQ(stack.recent(2).size(), 2u);
+  stack.did_undo();
+  recent = stack.recent(5);
+  ASSERT_EQ(recent.size(), 2u) << "되돌린 것은 넣지 않는다";
+  EXPECT_EQ(tag_of(recent[0]), 3);
+  stack.push(cmd(5));  // 다시 실행 기록을 버리고 분기
+  recent = stack.recent(5);
+  ASSERT_EQ(recent.size(), 3u);
+  EXPECT_EQ(tag_of(recent[0]), 5);
+  EXPECT_EQ(tag_of(recent[1]), 3);
+}
+
 TEST(UndoStack, NewCommandDropsRedoHistory) {
   UndoStack stack;
   stack.push(cmd(1));

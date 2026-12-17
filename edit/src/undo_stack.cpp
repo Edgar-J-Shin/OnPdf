@@ -46,6 +46,12 @@ std::shared_ptr<Command> UndoStack::undo_target() const {
   return can_undo() ? items_[index_ - 1] : nullptr;
 }
 
+std::vector<std::shared_ptr<Command>> UndoStack::recent(std::size_t n) const {
+  std::vector<std::shared_ptr<Command>> out;
+  for (std::size_t k = index_; k > 0 && out.size() < n; --k) out.push_back(items_[k - 1]);
+  return out;
+}
+
 std::shared_ptr<Command> UndoStack::redo_target() const {
   return can_redo() ? items_[index_] : nullptr;
 }

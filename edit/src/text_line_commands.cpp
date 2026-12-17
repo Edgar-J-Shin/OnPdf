@@ -228,6 +228,7 @@ Result<engine::ChangeSet> ReplaceTextLineCommand::execute(engine::EditableDocume
       if (!result) return std::unexpected(result.error());
       before_ = result->before;
       used_fallback_ = result->used_fallback;
+      missing_text_ = result->missing_text;
       fallback_runs_ = result->fallback_runs;
       box_ = result->box;
       ids_ = result->ids;
@@ -263,6 +264,7 @@ Result<engine::ChangeSet> ReplaceTextLineCommand::execute(engine::EditableDocume
   if (!result) return std::unexpected(result.error());
   before_ = result->before;
   used_fallback_ = result->used_fallback;
+  missing_text_ = result->missing_text;
   box_ = result->box;
   ids_ = result->ids;
   executed_ = true;
@@ -306,6 +308,7 @@ bool ReplaceTextLineCommand::merge_with(const Command& next) {
   box_ = other->box_;
   ids_ = other->ids_;
   used_fallback_ = other->used_fallback_;
+  missing_text_ = other->missing_text_;
   run_faces_ = other->run_faces_;  // 구간 안내는 마지막 실행 기준 (#239)
   fallback_runs_ = other->fallback_runs_;
   run_count_ = other->run_count_;
@@ -494,6 +497,7 @@ Result<engine::ChangeSet> ReplaceParagraphCommand::execute(engine::EditableDocum
   if (!result) return std::unexpected(result.error());
   before_ = result->before;
   used_fallback_ = result->used_fallback;
+  missing_text_ = result->missing_text;
   fallback_runs_ = result->fallback_runs;
   box_ = result->box;
   line_count_ = laid.lines;
@@ -523,6 +527,7 @@ bool ReplaceParagraphCommand::merge_with(const Command& next) {
   push_below_ = push_below_ || other->push_below_;
   box_ = other->box_;
   used_fallback_ = other->used_fallback_;
+  missing_text_ = other->missing_text_;
   fallback_runs_ = other->fallback_runs_;
   run_faces_ = other->run_faces_;
   line_count_ = other->line_count_;

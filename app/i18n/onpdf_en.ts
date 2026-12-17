@@ -2,6 +2,16 @@
 <!DOCTYPE TS>
 <TS version="2.1" language="en" sourcelanguage="en">
 <context>
+    <name>onpdf::app::AnnotationCards</name>
+    <message numerus="yes">
+        <source>%n annotation(s)</source>
+        <translation>
+            <numerusform>%n annotation</numerusform>
+            <numerusform>%n annotations</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
     <name>onpdf::app::AnnotationPanel</name>
     <message numerus="yes">
         <source>%n annotation(s)</source>
@@ -184,6 +194,13 @@ Save a repaired copy? The original file is not changed.</numerusform>
         </translation>
     </message>
     <message numerus="yes">
+        <source>Font substituted: %n character(s)</source>
+        <translation>
+            <numerusform>Font substituted: %n character</numerusform>
+            <numerusform>Font substituted: %n characters</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
         <source>Deleted %n page(s)</source>
         <translation>
             <numerusform>Deleted %n page</numerusform>
@@ -215,6 +232,37 @@ Save a repaired copy? The original file is not changed.</numerusform>
         <translation>
             <numerusform>%n sheet</numerusform>
             <numerusform>%n sheets</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::PropertiesPanel</name>
+    <message numerus="yes">
+        <source>%n min ago</source>
+        <translation>
+            <numerusform>%n min ago</numerusform>
+            <numerusform>%n min ago</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n hour(s) ago</source>
+        <translation>
+            <numerusform>%n hour ago</numerusform>
+            <numerusform>%n hours ago</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n signature(s)</source>
+        <translation>
+            <numerusform>%n signature</numerusform>
+            <numerusform>%n signatures</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%1: %n character(s) not in the font embedded in the document, so %2 was used instead. They may look slightly different.</source>
+        <translation>
+            <numerusform>%1: this character is not in the font embedded in the document, so %2 was used instead. It may look slightly different.</numerusform>
+            <numerusform>%1: these %n characters are not in the font embedded in the document, so %2 was used instead. They may look slightly different.</numerusform>
         </translation>
     </message>
 </context>

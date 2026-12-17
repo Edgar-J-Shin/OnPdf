@@ -84,6 +84,28 @@ TEST(TextLineCommands, FallbackFontWhenOriginalCannotDraw) {
   ASSERT_EQ(doc.lines_on(0).size(), 1u);
 }
 
+// 글꼴 대체 카드 (#334): 원래 (임베딩) 글꼴에 없는 글자만, 중복 없이
+TEST(TextLineCommands, FallbackReportsMissingCharacters) {
+  auto doc = engine::PdfiumDocument::open(testdata("text-lines-type3.pdf"));
+  ASSERT_TRUE(doc);
+  const std::string id = line_id_containing(*doc, 0, "한글 텍스트 줄");
+  ASSERT_FALSE(id.empty());
+  ReplaceTextLineCommand same(0, id, std::string("줄 텍스트 한글"), std::nullopt, std::nullopt,
+                              test_font());
+  ASSERT_TRUE(same.execute(*doc));
+  EXPECT_TRUE(same.missing_text().empty()) << "원래 글꼴로 그렸다";
+  ASSERT_TRUE(same.undo(*doc));
+  same.discard(*doc);
+  ReplaceTextLineCommand cmd(0, id, std::string("한글 ABA 텍스트"), std::nullopt, std::nullopt,
+                             test_font());
+  auto done = cmd.execute(*doc);
+  ASSERT_TRUE(done) << done.error().message;
+  ASSERT_TRUE(cmd.used_fallback());
+  EXPECT_EQ(cmd.missing_text(), "AB");
+  ASSERT_TRUE(cmd.undo(*doc));
+  cmd.discard(*doc);
+}
+
 TEST(TextLineCommands, RemoveExecuteUndoRedoOnFakeAndFailureLeavesNoToken) {
   FakeDocument doc({{612, 792}});
   doc.add_line(0, "p/2/abc", "gone");

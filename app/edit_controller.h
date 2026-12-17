@@ -7,7 +7,9 @@
 #include <QString>
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace onpdf::app {
@@ -46,6 +48,13 @@ class EditController : public QObject {
   }
   void mark_saved();  // 현재 상태를 저장 지점으로
 
+  // 최근 실행 (#334 속성 패널): 적용된 Command 최신순, 그 Command 가 바꾼 쪽 (모르면 -1)
+  struct RecentEdit {
+    std::string id;
+    int page = -1;
+  };
+  [[nodiscard]] std::vector<RecentEdit> recent_edits(std::size_t n) const;
+
  signals:
   void document_changed(const onpdf::engine::ChangeSet& change);  // 문서 정보는 이미 갱신된 뒤
   void state_changed();  // 실행 취소 가능·수정 여부·busy 변화
@@ -67,6 +76,8 @@ class EditController : public QObject {
   UiDispatcher& dispatcher_;
   engine::DocumentHandle handle_;
   edit::UndoStack stack_;
+  // 실행한 Command 가 바꾼 쪽. 스택에서 밀려나면 지운다 (최근 실행)
+  std::unordered_map<const edit::Command*, int> pages_;
   bool busy_ = false;
   int generation_ = 0;  // 문서 교체 시 증가: 이전 문서의 늦은 결과를 버린다
 };

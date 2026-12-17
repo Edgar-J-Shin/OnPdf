@@ -919,6 +919,65 @@ bool fill_color(FPDF_ANNOTATION annot, Color& color,
 }  // namespace
 
 Result<std::vector<AnnotationInfo>> PdfiumDocument::annotations(int page_index) const {
+  return annotations(page_index, false);
+}
+
+namespace {
+
+bool is_markup_kind(AnnotationKind kind) {
+  return kind == AnnotationKind::kHighlight || kind == AnnotationKind::kUnderline ||
+         kind == AnnotationKind::kStrikeOut || kind == AnnotationKind::kSquiggly;
+}
+
+// 주석의 QuadPoints 마다 그 상자 안 글을 이어 붙인다 (사용자 좌표). 공백·줄바꿈은 하나로 접는다
+std::string marked_text_of(FPDF_ANNOTATION annot, FPDF_TEXTPAGE text_page) {
+  constexpr std::size_t kMaxCodePoints = 200;
+  std::u32string joined;
+  const std::size_t quads = FPDFAnnot_CountAttachmentPoints(annot);
+  for (std::size_t i = 0; i < quads && joined.size() <= kMaxCodePoints; ++i) {
+    FS_QUADPOINTSF q{};
+    if (!FPDFAnnot_GetAttachmentPoints(annot, i, &q)) continue;
+    const double left = std::min({q.x1, q.x2, q.x3, q.x4});
+    const double right = std::max({q.x1, q.x2, q.x3, q.x4});
+    const double bottom = std::min({q.y1, q.y2, q.y3, q.y4});
+    const double top = std::max({q.y1, q.y2, q.y3, q.y4});
+    const int units = FPDFText_GetBoundedText(text_page, left, top, right, bottom, nullptr, 0);
+    if (units <= 0) continue;
+    std::vector<unsigned short> buffer(static_cast<std::size_t>(units) + 1, 0);
+    const int got =
+        FPDFText_GetBoundedText(text_page, left, top, right, bottom, buffer.data(), units + 1);
+    if (got <= 0) continue;
+    const std::string piece = detail::utf16le_to_utf8(
+        reinterpret_cast<const unsigned char*>(buffer.data()), static_cast<std::size_t>(got) * 2);
+    if (!joined.empty()) joined.push_back(U' ');
+    joined += detail::utf8_to_utf32(piece);
+  }
+  std::string out;
+  bool space = true;  // 앞 공백을 버린다
+  std::size_t count = 0;
+  for (const char32_t c : joined) {
+    const bool blank = c == U' ' || c == U'\t' || c == U'\r' || c == U'\n' || c == 0x00A0;
+    if (blank) {
+      if (!space) view::append_utf8(out, U' ');
+      space = true;
+      continue;
+    }
+    if (count == kMaxCodePoints) {
+      view::append_utf8(out, U'\u2026');
+      return out;
+    }
+    view::append_utf8(out, view::sanitize_text_code(static_cast<unsigned int>(c)));
+    space = false;
+    ++count;
+  }
+  while (!out.empty() && out.back() == ' ') out.pop_back();
+  return out;
+}
+
+}  // namespace
+
+Result<std::vector<AnnotationInfo>> PdfiumDocument::annotations(int page_index,
+                                                                bool with_text) const {
   PdfiumLibrary::assert_current_thread();
   auto page = load_page(page_index);
   if (!page) return std::unexpected(page.error());
@@ -926,11 +985,18 @@ Result<std::vector<AnnotationInfo>> PdfiumDocument::annotations(int page_index) 
   std::vector<AnnotationInfo> out;
   const int count = std::max(0, FPDFPage_GetAnnotCount(page->get()));
   out.reserve(static_cast<std::size_t>(count));
+  ScopedTextPage text_page;  // 마크업 주석이 있을 때만 연다 (#334)
+  bool text_failed = false;
   for (int i = 0; i < count; ++i) {
     ScopedAnnotation annot(FPDFPage_GetAnnot(page->get(), i));
     if (!annot) continue;
     AnnotationInfo info;
     info.kind = kind_of(FPDFAnnot_GetSubtype(annot.get()));
+    if (with_text && is_markup_kind(info.kind) && !text_failed) {
+      if (!text_page) text_page.reset(FPDFText_LoadPage(page->get()));
+      text_failed = !text_page;  // 글이 없어도 목록은 돌려준다
+      if (text_page) info.marked_text = marked_text_of(annot.get(), text_page.get());
+    }
     info.id = annot_string(annot.get(), "NM");
     if (info.id.empty()) info.id = "#" + std::to_string(i);
     FS_RECTF rect{};
@@ -1538,7 +1604,8 @@ Result<std::vector<TextObjectInfo>> PdfiumDocument::text_objects(int page_index)
         std::string name(n, '\0');
         FPDFFont_GetBaseFontName(font, name.data(), n);
         if (!name.empty() && name.back() == '\0') name.pop_back();
-        if (name.size() > 7 && name[6] == '+') name.erase(0, 7);  // 서브셋 태그
+        info.font_subset = name.size() > 7 && name[6] == '+';
+        if (info.font_subset) name.erase(0, 7);  // 서브셋 태그
         info.font_name = std::move(name);
       }
     }
@@ -2346,6 +2413,29 @@ int PdfiumDocument::signature_count() const {
 EditPermissions PdfiumDocument::edit_permissions() const {
   PdfiumLibrary::assert_current_thread();
   return permissions_of(doc_.get());
+}
+
+DocumentMetadata PdfiumDocument::metadata() const {
+  PdfiumLibrary::assert_current_thread();
+  DocumentMetadata out;
+  const auto text = [&](const char* key) -> std::string {
+    const unsigned long bytes = FPDF_GetMetaText(doc_.get(), key, nullptr, 0);
+    if (bytes <= 2) return {};  // UTF-16LE 끝 NUL 만
+    std::vector<unsigned char> buffer(bytes);
+    if (FPDF_GetMetaText(doc_.get(), key, buffer.data(), bytes) != bytes) return {};
+    std::string utf8 = detail::utf16le_to_utf8(buffer.data(), bytes - 2);
+    for (char& c : utf8)  // 줄바꿈·제어 문자는 한 줄 표시용 공백으로
+      if (static_cast<unsigned char>(c) < 0x20) c = ' ';
+    return utf8;
+  };
+  out.title = text("Title");
+  out.author = text("Author");
+  out.subject = text("Subject");
+  out.creator = text("Creator");
+  out.producer = text("Producer");
+  int version = 0;
+  if (FPDF_GetFileVersion(doc_.get(), &version) && version > 0) out.pdf_version = version;
+  return out;
 }
 
 SecurityInfo PdfiumDocument::security_info() const {
@@ -3514,6 +3604,18 @@ struct MemoryWriter : FPDF_FILEWRITE {
 
 constexpr std::string_view kBoxPrefix = "onpdf-box-";
 
+// BaseFont 에 서브셋 태그 "ABCDEF+" 가 있나 (#334)
+bool has_subset_tag(FPDF_FONT font) {
+  if (font == nullptr) return false;
+  const std::size_t n = FPDFFont_GetBaseFontName(font, nullptr, 0);
+  if (n < 9) return false;    // NUL 포함: 태그 7 + 이름 한 글자 이상
+  std::string name(n, '\0');  // 버퍼가 작으면 PDFium 은 복사하지 않는다 — 전체를 받는다
+  if (FPDFFont_GetBaseFontName(font, name.data(), n) != n) return false;
+  for (std::size_t i = 0; i < 6; ++i)
+    if (name[i] < 'A' || name[i] > 'Z') return false;
+  return name[6] == '+';
+}
+
 std::string base_font_name(FPDF_FONT font) {
   if (font == nullptr) return {};
   const std::size_t n = FPDFFont_GetBaseFontName(font, nullptr, 0);
@@ -3608,6 +3710,7 @@ TextLineInfo line_info_of(FPDF_DOCUMENT doc, const detail::PageAnalysis& analysi
   info.color = {static_cast<std::uint8_t>(first.r), static_cast<std::uint8_t>(first.g),
                 static_cast<std::uint8_t>(first.b), 255};
   info.font_embedded = first.font != nullptr && FPDFFont_GetIsEmbedded(first.font) == 1;
+  info.font_subset = has_subset_tag(first.font);
   info.font_type3 = is_type3(first.font);
   info.mixed_fonts = line.mixed_fonts;
   for (int k : line.members) {  // 채움 색 (알파 제외). 글꼴·크기와 달리 자간 계산과 무관하다
@@ -3636,6 +3739,7 @@ TextLineInfo line_info_of(FPDF_DOCUMENT doc, const detail::PageAnalysis& analysi
       r.color = {static_cast<std::uint8_t>(o.r), static_cast<std::uint8_t>(o.g),
                  static_cast<std::uint8_t>(o.b), static_cast<std::uint8_t>(o.a)};
       r.font_embedded = o.font != nullptr && FPDFFont_GetIsEmbedded(o.font) == 1;
+      r.font_subset = has_subset_tag(o.font);
       r.font_type3 = is_type3(o.font);
       r.baseline_origin = space.to_pt(o.matrix[4], o.matrix[5]);
       r.gap_after = run.gap * scale;
@@ -3918,6 +4022,7 @@ Result<std::vector<RunSource>> run_sources_of(FPDF_DOCUMENT doc, FPDF_PAGE page,
         src.info.color = {static_cast<std::uint8_t>(src.r), static_cast<std::uint8_t>(src.g),
                           static_cast<std::uint8_t>(src.b), static_cast<std::uint8_t>(src.a)};
         src.info.font_embedded = src.font != nullptr && FPDFFont_GetIsEmbedded(src.font) == 1;
+        src.info.font_subset = has_subset_tag(src.font);
         src.info.font_type3 = is_type3(src.font);
         src.info.original_font = mark_string(mark, "ofont") == "1";
         if (const std::string ls = mark_string(mark, "ls"); !ls.empty() && has_runs)
@@ -3963,6 +4068,21 @@ Result<std::vector<RunSource>> run_sources_of(FPDF_DOCUMENT doc, FPDF_PAGE page,
     return line_sources(analysis, line, line_info_of(doc, analysis, line, space));
   }
   return make_error(ErrorCode::kInvalidArgument, "line not found");
+}
+
+// 원래 글꼴에 글리프가 없는 글자를 out(UTF-8)에 더한다 (#334). 임베딩되지 않았거나 Type3 면 "없는
+// 글자" 가 아니라 글꼴 자체를 못 쓴 것이라 더하지 않는다
+void collect_missing(FPDF_FONT font, const std::u32string& chars, std::string& out) {
+  constexpr std::size_t kMax = 16;
+  if (font == nullptr || FPDFFont_GetIsEmbedded(font) != 1 || is_type3(font)) return;
+  std::u32string have = detail::utf8_to_utf32(out);
+  for (const char32_t c : chars) {
+    if (have.size() >= kMax) break;
+    if (have.find(c) != std::u32string::npos || detail::font_covers(font, std::u32string(1, c)))
+      continue;  // 공백은 font_covers 가 늘 참
+    have.push_back(c);
+  }
+  out = detail::utf32_to_utf8(have);
 }
 
 bool source_covers(const RunSource& src, const std::u32string& chars) {
@@ -4737,6 +4857,8 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
           result.ids.push_back(id);
         }
         result.used_fallback = true;
+        // 글꼴을 고른 편집(#331)이면 앱이 이 값을 쓰지 않는다 (Command 의 font_chosen)
+        collect_missing(src.font, detail::utf8_to_utf32(piece.utf8), result.missing_text);
         if (std::find(result.fallback_runs.begin(), result.fallback_runs.end(), piece.source) ==
             result.fallback_runs.end())
           result.fallback_runs.push_back(piece.source);
@@ -4946,6 +5068,8 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
         }
         result.used_fallback = true;
         result.fallback_runs.push_back(rep.source);
+        if (!replacement->force_fallback)
+          collect_missing(src.font, detail::utf8_to_utf32(rep.utf8), result.missing_text);
       }
       // 진행 방향 배치: 첫 구간은 원래 기준선 시작, 다음 구간은 앞 구간 끝 + 원래 간격 × 비율
       double lo = 1e18, hi = -1e18;
@@ -5059,6 +5183,7 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
       auto added = add_text_objects_to(page->get(), spec);
       if (!added) return fail(std::unexpected(added.error()));
       result.used_fallback = true;
+      if (!replacement->force_fallback) collect_missing(font, chars, result.missing_text);
       result.box = added->box;
       result.ids = added->ids;
       for (const std::string& id : result.ids) {

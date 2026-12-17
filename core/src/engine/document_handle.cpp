@@ -81,6 +81,7 @@ struct DocumentHandleAccess {
     info.security = doc->security_info();   // (#181) 문서 보안 대화상자·권한 암호 안내
     info.qpdf_health = doc->qpdf_health();  // (#281) 서명 판정의 같은 파싱 — 복구 저장 안내
     info.qpdf_warnings = doc->qpdf_warnings();
+    info.metadata = doc->metadata();  // (#334) 부가 정보: 실패한 값은 비어 있다
 
     std::shared_ptr<State> state(new State(), [](State* s) {
       s->request_close();
@@ -280,18 +281,20 @@ std::future<Result<Bitmap>> DocumentHandle::render_region(int page_index,
 
 TaskHandle DocumentHandle::load_annotations(
     int page_index, Priority priority,
-    std::function<void(Result<std::vector<AnnotationInfo>>)> on_done) const {
+    std::function<void(Result<std::vector<AnnotationInfo>>)> on_done, bool with_text) const {
   return DocumentHandleAccess::post_document_task<std::vector<AnnotationInfo>>(
       *this, priority, TaskKind::kQuery, -1,
-      [page_index](PdfiumDocument& doc) { return doc.annotations(page_index); },
+      [page_index, with_text](PdfiumDocument& doc) {
+        return doc.annotations(page_index, with_text);
+      },
       std::move(on_done));
 }
 
 std::future<Result<std::vector<AnnotationInfo>>> DocumentHandle::load_annotations(
-    int page_index, Priority priority) const {
+    int page_index, Priority priority, bool with_text) const {
   return DocumentHandleAccess::to_future<std::vector<AnnotationInfo>>(
       [=, this](std::function<void(Result<std::vector<AnnotationInfo>>)> cb) {
-        return load_annotations(page_index, priority, std::move(cb));
+        return load_annotations(page_index, priority, std::move(cb), with_text);
       });
 }
 

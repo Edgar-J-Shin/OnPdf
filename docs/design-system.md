@@ -231,3 +231,13 @@ Figma 시안 "OnPDF UI/UX 제안"(파일 `3jxTXNkZ1qfpCmuKhJB3iP`)의 화면 틀
    - 글꼴 ▾ 은 `FontPopup`(검색칸이 든 `QMenu`, #331)이다. 위젯이 든 메뉴라 메뉴 막대에는 달지 않고
      (macOS 네이티브 메뉴가 그리지 못한다) 편집 > 텍스트 > 글꼴… 이 같은 것을 띄운다.
    - 꺼진 버튼의 도구 설명에는 동작의 `statusTip`(왜 꺼졌는지)이 붙는다.
+13. **5단계(#334): 오른쪽 자리.**
+   - `RightPanel`(objectName `right_panel`, 폭 `shell_metrics.right_panel_width` 272, 분할기로
+     200~400): 주석 탭 = `AnnotationCards`, 편집 탭 = `PropertiesPanel`, 보기·페이지 탭은 없다.
+     보이기는 탭별로 기억한다(설정 `shell/right_annotate`·`shell/right_edit`, 기본 켬).
+   - `AnnotationCards`: 머리 "주석 N개" + 필터 칩(`TabStrip::kPill` — 왼쪽 패널 탭과 같은 모양) +
+     카드 목록(`QListView` + delegate, 카드 바탕 `shell.surface`, 테두리 `shell.line`, 고른 주석은
+     `brand_soft` 바탕 + `brand` 테두리, 꼬리 글 `text_muted`). 위젯 카드를 만들지 않는다.
+   - `PropertiesPanel`: 네이티브 폼(`QFormLayout`·`QToolButton`·`QDoubleSpinBox`) 그대로. 텍스트
+     칸은 선택 막대와 **같은 QAction 의 메뉴**를 연다(새 동작을 만들지 않는다). 글꼴 대체 카드는
+     `style_notice_banner`(caution) + 네이티브 버튼 둘.

@@ -23,6 +23,8 @@ class UndoStack {
   std::vector<std::shared_ptr<Command>> push(std::shared_ptr<Command> executed);
   [[nodiscard]] std::shared_ptr<Command> undo_target() const;  // 없으면 nullptr
   [[nodiscard]] std::shared_ptr<Command> redo_target() const;
+  // 적용된 Command 를 최신순으로 n개까지 (#334 최근 실행). 다시 실행할 수 있는 것은 넣지 않는다
+  [[nodiscard]] std::vector<std::shared_ptr<Command>> recent(std::size_t n) const;
   void did_undo();  // undo_target 의 undo 가 성공했다
   void did_redo();  // redo_target 의 execute 가 성공했다
 
@@ -33,8 +35,8 @@ class UndoStack {
   void set_clean() noexcept { clean_index_ = index_; }
   // 저장 지점과 같은 위치면 깨끗하다. 저장 지점이 버려졌으면(분기·상한) 다시는 깨끗해지지 않는다
   [[nodiscard]] bool is_clean() const noexcept { return clean_index_ && *clean_index_ == index_; }
-  // 저장 지점에서 실행 취소·다시 실행 몇 걸음 떨어졌나 (상태 막대 "저장 안 된 변경 n개"). 저장 지점을
-  // 잃었으면 nullopt
+  // 저장 지점에서 실행 취소·다시 실행 몇 걸음 떨어졌나 (상태 막대 "저장 안 된 변경 n개"). 저장
+  // 지점을 잃었으면 nullopt
   [[nodiscard]] std::optional<std::size_t> distance_from_clean() const noexcept {
     if (!clean_index_) return std::nullopt;
     return *clean_index_ > index_ ? *clean_index_ - index_ : index_ - *clean_index_;

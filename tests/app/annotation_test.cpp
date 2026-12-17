@@ -1017,7 +1017,6 @@ TEST_F(AnnotationTest, PrintedOutputContainsHighlight) {
   EXPECT_GT(yellow, 50) << "하이라이트(Print 플래그)가 인쇄 출력에 있어야 한다";
 }
 
-
 TEST_F(AnnotationTest, SelectionToolbarFollowsTextAndAnnotationSelection) {
   open_copy("simple.pdf");
   ASSERT_TRUE(wait_text(0));
@@ -1072,8 +1071,8 @@ TEST_F(AnnotationTest, ViewMenuShowsSevenItemsAndMore) {
   const auto top_items = [](QMenu& menu) {
     int n = 0;
     for (QAction* a : menu.actions())
-      if (!a->isSeparator() && (a->menu() == nullptr ||
-                                a->menu()->objectName() != QStringLiteral("view_menu_more")))
+      if (!a->isSeparator() &&
+          (a->menu() == nullptr || a->menu()->objectName() != QStringLiteral("view_menu_more")))
         ++n;
     return n;
   };
@@ -1123,7 +1122,6 @@ TEST_F(AnnotationTest, ViewMenuShowsSevenItemsAndMore) {
   EXPECT_TRUE(menu.actions().contains(window_.delete_annotation_action()));
 }
 
-
 TEST(PropertiesPanelText, FormatsPdfDates) {
   EXPECT_EQ(format_pdf_date("D:20261213093000+09'00'"), QStringLiteral("2026-12-13 09:30"));
   EXPECT_EQ(format_pdf_date("20261213093000Z"), QStringLiteral("2026-12-13 09:30"));
@@ -1135,9 +1133,9 @@ TEST_F(AnnotationTest, PropertiesPanelShowsSelectedAnnotation) {
   ASSERT_TRUE(wait_annotations(0, 0));
   PropertiesPanel* panel = window_.properties_panel();
   ASSERT_NE(panel, nullptr);
-  EXPECT_FALSE(panel->isVisible()) << "기본은 꺼짐";
-  window_.properties_action()->trigger();
-  EXPECT_TRUE(panel->isVisible());
+  EXPECT_FALSE(panel->isVisible()) << "보기 탭에는 오른쪽 자리가 없다 (#334)";
+  window_.set_work_tab(WorkTab::kEdit);
+  EXPECT_TRUE(panel->isVisible()) << "편집 탭은 기본 켬";
   EXPECT_FALSE(panel->showing_annotation());
   ASSERT_TRUE(window_.add_note(0, {300, 300}, QStringLiteral("검토 필요")));
   ASSERT_TRUE(wait_annotations(0, 1));
@@ -1161,6 +1159,7 @@ TEST_F(AnnotationTest, PropertiesPanelShowsSelectedAnnotation) {
   del->click();
   ASSERT_TRUE(wait_annotations(0, 0));
   ASSERT_TRUE(spin_until([&] { return !panel->showing_annotation(); }));
+  EXPECT_EQ(panel->page(), PropertiesPanel::Page::kDocument) << "선택 없음 = 문서 정보";
   window_.properties_action()->trigger();
   EXPECT_FALSE(panel->isVisible());
 }

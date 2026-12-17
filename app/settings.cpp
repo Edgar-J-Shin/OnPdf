@@ -49,7 +49,7 @@ constexpr const char* kKeyTwoPage = "view/two_page";
 constexpr const char* kKeyWorkspace = "view/workspace";  // 옛 키 (#301) — work_tab 으로 옮긴다
 constexpr const char* kKeyWorkTab = "general/work_tab";
 constexpr const char* kKeyDarkPaper = "view/dark_paper";
-constexpr const char* kKeyPropertiesPanel = "view/properties_panel";
+constexpr const char* kKeyPropertiesPanel = "view/properties_panel";  // 옛 키 — shell/right_* 로
 constexpr const char* kKeyRecent = "files/recent";
 constexpr const char* kKeyRecentCommands = "shell/recent_commands";
 
@@ -109,6 +109,13 @@ Settings::Settings(QObject* parent) : QObject(parent) {
       store_->setValue(QLatin1String(kKeyWorkTab), QString::fromLatin1(tab));
     }
     store_->remove(QLatin1String(kKeyWorkspace));
+  }
+  // 속성 패널 하나 → 탭별 오른쪽 자리 (#334): 옛 값을 주석·편집 탭에 옮기고 지운다
+  if (store_->contains(QLatin1String(kKeyPropertiesPanel))) {
+    const bool on = read_bool(kKeyPropertiesPanel, true);
+    for (const char* key : {"shell/right_annotate", "shell/right_edit"})
+      if (!store_->contains(QLatin1String(key))) store_->setValue(QLatin1String(key), on);
+    store_->remove(QLatin1String(kKeyPropertiesPanel));
   }
 }
 
@@ -278,12 +285,14 @@ void Settings::set_dark_paper(bool on) {
   write(kKeyDarkPaper, on);
 }
 
-bool Settings::properties_panel() const {
-  return read_bool(kKeyPropertiesPanel, false);
+bool Settings::right_panel(const QString& tab_id) const {
+  const QByteArray key = QByteArrayLiteral("shell/right_") + tab_id.toLatin1();
+  return read_bool(key.constData(), true);
 }
 
-void Settings::set_properties_panel(bool on) {
-  write(kKeyPropertiesPanel, on);
+void Settings::set_right_panel(const QString& tab_id, bool on) {
+  const QByteArray key = QByteArrayLiteral("shell/right_") + tab_id.toLatin1();
+  write(key.constData(), on);
 }
 
 // ---------------------------------------------------------------- 편집 기본값

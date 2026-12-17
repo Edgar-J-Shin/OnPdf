@@ -20,6 +20,7 @@
 #include "edit_controller.h"
 #include "font_catalog_loader.h"
 #include "print_job.h"
+#include "properties_panel.h"
 #include "settings.h"
 #include "structure_job.h"
 #include "top_bar.h"
@@ -38,6 +39,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -70,6 +72,9 @@ class ThumbnailPanel;
 class AnnotationPanel;
 class SelectionToolbar;
 class PropertiesPanel;
+class RightPanel;
+class AnnotationCards;
+class AnnotationIndex;
 class UndoNotice;
 class ToolStrip;
 class ViewControlBar;
@@ -105,7 +110,11 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] ThumbnailPanel* thumbnail_panel() const noexcept { return thumbnail_panel_; }
   [[nodiscard]] AnnotationPanel* annotation_panel() const noexcept { return annotation_panel_; }
   [[nodiscard]] SelectionToolbar* selection_toolbar() const noexcept { return selection_toolbar_; }
-  [[nodiscard]] PropertiesPanel* properties_panel() const noexcept { return properties_panel_; }
+  [[nodiscard]] PropertiesPanel* properties_panel() const noexcept;  // 오른쪽 자리의 편집 탭 내용
+  [[nodiscard]] AnnotationCards* annotation_cards() const noexcept;  // 오른쪽 자리의 주석 탭 내용
+  [[nodiscard]] RightPanel* right_panel() const noexcept { return right_panel_; }
+  [[nodiscard]] AnnotationIndex* annotation_index() const noexcept { return annotation_index_; }
+  [[nodiscard]] std::optional<FontNotice> font_notice() const { return font_notice_; }
   [[nodiscard]] UndoNotice* undo_notice() const noexcept { return undo_notice_; }
   [[nodiscard]] QAction* properties_action() const noexcept { return properties_action_; }
   // 쪽 정리 화면 (UX 계획 5단계)
@@ -406,9 +415,15 @@ class MainWindow : public QMainWindow {
   void schedule_selection_toolbar();
   void update_selection_toolbar();
   void update_properties_panel();
+  // 오른쪽 자리 (#334): 지금 탭의 기억대로 보이기·숨기기 (읽기 모드·문서 없음이면 숨김)
+  void apply_right_panel();
+  void update_recent_edits();
+  void update_document_info();
+  void on_image_rect_edited(const onpdf::Rect& rect);
+  void find_similar_font();
+  void show_font_notice(const std::optional<FontNotice>& notice);  // 카드 + 상태 바 칩
   void show_undo_notice(const QString& text, std::shared_ptr<const edit::Command> command);
   void update_save_state();  // 상단 바 칩 "저장됨 / 저장 안 된 변경 n개" (update_title 이 부른다)
-  void set_font_notice(const QString& text);  // 빈 문자열이면 숨긴다
   void on_document_changed(const onpdf::engine::ChangeSet& change);
   void on_save();
   void on_save_as();
@@ -485,8 +500,13 @@ class MainWindow : public QMainWindow {
     engine::Color color;
     QString text;
     std::vector<engine::TextRunInfo> runs;
+    // 속성 패널 (#334): 글꼴 임베딩·서브셋, 줄 간격(크기 대비 비율, 0 = 한 줄이라 없음)
+    bool embedded = true;
+    bool subset = true;
+    double line_spacing = 0.0;
   };
   [[nodiscard]] std::optional<TextTarget> text_target() const;
+  [[nodiscard]] TextFieldValues text_field_values(const TextTarget& target) const;  // (#334)
   [[nodiscard]] QString font_button_text(const TextTarget& target) const;
   void build_object_menus(QMenu* edit);
   void update_object_actions();
@@ -674,7 +694,10 @@ class MainWindow : public QMainWindow {
   bool compact_menu_ = false;
   bool alt_pending_ = false;  // Alt 만 눌렸다 (다른 키·마우스 없이 떼면 메뉴)
   QPointer<QMenu> more_menu_;
-  PropertiesPanel* properties_panel_ = nullptr;  // 오른쪽 속성 패널 (UX 4단계)
+  RightPanel* right_panel_ = nullptr;  // 오른쪽 자리 (#334): 주석 카드 / 대상별 속성
+  // 탭별 오른쪽 자리 기억 — WorkTab 값으로 바로 꺼내므로 탭마다 한 칸 (보기·페이지는 늘 거짓)
+  bool right_visible_[4] = {false, true, true, false};
+  AnnotationIndex* annotation_index_ = nullptr;  // 주석 트리·카드 공용 데이터 (#334)
   QAction* properties_action_ = nullptr;
   QAction* page_organizer_action_ = nullptr;
   QAction* page_organizer_done_action_ = nullptr;
@@ -831,8 +854,13 @@ class MainWindow : public QMainWindow {
   std::vector<std::pair<std::string, std::shared_ptr<const edit::FontFace>>>
       fallback_cache_;                              // "경로#면" → 글꼴, 최근 8개
   std::weak_ptr<edit::Command> pending_line_edit_;  // 실행 중인 줄 수정 Command (#65)
-  QString pending_font_notice_;  // 다시 선택되면 상태 막대 영구 칸에 (UX 계획 5번)
-  QString pending_line_notice_;  // 새 상자가 선택된 뒤 보여 줄 안내 (대체 글꼴)
+  // 글꼴 대체 알림 (#334): 줄 수정 뒤 새 상자가 선택되면 카드·상태 바 칩으로. 그 상자를 고르고
+  // 있는 동안만 보이고, [무시]한 상자(문서마다)는 다시 보이지 않는다
+  std::optional<FontNotice> pending_font_notice_;
+  std::optional<FontNotice> font_notice_;
+  std::set<std::string> font_notice_ignored_;
+  QString pending_original_family_;  // 실행 중인 줄·문단 수정의 원래 글꼴 이름
+  QString pending_line_notice_;      // 새 상자가 선택된 뒤 보여 줄 안내 (대체 글꼴)
   QString text_font_path_;
   QComboBox* text_size_combo_ = nullptr;
   double text_size_ = 24.0;

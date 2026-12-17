@@ -62,9 +62,10 @@ class Settings : public QObject {
   void set_two_page(bool on);
   [[nodiscard]] bool dark_paper() const;
   void set_dark_paper(bool on);
-  // 속성 패널 (UX 계획 4단계). 기본은 꺼짐
-  [[nodiscard]] bool properties_panel() const;
-  void set_properties_panel(bool on);
+  // 작업 탭별 오른쪽 자리 (#334): "annotate"·"edit" (기본 켬). 옛 view/properties_panel 은 처음
+  // 읽을 때 두 탭에 옮기고 지운다
+  [[nodiscard]] bool right_panel(const QString& tab_id) const;
+  void set_right_panel(const QString& tab_id, bool on);
 
   // ---- 편집 기본값 ----
   [[nodiscard]] double border_width() const;  // {1,2,4,8}

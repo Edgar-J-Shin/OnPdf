@@ -6,12 +6,15 @@
 #include "onpdf/edit/text_box_commands.h"
 #include "onpdf/edit/text_line_commands.h"
 
+#include "annotation_cards.h"
 #include "command_palette.h"
 #include "document_view.h"
 #include "edit_controller.h"
 #include "font_popup.h"
 #include "image_import.h"
 #include "main_window.h"
+#include "properties_panel.h"
+#include "right_panel.h"
 #include "selection_toolbar.h"
 #include "settings.h"
 #include "ui_dispatcher.h"
@@ -164,6 +167,8 @@ std::optional<MainWindow::TextTarget> MainWindow::text_target() const {
     out.text = QString::fromStdString(line->info.text);
     out.runs = line->info.runs;
     out.mixed = line->info.mixed_fonts || line->info.mixed_colors;
+    out.embedded = line->info.font_embedded && !line->info.font_type3;
+    out.subset = line->info.font_subset;
     if (line->paragraph && line->info.paragraph != nullptr) {
       const engine::TextParagraphInfo& para = *line->info.paragraph;
       out.key = para.id;
@@ -173,6 +178,7 @@ std::optional<MainWindow::TextTarget> MainWindow::text_target() const {
       out.text = QString::fromStdString(para.text);
       out.runs = para.runs;
       out.mixed = runs_differ(para.runs);
+      if (para.font_size > 0) out.line_spacing = para.leading / para.font_size;
     }
   } else if (const auto box = view_->selected_text_box()) {
     out.page = box->page;
@@ -188,6 +194,9 @@ std::optional<MainWindow::TextTarget> MainWindow::text_target() const {
     out.single_line = !box->paragraph && (box->runs.size() > 1 || box->original_font);
     out.can_align = box->paragraph || (!out.single_line && (box->lines > 1 || box->width > 0.0));
     out.align = box->align;
+    // 우리가 넣은 글: 늘 임베딩·서브셋 (원본 글꼴로 고친 줄은 그 글꼴)
+    if (box->original_font && !box->runs.empty()) out.subset = box->runs.front().font_subset;
+    if (box->lines > 1) out.line_spacing = 1.2;  // OnPdf 상자의 배치 규칙 (text_layout)
   } else {
     return std::nullopt;
   }
@@ -565,6 +574,151 @@ void MainWindow::save_exported_image(const engine::ImageSource& image, QString p
     return;
   }
   show_transient(tr("Saved the image: %1").arg(QFileInfo(path).fileName()));
+}
+
+// ---------------------------------------------------------------- 오른쪽 자리 (#334)
+
+PropertiesPanel* MainWindow::properties_panel() const noexcept {
+  return right_panel_ != nullptr ? right_panel_->properties() : nullptr;
+}
+
+AnnotationCards* MainWindow::annotation_cards() const noexcept {
+  return right_panel_ != nullptr ? right_panel_->cards() : nullptr;
+}
+
+void MainWindow::apply_right_panel() {
+  if (right_panel_ == nullptr) return;
+  const bool has = RightPanel::has_content(work_tab_);
+  const bool on = has && right_visible_[static_cast<int>(work_tab_)];
+  if (properties_action_ != nullptr) {
+    properties_action_->setEnabled(has && session_.has_document() && !reading_mode_);
+    properties_action_->setChecked(on);
+    properties_action_->setStatusTip(
+        has ? tr("Show annotations or the selection's properties on the right")
+            : tr("The View and Pages tabs have no right panel"));
+  }
+  right_panel_->show_for(work_tab_);
+  const bool visible = on && session_.has_document() && !reading_mode_;
+  right_panel_->setVisible(visible);
+  if (visible) {
+    update_properties_panel();
+    update_recent_edits();
+  }
+}
+
+void MainWindow::update_recent_edits() {
+  if (right_panel_ == nullptr) return;
+  QList<RecentRow> rows;
+  for (const EditController::RecentEdit& edit : edit_->recent_edits(5)) {
+    QString text = command_label(edit.id);
+    if (edit.page >= 0) text = tr("%1 · p.%2").arg(text).arg(edit.page + 1);
+    rows.push_back({text, edit.page});
+  }
+  right_panel_->properties()->set_recent(rows);
+}
+
+void MainWindow::update_document_info() {
+  if (right_panel_ == nullptr) return;
+  if (!session_.has_document()) {
+    right_panel_->properties()->set_document(std::nullopt);
+    return;
+  }
+  const engine::DocumentInfo& info = session_.handle().info();
+  DocumentFieldValues values;
+  values.file_name = QFileInfo(session_.path()).fileName();
+  values.page_count = info.page_count;
+  values.current_page = std::max(0, view_->current_page());
+  if (values.current_page < static_cast<int>(info.page_sizes.size())) {
+    const engine::PageSize size = info.page_sizes[static_cast<std::size_t>(values.current_page)];
+    values.page_size = {size.width, size.height};
+  }
+  values.metadata = info.metadata;
+  QStringList security;
+  if (info.security.encrypted) {
+    security << (info.security.requires_open_password ? tr("Password protected") : tr("Encrypted"));
+    const engine::EditPermissions& p = info.permissions;
+    if (!info.print.allowed) security << tr("printing not allowed");
+    if (!p.extract) security << tr("copying not allowed");
+    if (!p.modify_contents || !p.annotate || !p.assemble) security << tr("editing restricted");
+  }
+  values.security = security.join(QStringLiteral(" · "));
+  values.signatures = info.signature_count;
+  right_panel_->properties()->set_document(values);
+}
+
+TextFieldValues MainWindow::text_field_values(const TextTarget& target) const {
+  TextFieldValues out;
+  QString tag;
+  if (!target.embedded)
+    tag = tr("not embedded");
+  else
+    tag = target.subset ? tr("embedded, subset") : tr("embedded");
+  out.font = target.mixed && font_button_text(target) == tr("Mixed fonts")
+                 ? tr("Mixed fonts")
+                 : QStringLiteral("%1 (%2)").arg(font_family_of(target.font_name), tag);
+  out.size = QStringLiteral("%1 pt").arg(target.size, 0, 'g', 4);
+  if (target.line_spacing > 0)
+    out.size += QStringLiteral(" · %1%").arg(std::lround(target.line_spacing * 100.0));
+  bool mixed_color = false;
+  for (const engine::TextRunInfo& run : target.runs)
+    mixed_color = mixed_color || run.color.r != target.color.r || run.color.g != target.color.g ||
+                  run.color.b != target.color.b;
+  out.swatch = target.color;
+  out.color = mixed_color ? tr("Mixed colors")
+                          : QStringLiteral("#%1%2%3")
+                                .arg(target.color.r, 2, 16, QLatin1Char('0'))
+                                .arg(target.color.g, 2, 16, QLatin1Char('0'))
+                                .arg(target.color.b, 2, 16, QLatin1Char('0'))
+                                .toUpper();
+  if (target.can_align) {
+    QString align;
+    switch (target.align) {
+      case ParagraphAlign::kLeft:
+        align = tr("Left aligned");
+        break;
+      case ParagraphAlign::kCenter:
+        align = tr("Centered");
+        break;
+      case ParagraphAlign::kRight:
+        align = tr("Right aligned");
+        break;
+      case ParagraphAlign::kJustified:
+        align = tr("Justified");
+        break;
+    }
+    out.paragraph = target.paragraph ? tr("%1 · Reflow on").arg(align) : align;
+  }
+  return out;
+}
+
+void MainWindow::on_image_rect_edited(const onpdf::Rect& rect) {
+  const auto object = view_->selected_object();
+  if (!object || object->kind != engine::ObjectKind::kImage || view_->selected_object_locked()) {
+    update_properties_panel();
+    return;
+  }
+  const onpdf::Rect before = object->bbox;
+  const bool same_size = std::abs(rect.w - before.w) < 0.05 && std::abs(rect.h - before.h) < 0.05;
+  if (same_size) {
+    on_text_move_requested(object->page, {object->box}, {rect.x - before.x, rect.y - before.y});
+  } else {
+    on_object_resize_requested(object->page, QString::fromStdString(object->box), before, rect);
+  }
+  // 바로 현재 값으로 되돌려 둔다 — 편집이 끝나면 다시 고른 이미지의 값으로 바뀐다
+  update_properties_panel();
+}
+
+void MainWindow::find_similar_font() {
+  if (!font_notice_ || selection_font_action_ == nullptr || !selection_font_action_->isEnabled())
+    return;
+  // 원래 글꼴 이름의 첫 낱말 ("Helvetica Neue" → "Helvetica")
+  QString query = font_notice_->original_family.section(QLatin1Char(' '), 0, 0);
+  font_popup_->set_query(query);
+  QWidget* anchor =
+      right_panel_->properties()->findChild<QWidget*>(QStringLiteral("font_notice_find"));
+  const QPoint at = anchor != nullptr ? anchor->mapToGlobal(QPoint(0, anchor->height()))
+                                      : view_->viewport()->mapToGlobal(QPoint(0, 0));
+  font_popup_->popup(at);
 }
 
 }  // namespace onpdf::app
