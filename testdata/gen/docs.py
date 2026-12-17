@@ -1462,6 +1462,27 @@ def make_redact_image() -> bytes:
     return w.write(root=root, info=info, file_id=g.file_id_for("redact-image.pdf"))
 
 
+def make_image_order() -> bytes:
+    """이미지 순서 바꾸기(#331): 쪽 0 은 닫히지 않은 `.5 0 0 -.5 0 792 cm`(Chrome 이 만든 PDF 형태)으로 끝나는
+    두 스트림, 쪽 1 은 쪽 전체를 흰색으로 칠하는 배경(맨 뒤로 보낸 이미지가 가려진다)."""
+    w = PdfWriter()
+    pages = w.reserve()
+    helv = g.simple_font(w)
+    res = b"<< /Font << /F1 %d 0 R >> >>" % helv
+    a = w.stream(b"", content(".5 0 0 -.5 0 792 cm", "0.8 0.2 0.2 rg 200 400 300 200 re f"), compress=False)
+    b = w.stream(b"", content("0 g BT /F1 28 Tf 1 0 0 -1 144 200 Tm (Unclosed matrix page) Tj ET"), compress=False)
+    p0 = g.page(w, pages, g.LETTER, a, res)
+    w.set(p0, b"<< /Type /Page /Parent %d 0 R /MediaBox [0 0 612 792] /Contents [%d 0 R %d 0 R] /Resources %s >>"
+          % (pages, a, b, res))
+    c = w.stream(b"", content("1 g 0 0 612 792 re f",
+                              "0 g BT /F1 14 Tf 72 700 Td (White background page) Tj ET"), compress=False)
+    p1 = g.page(w, pages, g.LETTER, c, res)
+    g.pages_tree(w, pages, [p0, p1])
+    root = g.catalog(w, pages)
+    info = g.info_dict(w, "Image order: unclosed matrix and white background")
+    return w.write(root=root, info=info, file_id=g.file_id_for("image-order.pdf"))
+
+
 def make_redact_marked() -> bytes:
     """리댁션(#207 리뷰 F1·F4): 대체 문자열이 붙은 마크 콘텐츠 — 인라인 /ActualText, 이름 자원
     /Properties(/ActualText·/Alt), 구조 트리(MCID → StructElem 과 조상의 /ActualText·/Alt) — 와 Tm 으로

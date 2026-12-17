@@ -159,6 +159,18 @@ class EditableDocument {
   // 이미지를 쪽 포인트 사각형에 맞춘다 (행렬 교체, 회전 쪽 기저 반영)
   [[nodiscard]] virtual Result<void> set_object_rect(int page_index, std::string_view id,
                                                      Rect rect_pt) = 0;
+  // OnPdf 이미지를 가운데 기준 시계 방향으로 90° × quarter_turns 돌리고 delta_pt 만큼 옮긴다 (#331)
+  [[nodiscard]] virtual Result<void> rotate_object(int page_index, std::string_view id,
+                                                   int quarter_turns, Point delta_pt) = 0;
+  // OnPdf 이미지의 그림을 바꾼다 (#331): 옛 틀 안에 비율을 지켜 가운데로, 회전·순서·id 유지.
+  // 돌려주는 값 = 바꾸기 전 상태 토큰 (호출자가 drop). 서명 문서는 kUnsupported
+  [[nodiscard]] virtual Result<DocumentStateId> replace_image_object(int page_index,
+                                                                     std::string_view id,
+                                                                     const ImageSource& source) = 0;
+  // OnPdf 이미지를 쪽의 모든 내용 뒤로/위로 (#331, qpdf 수술 → 다시 열기 → 검증). 이미 그 자리면
+  // kUnsupported kOrderUnchanged
+  [[nodiscard]] virtual Result<ReorderResult> reorder_object(int page_index, std::string_view id,
+                                                             ObjectOrder order) = 0;
   // 객체들을 쪽에서 떼어 문서가 보관한다 (삭제·추가 취소). 전부 찾은 뒤에만 뗀다
   [[nodiscard]] virtual Result<DetachedId> detach_objects(int page_index,
                                                           const std::vector<std::string>& ids) = 0;

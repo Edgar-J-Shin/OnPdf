@@ -156,6 +156,7 @@ if(ONPDF_BUILD_APP)
     app/text_tool_test.cpp
     app/text_line_tool_test.cpp
     app/image_tool_test.cpp
+    app/object_actions_test.cpp
     app/form_tool_test.cpp
     app/stall_test.cpp
     app/settings_test.cpp

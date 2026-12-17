@@ -89,7 +89,7 @@ std::vector<std::vector<ShapedGlyph>> wrap_glyphs(const std::vector<ShapedGlyph>
 }  // namespace
 
 TextLayout layout_text(const FontFace& face, std::string_view utf8, double size_pt, Point origin_pt,
-                       double line_spacing, double max_width) {
+                       double line_spacing, double max_width, engine::ParagraphAlign align) {
   TextLayout out;
   const std::vector<std::string> lines = split_lines(utf8);
   const double line_height = line_spacing * size_pt;
@@ -114,11 +114,18 @@ TextLayout layout_text(const FontFace& face, std::string_view utf8, double size_
       ++row;
     }
   }
+  const double box_width = max_width > 0.0 ? max_width : widest;
+  if (align == engine::ParagraphAlign::kCenter || align == engine::ParagraphAlign::kRight) {
+    for (LaidOutLine& line : out.lines) {
+      const double slack = std::max(0.0, box_width - line.width);
+      line.baseline_origin.x += align == engine::ParagraphAlign::kCenter ? slack / 2.0 : slack;
+    }
+  }
   const double height =
       out.lines.empty()
           ? 0.0
           : out.ascent + out.descent + static_cast<double>(out.lines.size() - 1) * line_height;
-  out.bbox = {origin_pt.x, origin_pt.y, max_width > 0.0 ? max_width : widest, height};
+  out.bbox = {origin_pt.x, origin_pt.y, box_width, height};
   return out;
 }
 

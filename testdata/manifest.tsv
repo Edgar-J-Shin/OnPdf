@@ -64,3 +64,4 @@ redact-image.pdf	ok			2	612	792	0	gen	Apache-2.0	리댁션(#207) 이미지: /Im1
 redact-shared.pdf	ok			2	612	792	0	gen	Apache-2.0	리댁션(#207) 공유 콘텐츠: 두 쪽의 /Contents 가 같은 스트림 — 수술이 다른 쪽도 바꾸므로 거절(shared-content)	51
 redact-marked.pdf	ok			1	612	792	0	gen	Apache-2.0	리댁션(#207 리뷰) 대체 문자열: 인라인·이름 자원·구조 트리의 /ActualText·/Alt 가 지운 글과 함께 사라지는지 + Tm 90° 회전 가로 글의 글리프 분할	86
 redact-quote.pdf	ok			1	612	792	0	gen	Apache-2.0	리댁션(#207) 글리프 분할: 50 Tz·Tw·Tc 줄(아래 줄 전부에 걸림), 커닝 TJ, '·" 연산자, 같은 BT 의 두 Tj(tail_adjust), CID 한글, Type3	120
+image-order.pdf	ok			2	612	792	0	gen	Apache-2.0	이미지 순서(#331): 닫히지 않은 cm(Chrome 형태, 스트림 2개) 쪽 + 흰 배경을 칠하는 쪽	20

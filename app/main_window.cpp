@@ -35,6 +35,7 @@
 #include "design/theme.h"
 #include "document_security_dialog.h"
 #include "document_view.h"
+#include "font_popup.h"
 #include "form_field_editor.h"
 #include "image_import.h"
 #include "outline_panel.h"
@@ -570,6 +571,7 @@ void MainWindow::build_menus() {
       show_transient(tr("Select a line that belongs to a paragraph with the text tool first"));
   });
   select_paragraph_action_->setObjectName(QStringLiteral("select_paragraph"));
+  build_object_menus(edit);  // 텍스트 ▸ 이미지 ▸ (#331)
   edit->addSeparator();
   // 책갈피 추가 (#256): 지금 보는 자리 — 목차에서 고른 항목의 다음 형제, 없으면 최상위 끝
   add_bookmark_action_ =
@@ -980,23 +982,6 @@ void MainWindow::on_opened(const QString& path, int page_count) {
 
 // 주석 속성 표시용 (두께는 도형·펜만)
 namespace {
-
-// 상자의 구간 (#239·#248): 뷰가 마크 run 으로 묶은 구간, 없으면 상자 하나
-std::vector<onpdf::engine::TextRunInfo> box_runs(
-    const onpdf::app::DocumentView::SelectedObject& box) {
-  if (!box.runs.empty()) return box.runs;
-  onpdf::engine::TextRunInfo run;
-  run.text = box.text;
-  run.font_name = box.font_name;
-  run.font_size = box.font_size;
-  run.color = box.color;
-  run.original_font = box.original_font;
-  return {run};
-}
-
-}  // namespace
-
-namespace {
 using engine::has_border_width;
 QString width_text(double width) {
   return MainWindow::tr("%1 pt").arg(width);
@@ -1021,6 +1006,9 @@ QString MainWindow::command_label(std::string_view id) const {
   if (id == "add_text") return tr("Add Text");
   if (id == "add_image") return tr("Add Image");
   if (id == "resize_object") return tr("Resize");
+  if (id == "rotate_object") return tr("Rotate Image");  // (#331)
+  if (id == "replace_image") return tr("Replace Image");
+  if (id == "reorder_object") return tr("Change Image Order");
   if (id == "remove_object") return tr("Delete");
   if (id == "move_object") return tr("Move Objects");
   if (id == "remove_text") return tr("Delete Text");
@@ -1180,9 +1168,11 @@ void MainWindow::update_edit_actions() {
   }
   {
     const auto annot = view_->selected_annotation();
-    copy_style_action_->setEnabled(annot.has_value());
-    paste_style_action_->setEnabled(annotation_edits_allowed_ && copied_style_.has_value() &&
-                                    annot.has_value() && annot->editable);
+    const bool text = !annot && text_target().has_value();  // (#331)
+    copy_style_action_->setEnabled(annot.has_value() || text);
+    paste_style_action_->setEnabled(annot ? annotation_edits_allowed_ &&
+                                                copied_style_.has_value() && annot->editable
+                                          : text && idle && copied_text_style_.has_value());
   }
   delete_annotation_action_->setEnabled(
       (annotation_edits_allowed_ && view_->selected_annotation().has_value()) ||
@@ -1267,6 +1257,7 @@ void MainWindow::update_edit_actions() {
     width_menu_->menuAction()->setEnabled(width_ok);
     opacity_menu_->menuAction()->setEnabled(can_annotate);
   }
+  update_object_actions();  // (#331)
   const bool structure_busy = structure_job_ != nullptr && structure_job_->active();
   split_action_->setEnabled(has_pages && !structure_busy);
   extract_pages_action_->setEnabled(has_pages && !structure_busy);
@@ -1456,7 +1447,7 @@ void MainWindow::on_edit_failed(onpdf::ErrorCode code, const QString& message) {
       if (box.clickedButton() == push || box.clickedButton() == go)
         run_paragraph_replace(pending.page, pending.id, pending.text, pending.size, pending.color,
                               pending.runs, pending.probe, box.clickedButton() == go,
-                              box.clickedButton() == push);
+                              box.clickedButton() == push, pending.restyle);
       return;
     }
     if (text.starts_with(engine::kParagraphPushPrefix)) {
@@ -1468,6 +1459,7 @@ void MainWindow::on_edit_failed(onpdf::ErrorCode code, const QString& message) {
       return;
     }
   }
+  if (object_edit_failed(code, message)) return;  // (#331)
   if (pending_image_) {
     const PendingImage pending = *pending_image_;
     pending_image_.reset();
@@ -1668,18 +1660,16 @@ void MainWindow::build_annotation_ui() {
   name_action(delete_annotation_action_, "delete_annotation");
   delete_annotation_action_->setEnabled(false);
   // 서식 스포이트 (#319): 주석의 색·불투명도·두께를 다른 주석으로
-  copy_style_action_ =
-      menu->addAction(tr("Copy S&tyle"), this, [this] { copy_annotation_style(); });
+  copy_style_action_ = menu->addAction(tr("Copy S&tyle"), this, [this] { copy_style(); });
   copy_style_action_->setObjectName(QStringLiteral("copy_annotation_style"));
   copy_style_action_->setShortcut(QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_C));
-  copy_style_action_->setStatusTip(
-      tr("Copy the selected annotation's color, opacity and line width"));
+  copy_style_action_->setStatusTip(tr("Copy the style of the selected annotation or text"));
   copy_style_action_->setEnabled(false);
-  paste_style_action_ =
-      menu->addAction(tr("Paste Styl&e"), this, [this] { paste_annotation_style(); });
+  paste_style_action_ = menu->addAction(tr("Paste Styl&e"), this, [this] { paste_style(); });
   paste_style_action_->setObjectName(QStringLiteral("paste_annotation_style"));
   paste_style_action_->setShortcut(QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_V));
-  paste_style_action_->setStatusTip(tr("Apply the copied style to the selected annotation"));
+  paste_style_action_->setStatusTip(
+      tr("Apply the copied style to the selected annotation or text"));
   paste_style_action_->setEnabled(false);
   menu->addSeparator();
   // 리댁션 (#207): 표시 → 적용
@@ -1750,7 +1740,7 @@ void MainWindow::build_annotation_ui() {
     if (want != nullptr && edit_->undo_command() == want && undo_action_->isEnabled()) {
       undo_action_->trigger();
     } else {
-      show_transient(tr("Another edit came after the deletion, so nothing was undone"));
+      show_transient(tr("Another edit was made since then, so nothing was undone"));
     }
   });
   selection_toolbar_ = new SelectionToolbar(view_->viewport());
@@ -1915,8 +1905,12 @@ void MainWindow::update_selection_toolbar() {
   selection_color_action_->setEnabled(text_target ? content_edits_allowed_
                                                   : annotation_edits_allowed_);
   selection_size_action_->setEnabled(content_edits_allowed_);
+  update_object_actions();
+  const std::optional<TextTarget> text =
+      target == SelectionTarget::kText ? this->text_target() : std::nullopt;
   QList<SelectionButton> buttons;
   for (const SelectionEntry& entry : selection_layout(target)) {
+    if (entry.item == SelectionItem::kPasteStyle && !copied_text_style_) continue;
     SelectionButton b{entry, nullptr, QString(), std::nullopt};
     switch (entry.item) {
       case SelectionItem::kHighlight:
@@ -1934,6 +1928,38 @@ void MainWindow::update_selection_toolbar() {
       case SelectionItem::kCopy:
         b.action = copy_action_;
         b.text = tr("Copy");
+        break;
+      case SelectionItem::kFont:
+        b.action = selection_font_action_;
+        b.text = !text ? tr("Font") : font_button_text(*text);
+        break;
+      case SelectionItem::kAlign:
+        b.action = align_menu_->menuAction();
+        b.text = tr("Align");
+        break;
+      case SelectionItem::kCopyStyle:
+        b.action = copy_style_action_;
+        b.text = tr("Copy Style");
+        break;
+      case SelectionItem::kPasteStyle:
+        b.action = paste_style_action_;
+        b.text = tr("Paste Style");
+        break;
+      case SelectionItem::kReplaceImage:
+        b.action = replace_image_action_;
+        b.text = tr("Replace");
+        break;
+      case SelectionItem::kRotateImage:
+        b.action = rotate_image_action_;
+        b.text = tr("Rotate");
+        break;
+      case SelectionItem::kSendToBack:
+        b.action = image_back_action_;
+        b.text = tr("Send to Back");
+        break;
+      case SelectionItem::kExportImage:
+        b.action = export_image_action_;
+        b.text = tr("Export");
         break;
       case SelectionItem::kTextSize:
         b.action = selection_size_action_;
@@ -2085,7 +2111,7 @@ void MainWindow::set_annotation_color(engine::Color color) {
   if (auto selected = view_->selected_text_box(); selected) {  // 선택한 텍스트 상자의 색만
     if (selected->paragraph) {                                 // 문단 상자 (#248)
       run_paragraph_replace(selected->page, selected->box, std::nullopt, std::nullopt, color,
-                            box_runs(*selected), QString::fromStdString(selected->text));
+                            selected->style_runs(), QString::fromStdString(selected->text));
       return;
     }
     if (selected->color.r == color.r && selected->color.g == color.g &&
@@ -2177,6 +2203,7 @@ void MainWindow::load_bundled_text_font() {
 void MainWindow::set_font_catalog(std::shared_ptr<const edit::FontCatalog> catalog) {
   font_catalog_ = std::move(catalog);
   fallback_cache_.clear();
+  if (font_popup_ != nullptr && font_popup_->isVisible()) refresh_font_popup();
 }
 
 void MainWindow::ensure_font_catalog() {
@@ -2203,12 +2230,18 @@ std::shared_ptr<const edit::FontFace> MainWindow::load_catalog_font(const edit::
 
 std::shared_ptr<const edit::FontFace> MainWindow::fallback_font_for(
     const std::string& base_font_name, const QString& text) {
-  return fallback_font_for(base_font_name, text, FontStyle{}, nullptr);
+  return fallback_font_for(base_font_name, text, style_from_name(base_font_name), nullptr);
 }
 
 std::shared_ptr<const edit::FontFace> MainWindow::fallback_font_for(
     const std::string& base_font_name, const QString& text, FontStyle style, bool* matched) {
   if (matched != nullptr) *matched = false;
+  // 번들 글꼴로 쓴 글은 번들 글꼴로 — 같은 이름의 시스템 글꼴이 없다고 한글 기본 글꼴로 바꾸지
+  // 않는다
+  if (is_bundled_font(base_font_name) && text_font_->missing(text.toUtf8().toStdString()).empty()) {
+    if (matched != nullptr) *matched = true;
+    return text_font_;
+  }
   if (font_catalog_ == nullptr) {
     ensure_font_catalog();  // 끝나기 전에는 번들
     return text_font_;
@@ -2333,7 +2366,7 @@ void MainWindow::set_text_size(double size) {
     if (std::abs(selected->font_size - size) < 0.01) return;
     if (selected->paragraph) {  // 문단 상자 (#248)
       if (!run_paragraph_replace(selected->page, selected->box, std::nullopt, size, std::nullopt,
-                                 box_runs(*selected), QString::fromStdString(selected->text)))
+                                 selected->style_runs(), QString::fromStdString(selected->text)))
         update_property_buttons();
       return;
     }
@@ -2410,6 +2443,8 @@ void MainWindow::on_text_box_selected(bool has, const DocumentView::SelectedText
     set_font_notice(QString());  // 고친 상자에서 벗어났다
     return;
   }
+  if (box.kind == engine::ObjectKind::kText && !is_bundled_font(box.font_name))
+    ensure_font_catalog();  // 서식을 바꿀 때 같은 글꼴을 찾는다 (#331)
   if (!pending_font_notice_.isEmpty()) set_font_notice(std::exchange(pending_font_notice_, {}));
   if (!pending_line_notice_.isEmpty()) {  // 줄 수정 뒤 새 상자 선택: 선택 문구 대신 안내 (#65)
     statusBar()->showMessage(std::exchange(pending_line_notice_, QString()), 6000);
@@ -2827,12 +2862,17 @@ void MainWindow::on_text_width_requested(int page, const QString& box, double le
   if (!text_edits_allowed_ || text_font_ == nullptr) return;  // 재배치에 글꼴이 필요하다
   auto selected = view_->selected_text_box();
   if (!selected || selected->box != box.toStdString()) return;
-  if (!warn_signature_once()) return;
+  if (!fonts_ready(selected->font_name) || !warn_signature_once()) return;
+  // 가운데·오른쪽으로 맞춘 글은 상자 왼쪽 끝과 글 왼쪽 끝이 다르다: 끌어 놓은 테두리가 새 상자다
+  // (#331)
   std::optional<double> origin_x;
-  if (std::abs(left_x - selected->bbox.x) >= 0.5) origin_x = left_x;
-  edit_->run(std::make_shared<edit::ReplaceTextBoxCommand>(page, box.toStdString(), text_font_,
-                                                           std::nullopt, std::nullopt, std::nullopt,
-                                                           width, origin_x));
+  if (selected->align != engine::ParagraphAlign::kLeft ||
+      std::abs(left_x - selected->bbox.x) >= 0.5)
+    origin_x = left_x;
+  edit_->run(std::make_shared<edit::ReplaceTextBoxCommand>(
+      page, box.toStdString(),
+      fallback_font_for(selected->font_name, QString::fromStdString(selected->text)), std::nullopt,
+      std::nullopt, std::nullopt, width, origin_x));
 }
 
 void MainWindow::on_object_resize_requested(int page, const QString& id, onpdf::Rect before,
@@ -2912,7 +2952,8 @@ void MainWindow::on_text_line_selected(bool has, int, const engine::TextLineInfo
 bool MainWindow::run_line_replace(int page, const std::string& line_id, std::optional<QString> text,
                                   std::optional<double> size, std::optional<engine::Color> color,
                                   std::shared_ptr<const edit::FontFace> fallback_face,
-                                  std::vector<std::shared_ptr<const edit::FontFace>> run_faces) {
+                                  std::vector<std::shared_ptr<const edit::FontFace>> run_faces,
+                                  std::shared_ptr<const edit::FontFace> new_face) {
   if (!text_edits_allowed_ || text_font_ == nullptr) return false;
   if (!warn_signature_once()) return false;
   std::optional<std::string> utf8;
@@ -2920,6 +2961,7 @@ bool MainWindow::run_line_replace(int page, const std::string& line_id, std::opt
   if (fallback_face == nullptr) fallback_face = text_font_;
   auto command = std::make_shared<edit::ReplaceTextLineCommand>(
       page, line_id, utf8, size, color, std::move(fallback_face), std::move(run_faces));
+  if (new_face != nullptr) command->set_new_face(std::move(new_face));
   pending_line_edit_ = command;
   if (!edit_->run(command)) {
     pending_line_edit_.reset();
@@ -2996,6 +3038,12 @@ void MainWindow::announce_line_edit() {
     tool_actions_[0]->setChecked(true);
     view_->set_tool(AnnotationTool::kSelect);
     view_->select_after_refresh(para->page(), para->box());
+    if (para->font_chosen()) {  // 대체가 아니라 고른 글꼴이다 (#331)
+      pending_line_notice_ =
+          tr("Changed the font to %1").arg(QString::fromStdString(para->fallback_family()));
+      pending_font_notice_.clear();
+      return;
+    }
     pending_line_notice_ = para->used_fallback()
                                ? tr("Some characters are not in the original font, so %1 was used")
                                      .arg(QString::fromStdString(para->fallback_family()))
@@ -3017,6 +3065,12 @@ void MainWindow::announce_line_edit() {
     view_->select_after_refresh(replace->page(), replace->box());
   }
   // 안내는 새 상자의 선택 문구 뒤에 보여야 남는다 (재선택이 상태 표시줄을 덮는다)
+  if (replace->font_chosen()) {  // (#331)
+    pending_line_notice_ =
+        tr("Changed the font to %1").arg(QString::fromStdString(replace->fallback_family()));
+    pending_font_notice_.clear();
+    return;
+  }
   pending_line_notice_ = replace->used_fallback()
                              ? tr("Some characters are not in the original font, so %1 was used")
                                    .arg(QString::fromStdString(replace->fallback_family()))
@@ -3046,18 +3100,22 @@ bool MainWindow::run_paragraph_replace(int page, const std::string& id, std::opt
                                        std::optional<double> size,
                                        std::optional<engine::Color> color,
                                        const std::vector<engine::TextRunInfo>& runs,
-                                       const QString& probe, bool allow_overlap, bool push_below) {
+                                       const QString& probe, bool allow_overlap, bool push_below,
+                                       edit::TextRestyle restyle) {
   if (!text_edits_allowed_ || text_font_ == nullptr) return false;
   if (!warn_signature_once()) return false;
   RunFonts fonts = run_fonts_for(runs, probe);
-  // 겹침 확인 뒤 다시 실행할 때는 글꼴 확인을 다시 묻지 않는다
-  if (!allow_overlap && !push_below && !confirm_run_fonts(fonts.missing)) return false;
+  // 겹침 확인 뒤 다시 실행할 때·새 글꼴을 고른 때는 글꼴 확인을 묻지 않는다
+  if (!allow_overlap && !push_below && restyle.face == nullptr && !confirm_run_fonts(fonts.missing))
+    return false;
   std::optional<std::string> utf8;
   if (text) utf8 = text->toUtf8().toStdString();
   if (color) color->a = 255;
   auto command = std::make_shared<edit::ReplaceParagraphCommand>(
-      page, id, utf8, size, color, text_font_, std::move(fonts.faces), allow_overlap, push_below);
-  pending_paragraph_ = PendingParagraph{page, id, text, size, color, runs, probe};
+      page, id, utf8, size, color, text_font_, std::move(fonts.faces), allow_overlap, push_below,
+      restyle);
+  pending_paragraph_ =
+      PendingParagraph{page, id, text, size, color, runs, probe, std::move(restyle)};
   pending_line_edit_ = command;
   if (!edit_->run(command)) {
     pending_paragraph_.reset();
@@ -3134,7 +3192,7 @@ bool MainWindow::delete_selected_text_box() {
 void MainWindow::on_text_edit_requested(int, const DocumentView::SelectedTextBox& box) {
   if (!text_edits_allowed_ || text_font_ == nullptr) return;
   if (box.paragraph) {  // 문단으로 고친 상자 (#248): 다시 리플로우
-    edit_paragraph_text(box.page, box.box, QString::fromStdString(box.text), box_runs(box));
+    edit_paragraph_text(box.page, box.box, QString::fromStdString(box.text), box.style_runs());
     return;
   }
   for (;;) {
@@ -3171,9 +3229,11 @@ void MainWindow::on_text_edit_requested(int, const DocumentView::SelectedTextBox
 
 bool MainWindow::replace_selected_text(std::optional<QString> utf8, std::optional<double> size,
                                        std::optional<engine::Color> color,
-                                       std::shared_ptr<const edit::FontFace> face) {
+                                       std::shared_ptr<const edit::FontFace> face,
+                                       edit::TextRestyle restyle) {
   auto selected = view_->selected_text_box();
   if (!selected || !text_edits_allowed_ || text_font_ == nullptr) return false;
+  if (face == nullptr && !fonts_ready(selected->font_name)) return false;
   if (!warn_signature_once()) return false;
   std::optional<std::string> text;
   if (utf8) text = utf8->toUtf8().toStdString();
@@ -3182,7 +3242,8 @@ bool MainWindow::replace_selected_text(std::optional<QString> utf8, std::optiona
     face = fallback_font_for(selected->font_name,
                              QString::fromStdString(selected->text));  // 같은 글꼴 유지 (#73)
   return edit_->run(std::make_shared<edit::ReplaceTextBoxCommand>(
-      selected->page, selected->box, std::move(face), text, size, color));
+      selected->page, selected->box, std::move(face), text, size, color, std::nullopt, std::nullopt,
+      std::move(restyle)));
 }
 
 void MainWindow::on_ink_requested(int page, const std::vector<onpdf::Point>& points,
@@ -4188,6 +4249,21 @@ void MainWindow::populate_view_menu(QMenu* menu,
       case MenuItem::kPasteStyle:
         shared = paste_style_action_;
         break;
+      case MenuItem::kReplaceImage:
+        shared = replace_image_action_;
+        break;
+      case MenuItem::kRotateImage:
+        shared = rotate_image_action_;
+        break;
+      case MenuItem::kExportImage:
+        shared = export_image_action_;
+        break;
+      case MenuItem::kBringToFront:
+        shared = image_front_action_;
+        break;
+      case MenuItem::kSendToBack:
+        shared = image_back_action_;
+        break;
       case MenuItem::kRotateRight:
         shared = rotate_cw_action_;
         break;
@@ -4326,6 +4402,7 @@ void MainWindow::on_document_changed(const onpdf::engine::ChangeSet& change) {
     reset_search();
     on_search_query(search_panel_->query(), search_panel_->options());
   }
+  announce_object_edit();  // (#331)
   if (last_image_command_ && !last_image_command_->object_id().empty() && pending_image_) {
     // 방금 넣은 이미지: 선택 도구로 돌아가 그 이미지를 고른다 (목록이 새로 오면)
     const int page = pending_image_->page;

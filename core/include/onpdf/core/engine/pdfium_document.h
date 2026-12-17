@@ -106,6 +106,15 @@ class PdfiumDocument final : public EditableDocument {
   [[nodiscard]] Result<std::string> mark_object(int page_index, std::string_view id) override;
   [[nodiscard]] Result<void> set_object_rect(int page_index, std::string_view id,
                                              Rect rect_pt) override;
+  [[nodiscard]] Result<void> rotate_object(int page_index, std::string_view id, int quarter_turns,
+                                           Point delta_pt) override;
+  [[nodiscard]] Result<DocumentStateId> replace_image_object(int page_index, std::string_view id,
+                                                             const ImageSource& source) override;
+  [[nodiscard]] Result<ReorderResult> reorder_object(int page_index, std::string_view id,
+                                                     ObjectOrder order) override;
+  // 이미지의 원래 그림 (#331, 내보내기): 불투명한 JPEG 이면 원본 바이트, 아니면 원래 픽셀 크기의
+  // BGRA. 쪽에서 돌린 각도·크기는 반영하지 않는다. 문서를 바꾸지 않는다
+  [[nodiscard]] Result<ImageSource> extract_image(int page_index, std::string_view id) const;
   [[nodiscard]] Result<DetachedId> detach_objects(int page_index,
                                                   const std::vector<std::string>& ids) override;
   [[nodiscard]] Result<void> reattach_objects(DetachedId id) override;
@@ -318,8 +327,12 @@ class PdfiumDocument final : public EditableDocument {
   // 쪽 구조 편집(삭제·이동·삽입) 뒤 떼어 둔 객체·버린 마크의 쪽 번호를 새 번호로 옮긴다 (#66).
   // 지워진 쪽의 것은 lost
   void remap_detached_pages(const std::vector<int>& new_index_of_old);
+  [[nodiscard]] bool image_hidden(int page_index, std::string_view id, const Rect& bbox) const;
   // 상태 토큰 저장 (상한을 넘으면 오래된 것부터 폐기). 리댁션 영역도 함께 (복원 때 되돌린다)
   DocumentStateId store_state(std::vector<std::uint8_t> bytes);
+  // 지금 상태(떼어 둔 객체 포함)를 토큰으로 (#331). 서명 문서는 kUnsupported — 복원이 문서를 다시
+  // 쓰므로 증분 저장을 할 수 없게 된다
+  [[nodiscard]] Result<DocumentStateId> capture_state();
   // 리댁션 미리보기·적용 공용 (#207). dry_run 이면 문서를 바꾸지 않고 preview 만 채운다
   [[nodiscard]] Result<void> redact_impl(const std::vector<RedactionMark>& marks,
                                          const RedactionOptions& options, bool dry_run,
@@ -402,6 +415,8 @@ class PdfiumDocument final : public EditableDocument {
   // 떼어 낸 쪽 객체 (삭제·추가 취소, #49). doc_ 보다 뒤에 선언 → 문서보다 먼저 Destroy 된다
   struct Detached {
     int page = 0;
+    // 원본 콘텐츠 뒤에 깔린 이미지를 지웠다 (#331): 객체를 들고 있지 않고 토큰 복원으로 되돌린다
+    DocumentStateId state = 0;
     std::vector<std::pair<int, ScopedFPDFPageObject>>
         objects;  // (원래 쪽 객체 index, 객체) — index 오름차순
     bool foreign =

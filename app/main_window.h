@@ -13,6 +13,7 @@
 #include "onpdf/edit/outline_commands.h"
 #include "onpdf/edit/page_decoration_command.h"
 #include "onpdf/edit/redaction_commands.h"
+#include "onpdf/edit/text_box_commands.h"
 
 #include "document_session.h"
 #include "document_view.h"
@@ -59,6 +60,7 @@ namespace onpdf::app {
 class CommandPalette;
 class CompareDialog;
 class DocumentView;
+class FontPopup;
 class OutlinePanel;
 class SearchPanel;
 class SidePanel;
@@ -212,6 +214,19 @@ class MainWindow : public QMainWindow {
   // 서식 스포이트 (#319): 고른 주석의 색·불투명도·두께를 복사해 두었다가 다른 주석에 한 단계로
   // 입힌다
   bool copy_annotation_style();
+  // ---- 고른 텍스트·이미지 (#331, main_window_objects.cpp) ----
+  bool copy_style();   // 주석이면 주석 서식, 텍스트면 텍스트 스타일
+  bool paste_style();  // 글꼴·크기·색·정렬을 실행 취소 한 단계로
+  [[nodiscard]] bool has_copied_text_style() const noexcept {
+    return copied_text_style_.has_value();
+  }
+  bool change_selected_font(const QString& family);  // 빈 문자열 = 번들 글꼴
+  bool align_selected_text(engine::ParagraphAlign align);
+  bool rotate_selected_image();
+  bool reorder_selected_image(engine::ObjectOrder order);
+  bool replace_selected_image(QString path = {});        // 비면 파일을 묻는다
+  void export_selected_image(const QString& path = {});  // 비면 저장 위치를 묻는다
+  [[nodiscard]] FontPopup* font_popup() const noexcept { return font_popup_; }
   bool paste_annotation_style();
   [[nodiscard]] bool has_copied_style() const noexcept { return copied_style_.has_value(); }
   [[nodiscard]] QAction* copy_style_action() const noexcept { return copy_style_action_; }
@@ -438,7 +453,8 @@ class MainWindow : public QMainWindow {
   bool run_line_replace(int page, const std::string& line_id, std::optional<QString> text,
                         std::optional<double> size, std::optional<engine::Color> color,
                         std::shared_ptr<const edit::FontFace> fallback_face,
-                        std::vector<std::shared_ptr<const edit::FontFace>> run_faces = {});
+                        std::vector<std::shared_ptr<const edit::FontFace>> run_faces = {},
+                        std::shared_ptr<const edit::FontFace> new_face = nullptr);  // (#331)
   // 서식 구간 보존 (#239): 구간마다 대체 글꼴 후보(구간 글꼴 이름·굵기·기울임으로). missing 은 이
   // 컴퓨터에서 찾지 못해 서식(굵기 등)을 잃을 구간 글꼴 이름 — 다른 구간과 이름이 다를 때만
   struct RunFonts {
@@ -453,13 +469,50 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] static bool preserves_runs(const engine::TextLineInfo& info) {
     return info.runs.size() > 1 && info.runs_consistent;
   }
+  // 고른 텍스트 하나 (줄·문단·OnPdf 상자). 고칠 수 없으면 nullopt
+  struct TextTarget {
+    int page = -1;
+    std::string key;  // 줄·문단·상자 id
+    bool existing_line = false;
+    bool paragraph = false;
+    bool single_line = false;  // 줄을 고친 상자 (재수정도 줄 경로)
+    bool mixed = false;        // 글꼴·크기·색이 섞였다
+    bool can_align = false;
+    engine::ParagraphAlign align = engine::ParagraphAlign::kLeft;
+    std::string font_name;
+    FontStyle style;
+    double size = 0.0;
+    engine::Color color;
+    QString text;
+    std::vector<engine::TextRunInfo> runs;
+  };
+  [[nodiscard]] std::optional<TextTarget> text_target() const;
+  [[nodiscard]] QString font_button_text(const TextTarget& target) const;
+  void build_object_menus(QMenu* edit);
+  void update_object_actions();
+  void refresh_font_popup();
+  void show_font_popup();
+  [[nodiscard]] bool is_bundled_font(const std::string& base_font_name) const;
+  bool fonts_ready(const std::string& base_font_name);  // 아직 찾는 중이면 알리고 false
+  [[nodiscard]] QString font_family_of(const std::string& base_font_name) const;
+  [[nodiscard]] std::shared_ptr<const edit::FontFace> face_in_family(const QString& family,
+                                                                     FontStyle style);
+  bool face_covers(const edit::FontFace& face, const QString& text);  // 없는 글자를 알리고 false
+  bool format_selected_text(edit::TextRestyle restyle, std::optional<double> size,
+                            std::optional<engine::Color> color);
+  [[nodiscard]] std::optional<std::pair<int, std::string>> editable_image() const;
+  bool run_replace_image(int page, const std::string& id, const QString& path, bool force_pixels);
+  void announce_object_edit();
+  bool object_edit_failed(onpdf::ErrorCode code, const QString& message);  // 알렸으면 true
+  void save_exported_image(const engine::ImageSource& image, QString path);
   void announce_line_edit();  // 줄 수정 Command 가 끝나면 새 상자를 고르고 대체 글꼴 안내
   // 문단 리플로우 (#248)
   void on_text_paragraph_edit_requested(int page, const engine::TextLineInfo& line);
   bool run_paragraph_replace(int page, const std::string& id, std::optional<QString> text,
                              std::optional<double> size, std::optional<engine::Color> color,
                              const std::vector<engine::TextRunInfo>& runs, const QString& probe,
-                             bool allow_overlap = false, bool push_below = false);
+                             bool allow_overlap = false, bool push_below = false,
+                             edit::TextRestyle restyle = {});
   [[nodiscard]] static QString push_refusal_text(std::string_view reason);
   bool edit_paragraph_text(int page, const std::string& id, const QString& current,
                            const std::vector<engine::TextRunInfo>& runs);
@@ -471,6 +524,7 @@ class MainWindow : public QMainWindow {
     std::optional<engine::Color> color;
     std::vector<engine::TextRunInfo> runs;
     QString probe;
+    edit::TextRestyle restyle;
   };
   std::optional<PendingParagraph> pending_paragraph_;
   QAction* select_paragraph_action_ = nullptr;
@@ -480,7 +534,8 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] QString line_reason_text(const engine::TextLineInfo& info) const;
   bool replace_selected_text(
       std::optional<QString> utf8, std::optional<double> size, std::optional<engine::Color> color,
-      std::shared_ptr<const edit::FontFace> face = nullptr);  // face 가 없으면 번들
+      std::shared_ptr<const edit::FontFace> face = nullptr,  // 없으면 지금 글꼴 (#73)
+      edit::TextRestyle restyle = {});
   void load_bundled_text_font();
   // 대체 글꼴 (#73): 카탈로그에서 base_font_name 과 같은 이름 → 한글이면 기본 Sans → 번들. 후보마다
   // 글자가 다 있는지 본다. 서명 문서는 CFF 후보를 제외한다(증분 저장은 후처리를 못 한다)
@@ -694,6 +749,32 @@ class MainWindow : public QMainWindow {
     std::optional<double> border_width;  // 펜·사각형·원
   };
   std::optional<CopiedStyle> copied_style_;
+  struct CopiedTextStyle {  // (#331) 이 실행 동안만
+    std::string font_name;
+    FontStyle style;
+    double size = 0.0;
+    engine::Color color;
+    std::optional<engine::ParagraphAlign> align;
+  };
+  std::optional<CopiedTextStyle> copied_text_style_;
+  struct PendingReplace {  // JPEG 을 PDFium 이 거절하면 픽셀로 다시 넣는다
+    int page = -1;
+    std::string id;
+    QString path;
+    bool jpeg = false;
+  };
+  std::optional<PendingReplace> pending_replace_;
+  std::weak_ptr<edit::ReorderObjectCommand> pending_reorder_;
+  FontPopup* font_popup_ = nullptr;
+  QMenu* align_menu_ = nullptr;
+  QAction* text_font_action_ = nullptr;
+  QAction* selection_font_action_ = nullptr;
+  QAction* align_actions_[4] = {};  // 왼쪽·가운데·오른쪽·양쪽
+  QAction* replace_image_action_ = nullptr;
+  QAction* rotate_image_action_ = nullptr;
+  QAction* image_front_action_ = nullptr;
+  QAction* image_back_action_ = nullptr;
+  QAction* export_image_action_ = nullptr;
   QPointer<CompareDialog> compare_dialog_;
   QString backed_up_path_;  // 이번에 연 뒤 이미 원본을 백업한 경로 (#315) — 한 번만 백업한다
   QAction* undo_action_ = nullptr;

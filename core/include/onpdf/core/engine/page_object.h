@@ -4,11 +4,13 @@
 // 이미지 디코딩은 앱(Qt)이 하고 core 는 BGRA 픽셀 또는 JPEG 원본 바이트만 받는다 (원칙 1: core 는
 // UI 를 모른다).
 
+#include "onpdf/core/engine/text_line.h"  // DocumentStateId
 #include "onpdf/core/engine/text_object.h"
 #include "onpdf/core/geometry.h"
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -31,8 +33,10 @@ struct JpegBytes {
   int height = 0;
 };
 
+using ImageSource = std::variant<ImagePixels, JpegBytes>;
+
 struct ImageSpec {
-  std::variant<ImagePixels, JpegBytes> source;
+  ImageSource source;
   Rect rect;       // 놓을 자리 (쪽 포인트)
   std::string id;  // 비면 엔진이 만든다 (재실행·복원은 같은 id)
 };
@@ -71,6 +75,16 @@ struct PageObjectInfo {
   int pixel_height = 0;
   std::string filter;  // 첫 필터 이름 ("DCTDecode", "FlateDecode" …). 없으면 빈 문자열
 };
+
+// 쪽에서의 순서 (#331): 모든 내용 뒤에 깔기 / 위에 얹기
+enum class ObjectOrder { kToBack, kToFront };
+
+struct ReorderResult {
+  DocumentStateId before = 0;  // 수술 전 상태 토큰 (호출자가 drop)
+  bool hidden = false;         // 맨 뒤로: 다른 내용에 완전히 가려졌다 (흰 배경·스캔 쪽)
+};
+// reorder_object 오류 (kUnsupported): 이미 그 자리다
+inline constexpr std::string_view kOrderUnchanged = "order-unchanged";
 
 // 떼어 내 문서가 보관하는 객체 묶음 (삭제·추가 취소). Command 는 이 토큰만 쥔다
 using DetachedId = std::uint64_t;

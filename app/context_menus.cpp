@@ -10,14 +10,16 @@ MenuLayout menu_layout(MenuTarget target) {
               {kUnderline, kStrikeOut, kSeparator, kSelectAll, kZoomIn, kZoomOut}};
     case MenuTarget::kTextBox:
       return {{kCut, kCopy, kPaste, kSeparator, kEditText, kSeparator, kDelete},
-              {kSelectAll, kZoomIn, kZoomOut}};
+              {kCopyStyle, kPasteStyle, kSeparator, kSelectAll, kZoomIn, kZoomOut}};
     case MenuTarget::kImage:
-      return {{kDelete}, {kPaste, kZoomIn, kZoomOut}};
+      return {{kReplaceImage, kRotateImage, kExportImage, kSeparator, kBringToFront, kSendToBack,
+               kSeparator, kDelete},
+              {kPaste, kZoomIn, kZoomOut}};
     case MenuTarget::kLockedImage:
       // 스캔본은 쪽 전체가 이 이미지다 → 빈 곳의 일(메모·회전 등)도 할 수 있어야 한다
       return {
-          {kLockedNotice, kSeparator, kPaste, kEditText, kAddNote, kSeparator, kRotateRight,
-           kRotateLeft},
+          {kLockedNotice, kExportImage, kSeparator, kPaste, kEditText, kAddNote, kSeparator,
+           kRotateRight, kRotateLeft},
           {kSelectAll, kZoomIn, kZoomOut, kFitWidth, kFitPage, kSeparator, kFullScreen, kPrint}};
     case MenuTarget::kAnnotation:
       return {{kEditNote, kColor, kOpacity, kWidth, kSeparator, kCopyStyle, kPasteStyle, kSeparator,

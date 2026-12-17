@@ -291,6 +291,29 @@
     </message>
 </context>
 <context>
+    <name>onpdf::app::FontPopup</name>
+    <message>
+        <source>Search fonts</source>
+        <translation>글꼴 검색</translation>
+    </message>
+    <message>
+        <source>Fonts</source>
+        <translation>글꼴</translation>
+    </message>
+    <message>
+        <source>%1 (default)</source>
+        <translation>%1 (기본)</translation>
+    </message>
+    <message>
+        <source>Finding fonts on this computer…</source>
+        <translation>이 컴퓨터의 글꼴을 찾는 중…</translation>
+    </message>
+    <message>
+        <source>No matching fonts</source>
+        <translation>맞는 글꼴이 없습니다</translation>
+    </message>
+</context>
+<context>
     <name>onpdf::app::MainWindow</name>
     <message>
         <source>Open a file or drop it here (%1)</source>
@@ -683,8 +706,194 @@ Continue?</source>
         <translation>계속</translation>
     </message>
     <message>
+        <source>Te&amp;xt</source>
+        <translation>텍스트(&amp;X)</translation>
+    </message>
+    <message>
+        <source>&amp;Font...</source>
+        <translation>글꼴(&amp;F)...</translation>
+    </message>
+    <message>
+        <source>Change the font of selected text</source>
+        <translation>고른 텍스트의 글꼴을 바꿉니다</translation>
+    </message>
+    <message>
+        <source>&amp;Align</source>
+        <translation>정렬(&amp;A)</translation>
+    </message>
+    <message>
+        <source>Align &amp;Left</source>
+        <translation>왼쪽 맞춤(&amp;L)</translation>
+    </message>
+    <message>
+        <source>Align &amp;Center</source>
+        <translation>가운데 맞춤(&amp;C)</translation>
+    </message>
+    <message>
+        <source>Align &amp;Right</source>
+        <translation>오른쪽 맞춤(&amp;R)</translation>
+    </message>
+    <message>
+        <source>&amp;Justify</source>
+        <translation>양쪽 맞춤(&amp;J)</translation>
+    </message>
+    <message>
+        <source>Align the selected text</source>
+        <translation>고른 텍스트를 정렬합니다</translation>
+    </message>
+    <message>
+        <source>&amp;Image</source>
+        <translation>이미지(&amp;I)</translation>
+    </message>
+    <message>
+        <source>Re&amp;place Image...</source>
+        <translation>이미지 교체(&amp;P)...</translation>
+    </message>
+    <message>
+        <source>Put another picture in the same place</source>
+        <translation>같은 자리에 다른 그림을 넣습니다</translation>
+    </message>
+    <message>
+        <source>Rotate Image &amp;Right</source>
+        <translation>이미지를 오른쪽으로 회전(&amp;R)</translation>
+    </message>
+    <message>
+        <source>Turn the selected image 90° clockwise</source>
+        <translation>고른 이미지를 시계 방향으로 90° 돌립니다</translation>
+    </message>
+    <message>
+        <source>Bring to &amp;Front</source>
+        <translation>맨 앞으로 가져오기(&amp;F)</translation>
+    </message>
+    <message>
+        <source>Place the image above everything else on the page</source>
+        <translation>이미지를 쪽의 모든 내용 위에 놓습니다</translation>
+    </message>
+    <message>
+        <source>Send to &amp;Back</source>
+        <translation>맨 뒤로 보내기(&amp;B)</translation>
+    </message>
+    <message>
+        <source>Place the image behind everything else on the page</source>
+        <translation>이미지를 쪽의 모든 내용 뒤에 놓습니다</translation>
+    </message>
+    <message>
+        <source>&amp;Save Image As...</source>
+        <translation>이미지로 저장(&amp;S)...</translation>
+    </message>
+    <message>
+        <source>Save the selected image as a separate file</source>
+        <translation>고른 이미지를 따로 파일로 저장합니다</translation>
+    </message>
+    <message>
+        <source>Font</source>
+        <translation>글꼴</translation>
+    </message>
+    <message>
+        <source>A single line has no width to align to. Select a paragraph (triple-click with the text tool)</source>
+        <translation>한 줄은 맞출 폭이 없습니다. 문단을 고르세요(텍스트 도구로 세 번 클릭)</translation>
+    </message>
+    <message>
+        <source>Only paragraphs of the document can be justified</source>
+        <translation>양쪽 맞춤은 문서의 문단에만 쓸 수 있습니다</translation>
+    </message>
+    <message>
+        <source>Not available in a signed document</source>
+        <translation>서명된 문서에서는 할 수 없습니다</translation>
+    </message>
+    <message>
+        <source>This document does not allow copying its content</source>
+        <translation>이 문서는 내용 복사를 허용하지 않습니다</translation>
+    </message>
+    <message>
+        <source>Still finding fonts on this computer. Try again in a moment</source>
+        <translation>이 컴퓨터의 글꼴을 찾는 중입니다. 잠시 후 다시 시도하세요</translation>
+    </message>
+    <message>
+        <source>Mixed fonts</source>
+        <translation>여러 글꼴</translation>
+    </message>
+    <message>
+        <source>%1 does not have these characters: %2
+The font was not changed.</source>
+        <translation>%1 글꼴에 없는 글자가 있습니다: %2
+글꼴을 바꾸지 않았습니다.</translation>
+    </message>
+    <message>
+        <source>This font cannot be opened: %1</source>
+        <translation>이 글꼴을 열 수 없습니다: %1</translation>
+    </message>
+    <message>
+        <source>Copied the text style. Select other text and paste it</source>
+        <translation>텍스트 서식을 복사했습니다. 다른 텍스트를 골라 붙여 넣으세요</translation>
+    </message>
+    <message>
+        <source>The font was left unchanged because %1 cannot be used for this text</source>
+        <translation>%1 글꼴은 이 텍스트에 쓸 수 없어 글꼴은 그대로 두었습니다</translation>
+    </message>
+    <message>
+        <source>The text already has this style</source>
+        <translation>이미 같은 서식입니다</translation>
+    </message>
+    <message>
+        <source>Replace Image</source>
+        <translation>이미지 교체</translation>
+    </message>
+    <message>
+        <source>The image is now completely hidden behind other content</source>
+        <translation>이미지가 다른 내용에 완전히 가려졌습니다</translation>
+    </message>
+    <message>
+        <source>The image could not be replaced</source>
+        <translation>이미지를 교체할 수 없습니다</translation>
+    </message>
+    <message>
+        <source>The image is already at the back</source>
+        <translation>이미지가 이미 맨 뒤에 있습니다</translation>
+    </message>
+    <message>
+        <source>The image is already at the front</source>
+        <translation>이미지가 이미 맨 앞에 있습니다</translation>
+    </message>
+    <message>
+        <source>The order cannot be changed on this page</source>
+        <translation>이 쪽에서는 순서를 바꿀 수 없습니다</translation>
+    </message>
+    <message>
+        <source>This image cannot be saved as a file</source>
+        <translation>이 이미지는 파일로 저장할 수 없습니다</translation>
+    </message>
+    <message>
+        <source>Save Image As</source>
+        <translation>이미지로 저장</translation>
+    </message>
+    <message>
+        <source>JPEG images (*.jpg *.jpeg)</source>
+        <translation>JPEG 이미지 (*.jpg *.jpeg)</translation>
+    </message>
+    <message>
+        <source>PNG images (*.png)</source>
+        <translation>PNG 이미지 (*.png)</translation>
+    </message>
+    <message>
+        <source>%1 already exists. Do you want to replace it?</source>
+        <translation>%1 파일이 이미 있습니다. 바꾸시겠습니까?</translation>
+    </message>
+    <message>
+        <source>Replace</source>
+        <translation>교체</translation>
+    </message>
+    <message>
         <source>Cancel</source>
         <translation>취소</translation>
+    </message>
+    <message>
+        <source>Cannot save the image: %1</source>
+        <translation>이미지를 저장할 수 없습니다: %1</translation>
+    </message>
+    <message>
+        <source>Saved the image: %1</source>
+        <translation>이미지를 저장했습니다: %1</translation>
     </message>
     <message>
         <source>A document must have at least one page</source>
@@ -1499,6 +1708,14 @@ No files were created.</source>
         <translation>읽을 때 도구를 숨깁니다</translation>
     </message>
     <message>
+        <source>Rotate Image</source>
+        <translation>이미지 회전</translation>
+    </message>
+    <message>
+        <source>Change Image Order</source>
+        <translation>이미지 순서 변경</translation>
+    </message>
+    <message>
         <source>Er&amp;aser</source>
         <translation>지우개(&amp;A)</translation>
     </message>
@@ -1507,8 +1724,40 @@ No files were created.</source>
         <translation>누른 주석을 지웁니다</translation>
     </message>
     <message>
+        <source>Copy the style of the selected annotation or text</source>
+        <translation>고른 주석이나 텍스트의 서식을 복사합니다</translation>
+    </message>
+    <message>
+        <source>Apply the copied style to the selected annotation or text</source>
+        <translation>복사한 서식을 고른 주석이나 텍스트에 입힙니다</translation>
+    </message>
+    <message>
+        <source>Another edit was made since then, so nothing was undone</source>
+        <translation>그 뒤에 다른 편집이 있어 되돌리지 않았습니다</translation>
+    </message>
+    <message>
         <source>Copy</source>
         <translation>복사</translation>
+    </message>
+    <message>
+        <source>Align</source>
+        <translation>정렬</translation>
+    </message>
+    <message>
+        <source>Copy Style</source>
+        <translation>서식 복사</translation>
+    </message>
+    <message>
+        <source>Rotate</source>
+        <translation>회전</translation>
+    </message>
+    <message>
+        <source>Send to Back</source>
+        <translation>맨 뒤로</translation>
+    </message>
+    <message>
+        <source>Export</source>
+        <translation>내보내기</translation>
     </message>
     <message>
         <source>Before/After</source>
@@ -1529,6 +1778,10 @@ No files were created.</source>
     <message>
         <source>There is no text here that can be edited</source>
         <translation>이 자리에는 고칠 수 있는 글이 없습니다</translation>
+    </message>
+    <message>
+        <source>Changed the font to %1</source>
+        <translation>글꼴을 %1(으)로 바꿨습니다</translation>
     </message>
     <message>
         <source>Rotate Right</source>
@@ -2269,10 +2522,6 @@ Save a repaired copy? The original file is not changed.</source>
         <translation>주석을 지웠습니다</translation>
     </message>
     <message>
-        <source>Another edit came after the deletion, so nothing was undone</source>
-        <translation>지운 뒤 다른 편집이 있어 되돌리지 않았습니다</translation>
-    </message>
-    <message>
         <source>&amp;Organize Pages</source>
         <translation>쪽 정리(&amp;O)</translation>
     </message>
@@ -2391,16 +2640,8 @@ The current file was not changed.</source>
         <translation>서식 복사(&amp;T)</translation>
     </message>
     <message>
-        <source>Copy the selected annotation&apos;s color, opacity and line width</source>
-        <translation>고른 주석의 색·불투명도·선 두께를 복사합니다</translation>
-    </message>
-    <message>
         <source>Paste Styl&amp;e</source>
         <translation>서식 붙여넣기(&amp;E)</translation>
-    </message>
-    <message>
-        <source>Apply the copied style to the selected annotation</source>
-        <translation>복사한 서식을 고른 주석에 입힙니다</translation>
     </message>
     <message>
         <source>Paste Style</source>

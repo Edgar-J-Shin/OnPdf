@@ -70,6 +70,7 @@ GENERATED = {
     "redact-ocr.pdf": docs.make_redact_ocr,
     "redact-image.pdf": docs.make_redact_image,
     "redact-shared.pdf": docs.make_redact_shared,
+    "image-order.pdf": docs.make_image_order,
     "redact-marked.pdf": docs.make_redact_marked,
     "redact-quote.pdf": docs.make_redact_quote,
 }

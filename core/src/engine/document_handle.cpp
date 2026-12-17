@@ -480,6 +480,25 @@ std::future<Result<RedactionPreview>> DocumentHandle::preview_redaction(
       });
 }
 
+TaskHandle DocumentHandle::extract_image(int page_index, std::string id, Priority priority,
+                                         std::function<void(Result<ImageSource>)> on_done) const {
+  return DocumentHandleAccess::post_document_task<ImageSource>(
+      *this, priority, TaskKind::kQuery, page_index,
+      [page_index, id = std::move(id)](PdfiumDocument& doc) {
+        return doc.extract_image(page_index, id);
+      },
+      std::move(on_done));
+}
+
+std::future<Result<ImageSource>> DocumentHandle::extract_image(int page_index, std::string id,
+                                                               Priority priority) const {
+  return DocumentHandleAccess::to_future<ImageSource>(
+      [page_index, id = std::move(id), priority,
+       this](std::function<void(Result<ImageSource>)> cb) {
+        return extract_image(page_index, id, priority, std::move(cb));
+      });
+}
+
 TaskHandle DocumentHandle::modify(std::function<Result<ChangeSet>(EditableDocument&)> edit,
                                   std::function<void(Result<ChangeSet>)> on_done) const {
   return DocumentHandleAccess::post_document_task<ChangeSet>(

@@ -28,6 +28,7 @@ struct LineGeometry {
   double size = 0.0;
   engine::Color color;
   std::string text;
+  std::optional<Point> baseline;  // 기준선 시작 (알면 bottom 근사 대신 쓴다, #331)
 };
 
 // 대체 글꼴 스펙: 새 크기·색, 기준선 근사 유지
@@ -39,7 +40,9 @@ Result<engine::TextObjectsSpec> fallback_spec(int page, const LineGeometry& geom
   TextBoxSpec spec;
   spec.page = page;
   spec.size = size > 0.0 ? size : 12.0;
-  spec.origin = {geometry.origin.x, geometry.bottom - face->shape("", spec.size).ascent};
+  const double ascent = face->shape("", spec.size).ascent;
+  spec.origin = geometry.baseline ? Point{geometry.baseline->x, geometry.baseline->y - ascent}
+                                  : Point{geometry.origin.x, geometry.bottom - ascent};
   spec.color = color;
   spec.utf8 = utf8;
   spec.face = face;
@@ -60,6 +63,7 @@ Result<LineGeometry> geometry_of(engine::EditableDocument& doc, int page,
         out.origin = {o.bbox.x, o.bbox.y};
         out.bottom = o.bbox.bottom();
         out.size = o.font_size;
+        out.baseline = o.baseline_origin;
         out.color = o.color;
         out.text = o.box_text.empty() ? o.text : o.box_text;
         found = true;
@@ -78,6 +82,7 @@ Result<LineGeometry> geometry_of(engine::EditableDocument& doc, int page,
     out.origin = {l.bbox.x, l.bbox.y};
     out.bottom = l.bbox.bottom();
     out.size = l.font_size;
+    if (!l.runs.empty()) out.baseline = l.runs.front().baseline_origin;
     out.color = l.color;
     out.text = l.text;
     return out;
@@ -112,6 +117,7 @@ ReplaceTextLineCommand::ReplaceTextLineCommand(
 }
 
 std::string ReplaceTextLineCommand::fallback_family() const {
+  if (new_face_) return new_face_->family_name();
   if (fallback_runs_.empty()) return face_ ? face_->family_name() : std::string();
   std::vector<std::string> names;
   for (const int run : fallback_runs_) {
@@ -135,6 +141,7 @@ Result<engine::LineReplacement> ReplaceTextLineCommand::run_replacement(
   engine::LineReplacement replacement;
   replacement.size = size_;
   replacement.color = color_;
+  replacement.force_fallback = new_face_ != nullptr;
   const std::vector<MappedRun> mapped = utf8_ ? map_line_runs(runs, *utf8_) : unchanged_runs(runs);
   if (mapped.empty()) return make_error(ErrorCode::kInvalidArgument, "empty text");
   const double base = runs.front().font_size;
@@ -150,12 +157,14 @@ Result<engine::LineReplacement> ReplaceTextLineCommand::run_replacement(
     run.gap_before = m.gap_before;
     run.gap_is_space = m.gap_is_space;
     run.letter_spacing = runs[static_cast<std::size_t>(m.source)].letter_spacing;  // (#242)
-    auto covers = doc.run_font_covers(page_, target, m.source, m.utf8);
+    auto covers =
+        new_face_ ? Result<bool>(false) : doc.run_font_covers(page_, target, m.source, m.utf8);
     if (!covers) return std::unexpected(covers.error());
     if (!*covers) {
       const auto& src = runs[static_cast<std::size_t>(m.source)];
       std::shared_ptr<const FontFace> face =
-          m.source < static_cast<int>(run_faces_.size()) &&
+          new_face_ ? new_face_
+          : m.source < static_cast<int>(run_faces_.size()) &&
                   run_faces_[static_cast<std::size_t>(m.source)] != nullptr
               ? run_faces_[static_cast<std::size_t>(m.source)]
               : face_;
@@ -186,7 +195,7 @@ Result<engine::LineReplacement> ReplaceTextLineCommand::run_replacement(
 }
 
 Result<engine::ChangeSet> ReplaceTextLineCommand::execute(engine::EditableDocument& doc) {
-  if (!utf8_ && !size_ && !color_)
+  if (!utf8_ && !size_ && !color_ && !new_face_)
     return make_error(ErrorCode::kInvalidArgument, "nothing to change");
   if (utf8_ && utf8_->empty()) return make_error(ErrorCode::kInvalidArgument, "empty text");
   if (size_ && !(*size_ > 0.0))
@@ -234,12 +243,14 @@ Result<engine::ChangeSet> ReplaceTextLineCommand::execute(engine::EditableDocume
   replacement.utf8 = text;
   replacement.size = size_;
   replacement.color = color_;
-  auto covers = doc.line_font_covers(page_, target, text);
+  replacement.force_fallback = new_face_ != nullptr;
+  auto covers = new_face_ ? Result<bool>(false) : doc.line_font_covers(page_, target, text);
   if (!covers) return std::unexpected(covers.error());
   if (!*covers) {
-    if (face_ == nullptr)
+    const auto& face = new_face_ ? new_face_ : face_;
+    if (face == nullptr)
       return make_error(ErrorCode::kUnsupported, "original font cannot draw the text");
-    auto built = fallback_spec(page_, *geometry, text, size, color, face_,
+    auto built = fallback_spec(page_, *geometry, text, size, color, face,
                                onpdf_box_ ? std::string(target) : engine::make_text_box_id());
     if (!built) return std::unexpected(built.error());
     replacement.fallback = std::move(*built);
@@ -291,6 +302,7 @@ bool ReplaceTextLineCommand::merge_with(const Command& next) {
     return false;  // 이 명령이 만든 상자를 잇는 것만
   if (other->size_) size_ = other->size_;
   if (other->color_) color_ = other->color_;
+  if (other->new_face_) new_face_ = other->new_face_;
   box_ = other->box_;
   ids_ = other->ids_;
   used_fallback_ = other->used_fallback_;
@@ -310,7 +322,8 @@ void ReplaceTextLineCommand::discard(engine::EditableDocument& doc) noexcept {
 ReplaceParagraphCommand::ReplaceParagraphCommand(
     int page, std::string paragraph_id, std::optional<std::string> utf8, std::optional<double> size,
     std::optional<engine::Color> color, std::shared_ptr<const FontFace> fallback_face,
-    std::vector<std::shared_ptr<const FontFace>> run_faces, bool allow_overlap, bool push_below)
+    std::vector<std::shared_ptr<const FontFace>> run_faces, bool allow_overlap, bool push_below,
+    TextRestyle restyle)
     : page_(page),
       id_(std::move(paragraph_id)),
       utf8_(std::move(utf8)),
@@ -320,10 +333,12 @@ ReplaceParagraphCommand::ReplaceParagraphCommand(
       run_faces_(std::move(run_faces)),
       allow_overlap_(allow_overlap),
       push_below_(push_below) {
+  restyle_ = std::move(restyle);
   if (color_) color_->a = 255;
 }
 
 std::string ReplaceParagraphCommand::fallback_family() const {
+  if (restyle_.face) return restyle_.face->family_name();
   std::vector<std::string> names;
   for (const int run : fallback_runs_) {
     const auto& face = run >= 0 && run < static_cast<int>(run_faces_.size()) &&
@@ -340,7 +355,7 @@ std::string ReplaceParagraphCommand::fallback_family() const {
 }
 
 Result<engine::ChangeSet> ReplaceParagraphCommand::execute(engine::EditableDocument& doc) {
-  if (!utf8_ && !size_ && !color_)
+  if (!utf8_ && !size_ && !color_ && restyle_.empty())
     return make_error(ErrorCode::kInvalidArgument, "nothing to change");
   if (utf8_ && utf8_->empty()) return make_error(ErrorCode::kInvalidArgument, "empty text");
   if (size_ && !(*size_ > 0.0))
@@ -375,7 +390,8 @@ Result<engine::ChangeSet> ReplaceParagraphCommand::execute(engine::EditableDocum
   for (const auto& [source, chars] : text_of) {
     const auto& run = runs[static_cast<std::size_t>(source)];
     const std::string utf8 = encode_utf8(chars);
-    auto covers = doc.run_font_covers(page_, target, source, utf8);
+    auto covers =
+        restyle_.face ? Result<bool>(false) : doc.run_font_covers(page_, target, source, utf8);
     if (!covers) return std::unexpected(covers.error());
     std::u32string unique;
     for (const char32_t c : chars)
@@ -390,7 +406,8 @@ Result<engine::ChangeSet> ReplaceParagraphCommand::execute(engine::EditableDocum
       for (std::size_t i = 0; i < unique.size(); ++i)
         table[unique[i]] = (*widths)[i] * ratio + spacing;
     } else {
-      const auto& face = source < static_cast<int>(run_faces_.size()) &&
+      const auto& face = restyle_.face ? restyle_.face
+                         : source < static_cast<int>(run_faces_.size()) &&
                                  run_faces_[static_cast<std::size_t>(source)] != nullptr
                              ? run_faces_[static_cast<std::size_t>(source)]
                              : face_;
@@ -405,6 +422,9 @@ Result<engine::ChangeSet> ReplaceParagraphCommand::execute(engine::EditableDocum
     original[source] = *covers;
   }
   // 3. 줄바꿈·배치
+  const engine::ParagraphAlign align = restyle_.align.value_or(info->alignment);
+  const bool indented =
+      align == engine::ParagraphAlign::kLeft || align == engine::ParagraphAlign::kJustified;
   const LaidParagraph laid = layout_paragraph(
       styled,
       [&](int source, char32_t c) {
@@ -413,13 +433,14 @@ Result<engine::ChangeSet> ReplaceParagraphCommand::execute(engine::EditableDocum
         return it == table.end() ? 0.0 : it->second;
       },
       [&](int source) { return runs[static_cast<std::size_t>(source)].font_size * ratio; },
-      info->width, info->first_indent, info->alignment);
+      info->width, indented ? info->first_indent : 0.0, align);
   if (laid.pieces.empty()) return make_error(ErrorCode::kInvalidArgument, "empty text");
   engine::ParagraphReplacement replacement;
   replacement.line_count = laid.lines;
   replacement.line_tc = laid.line_tc;
   replacement.size = size_;
   replacement.color = color_;
+  replacement.align = restyle_.align;
   replacement.allow_overlap = allow_overlap_;
   replacement.push_below = push_below_;
   replacement.text = utf8_ ? *utf8_ : info->text;
@@ -440,7 +461,8 @@ Result<engine::ChangeSet> ReplaceParagraphCommand::execute(engine::EditableDocum
   // 대체 구간은 조각마다 한 줄인 스펙 하나 (서브셋 글꼴 하나를 함께 쓴다)
   for (const auto& [source, indices] : fallback_pieces) {
     const auto& run = runs[static_cast<std::size_t>(source)];
-    const auto& face = source < static_cast<int>(run_faces_.size()) &&
+    const auto& face = restyle_.face ? restyle_.face
+                       : source < static_cast<int>(run_faces_.size()) &&
                                run_faces_[static_cast<std::size_t>(source)] != nullptr
                            ? run_faces_[static_cast<std::size_t>(source)]
                            : face_;
@@ -493,6 +515,8 @@ bool ReplaceParagraphCommand::merge_with(const Command& next) {
   if (other->page_ != page_ || box_.empty() || other->id_ != box_) return false;
   if (other->size_) size_ = other->size_;
   if (other->color_) color_ = other->color_;
+  if (other->restyle_.face) restyle_.face = other->restyle_.face;
+  if (other->restyle_.align) restyle_.align = other->restyle_.align;
   // 다시 실행은 첫 명령의 수술 전 상태에서 합친 값으로 한 번에 — 뒤 명령이 겹침을 허락했거나 아래
   // 내용을 내렸으면 같이 (#252)
   allow_overlap_ = allow_overlap_ || other->allow_overlap_;

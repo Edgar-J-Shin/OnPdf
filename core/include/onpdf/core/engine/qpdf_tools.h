@@ -239,6 +239,16 @@ struct RedactionReport {
   int shared_forms = 0;
 };
 
+// 쪽 콘텐츠 순서 바꾸기 (#331): OnPdf 가 넣은 이미지 하나의 마크 블록(BDC … EMC)을 잘라 /Contents
+// 의 맨 앞(모든 내용 뒤에 깔림) 또는 맨 뒤(위에 얹힘)의 자기 스트림으로 옮긴다. 다른 연산자의
+// 바이트는 바꾸지 않는다
+struct ReorderReport {
+  std::vector<std::uint8_t> bytes;
+  // 비면 성공. "not-found" | "mixed"(블록이 다른 것도 그린다) | "unbalanced" | "clip" | "singular"
+  // | "dangling" | "already"(이미 그 자리)
+  std::string refusal;
+};
+
 class QpdfTools {
  public:
   // inputs[0] 이 주 입력: 그 문서의 목차·메타데이터·폼을 보존하고 나머지 입력의 쪽을 순서대로
@@ -283,6 +293,11 @@ class QpdfTools {
   [[nodiscard]] static Result<RedactionReport> redact_content(
       const std::vector<std::uint8_t>& in, std::string_view password,
       const std::vector<RedactionSurgery>& pages, bool dry_run);
+  // mark_id = 마크 "OnPdf" 의 id. 옮긴 자리의 좌표 변환이 원래 자리와 다르면(닫히지 않은 cm 이 남은
+  // 콘텐츠 — Chrome 이 만든 PDF) 새 스트림 머리에 보정 cm 을 넣는다. 거절은 report.refusal
+  [[nodiscard]] static Result<ReorderReport> reorder_content_stream(
+      const std::vector<std::uint8_t>& in, std::string_view password, int page_index,
+      std::string_view mark_id, bool to_front);
   // 쪽 콘텐츠(배열이면 이어 붙여, 필터 해제)를 돌려준다 — 진단·테스트용 (Form 안은 포함하지 않는다)
   [[nodiscard]] static Result<std::string> page_content(const std::vector<std::uint8_t>& in,
                                                         std::string_view password, int page_index);

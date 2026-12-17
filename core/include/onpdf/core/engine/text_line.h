@@ -64,9 +64,6 @@ struct TextLineInfo {
   std::shared_ptr<const TextParagraphInfo> paragraph;
 };
 
-// 문단 정렬 (#248 왼쪽·양쪽, #252 가운데·오른쪽). 마크 align = l|j|c|r
-enum class ParagraphAlign { kLeft, kJustified, kCenter, kRight };
-
 // 문단 (#248): 정렬선(왼쪽 — 첫 줄 들여쓰기 허용 — 또는 오른쪽·가운데, #252)·일정한 행간·비슷한
 // 크기로 이어진 2줄 이상의 가로 줄. 글을 고치면 문단 폭 안에서 다시 줄바꿈해 같은 정렬로 놓는다.
 // 거리는 쪽 포인트(진행 방향·직각 방향)
@@ -109,6 +106,8 @@ struct LineReplacement {
   // 비어 있지 않으면 구간 수정 (#239): 구간마다 자기 글꼴·크기·색으로 다시 넣고 이어 배치한다.
   // utf8·fallback 은 쓰지 않는다. size 는 첫 구간 기준 비율로 모든 구간에, color 는 모든 구간에
   std::vector<RunReplacement> runs{};
+  // 글꼴 바꾸기 (#331): 원본 글꼴이 그릴 수 있어도 fallback 스펙으로 넣는다
+  bool force_fallback = false;
 };
 
 // 문단 교체의 조각 하나 (#248): 문단 왼쪽·첫 줄 기준선에서 line 번째 줄, 진행 방향 x(pt) 자리에
@@ -126,9 +125,10 @@ struct ParagraphReplacement {
   std::vector<ParagraphPiece> pieces;
   std::map<int, TextObjectsSpec> fallback_specs;  // source → 조각마다 한 줄인 대체 글꼴 스펙
   int line_count = 0;
-  std::vector<double> line_tc;  // 줄마다 더할 자간(pt) — 공백 없는 양쪽 맞춤 줄 (≤ 0.1em)
-  std::optional<double> size;   // 첫 구간 기준 유효 크기 (모든 구간에 같은 비율)
-  std::optional<Color> color;   // RGB (모든 구간)
+  std::vector<double> line_tc;          // 줄마다 더할 자간(pt) — 공백 없는 양쪽 맞춤 줄 (≤ 0.1em)
+  std::optional<double> size;           // 첫 구간 기준 유효 크기 (모든 구간에 같은 비율)
+  std::optional<Color> color;           // RGB (모든 구간)
+  std::optional<ParagraphAlign> align;  // 정렬 바꾸기 (#331). 가운데·오른쪽이면 들여쓰기는 0
   bool allow_overlap =
       false;  // false 면 새로 늘어난 영역이 다른 내용과 겹칠 때 kParagraphOverlaps (아래 참고)
   // 문단이 아래로 늘어난 만큼 같은 단의 아래 내용(쪽 직속 글·이미지·Form·경로·셰이딩)을 함께

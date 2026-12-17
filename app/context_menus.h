@@ -2,7 +2,7 @@
 
 // 오른쪽 클릭 메뉴의 배치 표 (#328, Figma 시안 "오른쪽 클릭 메뉴"). 누른 대상마다 무엇을 어떤
 // 순서로 보일지만 정한다 — 동작을 잇는 일은 MainWindow 가 한다. Qt 를 쓰지 않아 표만 따로
-// 테스트한다. 아직 할 수 없는 일(이미지 교체·회전·저장, 쪽 복제 등)은 표에 넣지 않는다.
+// 테스트한다. 아직 할 수 없는 일(쪽 복제 등)은 표에 넣지 않는다.
 
 #include <vector>
 
@@ -36,6 +36,11 @@ enum class MenuItem {
   kCopyStyle,
   kPasteStyle,
   kLockedNotice,
+  kReplaceImage,  // (#331)
+  kRotateImage,
+  kExportImage,
+  kBringToFront,
+  kSendToBack,
   kRotateRight,
   kRotateLeft,
   kExtract,

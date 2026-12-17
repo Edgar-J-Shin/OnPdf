@@ -36,6 +36,7 @@
 #include <random>
 #include <set>
 #include <string>
+#include <tuple>
 #include <unordered_set>
 #include <variant>
 
@@ -656,7 +657,31 @@ std::string text_object_id_of(FPDF_PAGEOBJECT obj) {
   return mark_string(onpdf_mark_of(obj), "id");
 }
 
+const char* align_mark(ParagraphAlign align) {
+  switch (align) {
+    case ParagraphAlign::kJustified:
+      return "j";
+    case ParagraphAlign::kCenter:
+      return "c";
+    case ParagraphAlign::kRight:
+      return "r";
+    case ParagraphAlign::kLeft:
+      break;
+  }
+  return "l";
+}
+
+ParagraphAlign align_of(std::string_view mark) {
+  return mark == "j"   ? ParagraphAlign::kJustified
+         : mark == "c" ? ParagraphAlign::kCenter
+         : mark == "r" ? ParagraphAlign::kRight
+                       : ParagraphAlign::kLeft;
+}
+
 constexpr std::string_view kObjIndexPrefix = "#obj";
+
+// [x0,x1)×[y0,y1) 밖의 픽셀(RGB)이 모두 같은가 (정의는 줄 수정 절)
+bool same_outside(const Bitmap& A, const Bitmap& B, int x0, int y0, int x1, int y1);
 
 // 마크 id 또는 "#obj<쪽 객체 index>" 로 객체를 찾는다 (#49). 못 찾으면 {nullptr, -1}
 // 보이는 쪽 기저 m 앞에 글(객체) 공간 반시계 회전 R(θ) 을 곱한다 (행 벡터: [x y 1]·R·m) — 꾸밈 글
@@ -689,6 +714,14 @@ std::pair<FPDF_PAGEOBJECT, int> find_page_object(FPDF_PAGE page, std::string_vie
     if (obj != nullptr && text_object_id_of(obj) == id) return {obj, i};
   }
   return {nullptr, -1};
+}
+
+// 마크가 있는(OnPdf 가 넣은) 이미지. 없으면 nullptr — 원래 문서의 이미지("#obj…")는 찾지 않는다
+// (#57)
+FPDF_PAGEOBJECT find_marked_image(FPDF_PAGE page, std::string_view id) {
+  if (id.empty() || id.starts_with(kObjIndexPrefix)) return nullptr;
+  FPDF_PAGEOBJECT obj = find_page_object(page, id).first;
+  return obj != nullptr && FPDFPageObj_GetType(obj) == FPDF_PAGEOBJ_IMAGE ? obj : nullptr;
 }
 
 // 쪽 포인트 사각형 → 이미지 행렬 (이미지 = 사용자 좌표 단위 정사각형). 기준점은 사각형의 왼쪽
@@ -1408,6 +1441,12 @@ Result<TextObjectsResult> PdfiumDocument::add_text_objects_to(FPDF_PAGE raw_page
       if (!FPDFPageObjMark_SetStringParam(doc_.get(), obj.get(), mark, "width", width.c_str()))
         return fail("cannot set mark width");
     }
+    if (spec.write_box && i == 0 && spec.align != ParagraphAlign::kLeft &&
+        (!FPDFPageObjMark_SetStringParam(doc_.get(), obj.get(), mark, "align",
+                                         align_mark(spec.align)) ||
+         !FPDFPageObjMark_SetStringParam(doc_.get(), obj.get(), mark, "px",
+                                         format_points(spec.first_offset).c_str())))
+      return fail("cannot set mark align");
     if (spec.write_box && i == 0 && std::abs(spec.letter_spacing) > 1e-6 &&
         !FPDFPageObjMark_SetStringParam(doc_.get(), obj.get(), mark, "ls",
                                         format_points(spec.letter_spacing).c_str())) {
@@ -1490,6 +1529,9 @@ Result<std::vector<TextObjectInfo>> PdfiumDocument::text_objects(int page_index)
     if (const std::string run = mark_string(mark, "run"); !run.empty())
       info.run = std::atoi(run.c_str());
     info.paragraph = mark_string(mark, "para") == "1";
+    info.align = align_of(mark_string(mark, "align"));
+    if (const std::string px = mark_string(mark, "px"); !px.empty() && !info.paragraph)
+      info.first_offset = parse_points(px);
     if (FPDF_FONT font = FPDFTextObj_GetFont(obj); font != nullptr) {
       const std::size_t n = FPDFFont_GetBaseFontName(font, nullptr, 0);
       if (n > 0) {
@@ -1724,6 +1766,289 @@ Result<void> PdfiumDocument::set_object_rect(int page_index, std::string_view id
   return {};
 }
 
+Result<void> PdfiumDocument::rotate_object(int page_index, std::string_view id, int quarter_turns,
+                                           Point delta_pt) {
+  PdfiumLibrary::assert_current_thread();
+  note_regenerated(page_index);
+  auto page = load_page(page_index);
+  if (!page) return std::unexpected(page.error());
+  FPDF_PAGEOBJECT obj = find_marked_image(page->get(), id);
+  if (obj == nullptr)
+    return make_error(ErrorCode::kInvalidArgument, "image not found: " + std::string(id));
+  FS_MATRIX original{};
+  float l = 0, b = 0, r = 0, t = 0;
+  if (!FPDFPageObj_GetMatrix(obj, &original) || !FPDFPageObj_GetBounds(obj, &l, &b, &r, &t))
+    return make_error(ErrorCode::kInvalidState, "cannot read the image placement");
+  // 사용자 좌표에서 돌린다: 쪽 회전은 방향(시계·반시계)을 바꾸지 않는다
+  const double cx = (static_cast<double>(l) + r) / 2.0, cy = (static_cast<double>(b) + t) / 2.0;
+  double m[6] = {original.a, original.b, original.c, original.d, original.e - cx, original.f - cy};
+  for (int k = 0; k < ((quarter_turns % 4) + 4) % 4; ++k) {  // (x, y) → (y, −x)
+    for (int i = 0; i < 6; i += 2) {
+      const double x = m[i], y = m[i + 1];
+      m[i] = y;
+      m[i + 1] = -x;
+    }
+  }
+  const auto basis = detail::PageSpace::of(page->get()).user_matrix_at({0.0, 0.0});
+  const double du = basis[0] * delta_pt.x - basis[2] * delta_pt.y;
+  const double dv = basis[1] * delta_pt.x - basis[3] * delta_pt.y;
+  // 자리는 1/10000 pt 로 맞춘다 — float 오차가 쌓여 되돌린 그림의 가장자리가 1px 달라지지 않게
+  const auto snapped = [](double v) { return static_cast<float>(std::round(v * 1e4) / 1e4); };
+  const FS_MATRIX turned{static_cast<float>(m[0]), static_cast<float>(m[1]),
+                         static_cast<float>(m[2]), static_cast<float>(m[3]),
+                         snapped(m[4] + cx + du),  snapped(m[5] + cy + dv)};
+  if (!FPDFPageObj_SetMatrix(obj, &turned))
+    return make_error(ErrorCode::kInvalidState, "FPDFPageObj_SetMatrix failed");
+  if (!FPDFPage_GenerateContent(page->get())) {
+    (void)FPDFPageObj_SetMatrix(obj, &original);
+    (void)FPDFPage_GenerateContent(page->get());
+    return make_error(ErrorCode::kInvalidState, "FPDFPage_GenerateContent failed");
+  }
+  return {};
+}
+
+Result<DocumentStateId> PdfiumDocument::replace_image_object(int page_index, std::string_view id,
+                                                             const ImageSource& source) {
+  PdfiumLibrary::assert_current_thread();
+  note_regenerated(page_index);
+  auto page = load_page(page_index);
+  if (!page) return std::unexpected(page.error());
+  auto [old_obj, index] = find_page_object(page->get(), id);
+  if (old_obj == nullptr || find_marked_image(page->get(), id) != old_obj)
+    return make_error(ErrorCode::kInvalidArgument, "image not found: " + std::string(id));
+  FS_MATRIX frame{};
+  if (!FPDFPageObj_GetMatrix(old_obj, &frame))
+    return make_error(ErrorCode::kInvalidState, "FPDFPageObj_GetMatrix failed");
+  ScopedFPDFPageObject obj(FPDFPageObj_NewImageObj(doc_.get()));
+  if (!obj) return make_error(ErrorCode::kInvalidState, "FPDFPageObj_NewImageObj failed");
+  if (auto filled = fill_image_object(page->get(), obj.get(), source); !filled)
+    return std::unexpected(filled.error());
+  unsigned int pw = 0, ph = 0;
+  const double fw = std::hypot(frame.a, frame.b), fh = std::hypot(frame.c, frame.d);
+  if (!FPDFImageObj_GetImagePixelSize(obj.get(), &pw, &ph) || pw == 0 || ph == 0 || !(fw > 0.0) ||
+      !(fh > 0.0))
+    return make_error(ErrorCode::kInvalidState, "image has an empty frame");
+  // 이미지 공간(단위 정사각형)에서 비율을 맞춘 뒤 옛 틀의 행렬을 곱한다 → 회전·뒤집기가 남는다
+  const double scale = std::min(fw / pw, fh / ph);
+  const double fx = pw * scale / fw, fy = ph * scale / fh;
+  const double ox = (1.0 - fx) / 2.0, oy = (1.0 - fy) / 2.0;
+  const FS_MATRIX matrix{static_cast<float>(fx * frame.a),
+                         static_cast<float>(fx * frame.b),
+                         static_cast<float>(fy * frame.c),
+                         static_cast<float>(fy * frame.d),
+                         static_cast<float>(ox * frame.a + oy * frame.c + frame.e),
+                         static_cast<float>(ox * frame.b + oy * frame.d + frame.f)};
+  const std::string object_id(id);
+  FPDF_PAGEOBJECTMARK mark = FPDFPageObj_AddMark(obj.get(), "OnPdf");
+  if (!FPDFPageObj_SetMatrix(obj.get(), &matrix) || mark == nullptr ||
+      !FPDFPageObjMark_SetStringParam(doc_.get(), obj.get(), mark, "id", object_id.c_str()) ||
+      !FPDFPageObjMark_SetStringParam(doc_.get(), obj.get(), mark, "kind", "image"))
+    return make_error(ErrorCode::kInvalidState, "cannot prepare the new image");
+  auto before = capture_state();
+  if (!before) return std::unexpected(before.error());
+  const auto fail = [&](const char* what) -> Result<DocumentStateId> {
+    drop_document_state(*before);
+    return make_error(ErrorCode::kInvalidState, what);
+  };
+  // 토큰을 만드는 동안 떼어 둔 객체를 쪽에 넣었다 뺐다 — 새 핸들로 다시 찾는다
+  page = load_page(page_index);
+  if (!page) return fail("cannot reload the page");
+  std::tie(old_obj, index) = find_page_object(page->get(), id);
+  if (old_obj == nullptr) return fail("image not found");
+  // 끼운 객체는 다음 객체(= 옛 이미지)의 스트림에 쓰인다 → 원본 콘텐츠는 재생성되지 않는다
+  FPDF_PAGEOBJECT inserted = obj.get();
+  if (!FPDFPage_InsertObjectAtIndex(page->get(), inserted, static_cast<std::size_t>(index)))
+    return fail("FPDFPage_InsertObjectAtIndex failed");
+  (void)obj.release();
+  if (!FPDFPage_RemoveObject(page->get(), old_obj)) {
+    if (FPDFPage_RemoveObject(page->get(), inserted)) FPDFPageObj_Destroy(inserted);
+    return fail("FPDFPage_RemoveObject failed");
+  }
+  FPDFPageObj_Destroy(old_obj);
+  if (!FPDFPage_GenerateContent(page->get())) {
+    page->reset();
+    (void)restore_document_state(*before);
+    return fail("FPDFPage_GenerateContent failed");
+  }
+  return *before;
+}
+
+Result<ReorderResult> PdfiumDocument::reorder_object(int page_index, std::string_view id,
+                                                     ObjectOrder order) {
+  PdfiumLibrary::assert_current_thread();
+  if (signature_count() > 0)
+    return make_error(ErrorCode::kUnsupported, "signed document: content cannot be rewritten");
+  if (hazard_for(page_index) != nullptr)
+    return make_error(ErrorCode::kUnsupported, "page cannot be rendered");
+  struct Placement {
+    Rect bbox;
+    int objects = 0;
+  };
+  const auto placement = [&]() -> Result<Placement> {
+    auto page = load_page(page_index);
+    if (!page) return std::unexpected(page.error());
+    FPDF_PAGEOBJECT obj = find_marked_image(page->get(), id);
+    float l = 0, b = 0, r = 0, t = 0;
+    if (obj == nullptr || !FPDFPageObj_GetBounds(obj, &l, &b, &r, &t))
+      return make_error(ErrorCode::kInvalidArgument, "image not found: " + std::string(id));
+    return Placement{detail::PageSpace::of(page->get()).to_rect(l, r, b, t),
+                     FPDFPage_CountObjects(page->get())};
+  };
+  if (auto found = placement(); !found) return std::unexpected(found.error());
+  auto parked = park_detached();
+  if (!parked) return std::unexpected(parked.error());
+  const auto fail = [&](Error error) -> Result<ReorderResult> {
+    (void)unpark_detached(*parked);
+    return std::unexpected(std::move(error));
+  };
+  RenderOptions render;
+  render.scale = 1.0f;
+  render.render_annotations = false;
+  auto before = placement();
+  if (!before) return fail(before.error());
+  auto before_render = render_page(page_index, render);
+  if (!before_render) return fail(before_render.error());
+  auto pre = save_to_memory();
+  if (!pre) return fail(pre.error());
+  auto report = QpdfTools::reorder_content_stream(*pre, password_, page_index, id,
+                                                  order == ObjectOrder::kToFront);
+  if (!report) return fail(report.error());
+  if (!report->refusal.empty()) {
+    return fail(Error{ErrorCode::kUnsupported, report->refusal == "already"
+                                                   ? std::string(kOrderUnchanged)
+                                                   : "cannot reorder: " + report->refusal});
+  }
+  if (auto replaced = replace_bytes(std::move(report->bytes)); !replaced)
+    return fail(replaced.error());  // 옛 문서가 그대로 살아 있다
+  const auto rollback = [&](Error error) -> Result<ReorderResult> {
+    (void)replace_bytes(*pre);
+    return fail(std::move(error));
+  };
+  auto after = placement();
+  if (!after) return rollback(after.error());
+  auto after_render = render_page(page_index, render);
+  if (!after_render) return rollback(after_render.error());
+  const Rect& p = before->bbox;
+  const Rect& n = after->bbox;
+  constexpr double kTolerance = 0.05;
+  const bool same_place = std::abs(p.x - n.x) <= kTolerance && std::abs(p.y - n.y) <= kTolerance &&
+                          std::abs(p.w - n.w) <= kTolerance && std::abs(p.h - n.h) <= kTolerance;
+  if (!same_place || before->objects != after->objects ||
+      !same_outside(*before_render, *after_render, static_cast<int>(std::floor(p.x)) - 2,
+                    static_cast<int>(std::floor(p.y)) - 2,
+                    static_cast<int>(std::ceil(p.right())) + 2,
+                    static_cast<int>(std::ceil(p.bottom())) + 2))
+    return rollback(Error{ErrorCode::kUnsupported, "cannot reorder: other content changed"});
+  ReorderResult result;
+  result.hidden = order == ObjectOrder::kToBack && image_hidden(page_index, id, n);
+  if (auto unparked = unpark_detached(*parked); !unparked) return rollback(unparked.error());
+  result.before = store_state(std::move(*pre));
+  return result;
+}
+
+// 이미지를 켠 그림과 끈 그림이 같은가 (이미지 자리만, 문서는 바꾸지 않는다). 모르면 false
+bool PdfiumDocument::image_hidden(int page_index, std::string_view id, const Rect& bbox) const {
+  auto page = load_page(page_index);
+  if (!page) return false;
+  FPDF_PAGEOBJECT obj = find_marked_image(page->get(), id);
+  if (obj == nullptr || !(bbox.w > 0.0) || !(bbox.h > 0.0)) return false;
+  constexpr double kMaxPixels = 4e6;
+  const double scale = std::min(1.0, std::sqrt(kMaxPixels / (bbox.w * bbox.h)));
+  const int w = std::max(1, static_cast<int>(std::ceil(bbox.w * scale)));
+  const int h = std::max(1, static_cast<int>(std::ceil(bbox.h * scale)));
+  const auto draw = [&]() -> ScopedFPDFBitmap {
+    ScopedFPDFBitmap bitmap(FPDFBitmap_CreateEx(w, h, FPDFBitmap_BGRx, nullptr, 0));
+    if (!bitmap || !FPDFBitmap_FillRect(bitmap.get(), 0, 0, w, h, 0xFFFFFFFF)) return {};
+    FPDF_RenderPageBitmap(bitmap.get(), page->get(), -static_cast<int>(bbox.x * scale),
+                          -static_cast<int>(bbox.y * scale),
+                          static_cast<int>(FPDF_GetPageWidthF(page->get()) * scale),
+                          static_cast<int>(FPDF_GetPageHeightF(page->get()) * scale), 0, 0);
+    return bitmap;
+  };
+  const ScopedFPDFBitmap with = draw();
+  if (!with || !FPDFPageObj_SetIsActive(obj, false)) return false;
+  const ScopedFPDFBitmap without = draw();
+  (void)FPDFPageObj_SetIsActive(obj, true);
+  if (!without) return false;
+  const int stride = FPDFBitmap_GetStride(with.get());
+  const auto* a = static_cast<const std::uint8_t*>(FPDFBitmap_GetBuffer(with.get()));
+  const auto* b = static_cast<const std::uint8_t*>(FPDFBitmap_GetBuffer(without.get()));
+  if (a == nullptr || b == nullptr || FPDFBitmap_GetStride(without.get()) != stride) return false;
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      const std::ptrdiff_t at = static_cast<std::ptrdiff_t>(y) * stride + x * 4;
+      if (!std::equal(a + at, a + at + 3, b + at)) return false;
+    }
+  }
+  return true;
+}
+
+Result<ImageSource> PdfiumDocument::extract_image(int page_index, std::string_view id) const {
+  PdfiumLibrary::assert_current_thread();
+  auto page = load_page(page_index);
+  if (!page) return std::unexpected(page.error());
+  FPDF_PAGEOBJECT obj = find_page_object(page->get(), id).first;
+  if (obj == nullptr || FPDFPageObj_GetType(obj) != FPDF_PAGEOBJ_IMAGE)
+    return make_error(ErrorCode::kInvalidArgument, "image not found: " + std::string(id));
+  if (!edit_permissions().extract)  // 앱도 막지만 엔진에서 한 번 더 (리뷰 I2)
+    return make_error(ErrorCode::kPermissionDenied, "copying is not allowed");
+  // JPEG 2000 은 이 프로세스에서 풀지 않는다: 손상된 것은 PDFium 디코더가 CHECK 로 죽는다(#125) —
+  // 렌더는 자식 프로세스지만 이 워커는 편집 상태를 갖고 있다 (리뷰 W1)
+  for (int f = 0; f < FPDFImageObj_GetImageFilterCount(obj); ++f) {
+    const unsigned long len = FPDFImageObj_GetImageFilter(obj, f, nullptr, 0);
+    std::string name(len, '\0');
+    if (len > 1 && FPDFImageObj_GetImageFilter(obj, f, name.data(), len) == len &&
+        name.starts_with("JPXDecode"))
+      return make_error(ErrorCode::kUnsupported, "JPEG 2000 images are not exported");
+  }
+  unsigned int pw = 0, ph = 0;
+  if (!FPDFImageObj_GetImagePixelSize(obj, &pw, &ph) || pw == 0 || ph == 0)
+    return make_error(ErrorCode::kInvalidFormat, "image has no pixels");
+  if (static_cast<std::int64_t>(pw) * ph > kMaxImagePixels)
+    return make_error(ErrorCode::kInvalidArgument, "image is too large");
+  // 원래 픽셀 크기로 놓고 그린다 (투명도 포함). 이 쪽 핸들에서만 바뀌고 콘텐츠는 쓰지 않는다
+  const FS_MATRIX pixels{static_cast<float>(pw), 0, 0, static_cast<float>(ph), 0, 0};
+  if (!FPDFPageObj_SetMatrix(obj, &pixels))
+    return make_error(ErrorCode::kInvalidState, "FPDFPageObj_SetMatrix failed");
+  ScopedFPDFBitmap bitmap(FPDFImageObj_GetRenderedBitmap(doc_.get(), page->get(), obj));
+  if (!bitmap) return make_error(ErrorCode::kInvalidFormat, "image cannot be decoded");
+  const int w = FPDFBitmap_GetWidth(bitmap.get()), h = FPDFBitmap_GetHeight(bitmap.get());
+  const int stride = FPDFBitmap_GetStride(bitmap.get());
+  const auto* data = static_cast<const std::uint8_t*>(FPDFBitmap_GetBuffer(bitmap.get()));
+  if (w <= 0 || h <= 0 || data == nullptr || FPDFBitmap_GetFormat(bitmap.get()) != FPDFBitmap_BGRA)
+    return make_error(ErrorCode::kInvalidFormat, "unexpected image bitmap");
+  ImagePixels out;
+  out.width = w;
+  out.height = h;
+  out.bgra.resize(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4);
+  bool opaque = true;
+  for (int y = 0; y < h; ++y) {
+    std::uint8_t* row =
+        out.bgra.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4;
+    std::memcpy(row, data + static_cast<std::ptrdiff_t>(y) * stride,
+                static_cast<std::size_t>(w) * 4);
+    for (int x = 0; x < w; ++x) opaque = opaque && row[x * 4 + 3] == 255;
+  }
+  // 원본 JPEG 바이트는 RGB·회색만: CMYK JPEG 은 PDF 와 이미지 앱의 색 해석이 달라질 수 있다 (리뷰
+  // I3)
+  FPDF_IMAGEOBJ_METADATA meta{};
+  const bool plain_colors = FPDFImageObj_GetImageMetadata(obj, page->get(), &meta) &&
+                            (meta.colorspace == FPDF_COLORSPACE_DEVICERGB ||
+                             meta.colorspace == FPDF_COLORSPACE_DEVICEGRAY);
+  if (opaque && plain_colors && FPDFImageObj_GetImageFilterCount(obj) == 1 &&
+      image_filter_of(obj) == "DCTDecode") {
+    JpegBytes jpeg;
+    jpeg.width = static_cast<int>(pw);
+    jpeg.height = static_cast<int>(ph);
+    const unsigned long size = FPDFImageObj_GetImageDataRaw(obj, nullptr, 0);
+    jpeg.bytes.resize(size);
+    if (size > 2 && FPDFImageObj_GetImageDataRaw(obj, jpeg.bytes.data(), size) == size &&
+        jpeg.bytes[0] == 0xFF && jpeg.bytes[1] == 0xD8)
+      return jpeg;
+  }
+  return out;
+}
+
 Result<DetachedId> PdfiumDocument::detach_objects(int page_index,
                                                   const std::vector<std::string>& ids) {
   PdfiumLibrary::assert_current_thread();
@@ -1732,12 +2057,39 @@ Result<DetachedId> PdfiumDocument::detach_objects(int page_index,
   auto page = load_page(page_index);
   if (!page) return std::unexpected(page.error());
   std::vector<std::pair<int, FPDF_PAGEOBJECT>> found;
-  for (const std::string& id : ids) {
-    auto [obj, index] = find_page_object(page->get(), id);
-    if (obj == nullptr)
-      return make_error(ErrorCode::kInvalidArgument, "page object not found: " + id);
-    if (std::none_of(found.begin(), found.end(), [&](const auto& f) { return f.second == obj; }))
-      found.emplace_back(index, obj);
+  const auto find_all = [&]() -> Result<void> {
+    found.clear();
+    for (const std::string& id : ids) {
+      auto [obj, index] = find_page_object(page->get(), id);
+      if (obj == nullptr)
+        return make_error(ErrorCode::kInvalidArgument, "page object not found: " + id);
+      if (std::none_of(found.begin(), found.end(), [&](const auto& f) { return f.second == obj; }))
+        found.emplace_back(index, obj);
+    }
+    return {};
+  };
+  if (auto all = find_all(); !all) return std::unexpected(all.error());
+  // 원본 콘텐츠 뒤에 깔린 이미지(#331)가 있으면 객체를 보관하지 않는다: 떼어 낸 객체는 옛 스트림
+  // 번호를 기억해, 다시 붙이면 그 번호가 된 원본 스트림을 PDFium 이 다시 쓴다(손실) → 토큰으로 취소
+  const int total = FPDFPage_CountObjects(page->get());
+  int last_foreign = -1;
+  for (int i = total - 1; i >= 0 && last_foreign < 0; --i)
+    if (onpdf_mark_of(FPDFPage_GetObject(page->get(), i)) == nullptr) last_foreign = i;
+  const bool behind = std::any_of(found.begin(), found.end(), [&](const auto& f) {
+    return f.first < last_foreign && onpdf_mark_of(f.second) != nullptr &&
+           FPDFPageObj_GetType(f.second) == FPDF_PAGEOBJ_IMAGE;
+  });
+  DocumentStateId state = 0;
+  if (behind) {
+    auto captured = capture_state();
+    if (!captured) return std::unexpected(captured.error());
+    state = *captured;
+    page = load_page(page_index);  // 토큰을 만드는 동안 쪽 콘텐츠가 바뀌었다 돌아왔다
+    auto all = page ? find_all() : Result<void>(std::unexpected(page.error()));
+    if (!all) {
+      drop_document_state(state);
+      return std::unexpected(all.error());
+    }
   }
   // 뒤에서부터 떼어 앞 객체의 index 가 흔들리지 않게 한다
   std::sort(found.begin(), found.end(),
@@ -1752,6 +2104,7 @@ Result<DetachedId> PdfiumDocument::detach_objects(int page_index,
                                            static_cast<std::size_t>(it->first));
       }
       (void)FPDFPage_GenerateContent(page->get());
+      if (state != 0) drop_document_state(state);
       return make_error(ErrorCode::kInvalidState, "FPDFPage_RemoveObject failed");
     }
     if (text_object_id_of(obj).empty())
@@ -1765,7 +2118,13 @@ Result<DetachedId> PdfiumDocument::detach_objects(int page_index,
                                          static_cast<std::size_t>(index));
     }
     (void)FPDFPage_GenerateContent(page->get());
+    if (state != 0) drop_document_state(state);
     return make_error(ErrorCode::kInvalidState, "FPDFPage_GenerateContent failed");
+  }
+  if (state != 0) {
+    detached.objects.clear();
+    detached.foreign = false;
+    detached.state = state;
   }
   const DetachedId token = next_detached_++;
   detached_.emplace(token, std::move(detached));
@@ -1780,6 +2139,13 @@ Result<void> PdfiumDocument::reattach_objects(DetachedId id) {
   if (it->second.lost)
     return make_error(ErrorCode::kInvalidState, "object lost by undo of a line edit");  // #65 C1
   note_regenerated(it->second.page);                                                    // #87
+  if (const DocumentStateId state = it->second.state; state != 0) {                     // (#331)
+    if (auto restored = restore_document_state(state); !restored)
+      return std::unexpected(restored.error());
+    drop_document_state(state);
+    detached_.erase(id);
+    return {};
+  }
   auto page = load_page(it->second.page);
   if (!page) return std::unexpected(page.error());
   std::vector<FPDF_PAGEOBJECT> inserted;
@@ -1813,8 +2179,11 @@ void PdfiumDocument::remap_detached_pages(const std::vector<int>& new_index_of_o
   };
   for (auto& [id, d] : detached_) {
     const int now = remap(d.page);
-    if (now < 0) {  // 쪽이 지워졌다: 되돌릴 자리가 없다 (쪽 삭제 취소는 스냅샷에서 새 쪽을 만들므로
-                    // 이 객체와 무관)
+    if (d.state != 0) {  // 토큰 복원은 문서 전체를 되돌린다 — 쪽이 지워졌다 돌아와도 된다 (#331)
+      if (now >= 0) d.page = now;
+    } else if (now < 0) {  // 쪽이 지워졌다: 되돌릴 자리가 없다 (쪽 삭제 취소는 스냅샷에서 새 쪽을
+                           // 만들므로
+      // 이 객체와 무관)
       d.objects.clear();
       d.lost = true;
     } else {
@@ -1854,6 +2223,7 @@ void PdfiumDocument::drop_detached(DetachedId id) noexcept {
     if (const std::string mark = text_object_id_of(obj.get()); !mark.empty())
       dropped_marks_[it->second.page].insert(mark);
   }
+  if (it->second.state != 0) drop_document_state(it->second.state);
   detached_.erase(it);
 }
 
@@ -3634,11 +4004,7 @@ Result<std::optional<ParagraphBuild>> box_paragraph(FPDF_DOCUMENT doc, FPDF_PAGE
   info->width = b.width * scale;
   info->leading = b.leading * scale;
   info->first_indent = b.indent * scale;
-  const std::string align = mark_string(mark, "align");
-  info->alignment = align == "j"   ? ParagraphAlign::kJustified
-                    : align == "c" ? ParagraphAlign::kCenter
-                    : align == "r" ? ParagraphAlign::kRight
-                                   : ParagraphAlign::kLeft;
+  info->alignment = align_of(mark_string(mark, "align"));
   int max_line = 0;
   bool has_box = false;
   for (const auto& src : *sources) {
@@ -3659,20 +4025,6 @@ Result<std::optional<ParagraphBuild>> box_paragraph(FPDF_DOCUMENT doc, FPDF_PAGE
   b.sources = std::move(*sources);
   b.info = std::move(info);
   return std::optional<ParagraphBuild>{std::move(b)};
-}
-
-const char* align_mark(ParagraphAlign align) {
-  switch (align) {
-    case ParagraphAlign::kJustified:
-      return "j";
-    case ParagraphAlign::kCenter:
-      return "c";
-    case ParagraphAlign::kRight:
-      return "r";
-    case ParagraphAlign::kLeft:
-      break;
-  }
-  return "l";
 }
 
 // 문단 id("q:") 또는 문단 상자 id 의 문단
@@ -4292,6 +4644,9 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
     if (!para) return fail(std::unexpected(para.error()));
     const std::vector<RunSource>& sources = para->sources;
     const RunSource& base = sources.front();
+    const ParagraphAlign align = paragraph->align.value_or(para->info->alignment);
+    if (align == ParagraphAlign::kCenter || align == ParagraphAlign::kRight)
+      para->indent = 0.0;  // 정렬을 바꿨다 (#331) — 원래 가운데·오른쪽이면 이미 0
     double ratio = 1.0;
     if (paragraph->size) {
       if (!(*paragraph->size > 0.0))
@@ -4408,7 +4763,7 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
         if (!set_mark(obj, "para", "1") || !set_mark(obj, "width", format_points(para->width)) ||
             !set_mark(obj, "lead", format_points(leading)) ||
             !set_mark(obj, "indent", format_points(para->indent)) ||
-            !set_mark(obj, "align", align_mark(para->info->alignment)) ||
+            !set_mark(obj, "align", align_mark(align)) ||
             !set_mark(obj, "px", format_points(paragraph->pieces.front().x / scale)) ||
             mark == nullptr ||
             !FPDFPageObjMark_SetBlobParam(doc_.get(), obj, mark, "box_text", box_bytes,
@@ -4516,7 +4871,7 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
       const double e = base.matrix[4] + (src.matrix[4] - base.matrix[4]) * ratio;
       const double f = base.matrix[5] + (src.matrix[5] - base.matrix[5]) * ratio;
       std::vector<FPDF_PAGEOBJECT> run_objects;
-      if (source_covers(src, detail::utf8_to_utf32(rep.utf8))) {
+      if (!replacement->force_fallback && source_covers(src, detail::utf8_to_utf32(rep.utf8))) {
         ScopedFPDFPageObject obj(
             FPDFPageObj_CreateTextObj(doc_.get(), src.font, static_cast<float>(src.size * ratio)));
         if (!obj)
@@ -4639,7 +4994,8 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
     result.box = box;
   } else if (replacement != nullptr) {
     const std::u32string chars = detail::utf8_to_utf32(replacement->utf8);
-    const bool covers = font != nullptr && FPDFFont_GetIsEmbedded(font) == 1 && !is_type3(font) &&
+    const bool covers = !replacement->force_fallback && font != nullptr &&
+                        FPDFFont_GetIsEmbedded(font) == 1 && !is_type3(font) &&
                         detail::font_covers(font, chars);
     if (covers) {
       // 크기·색 변경(#69): 행렬(기준선·스케일)은 그대로 두고 객체 크기를 유효 크기 비율로 환산한다
@@ -5866,6 +6222,17 @@ DocumentStateId PdfiumDocument::store_state(std::vector<std::uint8_t> bytes) {
     }
   }
   return id;
+}
+
+Result<DocumentStateId> PdfiumDocument::capture_state() {
+  if (signature_count() > 0)
+    return make_error(ErrorCode::kUnsupported, "signed document: content cannot be rewritten");
+  auto parked = park_detached();
+  if (!parked) return std::unexpected(parked.error());
+  auto bytes = save_to_memory();
+  if (auto unparked = unpark_detached(*parked); !unparked) return std::unexpected(unparked.error());
+  if (!bytes) return std::unexpected(bytes.error());
+  return store_state(std::move(*bytes));
 }
 
 Result<void> PdfiumDocument::restore_document_state(DocumentStateId id) {

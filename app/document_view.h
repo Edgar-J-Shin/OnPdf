@@ -124,6 +124,10 @@ class DocumentView : public QAbstractScrollArea {
     bool paragraph = false;  // 텍스트: 문단으로 고친 상자 (#248) — 재수정도 문단 리플로우
     // 텍스트: 서식 구간을 지켜 고친 줄(마크 run)의 구간 (#239). 2개 이상이면 재수정도 구간 수정
     std::vector<engine::TextRunInfo> runs;
+    engine::ParagraphAlign align = engine::ParagraphAlign::kLeft;  // 텍스트 상자 정렬 (#331)
+    double width = 0.0;  // 텍스트 상자 폭 (0 = 줄바꿈 없음)
+    // 구간 목록. 구간이 없으면 상자 전체가 한 구간
+    [[nodiscard]] std::vector<engine::TextRunInfo> style_runs() const;
   };
   using SelectedTextBox = SelectedObject;
   [[nodiscard]] const std::vector<engine::TextObjectInfo>* text_objects(

@@ -63,6 +63,10 @@ struct DecorationObjectInfo {
   std::string config;  // 블롭이 있는 객체만
 };
 
+// 문단 정렬 (#248 왼쪽·양쪽, #252 가운데·오른쪽). 마크 align = l|j|c|r.
+// 텍스트 상자(#331)는 왼쪽·가운데·오른쪽만
+enum class ParagraphAlign { kLeft, kJustified, kCenter, kRight };
+
 struct TextObjectsSpec {
   EmbeddedFontSpec font;
   std::vector<TextLineSpec> lines;
@@ -73,6 +77,10 @@ struct TextObjectsSpec {
                          // 줄은 객체가 없어 줄 원문만으로는 복원이 안 된다
   double width = 0.0;    // 상자 폭(pt, 0 = 줄바꿈 없음) — 첫 줄 마크 "width" (#49)
   bool write_box = true;  // 테스트용: false 면 box·box_text 마크를 쓰지 않는다 (#47 이전 파일 흉내)
+  // 상자 정렬 (#331): 첫 줄 마크 "align"(왼쪽이면 쓰지 않는다)과 "px"(첫 줄 시작의 상자 안 x, pt —
+  // 상자 왼쪽 끝을 되읽는 데 쓴다)
+  ParagraphAlign align = ParagraphAlign::kLeft;
+  double first_offset = 0.0;
   double letter_spacing = 0.0;  // 원 줄 자간(pt) — 첫 줄 마크 "ls" (#77, 재수정 때 같은 자간)
   // 여러 쪽이 함께 쓰는 서브셋 (#260): 있으면 font 대신 이것 — 1,000쪽에 같은 바이트를 복사하지
   // 않는다
@@ -123,7 +131,9 @@ struct TextObjectInfo {
                           // 글꼴을 고른다 (#73)
   double letter_spacing = 0.0;  // 마크 "ls": 원 줄 자간(pt) (#77)
   int run = -1;  // 마크 "run": 서식 구간을 지켜 고친 줄의 구간 순서 (#239). -1 = 구간 없음
-  bool paragraph = false;  // 마크 "para": 문단으로 고친 상자의 첫 객체 (#248)
+  ParagraphAlign align = ParagraphAlign::kLeft;  // 마크 "align" (첫 줄 객체에만)
+  double first_offset = 0.0;  // 마크 "px": 첫 줄 시작의 상자 안 x (#331, 문단 상자는 0)
+  bool paragraph = false;     // 마크 "para": 문단으로 고친 상자의 첫 객체 (#248)
 };
 
 }  // namespace onpdf::engine
