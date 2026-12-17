@@ -14,6 +14,7 @@
 //    render_page 는 각각 kCancelled / kInvalidState 로 끝난다.
 
 #include "onpdf/core/bitmap.h"
+#include "onpdf/core/engine/document_metadata.h"
 #include "onpdf/core/engine/editable_document.h"
 #include "onpdf/core/engine/form.h"
 #include "onpdf/core/engine/pdfium_worker.h"
@@ -54,6 +55,7 @@ struct DocumentInfo {
   // 앱이 복구 저장을 안내한다. kUnreadable 은 qpdf 가 못 연 입력(복구 저장도 실패할 수 있다)
   QpdfHealth qpdf_health = QpdfHealth::kOk;
   std::vector<std::string> qpdf_warnings;
+  DocumentMetadata metadata;  // (#334) 속성 패널의 문서 정보. 읽지 못한 값은 빈 문자열
 };
 
 class RenderProcess;
@@ -99,12 +101,13 @@ class DocumentHandle {
       int page_index, const RenderOptions& options, const Rect& region_px,
       Priority priority = Priority::kNormal) const;
 
-  // 쪽의 주석 목록 (뷰 hit-test·선택용 스냅샷). 계약은 render_page 와 같다
-  TaskHandle load_annotations(
-      int page_index, Priority priority,
-      std::function<void(Result<std::vector<AnnotationInfo>>)> on_done) const;
+  // 쪽의 주석 목록 (뷰 hit-test·선택용 스냅샷). 계약은 render_page 와 같다. with_text 면 마크업이
+  // 덮은 글도 읽는다 (#334 주석 카드 — 텍스트 쪽을 여는 비용이 있어 뷰는 쓰지 않는다)
+  TaskHandle load_annotations(int page_index, Priority priority,
+                              std::function<void(Result<std::vector<AnnotationInfo>>)> on_done,
+                              bool with_text = false) const;
   [[nodiscard]] std::future<Result<std::vector<AnnotationInfo>>> load_annotations(
-      int page_index, Priority priority = Priority::kLow) const;
+      int page_index, Priority priority = Priority::kLow, bool with_text = false) const;
   // OnPdf 텍스트 객체 목록 (뷰 선택·이동용 스냅샷, #47). 계약은 load_annotations 와 같다
   TaskHandle load_text_objects(
       int page_index, Priority priority,

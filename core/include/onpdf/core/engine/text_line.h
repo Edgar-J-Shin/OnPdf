@@ -29,6 +29,7 @@ struct TextRunInfo {
   double font_size = 0.0;     // 유효 크기 (pt)
   Color color{0, 0, 0, 255};  // 채움 색 (알파 = 객체 알파 — 대체 글꼴 구간도 같은 불투명도로)
   bool font_embedded = false;
+  bool font_subset = false;  // BaseFont 에 서브셋 태그(ABCDEF+)가 있다 (#334 속성 패널)
   bool font_type3 = false;
   bool original_font = false;  // OnPdf 상자 구간: 원본 글꼴로 넣은 객체 (마크 ofont)
   Point baseline_origin;       // 첫 객체 기준선 시작 (쪽 포인트)
@@ -49,6 +50,7 @@ struct TextLineInfo {
   double font_size = 0.0;  // 첫 객체의 쪽 좌표 유효 크기 (pt)
   Color color{0, 0, 0, 255};
   bool font_embedded = false;
+  bool font_subset = false;  // (#334)
   bool font_type3 = false;
   bool mixed_fonts = false;   // 줄 안에 글꼴·크기가 섞여 있다 (수정은 첫 객체 글꼴 하나로 — 안내)
   bool mixed_colors = false;  // 줄 안에 채움 색이 섞여 있다 (수정은 첫 객체 색 하나로 — 안내, #238)
@@ -166,6 +168,9 @@ struct LineEditResult {
   std::vector<std::string> ids;    // 새 줄 객체 id
   bool fitted = false;             // 새 객체에 원 줄 자간(TJ 커닝)을 넣었다 (#77)
   std::vector<int> fallback_runs;  // 구간 수정에서 대체 글꼴로 넣은 source 구간 (#239)
+  // 원래 글꼴(임베딩·비Type3)에 글리프가 없어 대체한 글자 (#334 글꼴 대체 카드). 중복 없이 처음
+  // 나온 순서, 16자 상한. 원래 글꼴이 임베딩되지 않아 대체했거나 사용자가 글꼴을 골랐으면 비어 있다
+  std::string missing_text;
 };
 
 }  // namespace onpdf::engine

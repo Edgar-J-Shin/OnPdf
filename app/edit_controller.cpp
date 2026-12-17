@@ -14,6 +14,7 @@ EditController::EditController(UiDispatcher& dispatcher, QObject* parent)
 void EditController::set_document(engine::DocumentHandle handle) {
   handle_ = std::move(handle);
   stack_.clear();
+  pages_.clear();
   busy_ = false;
   ++generation_;
   emit state_changed();
@@ -94,9 +95,16 @@ void EditController::finish(Op op, std::shared_ptr<edit::Command> command, int g
   }
   handle_.apply_change(*result);  // 메인 스레드에서만 문서 정보를 고친다
   switch (op) {
-    case Op::kExecute:
-      discard_on_worker(stack_.push(std::move(command)));
+    case Op::kExecute: {
+      const int page = result->structural      ? result->focus_page
+                       : result->pages.empty() ? -1
+                                               : result->pages.front();
+      pages_[command.get()] = page;
+      std::vector<std::shared_ptr<edit::Command>> evicted = stack_.push(std::move(command));
+      for (const auto& gone : evicted) pages_.erase(gone.get());
+      discard_on_worker(std::move(evicted));
       break;
+    }
     case Op::kUndo:
       stack_.did_undo();
       break;
@@ -106,6 +114,15 @@ void EditController::finish(Op op, std::shared_ptr<edit::Command> command, int g
   }
   emit document_changed(*result);
   emit state_changed();
+}
+
+std::vector<EditController::RecentEdit> EditController::recent_edits(std::size_t n) const {
+  std::vector<RecentEdit> out;
+  for (const auto& command : stack_.recent(n)) {
+    const auto it = pages_.find(command.get());
+    out.push_back({std::string(command->id()), it != pages_.end() ? it->second : -1});
+  }
+  return out;
 }
 
 void EditController::resync_after_failure() {

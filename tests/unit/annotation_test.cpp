@@ -130,6 +130,42 @@ TEST(Annotations, HighlightFromSelectionAndRecolorAfterRender) {
   EXPECT_NEAR(fraction_in(*restored, quads.front(), 2.0, dark), text_before, 0.01);
 }
 
+// 마크업이 덮은 글 (#334 주석 카드): 요청할 때만, 줄을 이어 공백 하나로
+TEST(Annotations, MarkedTextIsReadOnlyOnRequest) {
+  auto doc = PdfiumDocument::open(testdata("korean-embedded.pdf"));
+  ASSERT_TRUE(doc);
+  auto text = doc->load_text(0);
+  ASSERT_TRUE(text);
+  ASSERT_GT(text->char_count(), 4);
+  const std::vector<Rect> quads = text->selection_rects({0, 4});
+  ASSERT_FALSE(quads.empty());
+  AnnotationSpec spec;
+  spec.kind = AnnotationKind::kHighlight;
+  spec.quads = quads;
+  auto id = doc->add_annotation(0, spec);
+  ASSERT_TRUE(id) << id.error().message;
+  auto plain = doc->annotations(0);
+  ASSERT_TRUE(plain);
+  ASSERT_NE(find_id(*plain, *id), nullptr);
+  EXPECT_TRUE(find_id(*plain, *id)->marked_text.empty()) << "요청하지 않으면 읽지 않는다";
+  auto with_text = doc->annotations(0, true);
+  ASSERT_TRUE(with_text);
+  const AnnotationInfo* a = find_id(*with_text, *id);
+  ASSERT_NE(a, nullptr);
+  std::string expected;
+  for (std::size_t i = 0; i < 4; ++i) view::append_utf8(expected, text->chars[i].code);
+  while (!expected.empty() && expected.back() == ' ') expected.pop_back();
+  EXPECT_FALSE(a->marked_text.empty());
+  EXPECT_EQ(a->marked_text.substr(0, 3), expected.substr(0, 3)) << a->marked_text;
+  // 마크업이 아닌 주석은 비어 있다
+  auto other = PdfiumDocument::open(testdata("annotations.pdf"));
+  ASSERT_TRUE(other);
+  auto list = other->annotations(0, true);
+  ASSERT_TRUE(list);
+  for (const auto& info : *list)
+    if (info.kind != AnnotationKind::kHighlight) EXPECT_TRUE(info.marked_text.empty());
+}
+
 TEST(Annotations, ExistingAnnotationsAreListedWithKindsAndEditability) {
   auto doc = PdfiumDocument::open(testdata("annotations.pdf"));
   ASSERT_TRUE(doc);

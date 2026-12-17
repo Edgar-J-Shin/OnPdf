@@ -23,6 +23,8 @@ class FontPopup : public QMenu {
   void set_fonts(const QString& default_name, const QStringList& families, bool loading);
   // 지금 글꼴: 패밀리 이름, 빈 문자열 = 기본 글꼴, null = 목록에 없음
   void set_current(const QString& family);
+  // 다음에 열 때 검색칸에 넣을 글 (#334 글꼴 대체 카드의 비슷한 글꼴 찾기)
+  void set_query(const QString& query);
   [[nodiscard]] QLineEdit* search() const noexcept { return search_; }
   [[nodiscard]] QListWidget* list() const noexcept { return list_; }
   [[nodiscard]] QStringList visible_fonts() const;
@@ -43,6 +45,7 @@ class FontPopup : public QMenu {
   QListWidget* list_ = nullptr;
   QLabel* state_ = nullptr;
   QString current_;
+  QString next_query_;
   bool loading_ = false;
 };
 

@@ -47,6 +47,8 @@ class ReplaceTextLineCommand final : public Command {
   bool merge_with(const Command& next) override;
   [[nodiscard]] bool used_fallback() const noexcept { return used_fallback_; }
   [[nodiscard]] std::string fallback_family() const;  // 안내용 (#73). 구간 수정은 쓴 글꼴들
+  // 원래 글꼴에 없어 대체한 글자 (#334 글꼴 대체 카드, UTF-8). 글꼴을 골랐으면 쓰지 않는다
+  [[nodiscard]] const std::string& missing_text() const noexcept { return missing_text_; }
   // 사용자가 고른 글꼴이다 — 대체가 아니다 (#331)
   [[nodiscard]] bool font_chosen() const noexcept { return new_face_ != nullptr; }
   [[nodiscard]] int run_count() const noexcept { return run_count_; }  // 넣은 구간 수 (#239)
@@ -71,6 +73,7 @@ class ReplaceTextLineCommand final : public Command {
   engine::DocumentStateId before_ = 0;
   bool executed_ = false;
   bool used_fallback_ = false;
+  std::string missing_text_;  // (#334)
   std::string box_;
   std::vector<std::string> ids_;
   std::string previous_utf8_;  // OnPdf 상자 경로: 취소는 이전 글·크기·색으로 다시 교체
@@ -100,6 +103,9 @@ class ReplaceParagraphCommand final : public Command {
   [[nodiscard]] bool used_fallback() const noexcept { return used_fallback_; }
   [[nodiscard]] std::string fallback_family() const;
   [[nodiscard]] bool font_chosen() const noexcept { return restyle_.face != nullptr; }  // (#331)
+  [[nodiscard]] const std::string& missing_text() const noexcept {
+    return missing_text_;
+  }  // (#334)
   [[nodiscard]] const std::string& box() const noexcept { return box_; }
   [[nodiscard]] int page() const noexcept { return page_; }
   [[nodiscard]] int line_count() const noexcept { return line_count_; }
@@ -118,6 +124,7 @@ class ReplaceParagraphCommand final : public Command {
   engine::DocumentStateId before_ = 0;
   bool executed_ = false;
   bool used_fallback_ = false;
+  std::string missing_text_;  // (#334)
   std::vector<int> fallback_runs_;
   std::string box_;
   int line_count_ = 0;

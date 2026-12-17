@@ -28,6 +28,63 @@
     </message>
 </context>
 <context>
+    <name>onpdf::app::AnnotationCards</name>
+    <message>
+        <source>%1 · p.%2</source>
+        <translation>%1 · %2쪽</translation>
+    </message>
+    <message>
+        <source>All</source>
+        <translation>전체</translation>
+    </message>
+    <message>
+        <source>Highlights</source>
+        <translation>형광펜</translation>
+    </message>
+    <message>
+        <source>Notes</source>
+        <translation>메모</translation>
+    </message>
+    <message>
+        <source>Mine</source>
+        <translation>내 주석</translation>
+    </message>
+    <message>
+        <source>Annotations</source>
+        <translation>주석</translation>
+    </message>
+    <message>
+        <source>Annotations by %1</source>
+        <translation>%1 님이 단 주석</translation>
+    </message>
+    <message>
+        <source>Set your author name in Settings &gt; Editing to use this</source>
+        <translation>설정 &gt; 편집에서 작성자 이름을 정하면 쓸 수 있습니다</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n annotation(s)</source>
+        <translation>
+            <numerusform>주석 %n개</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Open a document to see its annotations.</source>
+        <translation>문서를 열면 주석이 보입니다.</translation>
+    </message>
+    <message>
+        <source>Reading annotations...</source>
+        <translation>주석을 읽는 중...</translation>
+    </message>
+    <message>
+        <source>This document has no annotations.</source>
+        <translation>이 문서에는 주석이 없습니다.</translation>
+    </message>
+    <message>
+        <source>No annotations match this filter.</source>
+        <translation>이 필터에 맞는 주석이 없습니다.</translation>
+    </message>
+</context>
+<context>
     <name>onpdf::app::AnnotationDialog</name>
     <message>
         <source>Note</source>
@@ -896,6 +953,74 @@ The font was not changed.</source>
         <translation>이미지를 저장했습니다: %1</translation>
     </message>
     <message>
+        <source>Show annotations or the selection&apos;s properties on the right</source>
+        <translation>오른쪽에 주석 목록이나 고른 대상의 속성을 보입니다</translation>
+    </message>
+    <message>
+        <source>The View and Pages tabs have no right panel</source>
+        <translation>보기·페이지 탭에는 오른쪽 패널이 없습니다</translation>
+    </message>
+    <message>
+        <source>%1 · p.%2</source>
+        <translation>%1 · %2쪽</translation>
+    </message>
+    <message>
+        <source>Password protected</source>
+        <translation>암호 보호</translation>
+    </message>
+    <message>
+        <source>Encrypted</source>
+        <translation>암호화됨</translation>
+    </message>
+    <message>
+        <source>printing not allowed</source>
+        <translation>인쇄 금지</translation>
+    </message>
+    <message>
+        <source>copying not allowed</source>
+        <translation>복사 금지</translation>
+    </message>
+    <message>
+        <source>editing restricted</source>
+        <translation>편집 제한</translation>
+    </message>
+    <message>
+        <source>not embedded</source>
+        <translation>임베딩 안 됨</translation>
+    </message>
+    <message>
+        <source>embedded, subset</source>
+        <translation>임베디드, 서브셋</translation>
+    </message>
+    <message>
+        <source>embedded</source>
+        <translation>임베디드</translation>
+    </message>
+    <message>
+        <source>Mixed colors</source>
+        <translation>여러 색</translation>
+    </message>
+    <message>
+        <source>Left aligned</source>
+        <translation>왼쪽 정렬</translation>
+    </message>
+    <message>
+        <source>Centered</source>
+        <translation>가운데 정렬</translation>
+    </message>
+    <message>
+        <source>Right aligned</source>
+        <translation>오른쪽 정렬</translation>
+    </message>
+    <message>
+        <source>Justified</source>
+        <translation>양쪽 정렬</translation>
+    </message>
+    <message>
+        <source>%1 · Reflow on</source>
+        <translation>%1 · 줄바꿈 재배치 켜짐</translation>
+    </message>
+    <message>
         <source>A document must have at least one page</source>
         <translation>문서에는 적어도 한 쪽이 있어야 합니다</translation>
     </message>
@@ -1715,6 +1840,16 @@ No files were created.</source>
         <source>Change Image Order</source>
         <translation>이미지 순서 변경</translation>
     </message>
+    <message numerus="yes">
+        <source>Font substituted: %n character(s)</source>
+        <translation>
+            <numerusform>글꼴 대체 %n글자</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Show details on the right</source>
+        <translation>오른쪽에서 자세히 보기</translation>
+    </message>
     <message>
         <source>Er&amp;aser</source>
         <translation>지우개(&amp;A)</translation>
@@ -2504,10 +2639,6 @@ Save a repaired copy? The original file is not changed.</source>
         <translation>속성 패널(&amp;R)</translation>
     </message>
     <message>
-        <source>Show the selected annotation&apos;s details on the right</source>
-        <translation>고른 주석의 정보를 오른쪽에 보입니다</translation>
-    </message>
-    <message>
         <source>Edit Note...</source>
         <translation>메모 수정...</translation>
     </message>
@@ -3007,12 +3138,64 @@ The current file was not changed.</source>
 <context>
     <name>onpdf::app::PropertiesPanel</name>
     <message>
-        <source>Properties</source>
-        <translation>속성</translation>
+        <source>Bitmap</source>
+        <translation>비트맵</translation>
     </message>
     <message>
-        <source>Select an annotation to see its properties.</source>
-        <translation>주석을 고르면 여기에 속성이 보입니다.</translation>
+        <source>Just now</source>
+        <translation>방금</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n min ago</source>
+        <translation>
+            <numerusform>%n분 전</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n hour(s) ago</source>
+        <translation>
+            <numerusform>%n시간 전</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Yesterday</source>
+        <translation>어제</translation>
+    </message>
+    <message>
+        <source>Font</source>
+        <translation>글꼴</translation>
+    </message>
+    <message>
+        <source>Size</source>
+        <translation>크기</translation>
+    </message>
+    <message>
+        <source>Color</source>
+        <translation>색</translation>
+    </message>
+    <message>
+        <source>Paragraph</source>
+        <translation>문단</translation>
+    </message>
+    <message>
+        <source>Keep aspect ratio</source>
+        <translation>비율 유지</translation>
+    </message>
+    <message>
+        <source>This image was in the original document, so it can&apos;t be moved or resized.</source>
+        <translation>원래 문서에 있던 이미지라 옮기거나 크기를 바꿀 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>Position</source>
+        <translation>위치</translation>
+    </message>
+    <message>
+        <source>Resolution</source>
+        <translation>해상도</translation>
+    </message>
+    <message>
+        <source>Format</source>
+        <translation>형식</translation>
     </message>
     <message>
         <source>Author</source>
@@ -3027,8 +3210,120 @@ The current file was not changed.</source>
         <translation>내용</translation>
     </message>
     <message>
+        <source>Open a document to see its details.</source>
+        <translation>문서를 열면 정보가 보입니다.</translation>
+    </message>
+    <message>
+        <source>Find Similar Font</source>
+        <translation>비슷한 글꼴 찾기</translation>
+    </message>
+    <message>
+        <source>Ignore</source>
+        <translation>무시</translation>
+    </message>
+    <message>
+        <source>Recent Edits</source>
+        <translation>최근 실행</translation>
+    </message>
+    <message>
+        <source>Text Properties</source>
+        <translation>텍스트 속성</translation>
+    </message>
+    <message>
+        <source>Image Properties</source>
+        <translation>이미지 속성</translation>
+    </message>
+    <message>
+        <source>Annotation Properties</source>
+        <translation>주석 속성</translation>
+    </message>
+    <message>
+        <source>Document Info</source>
+        <translation>문서 정보</translation>
+    </message>
+    <message>
         <source>Page %1</source>
         <translation>%1쪽</translation>
+    </message>
+    <message>
+        <source>File</source>
+        <translation>파일</translation>
+    </message>
+    <message>
+        <source>Pages</source>
+        <translation>쪽 수</translation>
+    </message>
+    <message>
+        <source>Page size</source>
+        <translation>쪽 크기</translation>
+    </message>
+    <message>
+        <source>%1 × %2 mm · %3</source>
+        <translation>%1 × %2 mm · %3</translation>
+    </message>
+    <message>
+        <source>landscape</source>
+        <translation>가로</translation>
+    </message>
+    <message>
+        <source>portrait</source>
+        <translation>세로</translation>
+    </message>
+    <message>
+        <source>PDF version</source>
+        <translation>PDF 버전</translation>
+    </message>
+    <message>
+        <source>Title</source>
+        <translation>제목</translation>
+    </message>
+    <message>
+        <source>Subject</source>
+        <translation>주제</translation>
+    </message>
+    <message>
+        <source>Created with</source>
+        <translation>만든 프로그램</translation>
+    </message>
+    <message>
+        <source>PDF producer</source>
+        <translation>PDF 생성기</translation>
+    </message>
+    <message>
+        <source>Security</source>
+        <translation>보안</translation>
+    </message>
+    <message>
+        <source>Signatures</source>
+        <translation>서명</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n signature(s)</source>
+        <translation>
+            <numerusform>서명 %n개</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Some characters are not in the font embedded in the document, so %1 was used instead. They may look slightly different.</source>
+        <translation>일부 글자가 문서에 포함된 글꼴에 없어 %1(으)로 대체됐습니다. 모양이 조금 달라 보일 수 있어요.</translation>
+    </message>
+    <message numerus="yes">
+        <source>%1: %n character(s) not in the font embedded in the document, so %2 was used instead. They may look slightly different.</source>
+        <translation>
+            <numerusform>%1 %n글자는 문서에 포함된 글꼴에 없어 %2(으)로 대체됐습니다. 모양이 조금 달라 보일 수 있어요.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Font substituted</source>
+        <translation>⚠ 글꼴 대체 알림</translation>
+    </message>
+    <message>
+        <source>No edits yet</source>
+        <translation>아직 편집하지 않았습니다</translation>
+    </message>
+    <message>
+        <source>Go to page %1</source>
+        <translation>%1쪽으로 이동</translation>
     </message>
 </context>
 <context>

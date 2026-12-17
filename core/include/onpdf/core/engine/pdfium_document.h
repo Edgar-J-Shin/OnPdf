@@ -1,6 +1,7 @@
 #pragma once
 
 #include "onpdf/core/bitmap.h"
+#include "onpdf/core/engine/document_metadata.h"
 #include "onpdf/core/engine/document_security.h"
 #include "onpdf/core/engine/editable_document.h"
 #include "onpdf/core/engine/form.h"
@@ -78,6 +79,10 @@ class PdfiumDocument final : public EditableDocument {
   void drop_snapshot(SnapshotId id) noexcept override;
   // ---- 주석 (EditableDocument) ----
   [[nodiscard]] Result<std::vector<AnnotationInfo>> annotations(int page_index) const override;
+  // with_text 면 마크업 주석이 덮은 글도 (#334 주석 카드). 마크업이 없는 쪽은 텍스트 쪽을 열지
+  // 않는다
+  [[nodiscard]] Result<std::vector<AnnotationInfo>> annotations(int page_index,
+                                                                bool with_text) const;
   [[nodiscard]] Result<std::string> add_annotation(int page_index,
                                                    const AnnotationSpec& spec) override;
   [[nodiscard]] Result<AnnotationSnapshot> snapshot_annotation(int page_index,
@@ -222,6 +227,8 @@ class PdfiumDocument final : public EditableDocument {
   // 현재 보안 (#181): 암호화·R·소유자 권한으로 열었는지·문서의 사용자 권한·열기 암호 필요 여부
   // (암호화된 문서면 빈 암호로 한 번 더 열어 본다)
   [[nodiscard]] SecurityInfo security_info() const;
+  // 문서 정보 사전과 PDF 판 (#334). 읽지 못한 값은 비워 둔다
+  [[nodiscard]] DocumentMetadata metadata() const;
   // 열 때 쓴 암호 (저장 검증에서 같은 암호로 다시 열기 위해)
   [[nodiscard]] const std::string& password() const noexcept { return password_; }
   // 열 때 읽은 원본 바이트 (증분 저장 검증: 새 파일 앞부분과 같아야 한다)

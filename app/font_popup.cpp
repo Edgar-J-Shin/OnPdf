@@ -7,6 +7,7 @@
 #include <QListWidget>
 #include <QVBoxLayout>
 #include <QWidgetAction>
+#include <utility>
 
 namespace onpdf::app {
 namespace {
@@ -146,10 +147,16 @@ bool FontPopup::eventFilter(QObject* watched, QEvent* event) {
   return QMenu::eventFilter(watched, event);
 }
 
+void FontPopup::set_query(const QString& query) {
+  next_query_ = query;
+}
+
 void FontPopup::showEvent(QShowEvent* event) {
   QMenu::showEvent(event);
-  search_->clear();
-  apply_filter({});
+  // 미리 넣은 검색어 (#334 비슷한 글꼴 찾기)는 이번 한 번만
+  const QString query = std::exchange(next_query_, QString());
+  search_->setText(query);
+  apply_filter(query);
   search_->setFocus(Qt::PopupFocusReason);
 }
 

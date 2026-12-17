@@ -427,7 +427,8 @@ struct ShellMetrics {
   int palette_width = 640, palette_height = 394, palette_input_height = 54;
   int palette_row_icon = 28, palette_row_pad = 12, palette_row_pad_y = 7, palette_list_pad = 8;
   int palette_footer_height = 36;
-  int focus_ring = 2;  // 시안: 키보드 포커스 2px 파란 테두리
+  int right_panel_width = 272;  // 오른쪽 자리 (#334, 시안 272px — 분할기로 200~400)
+  int focus_ring = 2;           // 시안: 키보드 포커스 2px 파란 테두리
   int focus_gap = 1;
 };
 

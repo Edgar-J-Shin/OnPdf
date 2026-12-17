@@ -127,8 +127,9 @@ struct TextObjectInfo {
   int index = -1;         // 쪽 객체 순서 (z 순서)
   bool original_font =
       false;  // 기존 줄을 원본 글꼴로 고친 객체 (마크 ofont, #65) — 재수정도 원본 글꼴 경로로
-  std::string font_name;  // 객체 글꼴의 BaseFont (서브셋 태그 제거) — 재수정 때 같은 계열의 대체
-                          // 글꼴을 고른다 (#73)
+  std::string font_name;     // 객체 글꼴의 BaseFont (서브셋 태그 제거) — 재수정 때 같은 계열의 대체
+  bool font_subset = false;  // BaseFont 에 서브셋 태그가 있다 (#334 속성 패널)
+                             // 글꼴을 고른다 (#73)
   double letter_spacing = 0.0;  // 마크 "ls": 원 줄 자간(pt) (#77)
   int run = -1;  // 마크 "run": 서식 구간을 지켜 고친 줄의 구간 순서 (#239). -1 = 구간 없음
   ParagraphAlign align = ParagraphAlign::kLeft;  // 마크 "align" (첫 줄 객체에만)

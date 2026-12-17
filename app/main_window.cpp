@@ -22,7 +22,9 @@
 #include "onpdf/edit/text_layout.h"
 #include "onpdf/edit/text_line_commands.h"
 
+#include "annotation_cards.h"
 #include "annotation_dialog.h"
+#include "annotation_index.h"
 #include "annotation_panel.h"
 #include "backup_store.h"
 #include "command_palette.h"
@@ -47,6 +49,7 @@
 #include "qt_image.h"
 #include "recent_commands.h"
 #include "redaction_dialog.h"
+#include "right_panel.h"
 #include "search_panel.h"
 #include "selection_toolbar.h"
 #include "settings_dialog.h"
@@ -176,6 +179,8 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   sidebar_->add_panel(outline_panel_, tr("Contents"), QStringLiteral("panel_tab_contents"));
   // 주석 목록 (UX 개선 계획 3단계): 탭이 보일 때만 읽는다
   annotation_panel_ = new AnnotationPanel(sidebar_);
+  annotation_index_ = new AnnotationIndex(this);  // 트리·카드 공용 (#334)
+  annotation_panel_->set_index(annotation_index_);
   sidebar_->add_panel(annotation_panel_, tr("Annotations"),
                       QStringLiteral("panel_tab_annotations"));
   search_panel_ = new SearchPanel(sidebar_);
@@ -203,15 +208,27 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   splitter_ = new QSplitter(Qt::Horizontal, this);
   splitter_->addWidget(sidebar_);
   splitter_->addWidget(central);
-  // 속성 패널 (UX 계획 4단계): 문서 오른쪽. 보기 메뉴에서 켠다
-  properties_panel_ = new PropertiesPanel(this);
-  properties_panel_->setMaximumWidth(360);
-  splitter_->addWidget(properties_panel_);
-  properties_panel_->hide();
+  // 오른쪽 자리 (#334): 주석 탭 = 주석 카드, 편집 탭 = 대상별 속성. 탭별로 기억한다
+  right_panel_ = new RightPanel(this);
+  splitter_->addWidget(right_panel_);
+  right_panel_->hide();
+  right_panel_->cards()->set_index(annotation_index_);
+  connect(right_panel_->cards(), &AnnotationCards::annotation_activated, this,
+          &MainWindow::on_annotation_listed);
+  PropertiesPanel* properties = right_panel_->properties();
+  connect(properties, &PropertiesPanel::image_rect_edited, this, &MainWindow::on_image_rect_edited);
+  connect(properties, &PropertiesPanel::find_similar_font, this, &MainWindow::find_similar_font);
+  connect(properties, &PropertiesPanel::ignore_font_notice, this, [this] {
+    if (font_notice_) font_notice_ignored_.insert(font_notice_->box);
+    show_font_notice(std::nullopt);
+  });
+  connect(properties, &PropertiesPanel::recent_activated, this, [this](int page) {
+    if (view_->has_document() && page >= 0 && page < view_->page_count()) view_->go_to_page(page);
+  });
   splitter_->setChildrenCollapsible(false);
   splitter_->setStretchFactor(0, 0);
   splitter_->setStretchFactor(1, 1);
-  splitter_->setSizes({200, 700});
+  splitter_->setSizes({200, 700, design::current().shell_metrics.right_panel_width});
   // 셸 (#323): 상단 바 → 도구 줄(build_annotation_ui 가 끼운다) → 분할
   shell_root_ = new QWidget(this);
   shell_root_->setObjectName(QStringLiteral("shell_root"));
@@ -246,6 +263,8 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   font_notice_label_ = new QLabel(this);
   font_notice_label_->setObjectName(QStringLiteral("font_notice"));
   design::style_notice_banner(*font_notice_label_);
+  font_notice_label_->setCursor(Qt::PointingHandCursor);  // 누르면 오른쪽 자리의 카드 (#334)
+  font_notice_label_->installEventFilter(this);
   font_notice_label_->hide();
   tool_label_ = new QLabel(this);
   tool_label_->setObjectName(QStringLiteral("tool_state"));
@@ -290,6 +309,10 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   connect(search_results_timer_, &QTimer::timeout, this, &MainWindow::refresh_search_results);
   update_view_controls();  // 문서 없음: 배율 동작을 끄고 시작한다
   build_annotation_ui();
+  // 속성 패널 텍스트 칸 = 선택 막대와 같은 동작 (#334). 크기·색 동작은 build_annotation_ui 가
+  // 만든다
+  right_panel_->properties()->set_field_actions(selection_font_action_, selection_size_action_,
+                                                selection_color_action_, align_menu_->menuAction());
   connect(edit_, &EditController::document_changed, this, &MainWindow::on_document_changed);
   connect(view_, &DocumentView::markup_requested, this, &MainWindow::on_markup_requested);
   connect(view_, &DocumentView::note_requested, this, &MainWindow::on_note_requested);
@@ -348,6 +371,7 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   connect(edit_, &EditController::state_changed, this, [this] {
     if (edit_->busy()) set_action(QStringLiteral("edit"));  // (#131)
     update_edit_actions();
+    update_recent_edits();
     update_title();
     announce_line_edit();
     if (annotation_move_reselect_ && !edit_->busy()) {  // (#217)
@@ -719,13 +743,17 @@ void MainWindow::build_menus() {
   reading_mode_action_->setStatusTip(tr("Hide the panels and tools and show only the document"));
   set_hint(reading_mode_action_, reading_mode_action_->statusTip());
   properties_action_ = view->addAction(tr("P&roperties Panel"), this, [this](bool on) {
-    properties_panel_->setVisible(on);
-    settings_->set_properties_panel(on);
-    if (on) update_properties_panel();
+    // 지금 탭의 오른쪽 자리를 켜고 끈다 (#334). 보기·페이지 탭에서는 꺼져 있다
+    if (!RightPanel::has_content(work_tab_)) return;
+    right_visible_[static_cast<int>(work_tab_)] = on;
+    settings_->set_right_panel(QLatin1String(work_tab_ == WorkTab::kAnnotate ? "annotate" : "edit"),
+                               on);
+    apply_right_panel();
   });
   properties_action_->setObjectName(QStringLiteral("properties_panel_toggle"));
   properties_action_->setCheckable(true);
-  properties_action_->setStatusTip(tr("Show the selected annotation's details on the right"));
+  properties_action_->setStatusTip(
+      tr("Show annotations or the selection's properties on the right"));
   set_hint(properties_action_, properties_action_->statusTip());
   page_organizer_action_ =
       view->addAction(tr("&Organize Pages"), this, [this](bool on) { set_page_organizer(on); });
@@ -904,7 +932,7 @@ void MainWindow::on_opened(const QString& path, int page_count) {
     pending_insert_.reset();
     thumbnail_panel_->clear_document();
     page_grid_->clear_document();
-    annotation_panel_->clear_document();
+    annotation_index_->clear_document();
     outline_panel_->set_outline(nullptr);
     view_->clear_document(tr("The document has no pages"));
     page_spin_->setEnabled(false);
@@ -930,7 +958,8 @@ void MainWindow::on_opened(const QString& path, int page_count) {
   update_print_action();
   thumbnail_panel_->set_document(session_.handle(), dispatcher_);
   page_grid_->set_document(session_.handle(), dispatcher_);
-  annotation_panel_->set_document(session_.handle(), dispatcher_);
+  annotation_index_->set_document(session_.handle(), dispatcher_);
+  font_notice_ignored_.clear();
   thumbnail_panel_->set_current_page(std::max(0, view_->current_page()));
   page_grid_->set_current_page(std::max(0, view_->current_page()));
   ++document_generation_;
@@ -1059,7 +1088,9 @@ void MainWindow::update_title() {
     setWindowTitle(design::window_title(QString()));
     design::set_window_document(*this, QString());
     setWindowModified(false);
-    set_font_notice(QString());
+    show_font_notice(std::nullopt);
+    apply_right_panel();
+    update_document_info();
     return;
   }
   // [*] 자리에 수정 표시가 붙는다 (macOS 는 닫기 버튼의 점). 형식은 플랫폼 관례
@@ -1071,6 +1102,12 @@ void MainWindow::update_title() {
                            QDir::toNativeSeparators(session_.path()));
   design::set_window_document(*this, session_.path());
   setWindowModified(document_modified());
+  // 문서를 열었다 (#334): 자리가 기억과 다르거나, 문서 없을 때 꺼 둔 켜고 끄기 동작이 그대로면
+  if (right_panel_ != nullptr &&
+      (right_panel_->isHidden() != !right_visible_[static_cast<int>(work_tab_)] ||
+       (properties_action_ != nullptr &&
+        properties_action_->isEnabled() != (RightPanel::has_content(work_tab_) && !reading_mode_))))
+    apply_right_panel();
 }
 
 void MainWindow::update_save_state() {
@@ -1095,11 +1132,17 @@ QString MainWindow::save_state_text() const {
   return top_bar_->save_state_text();
 }
 
-void MainWindow::set_font_notice(const QString& text) {
+void MainWindow::show_font_notice(const std::optional<FontNotice>& notice) {
+  font_notice_ = notice;
   if (font_notice_label_ == nullptr) return;
+  const int count = notice ? static_cast<int>(notice->missing.toUcs4().size()) : 0;
+  const QString text = !notice     ? QString()
+                       : count > 0 ? tr("Font substituted: %n character(s)", nullptr, count)
+                                   : tr("Font substituted: %1").arg(notice->used_family);
   font_notice_label_->setText(text);
-  font_notice_label_->setToolTip(text);
+  font_notice_label_->setToolTip(notice ? tr("Show details on the right") : QString());
   font_notice_label_->setVisible(!text.isEmpty());
+  right_panel_->properties()->set_font_notice(notice);
 }
 
 QString MainWindow::font_notice_text() const {
@@ -1730,9 +1773,12 @@ void MainWindow::build_annotation_ui() {
     if (const auto annot = view_->selected_annotation())
       on_annotation_edit_requested(view_->selected_annotation_page(), *annot);
   });
-  properties_panel_->set_actions(
+  right_panel_->properties()->set_actions(
       {selection_color_action_, opacity_menu_->menuAction(), width_menu_->menuAction(),
        copy_style_action_, paste_style_action_, edit_note_action_, delete_annotation_action_});
+  right_panel_->cards()->set_actions({selection_color_action_, opacity_menu_->menuAction(),
+                                      width_menu_->menuAction(), edit_note_action_,
+                                      delete_annotation_action_});
   undo_notice_ = new UndoNotice(view_->viewport());
   connect(undo_notice_, &UndoNotice::undo_requested, this, [this] {
     // 안내 뒤에 다른 편집이 있었으면 그것을 되돌리지 않는다
@@ -1840,16 +1886,38 @@ void MainWindow::show_undo_notice(const QString& text,
 }
 
 void MainWindow::update_properties_panel() {
-  if (properties_panel_ == nullptr) return;
+  if (right_panel_ == nullptr) return;
+  PropertiesPanel* panel = right_panel_->properties();
   if (const auto annot = view_->selected_annotation()) {
     selection_color_action_->setIcon(color_icon(annotation_color_));
     edit_note_action_->setEnabled(annotation_edits_allowed_ &&
                                   annot->kind == engine::AnnotationKind::kText);
-    properties_panel_->show_annotation(view_->selected_annotation_page(), *annot);
-  } else {
-    edit_note_action_->setEnabled(false);
-    properties_panel_->clear();
+    panel->show_annotation(view_->selected_annotation_page(), *annot);
+    right_panel_->cards()->set_selected(view_->selected_annotation_page(),
+                                        QString::fromStdString(annot->id));
+    return;
   }
+  edit_note_action_->setEnabled(false);
+  right_panel_->cards()->set_selected(-1, QString());
+  if (const auto target = text_target()) {
+    panel->show_text(text_field_values(*target));
+    return;
+  }
+  if (const auto object = view_->selected_object();
+      object && object->kind == engine::ObjectKind::kImage && session_.has_document() &&
+      object->page >= 0 && object->page < session_.handle().info().page_count) {
+    const engine::PageSize size =
+        session_.handle().info().page_sizes[static_cast<std::size_t>(object->page)];
+    panel->show_image({object->bbox,
+                       {size.width, size.height},
+                       object->pixel_width,
+                       object->pixel_height,
+                       object->filter,
+                       view_->selected_object_locked() || !content_edits_allowed_});
+    return;
+  }
+  update_document_info();
+  panel->show_document();
 }
 
 void MainWindow::update_selection_toolbar() {
@@ -2440,12 +2508,17 @@ void MainWindow::on_text_box_selected(bool has, const DocumentView::SelectedText
   update_property_buttons();
   if (!has) {
     if (selection_status_shown_) show_transient(QString());
-    set_font_notice(QString());  // 고친 상자에서 벗어났다
+    show_font_notice(std::nullopt);  // 고친 상자에서 벗어났다
     return;
   }
   if (box.kind == engine::ObjectKind::kText && !is_bundled_font(box.font_name))
     ensure_font_catalog();  // 서식을 바꿀 때 같은 글꼴을 찾는다 (#331)
-  if (!pending_font_notice_.isEmpty()) set_font_notice(std::exchange(pending_font_notice_, {}));
+  if (pending_font_notice_ && pending_font_notice_->box == box.box &&
+      !font_notice_ignored_.contains(box.box)) {
+    show_font_notice(std::exchange(pending_font_notice_, std::nullopt));
+  } else if (font_notice_ && font_notice_->box != box.box) {
+    show_font_notice(std::nullopt);  // 다른 상자
+  }
   if (!pending_line_notice_.isEmpty()) {  // 줄 수정 뒤 새 상자 선택: 선택 문구 대신 안내 (#65)
     statusBar()->showMessage(std::exchange(pending_line_notice_, QString()), 6000);
     selection_status_shown_ = true;
@@ -2962,6 +3035,13 @@ bool MainWindow::run_line_replace(int page, const std::string& line_id, std::opt
   auto command = std::make_shared<edit::ReplaceTextLineCommand>(
       page, line_id, utf8, size, color, std::move(fallback_face), std::move(run_faces));
   if (new_face != nullptr) command->set_new_face(std::move(new_face));
+  pending_original_family_.clear();  // 글꼴 대체 카드의 검색어 (#334)
+  if (const auto* lines = view_->text_lines(page))
+    for (const engine::TextLineInfo& line : *lines)
+      if (line.id == line_id) pending_original_family_ = font_family_of(line.font_name);
+  if (pending_original_family_.isEmpty())
+    if (const auto box = view_->selected_text_box(); box && box->page == page)
+      pending_original_family_ = font_family_of(box->font_name);
   pending_line_edit_ = command;
   if (!edit_->run(command)) {
     pending_line_edit_.reset();
@@ -3041,7 +3121,7 @@ void MainWindow::announce_line_edit() {
     if (para->font_chosen()) {  // 대체가 아니라 고른 글꼴이다 (#331)
       pending_line_notice_ =
           tr("Changed the font to %1").arg(QString::fromStdString(para->fallback_family()));
-      pending_font_notice_.clear();
+      pending_font_notice_.reset();
       return;
     }
     pending_line_notice_ = para->used_fallback()
@@ -3050,10 +3130,11 @@ void MainWindow::announce_line_edit() {
                                : QString();
     // 임시 문구와 달리 그 상자를 고르고 있는 동안 상태 막대에 남는다 (UX 계획 5번). 새로 고침이
     // 선택을 한 번 풀므로 다시 선택될 때(on_text_box_selected) 보인다
-    pending_font_notice_ = para->used_fallback()
-                               ? tr("Font substituted: %1")
-                                     .arg(QString::fromStdString(para->fallback_family()))
-                               : QString();
+    pending_font_notice_.reset();
+    if (para->used_fallback())
+      pending_font_notice_ =
+          FontNotice{para->page(), para->box(), QString::fromStdString(para->missing_text()),
+                     pending_original_family_, QString::fromStdString(para->fallback_family())};
     return;
   }
   auto* replace = dynamic_cast<edit::ReplaceTextLineCommand*>(command.get());
@@ -3068,17 +3149,18 @@ void MainWindow::announce_line_edit() {
   if (replace->font_chosen()) {  // (#331)
     pending_line_notice_ =
         tr("Changed the font to %1").arg(QString::fromStdString(replace->fallback_family()));
-    pending_font_notice_.clear();
+    pending_font_notice_.reset();
     return;
   }
   pending_line_notice_ = replace->used_fallback()
                              ? tr("Some characters are not in the original font, so %1 was used")
                                    .arg(QString::fromStdString(replace->fallback_family()))
                              : QString();
-  pending_font_notice_ = replace->used_fallback() && !replace->box().empty()
-                             ? tr("Font substituted: %1")
-                                   .arg(QString::fromStdString(replace->fallback_family()))
-                             : QString();
+  pending_font_notice_.reset();
+  if (replace->used_fallback() && !replace->box().empty())
+    pending_font_notice_ =
+        FontNotice{replace->page(), replace->box(), QString::fromStdString(replace->missing_text()),
+                   pending_original_family_, QString::fromStdString(replace->fallback_family())};
   if (replace->box().empty() && !pending_line_notice_.isEmpty())
     show_transient(std::exchange(pending_line_notice_, QString()));
 }
@@ -3116,6 +3198,7 @@ bool MainWindow::run_paragraph_replace(int page, const std::string& id, std::opt
       restyle);
   pending_paragraph_ =
       PendingParagraph{page, id, text, size, color, runs, probe, std::move(restyle)};
+  pending_original_family_ = runs.empty() ? QString() : font_family_of(runs.front().font_name);
   pending_line_edit_ = command;
   if (!edit_->run(command)) {
     pending_paragraph_.reset();
@@ -3311,6 +3394,7 @@ void MainWindow::set_work_tab(WorkTab tab) {
   if (top_bar_ != nullptr) top_bar_->set_current_tab(tab);
   // 2단계 (#326): 탭별 왼쪽 패널·상태 바 묶음·보기 플로팅 바
   if (tab != WorkTab::kPages && !reading_mode_) apply_panel_state(tab);
+  apply_right_panel();  // (#334)
   if (status_strip_ != nullptr) status_strip_->set_work_tab(tab);
   update_page_selection_status();
   place_view_bar();
@@ -3392,11 +3476,11 @@ void MainWindow::set_reading_mode(bool on) {
     set_work_tab(WorkTab::kView);
     reading_mode_ = true;  // 이 뒤로 패널 변화는 기억하지 않는다
     show_sidebar(false);
-    properties_panel_->hide();
+    apply_right_panel();
   } else {
     reading_mode_ = false;
     set_work_tab(reading_return_tab_);  // 그 탭의 패널 기억대로 돌아온다
-    properties_panel_->setVisible(properties_action_ != nullptr && properties_action_->isChecked());
+    apply_right_panel();
   }
   update_selection_toolbar();
   place_view_bar();
@@ -4382,7 +4466,7 @@ void MainWindow::on_document_changed(const onpdf::engine::ChangeSet& change) {
     if (had_marks) show_transient(tr("Redaction marks were cleared because pages changed"));
     thumbnail_panel_->reset_pages(std::max(0, view_->current_page()));
     page_grid_->reset_pages(std::max(0, view_->current_page()));
-    annotation_panel_->reset_pages();
+    annotation_index_->reset_pages();
     page_grid_->select_pages(change.selected_pages);
     thumbnail_panel_->select_pages(
         change.selected_pages);    // 옮긴·넣은·되살린 쪽을 다시 선택해 연속 조작이 이어진다
@@ -4392,7 +4476,7 @@ void MainWindow::on_document_changed(const onpdf::engine::ChangeSet& change) {
     view_->invalidate_pages(change.pages, !change.new_sizes.empty());
     thumbnail_panel_->invalidate_pages(change.pages, !change.new_sizes.empty());
     page_grid_->invalidate_pages(change.pages, !change.new_sizes.empty());
-    annotation_panel_->invalidate_pages(change.pages);
+    annotation_index_->invalidate_pages(change.pages);
     // 쪽 회전: 표시의 쪽 포인트 좌표가 더는 맞지 않는다 (#207)
     if (!change.new_sizes.empty() && view_->remove_redaction_marks_on(change.pages))
       show_transient(tr("Redaction marks on the rotated pages were cleared"));
@@ -5699,6 +5783,9 @@ void MainWindow::on_link_hovered(const QString& target) {
 }
 
 void MainWindow::on_current_page_changed(int page) {
+  if (right_panel_ != nullptr && right_panel_->isVisible() &&
+      right_panel_->properties()->page() == PropertiesPanel::Page::kDocument)
+    update_document_info();  // 현재 쪽 크기 (#334)
   if (page >= 0 && page_spin_->value() != page + 1) {
     const QSignalBlocker blocker(page_spin_);
     page_spin_->setValue(page + 1);
@@ -5787,6 +5874,13 @@ void MainWindow::show_more_menu(const QPoint& global_pos) {
 }
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+  // 상태 바의 글꼴 대체 칩을 누르면 편집 탭 오른쪽 자리의 카드를 연다 (#334)
+  if (watched == font_notice_label_ && event->type() == QEvent::MouseButtonRelease) {
+    if (work_tab_ != WorkTab::kEdit) set_work_tab(WorkTab::kEdit);
+    if (!right_visible_[static_cast<int>(WorkTab::kEdit)] && properties_action_->isEnabled())
+      properties_action_->trigger();
+    return true;
+  }
   // 보기 플로팅 바는 viewport 크기를 따라간다 (#326)
   if (view_ != nullptr && watched == view_->viewport() &&
       (event->type() == QEvent::Resize || event->type() == QEvent::Show)) {
@@ -5867,6 +5961,7 @@ void MainWindow::apply_settings() {
                                        ? design::ThemePreference::kDark
                                        : design::ThemePreference::kSystem);
   }
+  right_panel_->cards()->set_author(settings_->author());  // "내 주석" 기준 (#334)
   // 편집 기본값 — 값이 같으면 건드리지 않는다 (툴바 setter 가 설정에 쓴 뒤 돌아오는 changed)
   bool properties_changed = false;
   if (const double w = settings_->border_width(); w != shape_border_width_) {
@@ -5991,9 +6086,10 @@ void MainWindow::restore_window_state() {
   if (dark_paper_action_ != nullptr) dark_paper_action_->setChecked(dark);
   view_->set_two_page(two_page);
   view_->set_dark_paper(dark);
-  const bool properties = settings_->properties_panel();
-  if (properties_action_ != nullptr) properties_action_->setChecked(properties);
-  properties_panel_->setVisible(properties);
+  right_visible_[static_cast<int>(WorkTab::kAnnotate)] =
+      settings_->right_panel(QStringLiteral("annotate"));
+  right_visible_[static_cast<int>(WorkTab::kEdit)] = settings_->right_panel(QStringLiteral("edit"));
+
   // 작업 탭 (#323): 마지막 탭. 페이지 탭은 문서가 있어야 하므로 보기로 시작한다
   const QString tab = settings_->work_tab();
   set_work_tab(tab == QLatin1String("annotate") ? WorkTab::kAnnotate
