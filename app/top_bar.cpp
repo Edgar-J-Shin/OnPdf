@@ -220,7 +220,8 @@ int TopBar::right_width(int level, int search_width) const {
   int w = search_width;
   if (has_document_ && !chip_->text().isEmpty()) w += chip_->width_for(level >= 1) + gap;
   if (has_document_) w += gap + save_->sizeHint().width();
-  if (!has_document_) w += gap + settings_->sizeHint().width();
+  // "설정" 은 가장 접힌 단계(2)에서 숨긴다 — 창 최소 폭을 밀어내지 않게 (메뉴 > 환경설정)
+  if (!has_document_ && level < 2) w += gap + settings_->sizeHint().width();
   if (compact_menu_) w += gap + menu_->sizeHint().width();
   return w;
 }
@@ -279,11 +280,12 @@ void TopBar::arrange() {
     x -= save_->sizeHint().width();
     place(save_, x, save_->sizeHint().width());
     x -= gap;
-  } else {
+  } else if (level < 2) {
     x -= settings_->sizeHint().width();
     place(settings_, x, settings_->sizeHint().width());
     x -= gap;
   }
+  settings_->setVisible(!has_document_ && level < 2);
   x -= search_w;
   place(search_, x, search_w);
   if (has_document_ && !chip_->text().isEmpty()) {
@@ -313,7 +315,6 @@ void TopBar::update_visibility() {
   title_->setVisible(has_document_);
   chip_->setVisible(has_document_ && !chip_->text().isEmpty());
   save_->setVisible(has_document_);
-  settings_->setVisible(!has_document_);
   menu_->setVisible(compact_menu_);
   updateGeometry();
   arrange();

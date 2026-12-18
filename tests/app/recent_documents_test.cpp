@@ -18,6 +18,7 @@
 #include "ui_dispatcher.h"
 #include <QDialog>
 #include <QFile>
+#include <QFileInfo>
 #include <QImage>
 #include <QListView>
 #include <QPainter>
@@ -34,8 +35,13 @@ using onpdf::test::spin_until;
 using onpdf::test::testdata;
 using onpdf::test::when_dialog;
 
+// Settings 는 Qt 형식 절대 경로("C:/…")로 저장한다 — 비교도 같은 형식으로
+QString qt_path(const std::filesystem::path& p) {
+  return QFileInfo(QString::fromStdString(onpdf::path_to_utf8(p))).absoluteFilePath();
+}
+
 QString touch(const std::filesystem::path& dir, const char* name) {
-  const QString path = QString::fromStdString(onpdf::path_to_utf8(dir / name));
+  const QString path = qt_path(dir / name);
   QFile file(path);
   if (!file.open(QIODevice::WriteOnly)) return path;
   file.write("%PDF-1.4\n");
@@ -126,6 +132,8 @@ TEST(RecentDocumentsTest, ThumbnailCacheSavesLoadsRemovesAndPrunes) {
 
 TEST(RecentDocumentsTest, TimeTextIsRelativeAndLocalized) {
   const QDateTime now(QDate(2026, 12, 18), QTime(15, 30));
+  const QLocale saved;
+  QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));  // CI 러너처럼
   EXPECT_EQ(recent_time_text(now.addSecs(-20), now), QStringLiteral("방금"));
   EXPECT_TRUE(recent_time_text(QDateTime(QDate(2026, 12, 18), QTime(9, 5)), now)
                   .startsWith(QStringLiteral("오늘 ")));
@@ -139,6 +147,7 @@ TEST(RecentDocumentsTest, TimeTextIsRelativeAndLocalized) {
   EXPECT_EQ(recent_time_text(QDateTime(), now), QString());
   RecentEntry entry{QStringLiteral("/a.pdf"), QDateTime(QDate(2026, 12, 17), QTime(1, 0)), 1};
   EXPECT_EQ(recent_meta_text(entry, now), QStringLiteral("어제 · 1쪽"));
+  QLocale::setDefault(saved);
 }
 
 TEST(RecentDocumentsTest, CardPaintsTheThumbnailAndLockPlaceholder) {
@@ -184,7 +193,7 @@ class RecentWindowTest : public ::testing::Test {
   QString copy(const char* name) {
     const auto to = dir_ / name;
     std::filesystem::copy_file(testdata(name), to);
-    return QString::fromStdString(onpdf::path_to_utf8(to));
+    return qt_path(to);
   }
   ScopedTempDir dir_;
   UiDispatcher dispatcher_;
@@ -248,6 +257,18 @@ TEST_F(RecentWindowTest, SettingsButtonOpensPreferences) {
   });
   window->top_bar()->settings_button()->click();
   EXPECT_TRUE(spin_until([&] { return shown; }));
+}
+
+TEST_F(RecentWindowTest, SettingsButtonNeverWidensTheMinimumTopBar) {
+  TopBar bar;
+  bar.resize(1200, 52);
+  bar.show();
+  EXPECT_TRUE(bar.settings_button()->isVisible());
+  // 가장 좁은 폭에서는 숨는다 — 창 최소 폭(Windows 640px 복원)을 밀어내지 않는다
+  bar.resize(bar.minimumSizeHint().width(), 52);
+  EXPECT_FALSE(bar.settings_button()->isVisible());
+  bar.resize(1200, 52);
+  EXPECT_TRUE(bar.settings_button()->isVisible());
 }
 
 }  // namespace

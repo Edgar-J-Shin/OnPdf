@@ -3,6 +3,7 @@
 #include "design/components.h"
 #include "design/theme.h"
 #include "design/tokens.h"
+#include "i18n.h"
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileInfo>
@@ -107,7 +108,9 @@ void paint_thumb(QPainter& p, const QRectF& box, const QImage& thumb, bool locke
 
 QString recent_time_text(const QDateTime& when, const QDateTime& now) {
   if (!when.isValid()) return {};
-  const QLocale locale;
+  // 시스템 로캘이 아니라 앱 화면 언어로 — 영어 화면에 한국 로캘(또는 그 반대)이 섞이지 않게
+  const QLocale locale(current_language() == Language::kKorean ? QLocale::Korean
+                                                               : QLocale::English);
   const qint64 seconds = when.secsTo(now);
   if (seconds >= 0 && seconds < 60) return RecentModel::tr("Just now");
   const QDate day = when.toLocalTime().date();
