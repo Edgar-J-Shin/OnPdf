@@ -84,6 +84,9 @@ StartPage::StartPage(QWidget* parent) : QWidget(parent) {
   outer->addStretch(1);
   auto* column_host = new QWidget(this);
   column_host->setMaximumWidth(kMaxColumnWidth);
+  // 열의 최소 폭(드롭 영역 제목·버튼 줄)이 창 최소 폭을 밀지 않게 — Windows 글꼴에서는 문서 없는
+  // 창이 758px 아래로 줄지 않았다. 아주 좁으면 글이 줄바꿈되거나 잘린다
+  column_host->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
   outer->addWidget(column_host, 100);
   outer->addStretch(1);
   auto* column = new QVBoxLayout(column_host);
@@ -98,6 +101,7 @@ StartPage::StartPage(QWidget* parent) : QWidget(parent) {
   title_ = new QLabel(tr("Drop PDF files here"), drop_zone_);
   title_->setObjectName(QStringLiteral("start_title"));
   title_->setAlignment(Qt::AlignCenter);
+  title_->setWordWrap(true);
   zone->addWidget(title_);
   hint_ = new QLabel(tr("Or start below. No sign-in needed."), drop_zone_);
   hint_->setAlignment(Qt::AlignCenter);

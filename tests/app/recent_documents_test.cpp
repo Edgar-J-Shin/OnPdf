@@ -8,6 +8,7 @@
 
 #include "../test_support.h"
 #include "design/shell_widgets.h"
+#include "design/tokens.h"
 #include "dialog_helpers.h"
 #include "document_view.h"
 #include "main_window.h"
@@ -269,6 +270,18 @@ TEST_F(RecentWindowTest, SettingsButtonNeverWidensTheMinimumTopBar) {
   EXPECT_FALSE(bar.settings_button()->isVisible());
   bar.resize(1200, 52);
   EXPECT_TRUE(bar.settings_button()->isVisible());
+}
+
+TEST_F(RecentWindowTest, StartPageNeverWidensTheMinimumWindow) {
+  // 드롭 영역 제목·버튼 줄은 글꼴에 따라 넓어진다(Windows 에서 문서 없는 창이 758px 아래로 줄지
+  // 않아 640px 창 복원이 깨졌다) — 시작 화면은 바깥 여백 말고는 창 최소 폭에 보태지 않는다
+  auto window = make_window();
+  window->show();
+  onpdf::test::pump_events(50);
+  EXPECT_LE(window->start_page()->minimumSizeHint().width(), 2 * design::space::kXl + 1);
+  window->resize(640, 480);
+  onpdf::test::pump_events(50);
+  EXPECT_EQ(window->width(), 640);
 }
 
 }  // namespace
