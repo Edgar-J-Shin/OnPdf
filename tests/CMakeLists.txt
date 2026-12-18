@@ -37,7 +37,9 @@ onpdf_add_test(onpdf_unit_tests
   unit/rotate_page_test.cpp
   unit/page_ops_test.cpp
   unit/delete_pages_test.cpp
+  unit/duplicate_pages_test.cpp
   unit/move_pages_test.cpp
+  unit/insert_blank_pages_test.cpp
   unit/insert_pages_test.cpp
   unit/annotation_test.cpp
   unit/annotation_commands_test.cpp
@@ -158,6 +160,7 @@ if(ONPDF_BUILD_APP)
     app/image_tool_test.cpp
     app/object_actions_test.cpp
     app/right_panel_test.cpp
+  app/page_tab_test.cpp
     app/form_tool_test.cpp
     app/stall_test.cpp
     app/settings_test.cpp

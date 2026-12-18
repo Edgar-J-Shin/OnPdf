@@ -1,11 +1,14 @@
 #include "thumbnail_panel.h"
 
+#include "onpdf/edit/page_ops.h"
+
 #include "design/theme.h"
 #include "qt_image.h"
 #include "ui_dispatcher.h"
 #include <QAbstractListModel>
 #include <QApplication>
 #include <QContextMenuEvent>
+#include <QDrag>
 #include <QDragMoveEvent>
 #include <QDropEvent>
 #include <QItemSelection>
@@ -14,6 +17,8 @@
 #include <QMimeData>
 #include <QPaintEvent>
 #include <QPainter>
+#include <QPainterPath>
+#include <QPixmap>
 #include <QPointer>
 #include <QScopedValueRollback>
 #include <QScrollBar>
@@ -43,15 +48,22 @@ const char kPagesMime[] = "application/x-onpdf-pages";  // 내부 끌어 놓기:
   return data != nullptr && (data->hasFormat(QString::fromLatin1(kPagesMime)) || data->hasUrls());
 }
 
+// 내부 끌기 데이터의 쪽 번호 (rows 밖은 버린다)
+std::vector<int> dragged_pages(const QMimeData* data, int rows) {
+  std::vector<int> pages;
+  if (data == nullptr || !data->hasFormat(QString::fromLatin1(kPagesMime))) return pages;
+  for (const QByteArray& part : data->data(QString::fromLatin1(kPagesMime)).split(',')) {
+    bool ok = false;
+    const int page = part.toInt(&ok);
+    if (ok && page >= 0 && page < rows) pages.push_back(page);
+  }
+  return pages;
+}
+
 // 놓은 내용을 패널 요청으로 바꾼다: 내부 쪽 끌기는 이동, 파일은 그 자리에 삽입
 void deliver_drop(ThumbnailPanel* panel, const QMimeData* data, int drop_row, int rows) {
   if (data->hasFormat(QString::fromLatin1(kPagesMime))) {
-    std::vector<int> pages;
-    for (const QByteArray& part : data->data(QString::fromLatin1(kPagesMime)).split(',')) {
-      bool ok = false;
-      const int page = part.toInt(&ok);
-      if (ok && page >= 0 && page < rows) pages.push_back(page);
-    }
+    const std::vector<int> pages = dragged_pages(data, rows);
     if (!pages.empty()) panel->request_move(pages, drop_row);
     return;
   }
@@ -64,6 +76,25 @@ void deliver_drop(ThumbnailPanel* panel, const QMimeData* data, int drop_row, in
 }
 
 }  // namespace
+
+QString move_badge_text(const std::vector<int>& pages, int drop_row, int rows) {
+  if (pages.empty() || drop_row < 0 || drop_row > rows) return {};
+  int dest = drop_row;  // 블록을 뺀 뒤의 삽입 자리 (MainWindow::move_pages 와 같다)
+  for (int p : pages) dest -= p < drop_row ? 1 : 0;
+  if (!edit::validate_move(rows, pages, dest)) return {};
+  const std::vector<int> order = edit::simulate_move(rows, pages, dest);
+  bool identity = true;
+  for (std::size_t i = 0; i < order.size(); ++i)
+    identity = identity && order[i] == static_cast<int>(i);
+  if (identity) return {};
+  const int n = static_cast<int>(pages.size());
+  if (drop_row == 0) {
+    return n == 1 ? ThumbnailPanel::tr("p.%1 → before p.1").arg(pages.front() + 1)
+                  : ThumbnailPanel::tr("%n page(s) → before p.1", nullptr, n);
+  }
+  return n == 1 ? ThumbnailPanel::tr("p.%1 → after p.%2").arg(pages.front() + 1).arg(drop_row)
+                : ThumbnailPanel::tr("%n page(s) → after p.%1", nullptr, n).arg(drop_row);
+}
 
 // 행 수만 알려 주는 모델. 그림은 델리게이트가 패널에서 직접 가져온다.
 class ThumbnailModel : public QAbstractListModel {
@@ -172,12 +203,38 @@ class ThumbnailList : public QListView {
       event->ignore();
       return;
     }
+    // 이 목록에서 시작한 끌기만 배지·원래 자리 표시 (다른 창의 쪽 목록 MIME 은 번호가 다르다)
+    if (event->source() == this)
+      panel_->set_dragging_pages(dragged_pages(event->mimeData(), model()->rowCount()));
     set_indicator(panel_->grid_drop_row(event->position().toPoint()));
     event->accept();
   }
   void dragLeaveEvent(QDragLeaveEvent* event) override {
     set_indicator(-1);
     QListView::dragLeaveEvent(event);
+  }
+  // 격자 끌기 그림 (#336): 첫 쪽 썸네일을 4° 기울여 반투명으로. 끝나면 원래 자리 표시를 지운다.
+  // Qt 기본 startDrag 는 Move 로 끝나면 행을 지우려 한다 — 모델은 지우지 않지만 쓰지 않는다
+  void startDrag(Qt::DropActions actions) override {
+    if (!panel_->grid_mode()) {
+      QListView::startDrag(actions);
+      return;
+    }
+    QModelIndexList indexes = selectedIndexes();
+    if (indexes.isEmpty()) return;
+    QMimeData* data = model()->mimeData(indexes);
+    if (data == nullptr) return;
+    std::sort(indexes.begin(), indexes.end(),
+              [](const QModelIndex& a, const QModelIndex& b) { return a.row() < b.row(); });
+    auto* drag = new QDrag(this);
+    drag->setMimeData(data);
+    const QPixmap pixmap = drag_pixmap(indexes.front().row());
+    drag->setPixmap(pixmap);
+    drag->setHotSpot(QPoint(static_cast<int>(pixmap.width() / pixmap.devicePixelRatio() / 2),
+                            static_cast<int>(pixmap.height() / pixmap.devicePixelRatio() / 3)));
+    drag->exec(actions, Qt::MoveAction);
+    panel_->set_dragging_pages({});
+    set_indicator(-1);
   }
   void dropEvent(QDropEvent* event) override {
     if (!panel_->grid_mode()) {
@@ -187,6 +244,7 @@ class ThumbnailList : public QListView {
     const int row =
         indicator_ >= 0 ? indicator_ : panel_->grid_drop_row(event->position().toPoint());
     set_indicator(-1);
+    panel_->set_dragging_pages({});
     if (panel_->editable() && acceptable_drop(event->mimeData()))
       deliver_drop(panel_, event->mimeData(), row, model()->rowCount());
     // 받지 않은 것으로 끝낸다: Qt 가 끌어 온 행을 모델에서 지우지 않게 (모델 dropMimeData 와 같다)
@@ -201,11 +259,56 @@ class ThumbnailList : public QListView {
     if (!panel_->grid_mode() || indicator_ < 0) return;
     const QRect line = panel_->drop_indicator_rect(indicator_);
     if (line.isEmpty()) return;
+    const design::Theme& theme = design::current();
     QPainter painter(viewport());
-    painter.fillRect(line, design::to_qcolor(design::current().colors.ui_accent));
+    painter.fillRect(line, design::to_qcolor(theme.colors.ui_accent));
+    // "N쪽 → M쪽 뒤로" 배지: 선 아래 가운데 (viewport 안으로)
+    const QString text = move_badge_text(panel_->dragging_pages(), indicator_, model()->rowCount());
+    if (text.isEmpty()) return;
+    painter.setRenderHint(QPainter::Antialiasing);
+    QFont badge_font = design::font(design::TextRole::kCaption, font());
+    badge_font.setBold(true);
+    painter.setFont(badge_font);
+    const QFontMetrics metrics(painter.font());
+    const int pad = design::space::kS;
+    const QSize size(metrics.horizontalAdvance(text) + 2 * pad, metrics.height() + pad);
+    QRect badge(QPoint(line.center().x() - size.width() / 2, line.bottom() - size.height() / 2),
+                size);
+    badge.moveLeft(
+        std::clamp(badge.left(), 2, std::max(2, viewport()->width() - size.width() - 2)));
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(design::to_qcolor(theme.colors.ui_accent));
+    painter.drawRoundedRect(badge, size.height() / 2.0, size.height() / 2.0);
+    painter.setPen(design::to_qcolor(theme.colors.on_accent));
+    painter.drawText(badge, Qt::AlignCenter, text);
   }
 
  private:
+  [[nodiscard]] QPixmap drag_pixmap(int page) const {
+    const design::Theme& theme = design::current();
+    const qreal dpr = devicePixelRatioF();
+    const QSize thumb = panel_->thumb_size(page);
+    const QSizeF size(thumb.width() * 0.8, thumb.height() * 0.8);
+    const QRectF bounds = QTransform().rotate(4).mapRect(QRectF(QPointF(), size));
+    QPixmap pixmap((bounds.size() * dpr + QSizeF(4, 4)).toSize());
+    pixmap.setDevicePixelRatio(dpr);
+    pixmap.fill(Qt::transparent);
+    QPainter p(&pixmap);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setRenderHint(QPainter::SmoothPixmapTransform);
+    p.setOpacity(0.85);
+    p.translate(bounds.width() / 2 + 1, bounds.height() / 2 + 1);
+    p.rotate(4);
+    const QRectF box(-size.width() / 2, -size.height() / 2, size.width(), size.height());
+    const QImage image = panel_->thumbnail(page);
+    if (image.isNull())
+      p.fillRect(box, design::to_qcolor(theme.colors.page));
+    else
+      p.drawImage(box, image);
+    p.setPen(QPen(design::to_qcolor(theme.colors.ui_accent), 2));
+    p.drawRect(box);
+    return pixmap;
+  }
   void set_indicator(int row) {
     if (row == indicator_) return;
     indicator_ = row;
@@ -249,25 +352,66 @@ class ThumbnailDelegate : public QStyledItemDelegate {
       painter->drawImage(QRectF(box), image);  // 이전 폭의 썸네일은 늘려 그린다
     }
     const bool current = page == panel_->current_page();
-    if ((option.state & QStyle::State_Selected) != 0) {  // 다중 선택: 연한 강조 배경
-      painter->fillRect(area, design::to_qcolor(theme.colors.ui_accent.with_alpha(60)));
-    }
-    if (current) {  // 현재 쪽: 강조색 3px 링 (Fluent 선택 표시·macOS 미리보기 사이드바와 같은 모양)
-      painter->setPen(QPen(design::to_qcolor(theme.colors.ui_accent), 3));
-      painter->drawRect(box.adjusted(-2, -2, 1, 1));
+    const bool selected = (option.state & QStyle::State_Selected) != 0;
+    const QColor accent = design::to_qcolor(theme.colors.ui_accent);
+    if (panel_->grid_mode()) {
+      // 페이지 탭 격자 (#336, 시안 26:138): 선택 = 강조색 3px 테두리 + 오른쪽 위 체크 배지. 끌고
+      // 있는 쪽은 원래 자리에 점선 + 흐린 칠. 현재 쪽은 번호만 굵게 (선택과 헷갈리지 않게)
+      const auto& dragging = panel_->dragging_pages();
+      if (std::binary_search(dragging.begin(), dragging.end(), page)) {
+        painter->fillRect(box, design::to_qcolor(theme.colors.canvas.with_alpha(200)));
+        QPen dashed(accent, 1, Qt::DashLine);
+        painter->setPen(dashed);
+        painter->drawRect(box.adjusted(0, 0, -1, -1));
+      } else if (selected) {
+        painter->setPen(QPen(accent, 3));
+        painter->drawRect(box.adjusted(-2, -2, 1, 1));
+        paint_check_badge(painter, box, theme);
+      } else {
+        painter->setPen(QPen(design::to_qcolor(theme.colors.divider), 1));
+        painter->drawRect(box.adjusted(0, 0, -1, -1));
+      }
     } else {
-      painter->setPen(QPen(design::to_qcolor(theme.colors.divider), 1));
-      painter->drawRect(box.adjusted(0, 0, -1, -1));
+      if (selected)  // 다중 선택: 연한 강조 배경
+        painter->fillRect(area, design::to_qcolor(theme.colors.ui_accent.with_alpha(60)));
+      if (current) {  // 현재 쪽: 강조색 3px 링 (Fluent 선택 표시·macOS 미리보기 사이드바와 같은
+                      // 모양)
+        painter->setPen(QPen(accent, 3));
+        painter->drawRect(box.adjusted(-2, -2, 1, 1));
+      } else {
+        painter->setPen(QPen(design::to_qcolor(theme.colors.divider), 1));
+        painter->drawRect(box.adjusted(0, 0, -1, -1));
+      }
     }
     const QRect label(area.left(), box.bottom() + 2, area.width(), kLabelHeight);
+    const bool strong = current || (panel_->grid_mode() && selected);
     painter->setFont(design::font(
-        current ? design::TextRole::kBodyStrong : design::TextRole::kCaption, option.font));
-    painter->setPen(option.palette.color(QPalette::Text));
+        strong ? design::TextRole::kBodyStrong : design::TextRole::kCaption, option.font));
+    painter->setPen(panel_->grid_mode() && selected ? accent
+                                                    : option.palette.color(QPalette::Text));
     painter->drawText(label, Qt::AlignHCenter | Qt::AlignVCenter, QString::number(page + 1));
     painter->restore();
   }
 
  private:
+  // 강조색 원 + 체크 (지름 18, 썸네일 오른쪽 위 안쪽)
+  static void paint_check_badge(QPainter* painter, const QRect& box, const design::Theme& theme) {
+    constexpr int kBadge = 18;
+    const QRectF circle(box.right() - kBadge - 5, box.top() + 5, kBadge, kBadge);
+    painter->setRenderHint(QPainter::Antialiasing);
+    painter->setPen(QPen(design::to_qcolor(theme.colors.on_accent), 1.5));
+    painter->setBrush(design::to_qcolor(theme.colors.ui_accent));
+    painter->drawEllipse(circle);
+    QPainterPath check;
+    check.moveTo(circle.left() + kBadge * 0.28, circle.top() + kBadge * 0.52);
+    check.lineTo(circle.left() + kBadge * 0.44, circle.top() + kBadge * 0.68);
+    check.lineTo(circle.left() + kBadge * 0.74, circle.top() + kBadge * 0.34);
+    painter->setPen(QPen(design::to_qcolor(theme.colors.on_accent), 2, Qt::SolidLine, Qt::RoundCap,
+                         Qt::RoundJoin));
+    painter->setBrush(Qt::NoBrush);
+    painter->drawPath(check);
+  }
+
   ThumbnailPanel* panel_;
 };
 
@@ -486,6 +630,35 @@ int ThumbnailPanel::drop_indicator_row() const {
   return static_cast<const ThumbnailList*>(list_)->drop_indicator_row();
 }
 
+void ThumbnailPanel::set_dragging_pages(std::vector<int> pages) {
+  std::sort(pages.begin(), pages.end());
+  if (pages == dragging_) return;
+  dragging_ = std::move(pages);
+  list_->viewport()->update();
+}
+
+int ThumbnailPanel::snap_grid_thumb(int width) {
+  int best = kGridThumbSteps[0];
+  for (int step : kGridThumbSteps)
+    if (std::abs(step - width) < std::abs(best - width)) best = step;
+  return best;
+}
+
+int ThumbnailPanel::step_grid_thumb(int width, int delta) {
+  constexpr int kCount = static_cast<int>(std::size(kGridThumbSteps));
+  int index = 0;
+  for (int i = 0; i < kCount; ++i)
+    if (kGridThumbSteps[i] == snap_grid_thumb(width)) index = i;
+  return kGridThumbSteps[std::clamp(index + delta, 0, kCount - 1)];
+}
+
+void ThumbnailPanel::set_grid_thumb_width(int width) {
+  width = snap_grid_thumb(width);
+  if (width == grid_thumb_) return;
+  grid_thumb_ = width;
+  if (grid_) update_thumb_width(true);
+}
+
 std::vector<int> ThumbnailPanel::selected_pages() const {
   std::vector<int> pages;
   for (const QModelIndex& index : list_->selectionModel()->selectedIndexes())
@@ -560,7 +733,7 @@ QSize ThumbnailPanel::thumb_size(int page) const {
 void ThumbnailPanel::update_thumb_width(bool force) {
   const int available = list_->viewport()->width() - 2 * kSideMargin;
   // 격자는 폭에 맞추지 않고 고정 크기 칸을 줄바꿈한다
-  const int width = grid_ ? kGridThumb : std::clamp(available, kMinThumb, kMaxThumb);
+  const int width = grid_ ? grid_thumb_ : std::clamp(available, kMinThumb, kMaxThumb);
   if (!force && std::abs(width - thumb_width_) < kWidthStep) return;
   const bool changed = width != thumb_width_;
   thumb_width_ = width;

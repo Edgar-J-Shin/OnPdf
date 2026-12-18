@@ -33,6 +33,8 @@ add_library(onpdf_app_lib STATIC
   undo_notice.h undo_notice.cpp
   outline_panel.h outline_panel.cpp
   thumbnail_panel.h thumbnail_panel.cpp
+  page_organizer.h page_organizer.cpp
+  page_toolbar.h page_toolbar.cpp
   print_job.h print_job.cpp
   print_preview_dialog.h print_preview_dialog.cpp
   edit_controller.h edit_controller.cpp

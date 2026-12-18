@@ -10,7 +10,9 @@
 #include "onpdf/edit/add_text_command.h"
 #include "onpdf/edit/annotation_commands.h"
 #include "onpdf/edit/delete_pages.h"
+#include "onpdf/edit/duplicate_pages.h"
 #include "onpdf/edit/form_appearance.h"
+#include "onpdf/edit/insert_blank_pages.h"
 #include "onpdf/edit/insert_pages.h"
 #include "onpdf/edit/move_pages.h"
 #include "onpdf/edit/object_commands.h"
@@ -42,6 +44,8 @@
 #include "image_import.h"
 #include "outline_panel.h"
 #include "page_decorations_dialog.h"
+#include "page_organizer.h"
+#include "page_toolbar.h"
 #include "palette.h"
 #include "password_prep.h"
 #include "print_preview_dialog.h"
@@ -144,25 +148,13 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   start_page_ = new StartPage(central);
   column->addWidget(start_page_, 1);
   view_->hide();
-  // 쪽 정리 화면 (UX 계획 5단계): 문서 보기 자리에 큰 썸네일 격자 + 쪽 도구 모음. 도구 모음의
-  // 동작은 메뉴를 만든 뒤 채운다
-  page_organizer_ = new QWidget(central);
-  page_organizer_->setObjectName(QStringLiteral("page_organizer"));
-  {
-    auto* organizer_column = new QVBoxLayout(page_organizer_);
-    organizer_column->setContentsMargins(0, 0, 0, 0);
-    organizer_column->setSpacing(0);
-    page_toolbar_ = new QToolBar(page_organizer_);
-    page_toolbar_->setObjectName(QStringLiteral("page_toolbar"));
-    page_toolbar_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    page_toolbar_->setIconSize(
-        QSize(design::current().metrics.toolbar_icon, design::current().metrics.toolbar_icon));
-    page_grid_ = new ThumbnailPanel(page_organizer_);
-    page_grid_->setObjectName(QStringLiteral("page_grid"));
-    page_grid_->set_grid_mode(true);
-    organizer_column->addWidget(page_toolbar_);
-    organizer_column->addWidget(page_grid_, 1);
-  }
+  // 페이지 탭 화면 (#336, 쪽 정리 #311): 문서 보기 자리에 제목·다크 쪽 툴바·큰 썸네일 격자·힌트
+  // 줄. 툴바의 동작은 메뉴를 만든 뒤 채운다
+  page_organizer_ = new PageOrganizer(central);
+  page_grid_ = page_organizer_->grid();
+  page_grid_->set_grid_thumb_width(settings_->page_thumb_width());
+  connect(page_organizer_, &PageOrganizer::escape_pressed, this,
+          [this] { set_page_organizer(false); });
   column->addWidget(page_organizer_, 1);
   page_organizer_->hide();
   connect(start_page_, &StartPage::open_requested, this, &MainWindow::on_open_action);
@@ -286,7 +278,8 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   top_bar_->set_save_enabled(save_action_->isEnabled());
   status_strip_ = new StatusStrip(
       {page_spin_, page_total_label_, status_label_, link_label_, font_notice_label_, tool_label_,
-       zoom_out_action_, zoom_in_action_, sidebar_action_, full_screen_action_, compare_action_},
+       zoom_out_action_, zoom_in_action_, sidebar_action_, full_screen_action_, compare_action_,
+       thumb_smaller_action_, thumb_larger_action_},
       this);
   statusBar()->addWidget(status_strip_->left(), 1);
   statusBar()->addPermanentWidget(status_strip_->right());
@@ -301,8 +294,11 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   connect(view_bar_, &ViewControlBar::zoom_requested, this, [this](double zoom) {
     if (view_->has_document()) view_->set_zoom(zoom);
   });
-  connect(page_grid_->list()->selectionModel(), &QItemSelectionModel::selectionChanged, this,
-          [this] { update_page_selection_status(); });
+  connect(
+      page_grid_->list()->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] {
+        update_page_selection_status();
+        page_organizer_->set_selection_count(static_cast<int>(page_grid_->selected_pages().size()));
+      });
   search_results_timer_ = new QTimer(this);
   search_results_timer_->setSingleShot(true);
   search_results_timer_->setInterval(100);
@@ -662,6 +658,19 @@ void MainWindow::build_menus() {
   extract_pages_action_->setStatusTip(tr("Save the selected pages as a new PDF"));
   set_hint(extract_pages_action_, extract_pages_action_->statusTip());
   extract_pages_action_->setEnabled(false);
+  // 쪽 복제·빈 쪽 (#336). 단축키 없음 (⌘D 는 macOS 책갈피)
+  duplicate_pages_action_ =
+      page->addAction(tr("D&uplicate Pages"), this, [this] { duplicate_pages(target_pages()); });
+  name_action(duplicate_pages_action_, "duplicate_pages");
+  set_hint(duplicate_pages_action_, tr("Copy the selected pages and put each copy after its page"));
+  insert_blank_page_action_ = page->addAction(tr("Insert &Blank Page"), this, [this] {
+    const std::vector<int> targets = target_pages();
+    insert_blank_page(targets.empty() ? std::max(0, view_->current_page()) + 1
+                                      : targets.back() + 1);
+  });
+  name_action(insert_blank_page_action_, "insert_blank_page");
+  set_hint(insert_blank_page_action_,
+           tr("Add an empty page the size of the page before it, after the selected pages"));
   page->addSeparator();
   // 쪽 꾸밈 (#260): 쪽 번호·머리말·꼬리말·워터마크
   page_decorations_action_ = page->addAction(tr("Page Numbers, Headers && &Watermark..."), this,
@@ -774,27 +783,22 @@ void MainWindow::build_menus() {
       tr("Show the original file and the current document side by side, page by page"));
   set_hint(compare_action_, compare_action_->statusTip());
   page->insertSeparator(page->actions().value(1));
-  // 쪽 도구 모음: 격자에서 고른 쪽에 적용된다 (target_pages)
+  // 페이지 탭 다크 쪽 툴바 (#336): 격자에서 고른 쪽에 적용된다 (target_pages). 파일 삽입은 "⋯"
   delete_pages_action_->setIcon(design::glyph_icon(design::Glyph::kDelete));
   insert_pages_action_->setIcon(design::glyph_icon(design::Glyph::kAdd));
-  page_toolbar_->addAction(rotate_ccw_action_);
-  page_toolbar_->addAction(rotate_cw_action_);
-  page_toolbar_->addSeparator();
-  page_toolbar_->addAction(delete_pages_action_);
-  page_toolbar_->addAction(insert_pages_action_);
-  page_toolbar_->addAction(extract_pages_action_);
-  page_toolbar_->addSeparator();
-  page_toolbar_->addAction(move_up_action_);
-  page_toolbar_->addAction(move_down_action_);
-  {
-    auto* spacer = new QWidget(page_toolbar_);
-    spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    page_toolbar_->addWidget(spacer);
-  }
-  page_organizer_done_action_ =
-      page_toolbar_->addAction(tr("Done"), this, [this] { set_page_organizer(false); });
-  page_organizer_done_action_->setObjectName(QStringLiteral("page_organizer_done"));
-  page_organizer_done_action_->setStatusTip(tr("Return to the document view"));
+  page_organizer_->toolbar()->set_actions(
+      {rotate_ccw_action_, rotate_cw_action_, duplicate_pages_action_, extract_pages_action_,
+       insert_blank_page_action_, insert_pages_action_, delete_pages_action_});
+  // 격자 썸네일 크기 (#336): 상태 바 −/+ 가 이 동작을 따른다
+  page->addSeparator();
+  thumb_smaller_action_ =
+      page->addAction(tr("Smaller Thumbnails"), this, [this] { step_page_thumb(-1); });
+  thumb_larger_action_ =
+      page->addAction(tr("Larger Thumbnails"), this, [this] { step_page_thumb(+1); });
+  name_action(thumb_smaller_action_, "page_thumb_smaller");
+  name_action(thumb_larger_action_, "page_thumb_larger");
+  set_hint(thumb_smaller_action_, tr("Show smaller page thumbnails in the Pages tab"));
+  set_hint(thumb_larger_action_, tr("Show larger page thumbnails in the Pages tab"));
   view->addSeparator();
   // 작업 탭 (#323): 상단 바의 탭과 같은 동작. 단축키는 Ctrl/⌘+Alt+1~4
   {
@@ -1025,6 +1029,8 @@ QString MainWindow::command_label(std::string_view id) const {
   if (id == "delete_pages") return tr("Delete Pages");
   if (id == "move_pages") return tr("Move Pages");
   if (id == "insert_pages") return tr("Insert Pages");
+  if (id == "duplicate_pages") return tr("Duplicate Pages");
+  if (id == "insert_blank_pages") return tr("Insert Blank Page");
   if (id == "add_highlight") return tr("Add Highlight");
   if (id == "add_underline") return tr("Add Underline");
   if (id == "add_strikeout") return tr("Add Strikeout");
@@ -1175,12 +1181,20 @@ void MainWindow::update_edit_actions() {
   rotate_cw_action_->setStatusTip(assemble_tip);
   rotate_ccw_action_->setStatusTip(assemble_tip);
   for (QAction* action :
-       {delete_pages_action_, move_up_action_, move_down_action_, insert_pages_action_}) {
+       {delete_pages_action_, move_up_action_, move_down_action_, insert_pages_action_,
+        duplicate_pages_action_, insert_blank_page_action_}) {
     action->setEnabled(idle && can_assemble);
     action->setStatusTip(assemble_tip);
   }
   thumbnail_panel_->set_editable(idle && can_assemble);
   page_grid_->set_editable(idle && can_assemble);
+  {  // 썸네일 크기 (#336): 끝 단계에서 꺼짐
+    const int width = page_grid_->grid_thumb_width();
+    thumb_smaller_action_->setEnabled(has_pages &&
+                                      ThumbnailPanel::step_grid_thumb(width, -1) != width);
+    thumb_larger_action_->setEnabled(has_pages &&
+                                     ThumbnailPanel::step_grid_thumb(width, +1) != width);
+  }
   update_outline_editing();  // (#256)
   const bool can_annotate = has_pages && session_.handle().info().permissions.annotate;
   const QString annotate_tip =
@@ -1396,6 +1410,45 @@ bool MainWindow::delete_pages(std::vector<int> pages) {
   if (!edit_->run(command)) return false;
   show_undo_notice(tr("Deleted %n page(s)", nullptr, count), command);
   return true;
+}
+
+bool MainWindow::duplicate_pages(std::vector<int> pages) {
+  if (!duplicate_pages_action_->isEnabled() || !view_->has_document()) return false;
+  pages = edit::normalize_pages(std::move(pages));
+  const int count = session_.handle().info().page_count;
+  if (pages.empty() || pages.front() < 0 || pages.back() >= count) return false;
+  if (!warn_signature_once()) return false;
+  const int n = static_cast<int>(pages.size());
+  auto command = std::make_shared<edit::DuplicatePagesCommand>(std::move(pages));
+  if (!edit_->run(command)) return false;
+  show_undo_notice(tr("Duplicated %n page(s)", nullptr, n), command);
+  return true;
+}
+
+bool MainWindow::insert_blank_page(int at) {
+  if (!insert_blank_page_action_->isEnabled() || !view_->has_document()) return false;
+  const auto& sizes = session_.handle().info().page_sizes;
+  const int count = static_cast<int>(sizes.size());
+  if (count == 0) return false;
+  at = std::clamp(at, 0, count);
+  // 보이는 크기 (회전 반영) — 옆 쪽과 화면에서 같은 모양
+  const engine::PageSize size = sizes[static_cast<std::size_t>(at > 0 ? at - 1 : 0)];
+  if (!warn_signature_once()) return false;
+  auto command = std::make_shared<edit::InsertBlankPagesCommand>(at, size);
+  if (!edit_->run(command)) return false;
+  show_undo_notice(tr("Inserted a blank page"), command);
+  return true;
+}
+
+void MainWindow::step_page_thumb(int delta) {
+  const int width = ThumbnailPanel::step_grid_thumb(page_grid_->grid_thumb_width(), delta);
+  page_grid_->set_grid_thumb_width(width);
+  settings_->set_page_thumb_width(width);
+  update_edit_actions();
+}
+
+PageToolbar* MainWindow::page_toolbar() const {
+  return page_organizer_ != nullptr ? page_organizer_->toolbar() : nullptr;
 }
 
 bool MainWindow::move_pages(std::vector<int> pages, int drop_row) {
@@ -3392,8 +3445,10 @@ void MainWindow::set_work_tab(WorkTab tab) {
   if (QAction* a = work_tab_actions_[static_cast<int>(tab)]; a != nullptr && !a->isChecked())
     a->setChecked(true);
   if (top_bar_ != nullptr) top_bar_->set_current_tab(tab);
-  // 2단계 (#326): 탭별 왼쪽 패널·상태 바 묶음·보기 플로팅 바
+  // 2단계 (#326): 탭별 왼쪽 패널·상태 바 묶음·보기 플로팅 바. 페이지 탭은 격자가 썸네일이라 왼쪽
+  // 패널을 숨긴다 (#336 — 기억하지 않는다: 다른 탭으로 가면 그 탭 기억대로)
   if (tab != WorkTab::kPages && !reading_mode_) apply_panel_state(tab);
+  if (tab == WorkTab::kPages && !reading_mode_) show_sidebar(false);
   apply_right_panel();  // (#334)
   if (status_strip_ != nullptr) status_strip_->set_work_tab(tab);
   update_page_selection_status();
@@ -4140,6 +4195,14 @@ void MainWindow::populate_thumbnail_menu(QMenu* menu, const std::vector<int>& pa
         a = target->addAction(tr("Insert Pages from File (After)..."), this,
                               [insert_at, index = pages.back() + 1] { insert_at(index); });
         break;
+      case MenuItem::kDuplicate:  // (#336)
+        a = target->addAction(tr("Duplicate Pages"), this,
+                              [this, pages] { duplicate_pages(pages); });
+        break;
+      case MenuItem::kInsertBlank:
+        a = target->addAction(tr("Insert Blank Page (After)"), this,
+                              [this, at = pages.back() + 1] { insert_blank_page(at); });
+        break;
       case MenuItem::kExtract:
         a = target->addAction(tr("Extract Pages..."), this,
                               [this, pages] { on_extract_pages_action(pages); });
@@ -4378,6 +4441,8 @@ void MainWindow::populate_view_menu(QMenu* menu,
       case MenuItem::kExtract:
       case MenuItem::kInsertBefore:
       case MenuItem::kInsertAfter:
+      case MenuItem::kDuplicate:
+      case MenuItem::kInsertBlank:
         return false;  // 썸네일 전용
     }
     if (shared == nullptr) return false;

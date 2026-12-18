@@ -295,6 +295,14 @@ void Settings::set_right_panel(const QString& tab_id, bool on) {
   write(key.constData(), on);
 }
 
+int Settings::page_thumb_width() const {
+  return std::clamp(read_int("shell/page_thumb", 160), 112, 240);
+}
+
+void Settings::set_page_thumb_width(int width) {
+  write("shell/page_thumb", std::clamp(width, 112, 240));
+}
+
 // ---------------------------------------------------------------- 편집 기본값
 
 double Settings::border_width() const {

@@ -77,6 +77,7 @@ class PdfiumDocument final : public EditableDocument {
   [[nodiscard]] Result<void> insert_from_snapshot(SnapshotId id, const std::vector<int>& src_pages,
                                                   int at) override;
   void drop_snapshot(SnapshotId id) noexcept override;
+  [[nodiscard]] Result<void> insert_blank_pages(int at, PageSize size, int count) override;
   // ---- 주석 (EditableDocument) ----
   [[nodiscard]] Result<std::vector<AnnotationInfo>> annotations(int page_index) const override;
   // with_text 면 마크업 주석이 덮은 글도 (#334 주석 카드). 마크업이 없는 쪽은 텍스트 쪽을 열지

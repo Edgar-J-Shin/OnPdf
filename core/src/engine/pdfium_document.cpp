@@ -505,6 +505,41 @@ Result<void> PdfiumDocument::insert_from_snapshot(SnapshotId id, const std::vect
   return {};
 }
 
+Result<void> PdfiumDocument::insert_blank_pages(int at, PageSize size, int count) {
+  PdfiumLibrary::assert_current_thread();
+  constexpr int kMaxBlankPages = 100;
+  constexpr double kMaxPageSide = 14400.0;  // 규격 부록 C: 사용자 단위 1 일 때 200인치
+  const int before = page_count();
+  if (at < 0 || at > before)
+    return make_error(ErrorCode::kInvalidArgument,
+                      "blank: position out of range: " + std::to_string(at));
+  if (count < 1 || count > kMaxBlankPages)
+    return make_error(ErrorCode::kInvalidArgument, "blank: count out of range");
+  if (!(size.width >= 1.0 && size.width <= kMaxPageSide && size.height >= 1.0 &&
+        size.height <= kMaxPageSide))
+    return make_error(ErrorCode::kInvalidArgument, "blank: page size out of range");
+  ensure_hazards();   // (#121) 쪽 번호가 바뀌기 전에
+  ensure_page_ids();  // (#256)
+  for (int i = 0; i < count; ++i) {
+    ScopedPage page(FPDFPage_New(doc_.get(), at + i, size.width, size.height));
+    if (!page) {  // 넣은 쪽을 되돌려 문서를 그대로 둔다
+      for (int k = 0; k < i; ++k) FPDFPage_Delete(doc_.get(), at);
+      return make_error(ErrorCode::kInvalidState, "FPDFPage_New failed");
+    }
+  }
+  if (page_count() != before + count)
+    return make_error(ErrorCode::kInvalidState, "page count mismatch after blank insert");
+  reset_form();
+  std::vector<int> new_index(static_cast<std::size_t>(before));
+  for (int old = 0; old < before; ++old)
+    new_index[static_cast<std::size_t>(old)] = old < at ? old : old + count;
+  remap_detached_pages(new_index);  // 렌더 위험·떼어 둔 객체도 옮긴다. 빈 쪽은 위험 없음
+  std::vector<std::uint64_t> ids(static_cast<std::size_t>(count));
+  for (auto& page_id : ids) page_id = next_page_id_++;
+  page_ids_.insert(page_ids_.begin() + at, ids.begin(), ids.end());
+  return {};
+}
+
 void PdfiumDocument::drop_snapshot(SnapshotId id) noexcept {
   PdfiumLibrary::assert_current_thread();
   snapshots_.erase(id);

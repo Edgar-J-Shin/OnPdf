@@ -98,6 +98,9 @@ class EditableDocument {
                                                           int at) = 0;
   // 스냅샷을 해제한다 (없는 id 는 무시)
   virtual void drop_snapshot(SnapshotId id) noexcept = 0;
+  // at(0 ≤ at ≤ count) 자리에 size(쪽 포인트, 각 변 1~14400)의 빈 쪽 count(1~100)개를 넣는다
+  // (#336). 인자가 틀리면 kInvalidArgument 이고 문서는 그대로다. 성공하면 쪽 수는 이전 + count
+  [[nodiscard]] virtual Result<void> insert_blank_pages(int at, PageSize size, int count) = 0;
 
   // ---- 주석 (id = /NM. NM 이 없는 기존 주석은 "#<index>" 로 가리키고, 편집하면 NM 이 부여된다)
   // ----

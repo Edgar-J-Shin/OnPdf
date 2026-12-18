@@ -69,6 +69,8 @@ class SidePanel;
 class StatusStrip;
 class StartPage;
 class ThumbnailPanel;
+class PageOrganizer;
+class PageToolbar;
 class AnnotationPanel;
 class SelectionToolbar;
 class PropertiesPanel;
@@ -119,9 +121,22 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] QAction* properties_action() const noexcept { return properties_action_; }
   // 쪽 정리 화면 (UX 계획 5단계)
   [[nodiscard]] QAction* page_organizer_action() const noexcept { return page_organizer_action_; }
-  [[nodiscard]] QWidget* page_organizer() const noexcept { return page_organizer_; }
+  [[nodiscard]] PageOrganizer* page_organizer() const noexcept { return page_organizer_; }
   [[nodiscard]] ThumbnailPanel* page_grid() const noexcept { return page_grid_; }
-  [[nodiscard]] QToolBar* page_toolbar() const noexcept { return page_toolbar_; }
+  [[nodiscard]] PageToolbar* page_toolbar() const;
+  // 페이지 탭 (#336)
+  [[nodiscard]] QAction* duplicate_pages_action() const noexcept { return duplicate_pages_action_; }
+  [[nodiscard]] QAction* insert_blank_page_action() const noexcept {
+    return insert_blank_page_action_;
+  }
+  [[nodiscard]] QAction* page_thumb_smaller_action() const noexcept {
+    return thumb_smaller_action_;
+  }
+  [[nodiscard]] QAction* page_thumb_larger_action() const noexcept { return thumb_larger_action_; }
+  // 고른 쪽마다 사본을 바로 뒤에 (#336). 실행했으면 true
+  bool duplicate_pages(std::vector<int> pages);
+  // at 자리에 앞 쪽(없으면 뒤 쪽)과 같은 보이는 크기의 빈 쪽 하나 (#336)
+  bool insert_blank_page(int at);
   void set_page_organizer(bool on);
   [[nodiscard]] bool page_organizer_visible() const;
   // 문서 보기의 오른쪽 클릭 메뉴를 채운다: 지금 선택에 맞는 7개 이하 + "더 보기" (UX 계획 4단계,
@@ -342,7 +357,9 @@ class MainWindow : public QMainWindow {
 
  private:
   void build_menus();
-  void show_page_organizer(bool on);  // 쪽 정리 격자 ↔ 문서 보기 (set_work_tab 이 부른다)
+  void show_page_organizer(bool on);
+  void step_page_thumb(int delta);  // 페이지 탭 썸네일 크기 (#336)  // 쪽 정리 격자 ↔ 문서 보기
+                                    // (set_work_tab 이 부른다)
   void set_compact_menu(bool on);
   void attach_menu_actions(QMenu* menu);  // 숨긴 메뉴 막대의 단축키가 듣도록 동작을 창에 붙인다
   void show_more_menu(const QPoint& global_pos);
@@ -700,10 +717,12 @@ class MainWindow : public QMainWindow {
   AnnotationIndex* annotation_index_ = nullptr;  // 주석 트리·카드 공용 데이터 (#334)
   QAction* properties_action_ = nullptr;
   QAction* page_organizer_action_ = nullptr;
-  QAction* page_organizer_done_action_ = nullptr;
-  QWidget* page_organizer_ = nullptr;
-  QToolBar* page_toolbar_ = nullptr;
+  PageOrganizer* page_organizer_ = nullptr;  // 페이지 탭 화면 (#336)
   ThumbnailPanel* page_grid_ = nullptr;
+  QAction* duplicate_pages_action_ = nullptr;
+  QAction* insert_blank_page_action_ = nullptr;
+  QAction* thumb_smaller_action_ = nullptr;
+  QAction* thumb_larger_action_ = nullptr;
   QAction* edit_note_action_ = nullptr;
   UndoNotice* undo_notice_ = nullptr;  // 지운 뒤 5초 "실행 취소" 안내 (UX 5단계)
   std::weak_ptr<const edit::Command> undo_notice_command_;  // 안내가 되돌릴 Command

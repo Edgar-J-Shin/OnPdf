@@ -4,6 +4,8 @@
 // 줄(라이트)이 같이 쓴다 — 배치, 묶음 사이 구분선, 둥근 바탕, 좁을 때 줄이기, 누름 삼키기.
 // 문서 보기 viewport 의 자식이라 별도 창이 아니고, 자리는 MainWindow 가 잡는다.
 //
+// 쪽 정리 화면의 쪽 툴바(#336)는 레이아웃 안에 놓인다 (자리는 PageOrganizer).
+//
 // 좁을 때: 단계(level)를 하나씩 올리며 hide_from ≤ level 인 항목을 뺀다. 빠진 항목에 overflow
 // 동작이 있으면 끝에 "⋯" 버튼이 생기고 그 메뉴에서 쓸 수 있다.
 
@@ -39,6 +41,8 @@ class FloatingBar : public QWidget {
 
   // 항목을 끝에 더한다. group 이 앞 항목과 다르면 구분선. hide_from 0 = 늘 보임
   void add_item(QWidget* widget, int group, int hide_from = 0, QAction* overflow = nullptr);
+  // 버튼 없이 "⋯" 메뉴에만 있는 동작 (#336). 있으면 "⋯" 가 단계 0 에서도 보인다
+  void add_overflow_only(QAction* action);
   void clear_items();  // 위젯까지 지운다
   // 지금 막대에 넣을지 (탭·도구에 따라). 빠진 항목은 "⋯" 에도 나오지 않는다
   void set_present(QWidget* widget, bool present);

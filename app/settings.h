@@ -66,6 +66,9 @@ class Settings : public QObject {
   // 읽을 때 두 탭에 옮기고 지운다
   [[nodiscard]] bool right_panel(const QString& tab_id) const;
   void set_right_panel(const QString& tab_id, bool on);
+  // 페이지 탭 격자 썸네일 폭 (#336, 112~240, 기본 160 — 단계 맞춤은 ThumbnailPanel)
+  [[nodiscard]] int page_thumb_width() const;
+  void set_page_thumb_width(int width);
 
   // ---- 편집 기본값 ----
   [[nodiscard]] double border_width() const;  // {1,2,4,8}

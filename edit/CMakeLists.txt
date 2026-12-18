@@ -6,7 +6,9 @@ add_library(onpdf_edit STATIC
   src/page_ops.cpp
   src/rotate_page.cpp
   src/delete_pages.cpp
+  src/duplicate_pages.cpp
   src/move_pages.cpp
+  src/insert_blank_pages.cpp
   src/insert_pages.cpp
   src/annotation_commands.cpp
   src/font_face.cpp
