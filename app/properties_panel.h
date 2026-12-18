@@ -26,6 +26,7 @@ class QDoubleSpinBox;
 class QFormLayout;
 class QLabel;
 class QListWidget;
+class QListWidgetItem;
 class QPushButton;
 class QStackedWidget;
 class QToolButton;
@@ -70,9 +71,14 @@ struct FontNotice {
   QString used_family;      // 대신 쓴 글꼴
 };
 
-struct RecentRow {
-  QString text;  // "Edit text line · p.7"
+// 실행 취소 이력 한 줄 (#347). 위치 = 이 줄을 고르면 돌아갈 스택 위치
+struct HistoryRow {
+  QString text;  // "Edit text line · p.7" (상태 접미사는 패널이 붙인다)
   int page = -1;
+  int position = 0;
+  bool redo = false;     // 다시 실행할 수 있는 줄 (흐리게)
+  bool current = false;  // 지금 상태
+  bool saved = false;    // 저장 지점
 };
 
 class PropertiesPanel : public QWidget {
@@ -93,7 +99,12 @@ class PropertiesPanel : public QWidget {
   void clear() { show_document(); }
 
   void set_font_notice(const std::optional<FontNotice>& notice);
-  void set_recent(const QList<RecentRow>& rows);
+  // 이력 줄 (최신 위, 맨 아래 시작 줄). 비면 "아직 없음". can_jump 가 거짓이면 [이 시점으로] 를
+  // 끄고 blocked_reason 을 툴팁으로
+  void set_history(const QList<HistoryRow>& rows, bool can_jump, const QString& blocked_reason);
+  void focus_history();  // 지금 줄을 고르고 목록에 포커스
+  // [이 시점으로]·두 번 클릭을 켜고 끈다 (바쁨·저장·인쇄). 이유는 단추 툴팁
+  void set_jump_allowed(bool allowed, const QString& blocked_reason);
 
   enum class Page { kText, kImage, kAnnotation, kDocument };
   [[nodiscard]] Page page() const noexcept { return page_; }
@@ -101,16 +112,22 @@ class PropertiesPanel : public QWidget {
   [[nodiscard]] QString title() const;
   [[nodiscard]] bool aspect_locked() const;
 
+ protected:
+  bool eventFilter(QObject* watched, QEvent* event) override;
+
  signals:
   void image_rect_edited(const onpdf::Rect& rect);  // 이미지 칸을 확정했다 (쪽 포인트)
   void find_similar_font();                         // 글꼴 대체 카드 [비슷한 글꼴 찾기]
   void ignore_font_notice();                        // 글꼴 대체 카드 [무시]
-  void recent_activated(int page);                  // 최근 실행 줄을 눌렀다
+  void recent_activated(int page);                  // 이력 줄을 눌렀다
+  void history_jump_requested(int position);        // 두 번 클릭·Enter·[이 시점으로]
 
  private:
   void set_page(Page page);
   void image_value_edited(QDoubleSpinBox* edited);
   QToolButton* make_field(const char* object_name);
+  void update_jump_button();
+  void request_jump(QListWidgetItem* item);
 
   Page page_ = Page::kDocument;
   QLabel* title_ = nullptr;
@@ -147,6 +164,10 @@ class PropertiesPanel : public QWidget {
   QWidget* notice_card_ = nullptr;
   QLabel* notice_text_ = nullptr;
   QListWidget* recent_ = nullptr;
+  QPushButton* jump_ = nullptr;
+  int current_position_ = 0;
+  bool can_jump_ = false;
+  QString blocked_reason_;
 };
 
 // PDF 날짜 "D:20261213093000+09'00'" → "2026-12-13 09:30". 읽을 수 없으면 원래 문자열

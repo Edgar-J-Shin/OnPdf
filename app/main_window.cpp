@@ -237,6 +237,7 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   connect(properties, &PropertiesPanel::recent_activated, this, [this](int page) {
     if (view_->has_document() && page >= 0 && page < view_->page_count()) view_->go_to_page(page);
   });
+  connect(properties, &PropertiesPanel::history_jump_requested, this, &MainWindow::jump_history);
   splitter_->setChildrenCollapsible(false);
   splitter_->setStretchFactor(0, 0);
   splitter_->setStretchFactor(1, 1);
@@ -398,8 +399,13 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
           [this] { show_transient(tr("Links and form fields cannot be erased")); });
   connect(edit_, &EditController::state_changed, this, [this] {
     if (edit_->busy()) set_action(QStringLiteral("edit"));  // (#131)
+    if (!edit_->busy() && !jump_message_.isEmpty()) {
+      // 점프가 끝났거나 그 사이 문서가 바뀌어 결과가 버려졌다 (#347): 진행 문구를 남기지 않는다
+      if (statusBar()->currentMessage() == jump_message_) statusBar()->clearMessage();
+      jump_message_.clear();
+    }
     update_edit_actions();
-    update_recent_edits();
+    update_history();
     update_title();
     announce_line_edit();
     if (annotation_move_reselect_ && !edit_->busy()) {  // (#217)
@@ -413,6 +419,19 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
     flush_bookmark_renames();  // (#264)
   });
   connect(edit_, &EditController::failed, this, &MainWindow::on_edit_failed);
+  // 이력 점프 (#347): 여러 단계면 진행과 결과를 상태 표시줄에
+  connect(edit_, &EditController::jump_progress, this, [this](int done, int total, bool undo) {
+    jump_message_ = undo ? tr("Undoing… %1/%2").arg(done).arg(total)
+                         : tr("Redoing… %1/%2").arg(done).arg(total);
+    statusBar()->showMessage(jump_message_);  // 시간 제한 없음: 끝나면 state_changed 가 지운다
+    selection_status_shown_ = false;
+  });
+  connect(edit_, &EditController::jump_finished, this, [this](int done, int total, bool undo) {
+    if (total < 2) return;     // 한 단계는 실행 취소·다시 실행처럼 조용히
+    if (done < total) return;  // 중간 실패: failed 안내가 진행 문구를 이미 덮었다
+    show_transient(undo ? tr("%n step(s) undone", nullptr, done)
+                        : tr("%n step(s) redone", nullptr, done));
+  });
 
   connect(&session_, &DocumentSession::opened, this, &MainWindow::on_opened);
   connect(&session_, &DocumentSession::password_required, this, &MainWindow::on_password_required);
@@ -598,6 +617,13 @@ void MainWindow::build_menus() {
   redo_action_ = edit->addAction(tr("&Redo"), QKeySequence::Redo, this, [this] { edit_->redo(); });
   name_action(undo_action_, "undo");
   name_action(redo_action_, "redo");
+  // 실행 취소 이력 (#347): 편집 탭 오른쪽 자리의 목록에서 한 시점으로 돌아간다
+  undo_history_action_ =
+      edit->addAction(tr("Undo &History…"), this, [this] { show_undo_history(); });
+  name_action(undo_history_action_, "undo_history");
+  undo_history_action_->setStatusTip(tr("Go back to any point in the list of edits"));
+  set_hint(undo_history_action_, undo_history_action_->statusTip());
+  undo_history_action_->setEnabled(false);
   edit->addSeparator();
   // 잘라내기 (#328): OnPdf 텍스트 상자만 — 다른 프로그램의 글은 줄 수정으로 지운다
   cut_action_ =
@@ -1362,6 +1388,8 @@ void MainWindow::update_edit_actions() {
   // 실행 취소 대상은 이미 허용된 편집이므로 작업 중이 아니면 된다
   undo_action_->setEnabled(idle && edit_->can_undo());
   redo_action_->setEnabled(idle && edit_->can_redo());
+  if (undo_history_action_ != nullptr) undo_history_action_->setEnabled(has_pages);
+  update_history_gate();
   undo_action_->setText(edit_->can_undo() ? tr("&Undo %1").arg(command_label(edit_->undo_id()))
                                           : tr("&Undo"));
   redo_action_->setText(edit_->can_redo() ? tr("&Redo %1").arg(command_label(edit_->redo_id()))
@@ -4557,6 +4585,8 @@ void MainWindow::on_document_changed(const onpdf::engine::ChangeSet& change) {
     // 쪽 회전: 표시의 쪽 포인트 좌표가 더는 맞지 않는다 (#207)
     if (!change.new_sizes.empty() && view_->remove_redaction_marks_on(change.pages))
       show_transient(tr("Redaction marks on the rotated pages were cleared"));
+    // 이력 점프(#347)는 목차 편집과 내용 편집을 한 번에 되돌릴 수 있다
+    if (change.outline_changed) load_outline(false);
   }
   // 검색 결과 사각형은 이전 모양 기준 → 같은 검색어로 다시 찾는다
   if (search_ && search_->active() && !search_panel_->query().trimmed().isEmpty()) {

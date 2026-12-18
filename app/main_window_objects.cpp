@@ -602,19 +602,61 @@ void MainWindow::apply_right_panel() {
   right_panel_->setVisible(visible);
   if (visible) {
     update_properties_panel();
-    update_recent_edits();
+    update_history();
   }
 }
 
-void MainWindow::update_recent_edits() {
+void MainWindow::update_history() {
   if (right_panel_ == nullptr) return;
-  QList<RecentRow> rows;
-  for (const EditController::RecentEdit& edit : edit_->recent_edits(5)) {
-    QString text = command_label(edit.id);
-    if (edit.page >= 0) text = tr("%1 · p.%2").arg(text).arg(edit.page + 1);
-    rows.push_back({text, edit.page});
+  const EditController::History history = edit_->history();
+  QList<HistoryRow> rows;
+  const std::size_t now = history.position;
+  for (std::size_t i = history.entries.size(); i-- > 0;) {
+    const EditController::HistoryEntry& entry = history.entries[i];
+    QString text = command_label(entry.id);
+    if (entry.page >= 0) text = tr("%1 · p.%2").arg(text).arg(entry.page + 1);
+    const std::size_t position = i + 1;
+    rows.push_back({text, entry.page, static_cast<int>(position), position > now, position == now,
+                    history.clean_position == position});
   }
-  right_panel_->properties()->set_recent(rows);
+  if (!rows.isEmpty()) {
+    // 맨 아래 시작 줄: 위치 0. 상한·무효화로 잘렸으면 연 상태가 아니다
+    rows.push_back({history.trimmed ? tr("Start of history") : tr("Opened document"), -1, 0, false,
+                    now == 0, history.clean_position == std::size_t{0}});
+  }
+  right_panel_->properties()->set_history(rows, false, {});
+  update_history_gate();
+}
+
+void MainWindow::update_history_gate() {
+  if (right_panel_ == nullptr) return;
+  const bool printing = print_job_ && print_job_->active();
+  QString reason;
+  if (!session_.has_document())
+    reason = tr("No document is open");
+  else if (edit_->busy())
+    reason = tr("Wait until the current edit finishes");
+  else if (saving_)
+    reason = tr("Wait until saving finishes");
+  else if (printing)
+    reason = tr("Wait until printing finishes");
+  right_panel_->properties()->set_jump_allowed(reason.isEmpty(), reason);
+}
+
+void MainWindow::jump_history(int position) {
+  const bool printing = print_job_ && print_job_->active();
+  if (position < 0 || saving_ || printing || !session_.has_document()) return;
+  edit_->jump_to(static_cast<std::size_t>(position));
+}
+
+void MainWindow::show_undo_history() {
+  if (!session_.has_document()) return;
+  if (reading_mode_) set_work_tab(WorkTab::kEdit);  // 읽기 모드를 끝내고 편집 탭으로
+  if (work_tab_ != WorkTab::kEdit) set_work_tab(WorkTab::kEdit);
+  if (!right_visible_[static_cast<int>(WorkTab::kEdit)] && properties_action_->isEnabled())
+    properties_action_->trigger();
+  update_history();
+  right_panel_->properties()->focus_history();
 }
 
 void MainWindow::update_document_info() {

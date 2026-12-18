@@ -218,6 +218,20 @@ Save a repaired copy? The original file is not changed.</numerusform>
         </translation>
     </message>
     <message numerus="yes">
+        <source>%n step(s) undone</source>
+        <translation>
+            <numerusform>%n step undone</numerusform>
+            <numerusform>%n steps undone</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n step(s) redone</source>
+        <translation>
+            <numerusform>%n step redone</numerusform>
+            <numerusform>%n steps redone</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
         <source>Font substituted: %n character(s)</source>
         <translation>
             <numerusform>Font substituted: %n character</numerusform>

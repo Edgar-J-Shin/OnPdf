@@ -9,11 +9,14 @@
 #include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QListWidget>
 #include <QMenu>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QScrollBar>
+#include <QSignalBlocker>
 #include <QStackedWidget>
 #include <QTimeZone>
 #include <QToolButton>
@@ -245,23 +248,35 @@ PropertiesPanel::PropertiesPanel(QWidget* parent) : QWidget(parent) {
   column->addWidget(notice_card_);
   notice_card_->hide();
 
-  // 최근 실행
+  // 실행 취소 이력 (#347 — #334 최근 실행)
   auto* recent_title = new QLabel(tr("Recent Edits"), body);
   recent_title->setFont(design::font(design::TextRole::kBodyStrong, recent_title->font()));
   column->addWidget(recent_title);
   recent_ = new QListWidget(body);
   recent_->setObjectName(QStringLiteral("recent_edits"));
   recent_->setFrameShape(QFrame::NoFrame);
-  recent_->setSelectionMode(QAbstractItemView::NoSelection);
-  recent_->setFocusPolicy(Qt::NoFocus);
-  recent_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  recent_->setSelectionMode(QAbstractItemView::SingleSelection);
+  recent_->setFocusPolicy(Qt::StrongFocus);
+  recent_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+  recent_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  recent_->installEventFilter(this);
   connect(recent_, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
     const int page = item->data(Qt::UserRole).toInt();
     if (page >= 0) emit recent_activated(page);
   });
+  connect(recent_, &QListWidget::itemDoubleClicked, this,
+          [this](QListWidgetItem* item) { request_jump(item); });
+  connect(recent_, &QListWidget::itemSelectionChanged, this, &PropertiesPanel::update_jump_button);
   column->addWidget(recent_);
+  jump_ = new QPushButton(tr("Go Back to This Point"), body);
+  jump_->setObjectName(QStringLiteral("recent_jump"));
+  connect(jump_, &QPushButton::clicked, this, [this] {
+    const auto selected = recent_->selectedItems();
+    if (!selected.isEmpty()) request_jump(selected.front());
+  });
+  column->addWidget(jump_, 0, Qt::AlignLeft);
   column->addStretch(1);
-  set_recent({});
+  set_history({}, false, {});
   setMinimumWidth(200);
   set_document(std::nullopt);
   show_document();
@@ -456,20 +471,108 @@ void PropertiesPanel::set_font_notice(const std::optional<FontNotice>& notice) {
                             .arg(tr("Font substituted").toHtmlEscaped(), body.toHtmlEscaped()));
 }
 
-void PropertiesPanel::set_recent(const QList<RecentRow>& rows) {
+void PropertiesPanel::set_history(const QList<HistoryRow>& rows, bool can_jump,
+                                  const QString& blocked_reason) {
+  constexpr int kPositionRole = Qt::UserRole + 1;
+  const auto selected = recent_->selectedItems();
+  const int keep = selected.isEmpty() ? -1 : selected.front()->data(kPositionRole).toInt();
+  // 다시 만들어도 보던 자리를 지킨다 — clear() 는 스크롤을 맨 위로 돌린다
+  const int scroll = recent_->verticalScrollBar()->value();
+  can_jump_ = can_jump;
+  blocked_reason_ = blocked_reason;
+  const QSignalBlocker block(recent_);
   recent_->clear();
+  current_position_ = 0;
   if (rows.isEmpty()) {
     auto* item = new QListWidgetItem(tr("No edits yet"), recent_);
     item->setFlags(Qt::NoItemFlags);
     item->setData(Qt::UserRole, -1);
+    item->setData(kPositionRole, -1);
   }
-  for (const RecentRow& row : rows) {
-    auto* item = new QListWidgetItem(row.text, recent_);
+  const QColor dim = recent_->palette().color(QPalette::PlaceholderText);
+  for (const HistoryRow& row : rows) {
+    // 색만으로 구분하지 않는다: 상태를 글로도 붙인다
+    QString text = row.text;
+    if (row.current) text += tr(" · now");
+    if (row.redo) text += tr(" · can redo");
+    if (row.saved) text += tr(" · saved");
+    auto* item = new QListWidgetItem(text, recent_);
     item->setData(Qt::UserRole, row.page);
+    item->setData(kPositionRole, row.position);
+    if (row.current) {
+      current_position_ = row.position;
+      QFont bold = item->font();
+      bold.setBold(true);
+      item->setFont(bold);
+    }
+    if (row.redo) item->setForeground(dim);
     if (row.page >= 0) item->setToolTip(tr("Go to page %1").arg(row.page + 1));
+    if (row.position == keep) item->setSelected(true);
   }
-  recent_->setFixedHeight(recent_->sizeHintForRow(0) * std::max(1, recent_->count()) +
-                          2 * recent_->frameWidth());
+  const int shown = std::clamp(recent_->count(), 1, 8);  // 8줄까지 늘고 그 뒤 스크롤
+  recent_->setFixedHeight(recent_->sizeHintForRow(0) * shown + 2 * recent_->frameWidth());
+  recent_->doItemsLayout();  // 스크롤 범위를 새 줄로 맞춘 뒤에 되돌린다 (늦은 배치면 잘린다)
+  recent_->verticalScrollBar()->setValue(scroll);
+  if (const auto kept = recent_->selectedItems(); !kept.isEmpty())
+    recent_->scrollToItem(kept.front(), QAbstractItemView::EnsureVisible);
+  jump_->setVisible(!rows.isEmpty());
+  update_jump_button();
+}
+
+void PropertiesPanel::set_jump_allowed(bool allowed, const QString& blocked_reason) {
+  if (can_jump_ == allowed && blocked_reason_ == blocked_reason) return;
+  can_jump_ = allowed;
+  blocked_reason_ = blocked_reason;
+  update_jump_button();
+}
+
+void PropertiesPanel::focus_history() {
+  constexpr int kPositionRole = Qt::UserRole + 1;
+  for (int i = 0; i < recent_->count(); ++i) {
+    QListWidgetItem* item = recent_->item(i);
+    if (item->data(kPositionRole).toInt() == current_position_ &&
+        (item->flags() & Qt::ItemIsSelectable)) {
+      recent_->setCurrentItem(item);
+      item->setSelected(true);
+      recent_->scrollToItem(item);
+      break;
+    }
+  }
+  recent_->setFocus(Qt::OtherFocusReason);
+}
+
+void PropertiesPanel::update_jump_button() {
+  constexpr int kPositionRole = Qt::UserRole + 1;
+  const auto selected = recent_->selectedItems();
+  const int target = selected.isEmpty() ? -1 : selected.front()->data(kPositionRole).toInt();
+  jump_->setText(target > current_position_ ? tr("Redo to This Point")
+                                            : tr("Go Back to This Point"));
+  const bool on = can_jump_ && target >= 0 && target != current_position_;
+  jump_->setEnabled(on);
+  jump_->setToolTip(!can_jump_                    ? blocked_reason_
+                    : target < 0                  ? tr("Choose a point in the list")
+                    : target == current_position_ ? tr("The document is already at this point")
+                                                  : QString());
+}
+
+void PropertiesPanel::request_jump(QListWidgetItem* item) {
+  constexpr int kPositionRole = Qt::UserRole + 1;
+  if (item == nullptr || !can_jump_ || !(item->flags() & Qt::ItemIsEnabled)) return;
+  const int position = item->data(kPositionRole).toInt();
+  if (position < 0 || position == current_position_) return;
+  emit history_jump_requested(position);
+}
+
+bool PropertiesPanel::eventFilter(QObject* watched, QEvent* event) {
+  if (watched == recent_ && event->type() == QEvent::KeyPress) {
+    const auto* key = static_cast<QKeyEvent*>(event);
+    if (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) {
+      const auto selected = recent_->selectedItems();
+      if (!selected.isEmpty()) request_jump(selected.front());
+      return true;
+    }
+  }
+  return QWidget::eventFilter(watched, event);
 }
 
 }  // namespace onpdf::app

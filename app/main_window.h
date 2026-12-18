@@ -449,7 +449,10 @@ class MainWindow : public QMainWindow {
   void update_properties_panel();
   // 오른쪽 자리 (#334): 지금 탭의 기억대로 보이기·숨기기 (읽기 모드·문서 없음이면 숨김)
   void apply_right_panel();
-  void update_recent_edits();
+  void update_history();  // 실행 취소 이력 목록 (#347)
+  void update_history_gate();
+  void jump_history(int position);
+  void show_undo_history();  // 편집 탭 + 오른쪽 자리 + 이력 목록 포커스
   void update_document_info();
   void on_image_rect_edited(const onpdf::Rect& rect);
   void find_similar_font();
@@ -887,6 +890,8 @@ class MainWindow : public QMainWindow {
   // 저장한 파일에 다시 저장하면 백업은 그 파일이라 연 순서가 아니다
   std::optional<std::vector<std::uint64_t>> backup_ids_;
   QAction* undo_action_ = nullptr;
+  QAction* undo_history_action_ = nullptr;  // (#347)
+  QString jump_message_;  // 상태 표시줄의 점프 진행 문구 (#347) — 편집이 끝나면 지운다
   QAction* redo_action_ = nullptr;
   QAction* rotate_cw_action_ = nullptr;
   QAction* rotate_ccw_action_ = nullptr;
