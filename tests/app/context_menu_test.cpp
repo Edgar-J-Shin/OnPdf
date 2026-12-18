@@ -357,10 +357,11 @@ TEST_F(ContextMenuTest, ThumbnailMenuRotatesThenExtractsThenDeletes) {
   QStringList names;
   for (QAction* a : menu.actions())
     if (!a->isSeparator() && a->menu() == nullptr) names << a->text();
-  ASSERT_EQ(names.size(), 4);
+  ASSERT_EQ(names.size(), 5);  // 회전 둘·복제(#336)·추출·삭제
+  EXPECT_TRUE(names.contains(QStringLiteral("쪽 복제")));
   auto* more = menu.findChild<QMenu*>(QStringLiteral("thumbnail_menu_more"));
   ASSERT_NE(more, nullptr);
-  EXPECT_EQ(more->actions().size(), 2);
+  EXPECT_EQ(more->actions().size(), 3);  // 파일에서 앞·뒤에 삽입, 빈 쪽 삽입(#336)
   const int before = window_.document_view()->page_count();
   for (auto it = menu.actions().size() - 1; it >= 0; --it) {  // 마지막 동작 = 삭제
     QAction* a = menu.actions().at(it);

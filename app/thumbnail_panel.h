@@ -20,6 +20,10 @@ class QTimer;
 
 namespace onpdf::app {
 
+// 격자 끌기 배지 (#336): pages(오름차순)를 drop_row(0..rows, 행 기준 자리)에 놓으면 어디로 가는지.
+// 자리가 그대로인 이동이면 빈 글 (배지를 그리지 않는다). 예: "9쪽 → 6쪽 뒤로", "3쪽 → 1쪽 앞으로"
+[[nodiscard]] QString move_badge_text(const std::vector<int>& pages, int drop_row, int rows);
+
 class UiDispatcher;
 class ThumbnailModel;
 
@@ -52,6 +56,15 @@ class ThumbnailPanel : public QWidget {
   // 그 자리의 놓기 표시 사각형 (viewport 좌표, 없으면 빈 사각형)
   [[nodiscard]] QRect drop_indicator_rect(int row) const;
   [[nodiscard]] int drop_indicator_row() const;  // 끄는 중 보이는 자리, 없으면 -1
+  // 격자에서 지금 끌고 있는 이 패널의 쪽 (오름차순, 없으면 빈 목록) — 원래 자리를 흐리게 그린다
+  [[nodiscard]] const std::vector<int>& dragging_pages() const noexcept { return dragging_; }
+  void set_dragging_pages(std::vector<int> pages);  // 내부용 (목록이 부른다)
+  // 격자 썸네일 폭 (#336): kGridThumbSteps 의 한 단계로 맞춘다. 바뀌면 다시 렌더
+  void set_grid_thumb_width(int width);
+  [[nodiscard]] int grid_thumb_width() const noexcept { return grid_thumb_; }
+  // width 에서 delta 단계 옮긴 폭 (끝이면 그대로)
+  [[nodiscard]] static int step_grid_thumb(int width, int delta);
+  [[nodiscard]] static int snap_grid_thumb(int width);
   [[nodiscard]] std::vector<int> selected_pages() const;  // 오름차순
   void select_pages(const std::vector<int>& pages);       // 선택을 이 쪽들로 바꾼다 (비면 그대로)
   [[nodiscard]] bool list_has_focus() const;
@@ -83,8 +96,9 @@ class ThumbnailPanel : public QWidget {
   static constexpr int kMaxConcurrent = 8;
   static constexpr int kPrefetchRows = 4;
   static constexpr int kCacheBytes = 64 * 1024 * 1024;
-  static constexpr int kWidthStep = 32;  // 이 이상 폭이 바뀌어야 다시 렌더
-  static constexpr int kGridThumb = 160;  // 격자 썸네일 폭 (논리 픽셀)
+  static constexpr int kWidthStep = 32;   // 이 이상 폭이 바뀌어야 다시 렌더
+  static constexpr int kGridThumb = 160;  // 격자 썸네일 기본 폭 (논리 픽셀)
+  static constexpr int kGridThumbSteps[] = {112, 136, 160, 200, 240};  // 상태 바 −/+ (#336)
 
  signals:
   void page_activated(int page);
@@ -137,6 +151,8 @@ class ThumbnailPanel : public QWidget {
   bool syncing_ = false;  // set_current_page 중에는 사용자 이동으로 보지 않는다
   bool editable_ = false;
   bool grid_ = false;
+  int grid_thumb_ = kGridThumb;
+  std::vector<int> dragging_;
 };
 
 }  // namespace onpdf::app

@@ -52,8 +52,15 @@ void FloatingBar::add_item(QWidget* widget, int group, int hide_from, QAction* o
   arrange();  // 숨어 있는 동안에는 LayoutRequest 가 오지 않는다
 }
 
+void FloatingBar::add_overflow_only(QAction* action) {
+  items_.push_back({nullptr, items_.isEmpty() ? 0 : items_.back().group + 1, 0, action, true});
+  updateGeometry();
+  arrange();
+}
+
 void FloatingBar::clear_items() {
   for (const Item& item : items_) {
+    if (item.widget == nullptr) continue;  // "⋯" 전용 항목
     item.widget->hide();
     item.widget->setObjectName(QString());  // 같은 이름의 새 버튼과 섞이지 않게
     item.widget->deleteLater();             // 누른 버튼의 clicked 안에서 불릴 수 있다
@@ -78,7 +85,7 @@ bool FloatingBar::present(const QWidget* widget) const {
 }
 
 bool FloatingBar::shown_at(const Item& item, int level) const {
-  return item.present && (item.hide_from == 0 || level < item.hide_from);
+  return item.present && item.widget != nullptr && (item.hide_from == 0 || level < item.hide_from);
 }
 
 bool FloatingBar::overflow_at(int level) const {
@@ -97,6 +104,7 @@ QSize FloatingBar::size_at(int level) const {
   int h = 0;
   int group = -1;
   for (const Item& item : items_) {
+    if (item.widget == nullptr) continue;
     const QSize size = item.widget->sizeHint();
     h = std::max(h, size.height());  // 높이는 항목을 넣고 빼거나 줄여도 그대로
     if (!shown_at(item, level)) continue;
@@ -145,6 +153,7 @@ void FloatingBar::arrange() {
     first = false;
   };
   for (const Item& item : items_) {
+    if (item.widget == nullptr) continue;
     const bool shown = shown_at(item, level_);
     item.widget->setVisible(shown);
     if (!shown) continue;

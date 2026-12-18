@@ -798,6 +798,15 @@ class FakeDocument final : public engine::EditableDocument {
     return {};
   }
   void drop_snapshot(engine::SnapshotId id) noexcept override { snapshots_.erase(id); }
+  // 빈 쪽은 label −1 (#336)
+  [[nodiscard]] Result<void> insert_blank_pages(int at, engine::PageSize size, int count) override {
+    if (at < 0 || at > page_count()) return make_error(ErrorCode::kInvalidArgument, "at");
+    if (count < 1 || count > 100) return make_error(ErrorCode::kInvalidArgument, "count");
+    if (!(size.width >= 1 && size.width <= 14400 && size.height >= 1 && size.height <= 14400))
+      return make_error(ErrorCode::kInvalidArgument, "size");
+    pages_.insert(pages_.begin() + at, static_cast<std::size_t>(count), FakePage{size, 0, -1});
+    return {};
+  }
 
   [[nodiscard]] Result<std::vector<engine::AnnotationInfo>> annotations(int page) const override {
     if (!valid(page)) return make_error(ErrorCode::kPageNotFound, "page");

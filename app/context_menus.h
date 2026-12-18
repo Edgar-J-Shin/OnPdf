@@ -44,6 +44,8 @@ enum class MenuItem {
   kRotateRight,
   kRotateLeft,
   kExtract,
+  kDuplicate,    // (#336)
+  kInsertBlank,  // (#336)
   kInsertBefore,
   kInsertAfter,
   kDelete,

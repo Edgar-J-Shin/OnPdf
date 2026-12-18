@@ -155,6 +155,20 @@ StatusStrip::StatusStrip(const StatusStripParts& parts, QWidget* parent)
   selection_label_->setObjectName(QStringLiteral("page_selection_state"));
   style_label(selection_label_, &Roles::text_muted);
   rows[3]->addWidget(selection_label_);
+  if (parts.thumb_smaller != nullptr && parts.thumb_larger != nullptr) {  // (#336)
+    auto* size_label = new QLabel(tr("Thumbnail size"), groups_[3]);
+    size_label->setObjectName(QStringLiteral("page_thumb_label"));
+    style_label(size_label, &Roles::text_muted);
+    rows[3]->addWidget(size_label);
+    design::ShellButton* smaller =
+        action_button(parts.thumb_smaller, QStringLiteral("−"), groups_[3]);
+    smaller->set_key_text(QString());
+    design::ShellButton* larger =
+        action_button(parts.thumb_larger, QStringLiteral("+"), groups_[3]);
+    larger->set_key_text(QString());
+    rows[3]->addWidget(smaller);
+    rows[3]->addWidget(larger);
+  }
 
   set_zoom(1.0, false);
   set_two_page(false);

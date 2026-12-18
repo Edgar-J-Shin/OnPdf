@@ -1801,6 +1801,22 @@ No files were created.</source>
         <translation>다른 PDF 의 쪽을 현재 쪽 뒤에 넣습니다</translation>
     </message>
     <message>
+        <source>D&amp;uplicate Pages</source>
+        <translation>쪽 복제(&amp;U)</translation>
+    </message>
+    <message>
+        <source>Copy the selected pages and put each copy after its page</source>
+        <translation>고른 쪽을 복사해 각 쪽 바로 뒤에 넣습니다</translation>
+    </message>
+    <message>
+        <source>Insert &amp;Blank Page</source>
+        <translation>빈 쪽 삽입(&amp;B)</translation>
+    </message>
+    <message>
+        <source>Add an empty page the size of the page before it, after the selected pages</source>
+        <translation>고른 쪽 뒤에 앞 쪽과 같은 크기의 빈 쪽을 넣습니다</translation>
+    </message>
+    <message>
         <source>Put page numbers, headers, footers and a text or image watermark on many pages</source>
         <translation>여러 쪽에 쪽 번호·머리말·꼬리말과 글·이미지 워터마크를 한 번에 넣습니다</translation>
     </message>
@@ -1815,6 +1831,22 @@ No files were created.</source>
     <message>
         <source>Hide the panels and tools and show only the document</source>
         <translation>패널과 도구를 숨기고 문서만 보여 줍니다</translation>
+    </message>
+    <message>
+        <source>Smaller Thumbnails</source>
+        <translation>썸네일 작게</translation>
+    </message>
+    <message>
+        <source>Larger Thumbnails</source>
+        <translation>썸네일 크게</translation>
+    </message>
+    <message>
+        <source>Show smaller page thumbnails in the Pages tab</source>
+        <translation>페이지 탭의 쪽 썸네일을 작게 봅니다</translation>
+    </message>
+    <message>
+        <source>Show larger page thumbnails in the Pages tab</source>
+        <translation>페이지 탭의 쪽 썸네일을 크게 봅니다</translation>
     </message>
     <message>
         <source>&amp;Work Tab</source>
@@ -1833,6 +1865,14 @@ No files were created.</source>
         <translation>읽을 때 도구를 숨깁니다</translation>
     </message>
     <message>
+        <source>Duplicate Pages</source>
+        <translation>쪽 복제</translation>
+    </message>
+    <message>
+        <source>Insert Blank Page</source>
+        <translation>빈 쪽 삽입</translation>
+    </message>
+    <message>
         <source>Rotate Image</source>
         <translation>이미지 회전</translation>
     </message>
@@ -1849,6 +1889,16 @@ No files were created.</source>
     <message>
         <source>Show details on the right</source>
         <translation>오른쪽에서 자세히 보기</translation>
+    </message>
+    <message numerus="yes">
+        <source>Duplicated %n page(s)</source>
+        <translation>
+            <numerusform>%n쪽을 복제했습니다</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Inserted a blank page</source>
+        <translation>빈 쪽을 넣었습니다</translation>
     </message>
     <message>
         <source>Er&amp;aser</source>
@@ -1933,6 +1983,10 @@ No files were created.</source>
     <message>
         <source>Insert Pages from File (After)...</source>
         <translation>파일에서 쪽 삽입 (뒤에)...</translation>
+    </message>
+    <message>
+        <source>Insert Blank Page (After)</source>
+        <translation>빈 쪽 삽입 (뒤에)</translation>
     </message>
     <message>
         <source>Edit Text...</source>
@@ -2661,14 +2715,6 @@ Save a repaired copy? The original file is not changed.</source>
         <translation>모든 쪽을 격자로 펼쳐 순서를 바꾸고 회전·삭제·삽입합니다</translation>
     </message>
     <message>
-        <source>Done</source>
-        <translation>완료</translation>
-    </message>
-    <message>
-        <source>Return to the document view</source>
-        <translation>문서 보기로 돌아갑니다</translation>
-    </message>
-    <message>
         <source>E&amp;xtract Pages...</source>
         <translation>쪽 추출(&amp;X)...</translation>
     </message>
@@ -3081,6 +3127,66 @@ The current file was not changed.</source>
     <message>
         <source>Page %1 is not included</source>
         <translation>%1쪽은 대상이 아닙니다</translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::PageOrganizer</name>
+    <message>
+        <source>Organize Pages</source>
+        <translation>쪽 정리</translation>
+    </message>
+    <message>
+        <source>Drag to reorder</source>
+        <translation>끌어서 순서 바꾸기</translation>
+    </message>
+    <message>
+        <source>%1·Shift+click to select several</source>
+        <translation>%1·Shift+클릭으로 여러 쪽 고르기</translation>
+    </message>
+    <message>
+        <source>Del deletes the selected pages</source>
+        <translation>Del 선택한 쪽 삭제</translation>
+    </message>
+    <message>
+        <source>Right-click for more</source>
+        <translation>오른쪽 클릭으로 더 많은 작업</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n page(s) selected. Drag to reorder or use the tools above to process them at once.</source>
+        <translation>
+            <numerusform>%n쪽을 골랐어요. 끌어서 순서를 바꾸거나 위 도구로 한 번에 처리하세요.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Click pages to select them. Drag to reorder.</source>
+        <translation>쪽을 눌러 고르세요. 끌어서 순서를 바꿀 수 있어요.</translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::PageToolbar</name>
+    <message>
+        <source>Rotate Left</source>
+        <translation>왼쪽으로 회전</translation>
+    </message>
+    <message>
+        <source>Rotate Right</source>
+        <translation>오른쪽으로 회전</translation>
+    </message>
+    <message>
+        <source>Duplicate</source>
+        <translation>복제</translation>
+    </message>
+    <message>
+        <source>Extract to New File</source>
+        <translation>새 파일로 추출</translation>
+    </message>
+    <message>
+        <source>Insert Blank Page</source>
+        <translation>빈 쪽 삽입</translation>
+    </message>
+    <message>
+        <source>Delete</source>
+        <translation>삭제</translation>
     </message>
 </context>
 <context>
@@ -3755,6 +3861,10 @@ The current file was not changed.</source>
         <translation>원본 백업됨</translation>
     </message>
     <message>
+        <source>Thumbnail size</source>
+        <translation>썸네일 크기</translation>
+    </message>
+    <message>
         <source>Close panel</source>
         <translation>패널 닫기</translation>
     </message>
@@ -3828,6 +3938,26 @@ The current file was not changed.</source>
 </context>
 <context>
     <name>onpdf::app::ThumbnailPanel</name>
+    <message>
+        <source>p.%1 → before p.1</source>
+        <translation>%1쪽 → 1쪽 앞으로</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n page(s) → before p.1</source>
+        <translation>
+            <numerusform>%n개 쪽 → 1쪽 앞으로</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>p.%1 → after p.%2</source>
+        <translation>%1쪽 → %2쪽 뒤로</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n page(s) → after p.%1</source>
+        <translation>
+            <numerusform>%n개 쪽 → %1쪽 뒤로</numerusform>
+        </translation>
+    </message>
     <message>
         <source>Cannot display</source>
         <translation>표시 불가</translation>

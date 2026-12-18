@@ -13,6 +13,7 @@
 #include "file_open_filter.h"
 #include "main_window.h"
 #include "outline_panel.h"
+#include "page_toolbar.h"
 #include "side_panel.h"
 #include "start_page.h"
 #include "thumbnail_panel.h"
@@ -802,9 +803,8 @@ TEST_F(PageOpsTest, PageOrganizerGridActsOnSelectedPages) {
   EXPECT_EQ(grid->drop_indicator_row(), -1);  // 끄는 중이 아니다
 
   // 도구 모음의 회전은 포커스와 상관없이 격자에서 고른 쪽들에 적용된다
-  const QList<QAction*> tools = window_.page_toolbar()->actions();
-  EXPECT_TRUE(tools.contains(window_.rotate_cw_action()));
-  EXPECT_TRUE(tools.contains(window_.delete_pages_action()));
+  EXPECT_NE(window_.page_toolbar()->button_for(window_.rotate_cw_action()), nullptr);
+  EXPECT_NE(window_.page_toolbar()->button_for(window_.delete_pages_action()), nullptr);
   grid->select_pages({1, 3});
   EXPECT_EQ(window_.target_pages(), (std::vector<int>{1, 3}));
   const bool page1_landscape = landscape(1);
@@ -826,16 +826,9 @@ TEST_F(PageOpsTest, PageOrganizerGridActsOnSelectedPages) {
   EXPECT_EQ(rows(), 7);
   EXPECT_TRUE(window_.undo_action()->text().contains(QStringLiteral("쪽 이동")));
 
-  // 완료를 누르면 문서 보기로 돌아간다
-  QAction* done =
-      window_.page_toolbar()->findChild<QAction*>(QStringLiteral("page_organizer_done"));
-  if (done == nullptr) {
-    for (QAction* action : tools) {
-      if (action->objectName() == QStringLiteral("page_organizer_done")) done = action;
-    }
-  }
-  ASSERT_NE(done, nullptr);
-  done->trigger();
+  // 격자에서 Esc 면 문서 보기로 돌아간다 (#336 — "완료" 버튼 대신, 탭이 오간다)
+  QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+  QApplication::sendEvent(grid->list(), &escape);
   EXPECT_FALSE(window_.page_organizer_visible());
   EXPECT_FALSE(toggle->isChecked());
   EXPECT_TRUE(window_.document_view()->isVisible());

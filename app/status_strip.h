@@ -37,6 +37,8 @@ struct StatusStripParts {
   QAction* sidebar = nullptr;
   QAction* full_screen = nullptr;
   QAction* compare = nullptr;
+  QAction* thumb_smaller = nullptr;  // 페이지 탭 썸네일 크기 (#336)
+  QAction* thumb_larger = nullptr;
 };
 
 // 셸 색 역할 하나를 가리킨다. 별칭으로 둔다 — MSVC 는 템플릿 인자 안의 멤버 포인터 표기를

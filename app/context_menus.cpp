@@ -30,8 +30,8 @@ MenuLayout menu_layout(MenuTarget target) {
                kSelectAll},
               {kZoomIn, kZoomOut, kFitWidth, kFitPage, kSeparator, kFullScreen, kPrint}};
     case MenuTarget::kThumbnail:
-      return {{kRotateRight, kRotateLeft, kSeparator, kExtract, kSeparator, kDelete},
-              {kInsertBefore, kInsertAfter}};
+      return {{kRotateRight, kRotateLeft, kDuplicate, kSeparator, kExtract, kSeparator, kDelete},
+              {kInsertBefore, kInsertAfter, kInsertBlank}};
   }
   return {};
 }

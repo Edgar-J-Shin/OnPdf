@@ -208,6 +208,13 @@ Save a repaired copy? The original file is not changed.</numerusform>
         </translation>
     </message>
     <message numerus="yes">
+        <source>Duplicated %n page(s)</source>
+        <translation>
+            <numerusform>Duplicated %n page</numerusform>
+            <numerusform>Duplicated %n pages</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
         <source>Saved %n page(s) to %1.</source>
         <translation>
             <numerusform>Saved %n page to %1.</numerusform>
@@ -222,6 +229,16 @@ Save a repaired copy? The original file is not changed.</numerusform>
         <translation>
             <numerusform>Delete %n Bookmark</numerusform>
             <numerusform>Delete %n Bookmarks</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::PageOrganizer</name>
+    <message numerus="yes">
+        <source>%n page(s) selected. Drag to reorder or use the tools above to process them at once.</source>
+        <translation>
+            <numerusform>%n page selected. Drag to reorder or use the tools above to process them at once.</numerusform>
+            <numerusform>%n pages selected. Drag to reorder or use the tools above to process them at once.</numerusform>
         </translation>
     </message>
 </context>
@@ -325,6 +342,23 @@ Save a repaired copy? The original file is not changed.</numerusform>
         <translation>
             <numerusform>%n selected</numerusform>
             <numerusform>%n selected</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::ThumbnailPanel</name>
+    <message numerus="yes">
+        <source>%n page(s) → before p.1</source>
+        <translation>
+            <numerusform>%n page → before p.1</numerusform>
+            <numerusform>%n pages → before p.1</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n page(s) → after p.%1</source>
+        <translation>
+            <numerusform>%n page → after p.%1</numerusform>
+            <numerusform>%n pages → after p.%1</numerusform>
         </translation>
     </message>
 </context>

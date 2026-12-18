@@ -241,3 +241,10 @@ Figma 시안 "OnPDF UI/UX 제안"(파일 `3jxTXNkZ1qfpCmuKhJB3iP`)의 화면 틀
    - `PropertiesPanel`: 네이티브 폼(`QFormLayout`·`QToolButton`·`QDoubleSpinBox`) 그대로. 텍스트
      칸은 선택 막대와 **같은 QAction 의 메뉴**를 연다(새 동작을 만들지 않는다). 글꼴 대체 카드는
      `style_notice_banner`(caution) + 네이티브 버튼 둘.
+14. **6단계(#336): 페이지 탭.**
+   - `PageOrganizer`: 바탕 `colors.canvas`(문서 보기와 같음), 머리 줄 제목(`kSubtitle`, `shell.text`) +
+     안내(`kCaption`, `shell.text_muted`) | 다크 `PageToolbar`(`FloatingBar` kDark — 선택 막대와 같은
+     막대를 레이아웃 안에 둔다, 삭제는 `set_danger`), 아래 가운데 힌트 줄(바탕 `shell.surface`, 테두리
+     `shell.line`, 모서리 `dark_bar_radius`).
+   - 격자 선택은 색 + 모양 둘 다(3px `ui_accent` 테두리 + 체크 배지, 번호도 강조색·굵게) — 색만으로
+     구별하지 않는다. 끌기 배지는 `ui_accent` 알약 + `on_accent` 글.
