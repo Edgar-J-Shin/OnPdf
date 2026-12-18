@@ -7,6 +7,7 @@
 #include "design/theme.h"
 #include "document_tile_source.h"
 #include "form_field_editor.h"
+#include "inline_text_editor.h"
 #include "qt_image.h"
 #include <QApplication>
 #include <QContextMenuEvent>
@@ -100,6 +101,7 @@ void DocumentView::set_document(const engine::DocumentHandle& handle, UiDispatch
   for (auto& [page, h] : form_requested_) h.cancel();
   form_requested_.clear();
   cancel_form_editor();
+  discard_inline_editor();
   pending_form_open_.reset();
   ink_points_.clear();
   ink_page_ = -1;
@@ -165,6 +167,8 @@ void DocumentView::invalidate_pages(const std::vector<int>& pages, bool sizes_ch
       it->second.cancel();
       line_requested_.erase(it);
     }
+    // 그 쪽의 줄 id·상자가 바뀌었다: 열린 편집기의 대상은 더 없다 (#342)
+    if (inline_editor_ && inline_editor_->page() == page) discard_inline_editor();
     if (hovered_line_ && hovered_line_->first == page) hovered_line_.reset();
     // "#index" 주석은 지운 뒤 번호가 당겨져 다른 주석을 가리킨다
     if (hovered_annot_ && hovered_annot_->first == page) hovered_annot_.reset();
@@ -257,6 +261,7 @@ void DocumentView::rebuild_pages(int keep_page) {
   for (auto& [page, task] : form_requested_) task.cancel();
   form_requested_.clear();
   cancel_form_editor();
+  discard_inline_editor();
   pending_form_open_.reset();
   ink_points_.clear();
   ink_page_ = -1;
@@ -290,6 +295,7 @@ void DocumentView::clear_document(const QString& placeholder) {
   for (auto& [page, h] : form_requested_) h.cancel();
   form_requested_.clear();
   cancel_form_editor();
+  discard_inline_editor();
   pending_form_open_.reset();
   annot_cache_.clear();
   for (auto& [page, h] : annot_requested_) h.cancel();
@@ -572,6 +578,7 @@ void DocumentView::schedule_update() {
   scheduler_->update(viewport_doc());
   request_text_indexes();
   place_form_editor();  // 스크롤·확대·크기 변경 때 칸을 따라간다
+  place_inline_editor();
   if (first_view_pending_ && scheduler_->pending_visible() == 0) {
     first_view_pending_ = false;
     emit first_view_rendered();
@@ -885,6 +892,43 @@ void DocumentView::cancel_form_editor() {
 
 FormFieldEditor* DocumentView::form_editor() const {
   return form_editor_.data();
+}
+
+void DocumentView::open_inline_editor(InlineTextEditor* editor) {
+  close_inline_editor();
+  inline_editor_ = editor;
+  editor->setParent(viewport());  // 뷰포트가 소유 (Qt 부모)
+  place_inline_editor();
+  editor->show();
+  editor->raise();
+  editor->focus_editor();
+}
+
+InlineTextEditor* DocumentView::inline_editor() const {
+  return inline_editor_.data();
+}
+
+void DocumentView::place_inline_editor() {
+  if (!inline_editor_ || !layout_) return;
+  const QRectF r = page_rect_to_viewport(inline_editor_->page(), inline_editor_->target());
+  inline_editor_->place(r.topLeft(), layout_->scale() / dpr());
+}
+
+void DocumentView::close_inline_editor() {
+  if (!inline_editor_) return;
+  InlineTextEditor* editor = inline_editor_.data();
+  inline_editor_.clear();
+  const bool had_focus = editor->isAncestorOf(QApplication::focusWidget());
+  editor->disconnect(this);
+  editor->hide();
+  editor->deleteLater();  // 신호를 보내는 중일 수 있다: 이벤트 루프에서 지운다
+  if (had_focus) setFocus(Qt::OtherFocusReason);
+}
+
+void DocumentView::discard_inline_editor() {
+  if (!inline_editor_) return;
+  close_inline_editor();
+  emit inline_editor_discarded();
 }
 
 void DocumentView::on_form_editor_done(bool commit, int advance) {
@@ -1282,6 +1326,7 @@ std::optional<DocumentView::SelectedTextBox> DocumentView::text_box_by_id(
       out.font_name = t.font_name;
       out.align = t.align;
       out.width = t.width;
+      out.upright = t.upright;
     } else {
       const double x0 = std::min(out.bbox.x, t.bbox.x), y0 = std::min(out.bbox.y, t.bbox.y);
       const double x1 = std::max(out.bbox.right(), t.bbox.right()),
@@ -2430,6 +2475,13 @@ void DocumentView::mousePressEvent(QMouseEvent* event) {
     QAbstractScrollArea::mousePressEvent(event);
     return;
   }
+  // 문서 위 편집기가 덮은 자리 (#342): 편집기 몫이다 — 두 번 클릭의 남은 누름이 포커스를 빼앗아
+  // 편집기를 확정하지 않게 (보통은 편집기 위젯이 받지만 뷰포트로 바로 온 이벤트도 같게)
+  if (inline_editor_ && !inline_editor_->isHidden() &&
+      inline_editor_->geometry().contains(event->position().toPoint())) {
+    event->accept();
+    return;
+  }
   setFocus();
   // 새 클릭은 이전 드래그의 보류 지점을 버린다 (늦게 온 인덱스가 새 선택을 덮어쓰지 않게)
   pending_anchor_.reset();
@@ -2462,6 +2514,8 @@ void DocumentView::mousePressEvent(QMouseEvent* event) {
   if (tool_ == AnnotationTool::kText) {
     if (auto hit = page_point_at(event->position())) {
       const auto [page, pt] = *hit;
+      // 두 번 클릭 자리 = 편집기 커서 (#342 — 수정 요청이 아니면 다음 편집 때 대상 밖이라 버려진다)
+      if (click_count_ == 2) edit_click_ = std::make_pair(page, pt);
       // 수정해서 OnPdf 상자가 된 줄 (#141): 텍스트 도구에서도 클릭 = 상자 선택, 두 번 클릭 = 재수정
       if (auto box = text_editable_ ? text_box_at(page, pt) : std::nullopt;
           box && box->kind == engine::ObjectKind::kText) {
@@ -2621,6 +2675,7 @@ void DocumentView::mousePressEvent(QMouseEvent* event) {
       // 선택한 상자의 두 번 클릭은 핸들보다 먼저: 폭 핸들이 상자 안쪽 가장자리와 겹친다 (#49)
       if (click_count_ == 2 && selected_text_ && selected_text_->page == page &&
           selected_text_->bbox.contains(pt) && selected_text_->kind == engine::ObjectKind::kText) {
+        edit_click_ = std::make_pair(page, pt);
         emit text_edit_requested(page, *selected_text_);
         drag_ = Drag::kNone;
         return;
@@ -2667,6 +2722,22 @@ void DocumentView::mousePressEvent(QMouseEvent* event) {
       } else {
         if (selected_text_) clear_text_box_selection();
         clear_line_selection();
+        // 편집 탭 (#342): 편집할 수 있는 기존 줄의 두 번 클릭 = 수정 (문단이면 문단). 편집할 수
+        // 없는 줄은 아래 낱말 선택 그대로
+        if (click_count_ == 2 && double_click_edits_ && text_editable_) {
+          if (const engine::TextLineInfo* line = text_line_at(page, pt);
+              line != nullptr && line->editable) {
+            const engine::TextLineInfo info = *line;  // 수신자가 캐시를 바꿀 수 있다
+            clear_selection();
+            drag_ = Drag::kNone;
+            edit_click_ = std::make_pair(page, pt);
+            if (info.paragraph != nullptr)
+              emit text_paragraph_edit_requested(page, info);
+            else
+              emit text_line_edit_requested(page, info);
+            return;
+          }
+        }
       }
     } else {
       if (selected_text_) clear_text_box_selection();

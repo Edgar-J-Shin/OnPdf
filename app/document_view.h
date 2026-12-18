@@ -45,6 +45,7 @@ namespace onpdf::app {
 
 class DocumentTileSource;
 class FormFieldEditor;
+class InlineTextEditor;
 
 enum class ZoomMode { kFitWidth, kFitPage, kCustom };
 
@@ -125,7 +126,8 @@ class DocumentView : public QAbstractScrollArea {
     // 텍스트: 서식 구간을 지켜 고친 줄(마크 run)의 구간 (#239). 2개 이상이면 재수정도 구간 수정
     std::vector<engine::TextRunInfo> runs;
     engine::ParagraphAlign align = engine::ParagraphAlign::kLeft;  // 텍스트 상자 정렬 (#331)
-    double width = 0.0;  // 텍스트 상자 폭 (0 = 줄바꿈 없음)
+    double width = 0.0;   // 텍스트 상자 폭 (0 = 줄바꿈 없음)
+    bool upright = true;  // 텍스트: 화면에서 가로 (#342 — 아니면 모달 입력 창)
     // 구간 목록. 구간이 없으면 상자 전체가 한 구간
     [[nodiscard]] std::vector<engine::TextRunInfo> style_runs() const;
   };
@@ -192,6 +194,20 @@ class DocumentView : public QAbstractScrollArea {
   void cancel_form_editor();
   [[nodiscard]] FormFieldEditor* form_editor() const;
   [[nodiscard]] QRectF page_rect_to_viewport(int page, const onpdf::Rect& r) const;
+  // ---- 문서 위 텍스트 편집기 (#342) ----
+  // 편집기를 뷰포트 위에 띄운다 (뷰포트가 Qt 부모로 소유). 열려 있던 것은 버린다(호출자가 먼저
+  // 확정)
+  void open_inline_editor(InlineTextEditor* editor);
+  [[nodiscard]] InlineTextEditor* inline_editor() const;
+  // 닫기만 한다 (확정·취소는 MainWindow). 대상이 사라져 뷰가 닫으면 inline_editor_discarded
+  void close_inline_editor();
+  // 편집 탭: 선택 도구로 편집할 수 있는 기존 줄을 두 번 누르면 수정 (보기·주석 탭은 낱말 선택)
+  void set_double_click_edits(bool on) { double_click_edits_ = on; }
+  [[nodiscard]] bool double_click_edits() const noexcept { return double_click_edits_; }
+  // 마지막 수정 요청을 만든 두 번 클릭 자리 (쪽, 쪽 pt). 한 번 읽으면 비운다 — 커서 놓기
+  [[nodiscard]] std::optional<std::pair<int, onpdf::Point>> take_edit_click() {
+    return std::exchange(edit_click_, std::nullopt);
+  }
   // 내용 수정 권한·바쁨에 따라 상자 이동 드래그·커서를 막는다 (선택·정보 표시는 그대로). 썸네일
   // set_editable 과 같은 역할
   void set_text_editable(bool editable);
@@ -337,6 +353,8 @@ class DocumentView : public QAbstractScrollArea {
       int page, const onpdf::engine::FormWidgetInfo& widget);  // 선택 도구로 칸 클릭 (#51)
   void form_text_committed(int page, const onpdf::engine::FormWidgetInfo& widget,
                            const QString& text);  // 오버레이 확정
+  // 문서 교체·쪽 재구성·그 쪽 편집으로 편집 대상이 사라져 편집기를 닫았다 (#342)
+  void inline_editor_discarded();
   // ---- 리댁션 (#207) ----
   void redaction_marks_changed(int count);  // 표시 추가·삭제·전부 지움 (문서 교체 포함)
 
@@ -541,6 +559,8 @@ class DocumentView : public QAbstractScrollArea {
   [[nodiscard]] const engine::FormWidgetInfo* widget_at(int page, onpdf::Point pt) const;
   void paint_form(QPainter& painter, int page, const QRectF& page_logical);
   void place_form_editor();
+  void place_inline_editor();
+  void discard_inline_editor();  // 대상이 사라졌다: 닫고 알린다
   void on_form_editor_done(bool commit, int advance);
   void go_to_adjacent_text_widget(int page, const engine::FieldRef& from, bool backward);
   void open_pending_form_editor();
@@ -548,6 +568,9 @@ class DocumentView : public QAbstractScrollArea {
   std::unordered_map<int, engine::TaskHandle> form_requested_;
   bool form_fillable_ = false;
   QPointer<FormFieldEditor> form_editor_;
+  QPointer<InlineTextEditor> inline_editor_;  // (#342)
+  bool double_click_edits_ = false;
+  std::optional<std::pair<int, onpdf::Point>> edit_click_;
   struct PendingFormOpen {
     int page = -1;
     bool backward = false;  // 그 쪽의 마지막(true)·첫(false) 텍스트 칸

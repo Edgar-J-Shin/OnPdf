@@ -202,6 +202,35 @@ class EditableDocument {
   // 결과는 utf8 의 코드 포인트 순서 — 줄바꿈 계산이 글자별 표를 한 번에 받는다
   [[nodiscard]] virtual Result<std::vector<double>> measure_run_glyphs(
       int page_index, std::string_view id, int run, std::string_view utf8) const = 0;
+  // 글자마다 그 구간 원본 글꼴의 전진 폭(measure_run_glyphs 와 같은 단위) 또는 원본 글꼴이 그릴 수
+  // 없으면 nullopt (#342 — 제자리 편집기가 확정과 같은 줄바꿈을 미리 보인다). 결과는 utf8 의 코드
+  // 포인트 순서. 기본 구현은 글자마다 run_font_covers + measure_run_glyphs (느리지만 정확)
+  [[nodiscard]] virtual Result<std::vector<std::optional<double>>> run_glyph_table(
+      int page_index, std::string_view id, int run, std::string_view utf8) const {
+    std::vector<std::optional<double>> out;
+    std::size_t i = 0;
+    while (i < utf8.size()) {  // UTF-8 한 글자씩 (잘못된 바이트는 한 바이트를 한 글자로)
+      const auto lead = static_cast<unsigned char>(utf8[i]);
+      std::size_t n = lead < 0x80           ? 1
+                      : (lead >> 5) == 0x6  ? 2
+                      : (lead >> 4) == 0xE  ? 3
+                      : (lead >> 3) == 0x1E ? 4
+                                            : 1;
+      if (i + n > utf8.size()) n = 1;
+      const std::string_view one = utf8.substr(i, n);
+      i += n;
+      auto covers = run_font_covers(page_index, id, run, one);
+      if (!covers) return std::unexpected(covers.error());
+      if (!*covers) {
+        out.emplace_back(std::nullopt);
+        continue;
+      }
+      auto width = measure_run_glyphs(page_index, id, run, one);
+      if (!width) return std::unexpected(width.error());
+      out.emplace_back(width->empty() ? std::nullopt : std::optional<double>(width->front()));
+    }
+    return out;
+  }
   // 문단 교체: 문단의 모든 줄을 수술로 지우고 조각을 넣는다. 결과 before 는 상태 토큰
   [[nodiscard]] virtual Result<LineEditResult> replace_paragraph(
       int page_index, std::string_view id, const ParagraphReplacement& replacement) = 0;

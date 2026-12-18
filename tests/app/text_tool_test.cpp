@@ -32,6 +32,7 @@ using onpdf::test::ScopedTempDir;
 using onpdf::test::spin_until;
 using onpdf::test::testdata;
 using onpdf::test::when_dialog;
+using onpdf::test::when_inline_editor;
 
 class TextToolTest : public ::testing::Test {
  protected:
@@ -367,11 +368,11 @@ TEST_F(TextToolTest, DoubleClickEditsAndPropertiesApplyToSelection) {
   ASSERT_TRUE(view()->selected_text_box().has_value());
   // 두 번 클릭 → 원문이 채워진 입력 창 → 수정
   QString prefilled;
-  when_dialog("text_input", [&](QWidget* w) {
-    auto* edit = w->findChild<QPlainTextEdit*>(QStringLiteral("note_text"));
+  when_inline_editor([&](InlineTextEditor* w) {
+    auto* edit = w->text_edit();
     prefilled = edit->toPlainText();
     edit->setPlainText(QStringLiteral("저장 열기\n둘째 줄"));
-    static_cast<AnnotationDialog*>(w)->accept();
+    w->request_commit();
   });
   double_click(inside);
   ASSERT_TRUE(wait_text_contains(0, QStringLiteral("저장 열기")));

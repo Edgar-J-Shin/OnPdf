@@ -30,6 +30,7 @@ add_library(onpdf_app_lib STATIC
   selection_toolbar.h selection_toolbar.cpp
   font_popup.h font_popup.cpp
   main_window_objects.cpp
+  main_window_inline_edit.cpp
   properties_panel.h properties_panel.cpp
   right_panel.h right_panel.cpp
   undo_notice.h undo_notice.cpp
@@ -43,6 +44,8 @@ add_library(onpdf_app_lib STATIC
   annotation_dialog.h annotation_dialog.cpp
   image_import.h image_import.cpp
   form_field_editor.h form_field_editor.cpp
+  inline_edit_model.h inline_edit_model.cpp inline_text_editor.h inline_text_editor.cpp
+  text_edit_target.h
   structure_job.h structure_job.cpp
   backup_store.h backup_store.cpp
   compare_dialog.h compare_dialog.cpp

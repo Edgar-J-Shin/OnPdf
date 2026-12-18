@@ -126,6 +126,15 @@ class DocumentHandle {
                              std::function<void(Result<std::vector<TextLineInfo>>)> on_done) const;
   [[nodiscard]] std::future<Result<std::vector<TextLineInfo>>> load_text_lines(
       int page_index, Priority priority = Priority::kLow) const;
+  // 제자리 편집기 (#342): 구간마다 글자별 원본 글꼴 폭(없으면 nullopt — run_glyph_table) 을 작업
+  // 하나로. run_chars[i] 는 구간 i 의 글자들(UTF-8), 결과도 같은 순서
+  using GlyphTables = std::vector<std::vector<std::optional<double>>>;
+  TaskHandle load_glyph_tables(int page_index, std::string id, std::vector<std::string> run_chars,
+                               Priority priority,
+                               std::function<void(Result<GlyphTables>)> on_done) const;
+  // 문단 id 또는 문단으로 고친 OnPdf 상자 id 의 문단 기하 (#342 — EditableDocument::text_paragraph)
+  TaskHandle load_text_paragraph(int page_index, std::string id, Priority priority,
+                                 std::function<void(Result<TextParagraphInfo>)> on_done) const;
   // 쪽 객체(텍스트·이미지) 목록 (뷰 선택·이동·크기용 스냅샷, #49). 계약은 load_annotations 와 같다
   TaskHandle load_page_objects(
       int page_index, Priority priority,

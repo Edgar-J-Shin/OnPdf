@@ -1,5 +1,7 @@
 #include "onpdf/edit/paragraph_layout.h"
 
+#include "onpdf/edit/font_face.h"
+#include "onpdf/edit/line_runs.h"
 #include "onpdf/edit/text_layout.h"
 
 #include <algorithm>
@@ -182,6 +184,27 @@ LaidParagraph layout_paragraph(const std::vector<ParagraphStyleRun>& runs,
     }
   }
   return out;
+}
+
+std::vector<ParagraphStyleRun> style_paragraph_text(const std::vector<engine::TextRunInfo>& runs,
+                                                    const std::optional<std::string>& utf8) {
+  const std::vector<MappedRun> mapped = utf8 ? map_line_runs(runs, *utf8) : unchanged_runs(runs);
+  std::vector<ParagraphStyleRun> styled;
+  for (const MappedRun& m : mapped) {
+    if (m.gap_is_space && !styled.empty() && !styled.back().text.empty() &&
+        styled.back().text.back() != U' ' && styled.back().text.back() != U'\n')
+      styled.back().text += U' ';
+    styled.push_back({m.source, decode_utf8(m.utf8)});
+  }
+  return styled;
+}
+
+std::vector<int> paragraph_line_starts(std::u32string_view text, const LaidParagraph& laid) {
+  std::vector<std::pair<int, std::u32string>> pieces;
+  pieces.reserve(laid.pieces.size());
+  for (const LaidPiece& piece : laid.pieces)
+    pieces.emplace_back(piece.line, decode_utf8(piece.utf8));
+  return detail::align_line_starts(text, pieces);
 }
 
 }  // namespace onpdf::edit

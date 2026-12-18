@@ -377,6 +377,29 @@ std::future<Result<std::vector<TextLineInfo>>> DocumentHandle::load_text_lines(
       });
 }
 
+TaskHandle DocumentHandle::load_glyph_tables(
+    int page_index, std::string id, std::vector<std::string> run_chars, Priority priority,
+    std::function<void(Result<GlyphTables>)> on_done) const {
+  return DocumentHandleAccess::post_document_task<GlyphTables>(
+      *this, priority, TaskKind::kQuery, page_index,
+      [page_index, id = std::move(id),
+       run_chars = std::move(run_chars)](PdfiumDocument& doc) -> Result<GlyphTables> {
+        return doc.run_glyph_tables(page_index, id, run_chars);  // 쪽 분석 한 번
+      },
+      std::move(on_done));
+}
+
+TaskHandle DocumentHandle::load_text_paragraph(
+    int page_index, std::string id, Priority priority,
+    std::function<void(Result<TextParagraphInfo>)> on_done) const {
+  return DocumentHandleAccess::post_document_task<TextParagraphInfo>(
+      *this, priority, TaskKind::kQuery, page_index,
+      [page_index, id = std::move(id)](PdfiumDocument& doc) {
+        return doc.text_paragraph(page_index, id);
+      },
+      std::move(on_done));
+}
+
 TaskHandle DocumentHandle::load_page_objects(
     int page_index, Priority priority,
     std::function<void(Result<std::vector<PageObjectInfo>>)> on_done) const {

@@ -42,6 +42,7 @@ using onpdf::test::ScopedTempDir;
 using onpdf::test::spin_until;
 using onpdf::test::testdata;
 using onpdf::test::when_dialog;
+using onpdf::test::when_inline_editor;
 
 class RightPanelTest : public ::testing::Test {
  protected:
@@ -287,11 +288,11 @@ TEST_F(RightPanelTest, FontNoticeCardListsMissingCharacters) {
   click(view()->page_point_to_viewport(
       0, {line.bbox.x + line.bbox.w / 2, line.bbox.y + line.bbox.h / 2}));
   ASSERT_TRUE(view()->selected_line().has_value());
-  when_dialog("text_input", [](QWidget* w) {
-    auto* edit = w->findChild<QPlainTextEdit*>(QStringLiteral("note_text"));
+  when_inline_editor([](InlineTextEditor* w) {
+    auto* edit = w->text_edit();
     ASSERT_NE(edit, nullptr);
     edit->setPlainText(QStringLiteral("한글 ABA 텍스트"));
-    static_cast<AnnotationDialog*>(w)->accept();
+    w->request_commit();
   });
   QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
   QApplication::sendEvent(view(), &enter);

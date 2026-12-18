@@ -346,6 +346,17 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
           &MainWindow::on_annotation_nudge_requested);
   connect(view_, &DocumentView::text_delete_requested, this, &MainWindow::on_text_delete_requested);
   connect(view_, &DocumentView::text_edit_requested, this, &MainWindow::on_text_edit_requested);
+  // 문서 위 편집기 (#342): 대상이 사라져 뷰가 닫았다 — 확정하지 않는다
+  connect(view_, &DocumentView::inline_editor_discarded, this, [this] { inline_edit_.reset(); });
+  // 다른 편집(쪽·서식·실행 취소…) 앞에서 열린 편집기를 확정한다. 확정 명령을 시작했으면 이번
+  // 요청은 하지 않는다 — 그 대상(줄 id·실행 취소 대상)이 확정으로 바뀐다
+  edit_->set_before_run([this] {
+    if (committing_inline_ || !inline_edit_) return true;
+    const InlineSettle result = settle_inline_edit();
+    if (result == InlineSettle::kCommitted)
+      show_transient(tr("Applied the text you were editing. Try again"));
+    return result == InlineSettle::kNone;
+  });
   connect(view_, &DocumentView::image_requested, this, &MainWindow::on_image_requested);
   connect(view_, &DocumentView::object_resize_requested, this,
           &MainWindow::on_object_resize_requested);
@@ -2851,10 +2862,20 @@ void MainWindow::flush_form_commands() {
   }
 }
 
-void MainWindow::settle_form_edits() {
+bool MainWindow::settle_form_edits() {
+  // 문서 위 텍스트 편집기 (#342): 확정하고 그 명령이 끝날 때까지 (글꼴에 없는 글자면 멈춤)
+  switch (settle_inline_edit()) {
+    case InlineSettle::kBlocked:
+      return false;
+    case InlineSettle::kCommitted:
+      wait_for_edit(30000);
+      break;
+    case InlineSettle::kNone:
+      break;
+  }
   view_->commit_form_editor();
   // 폼 편집만 기다린다 (다른 편집이 바쁜 경우는 호출자가 기존 규칙대로 "잠시 후" 안내)
-  if (pending_form_commands_.empty() && !form_in_flight_) return;
+  if (pending_form_commands_.empty() && !form_in_flight_) return true;
   // 폼 Command 는 수 ms 다. 끝날 때까지 이벤트를 돌리며 기다린다 (상한 5초)
   QEventLoop loop;
   QTimer timeout;
@@ -2869,6 +2890,7 @@ void MainWindow::settle_form_edits() {
   QTimer::singleShot(0, &loop, check);
   loop.exec(QEventLoop::ExcludeUserInputEvents);
   disconnect(connection);
+  return true;
 }
 
 bool MainWindow::paste_clipboard(std::optional<std::pair<int, onpdf::Point>> at) {
@@ -2963,6 +2985,9 @@ bool MainWindow::cut_selected_text_box() {
 
 void MainWindow::edit_text_at(int page, onpdf::Point pt) {
   if (!text_edits_allowed_ || text_font_ == nullptr || !view_->has_document()) return;
+  // 보기·주석 탭의 "텍스트 편집" (#342): 편집 탭으로 가서 연다 (도구 줄이 생겨 쪽이 내려가므로
+  // 두 번 클릭으로 여는 편집기는 탭을 바꾸지 않는다)
+  if (work_tab_ != WorkTab::kEdit) set_work_tab(WorkTab::kEdit);
   if (const auto box = view_->text_box_at(page, pt);
       box && box->kind == engine::ObjectKind::kText) {
     on_text_edit_requested(page, *box);
@@ -3135,37 +3160,17 @@ void MainWindow::on_text_line_edit_requested(int page, const engine::TextLineInf
     return;
   }
   if (!confirm_mixed_line(info)) return;  // 글을 쓰기 전에 묻는다
-  for (;;) {
-    AnnotationDialog dialog(tr("Edit Line"), QString::fromStdString(info.text), this);
-    dialog.setObjectName(QStringLiteral("text_input"));
-    if (dialog.exec() != QDialog::Accepted) return;
-    const QString text = dialog.text()
-                             .normalized(QString::NormalizationForm_C)
-                             .trimmed();  // 한 줄: 줄바꿈은 공백으로
-    // (AnnotationDialog 는 여러 줄 입력이지만 줄 수정은 한 줄이다)
-    if (text.isEmpty() || text.toStdString() == info.text) return;
-    auto face = fallback_font_for(info.font_name, text);  // 원본 글꼴이 못 그릴 때 쓸 후보 (#73)
-    const std::string utf8 = text.toUtf8().toStdString();
-    std::u32string missing = face->missing(utf8);  // 대체 글꼴에도 없는 글자는 거절
-    RunFonts fonts;
-    if (preserves_runs(info)) {  // 구간마다 자기 글꼴 (#239)
-      fonts = run_fonts_for(info.runs, text);
-      for (const auto& run_face : fonts.faces)
-        if (run_face != nullptr && missing.empty()) missing = run_face->missing(utf8);
-    }
-    if (missing.empty()) {
-      if (!confirm_run_fonts(fonts.missing)) return;
-      run_line_replace(page, info.id, text, std::nullopt, std::nullopt, std::move(face),
-                       std::move(fonts.faces));
-      return;
-    }
-    QMessageBox warn(QMessageBox::Warning, tr("Edit Line"),
-                     tr("Some characters are not in the font: %1\nPlease use other characters.")
-                         .arg(QString::fromStdU32String(missing.substr(0, 10))),
-                     QMessageBox::Ok, this);
-    warn.setObjectName(QStringLiteral("text_missing_glyphs"));
-    warn.exec();
-  }
+  TextEditTarget target;                  // (#342) 문서 위 편집기 — 회전 쪽은 모달
+  target.kind = TextEditTarget::Kind::kLine;
+  target.page = page;
+  target.id = info.id;
+  target.text = info.text;
+  target.runs = info.runs;
+  target.font_name = info.font_name;
+  target.bbox = info.bbox;
+  target.upright = info.upright;
+  target.line = info;
+  begin_text_edit(std::move(target));
 }
 
 void MainWindow::on_text_line_delete_requested(int page, const engine::TextLineInfo& info) {
@@ -3282,33 +3287,6 @@ bool MainWindow::run_paragraph_replace(int page, const std::string& id, std::opt
   return true;
 }
 
-bool MainWindow::edit_paragraph_text(int page, const std::string& id, const QString& current,
-                                     const std::vector<engine::TextRunInfo>& runs) {
-  for (;;) {
-    AnnotationDialog dialog(tr("Edit Paragraph"), current, this);
-    dialog.setObjectName(QStringLiteral("text_input"));
-    if (dialog.exec() != QDialog::Accepted) return false;
-    // 여러 줄 입력: 줄바꿈은 강제 줄바꿈으로 남긴다 (#248)
-    const QString text = dialog.text().normalized(QString::NormalizationForm_C).trimmed();
-    if (text.isEmpty() || text == current) return false;
-    RunFonts fonts = run_fonts_for(runs, text);
-    std::u32string missing;
-    for (const auto& face : fonts.faces) {
-      if (face == nullptr) continue;
-      missing = face->missing(text.toUtf8().toStdString());
-      if (!missing.empty()) break;
-    }
-    if (missing.empty())
-      return run_paragraph_replace(page, id, text, std::nullopt, std::nullopt, runs, text);
-    QMessageBox warn(QMessageBox::Warning, tr("Edit Paragraph"),
-                     tr("Some characters are not in the font: %1\nPlease use other characters.")
-                         .arg(QString::fromStdU32String(missing.substr(0, 10))),
-                     QMessageBox::Ok, this);
-    warn.setObjectName(QStringLiteral("text_missing_glyphs"));
-    warn.exec();
-  }
-}
-
 void MainWindow::on_text_paragraph_edit_requested(int page, const engine::TextLineInfo& line) {
   if (!text_edits_allowed_ || text_font_ == nullptr || line.paragraph == nullptr) return;
   if (session_.handle().info().signature_count > 0) {
@@ -3316,7 +3294,17 @@ void MainWindow::on_text_paragraph_edit_requested(int page, const engine::TextLi
     return;
   }
   const auto& para = *line.paragraph;
-  edit_paragraph_text(page, para.id, QString::fromStdString(para.text), para.runs);
+  TextEditTarget target;  // (#342)
+  target.kind = TextEditTarget::Kind::kParagraph;
+  target.page = page;
+  target.id = para.id;
+  target.text = para.text;
+  target.runs = para.runs;
+  target.font_name = para.font_name;
+  target.bbox = para.bbox;
+  target.upright = line.upright;
+  target.paragraph = line.paragraph;
+  begin_text_edit(std::move(target));
 }
 
 void MainWindow::explain_locked_object() {
@@ -3348,40 +3336,18 @@ bool MainWindow::delete_selected_text_box() {
 
 void MainWindow::on_text_edit_requested(int, const DocumentView::SelectedTextBox& box) {
   if (!text_edits_allowed_ || text_font_ == nullptr) return;
-  if (box.paragraph) {  // 문단으로 고친 상자 (#248): 다시 리플로우
-    edit_paragraph_text(box.page, box.box, QString::fromStdString(box.text), box.style_runs());
-    return;
-  }
-  for (;;) {
-    AnnotationDialog dialog(tr("Edit Text"), QString::fromStdString(box.text), this);
-    dialog.setObjectName(QStringLiteral("text_input"));
-    if (dialog.exec() != QDialog::Accepted) return;
-    const QString text = dialog.text().normalized(QString::NormalizationForm_C);
-    if (text.trimmed().isEmpty() || text.toStdString() == box.text)
-      return;                                            // 빈 내용·같은 내용은 무시 (삭제는 Delete)
-    auto face = fallback_font_for(box.font_name, text);  // 같은 계열의 대체 글꼴 (#73)
-    const std::u32string missing = face->missing(text.toUtf8().toStdString());
-    if (missing.empty()) {
-      if (box.runs.size() > 1) {  // 구간을 지켜 고친 줄 (#239): 한 줄로
-        const QString line = QString(text).replace(QLatin1Char('\n'), QLatin1Char(' ')).trimmed();
-        RunFonts fonts = run_fonts_for(box.runs, line);
-        if (!confirm_run_fonts(fonts.missing)) return;
-        run_line_replace(box.page, box.box, line, std::nullopt, std::nullopt, face,
-                         std::move(fonts.faces));
-      } else if (box.original_font)
-        run_line_replace(box.page, box.box, text, std::nullopt, std::nullopt,
-                         face);  // 원본 글꼴로 고친 줄은 다시 원본 글꼴로 (#65)
-      else
-        replace_selected_text(text, std::nullopt, std::nullopt, face);
-      return;
-    }
-    QMessageBox warn(QMessageBox::Warning, tr("Text"),
-                     tr("Some characters are not in the font: %1\nPlease use other characters.")
-                         .arg(QString::fromStdU32String(missing.substr(0, 10))),
-                     QMessageBox::Ok, this);
-    warn.setObjectName(QStringLiteral("text_missing_glyphs"));
-    warn.exec();
-  }
+  TextEditTarget target;  // (#342)
+  // 문단으로 고친 상자 (#248): 다시 리플로우
+  target.kind = box.paragraph ? TextEditTarget::Kind::kParagraph : TextEditTarget::Kind::kBox;
+  target.page = box.page;
+  target.id = box.box;
+  target.text = box.text;
+  target.runs = box.paragraph ? box.style_runs() : box.runs;
+  target.font_name = box.font_name;
+  target.bbox = box.bbox;
+  target.upright = box.upright;
+  target.box = box;
+  begin_text_edit(std::move(target));
 }
 
 bool MainWindow::replace_selected_text(std::optional<QString> utf8, std::optional<double> size,
@@ -3389,17 +3355,27 @@ bool MainWindow::replace_selected_text(std::optional<QString> utf8, std::optiona
                                        std::shared_ptr<const edit::FontFace> face,
                                        edit::TextRestyle restyle) {
   auto selected = view_->selected_text_box();
-  if (!selected || !text_edits_allowed_ || text_font_ == nullptr) return false;
-  if (face == nullptr && !fonts_ready(selected->font_name)) return false;
+  if (!selected) return false;
+  return replace_text_box(*selected, std::move(utf8), size, color, std::move(face),
+                          std::move(restyle));
+}
+
+bool MainWindow::replace_text_box(const DocumentView::SelectedObject& box,
+                                  std::optional<QString> utf8, std::optional<double> size,
+                                  std::optional<engine::Color> color,
+                                  std::shared_ptr<const edit::FontFace> face,
+                                  edit::TextRestyle restyle) {
+  if (!text_edits_allowed_ || text_font_ == nullptr) return false;
+  if (face == nullptr && !fonts_ready(box.font_name)) return false;
   if (!warn_signature_once()) return false;
   std::optional<std::string> text;
   if (utf8) text = utf8->toUtf8().toStdString();
   if (color) color->a = 255;
   if (face == nullptr)
-    face = fallback_font_for(selected->font_name,
-                             QString::fromStdString(selected->text));  // 같은 글꼴 유지 (#73)
+    face = fallback_font_for(box.font_name,
+                             QString::fromStdString(box.text));  // 같은 글꼴 유지 (#73)
   return edit_->run(std::make_shared<edit::ReplaceTextBoxCommand>(
-      selected->page, selected->box, std::move(face), text, size, color, std::nullopt, std::nullopt,
+      box.page, box.box, std::move(face), text, size, color, std::nullopt, std::nullopt,
       std::move(restyle)));
 }
 
@@ -3439,6 +3415,13 @@ void MainWindow::set_work_tab(WorkTab tab) {
   if (syncing_work_tab_) return;
   // 페이지 탭은 문서가 있어야 한다 — 없으면 고른 탭 표시만 되돌린다
   if (tab == WorkTab::kPages && !session_.has_document()) tab = last_document_tab_;
+  // 문서 위 편집기는 탭을 떠나기 전에 확정한다 (#342). 막히면 탭을 바꾸지 않는다
+  if (tab != work_tab_ && settle_inline_edit() == InlineSettle::kBlocked) {
+    if (top_bar_ != nullptr) top_bar_->set_current_tab(work_tab_);
+    if (QAction* a = work_tab_actions_[static_cast<int>(work_tab_)]; a != nullptr)
+      a->setChecked(true);
+    return;
+  }
   // 읽기 모드에서 탭을 고르면 읽기 모드를 끝내고 그 탭으로 간다 (#326)
   if (reading_mode_ && !syncing_reading_) {
     reading_return_tab_ = tab;
@@ -3466,6 +3449,7 @@ void MainWindow::set_work_tab(WorkTab tab) {
   if (QAction* a = work_tab_actions_[static_cast<int>(tab)]; a != nullptr && !a->isChecked())
     a->setChecked(true);
   if (top_bar_ != nullptr) top_bar_->set_current_tab(tab);
+  view_->set_double_click_edits(tab == WorkTab::kEdit);  // (#342)
   // 2단계 (#326): 탭별 왼쪽 패널·상태 바 묶음·보기 플로팅 바. 페이지 탭은 격자가 썸네일이라 왼쪽
   // 패널을 숨긴다 (#336 — 기억하지 않는다: 다른 탭으로 가면 그 탭 기억대로)
   if (tab != WorkTab::kPages && !reading_mode_) apply_panel_state(tab);
@@ -4350,6 +4334,7 @@ void MainWindow::populate_view_menu(QMenu* menu,
         QAction* a = nullptr;
         if (target == MenuTarget::kTextBox) {
           a = to->addAction(tr("Edit Text..."), this, [this] {
+            if (work_tab_ != WorkTab::kEdit) set_work_tab(WorkTab::kEdit);  // (#342)
             if (const auto box = view_->selected_text_box())
               on_text_edit_requested(box->page, *box);
           });
@@ -4633,8 +4618,8 @@ bool MainWindow::save_to(const QString& path) {
 
 bool MainWindow::start_save(const QString& path, std::function<void()> then) {
   if (!session_.has_document() || path.isEmpty()) return false;
-  set_action(QStringLiteral("save"));  // (#131)
-  settle_form_edits();                 // 입력 중인 칸까지 저장한다 (#51)
+  set_action(QStringLiteral("save"));      // (#131)
+  if (!settle_form_edits()) return false;  // 입력 중인 칸·글까지 저장한다 (#51·#342)
   if (saving_ || edit_->busy()) {      // 몇 ms 의 창이지만 조용히 멈추지 않는다 (리뷰 I1)
     show_transient(tr("Cannot save right now. Try again in a moment"));
     return false;
@@ -4720,8 +4705,9 @@ bool MainWindow::start_save(const QString& path, std::function<void()> then) {
 }
 
 CompareDialog* MainWindow::compare_with_original() {
-  if (!session_.has_document() || saving_ || edit_->busy()) return nullptr;
-  settle_form_edits();  // 입력 중인 칸도 "지금 문서" 에 들어간다
+  if (!session_.has_document() || saving_) return nullptr;
+  if (!settle_form_edits()) return nullptr;  // 입력 중인 칸·글도 "지금 문서" 에 들어간다
+  if (edit_->busy()) return nullptr;
   if (compare_dialog_) compare_dialog_->close();  // 새로 고침: 지금 상태로 다시 만든다
   auto* dialog = new CompareDialog(worker_, dispatcher_, this);
   compare_dialog_ = dialog;
@@ -4798,7 +4784,8 @@ bool MainWindow::revert_to_original() {
 }
 
 void MainWindow::maybe_save(std::function<void()> then) {
-  settle_form_edits();  // 입력 중인 칸도 "저장하지 않은 변경" 에 들어간다 (#51)
+  // 입력 중인 칸·글도 "저장하지 않은 변경" 에 들어간다 (#51). 글꼴에 없는 글자로 막히면 멈춘다
+  if (!settle_form_edits()) return;
   if (session_.has_document() && !view_->redaction_marks().empty()) {  // (#207)
     if (!confirm_discard_redaction_marks()) return;
     // 뒤의 저장 질문을 취소하면 표시도 남아야 한다 → 실제로 이어 갈 때 지운다
@@ -4953,8 +4940,8 @@ void MainWindow::prompt_print_unlock_password(const QString& note, UnlockKind ki
 // ---------------------------------------------------------------- 문서 보안 (#181)
 
 void MainWindow::on_security_action() {
-  if (!session_.has_document() || saving_ || edit_->busy()) return;
-  settle_form_edits();
+  if (!session_.has_document() || saving_) return;
+  if (!settle_form_edits() || edit_->busy()) return;
   const engine::DocumentInfo& info = session_.handle().info();
   if (info.signature_count > 0) {  // 보안을 바꾸면 서명이 깨진다 — 저장은 증분 저장뿐
     QMessageBox box(QMessageBox::Information, tr("Document Security"),
@@ -5056,7 +5043,7 @@ void MainWindow::on_clear_redaction_marks() {
 void MainWindow::on_apply_redactions() {
   if (apply_redactions_action_ == nullptr || !apply_redactions_action_->isEnabled()) return;
   if (!session_.has_document() || redaction_preview_pending_ || last_redaction_command_) return;
-  settle_form_edits();
+  if (!settle_form_edits()) return;
   std::vector<engine::RedactionMark> marks = view_->redaction_marks();
   if (marks.empty()) return;
   engine::RedactionOptions options;
@@ -5162,7 +5149,7 @@ bool MainWindow::print_with(QPrinter& printer) {
 bool MainWindow::print_with(QPrinter& printer, PrintJob::Request request) {
   if (!session_.has_document() || !session_.handle().valid()) return false;
   if (print_job_ && print_job_->active()) return false;
-  settle_form_edits();  // 입력 중인 칸 값으로 인쇄한다 (#51)
+  if (!settle_form_edits()) return false;  // 입력 중인 칸 값으로 인쇄한다 (#51)
   if (edit_->busy()) {  // 편집 결과(쪽 크기)가 반영되기 전의 배치로 인쇄하지 않는다 (리뷰 I6)
     show_transient(tr("Applying edits. Try printing again in a moment"));
     return false;

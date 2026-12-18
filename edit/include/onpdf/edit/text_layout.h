@@ -9,6 +9,7 @@
 
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace onpdf::edit {
@@ -36,6 +37,18 @@ struct TextLayout {
 
 // 코드 포인트 → UTF-8
 [[nodiscard]] std::string encode_utf8(std::u32string_view text);
+
+// layout_text 의 줄 글(LaidOutLine::text)을 순서대로 text 에 맞춰 줄마다 시작 글자(코드 포인트)
+// 위치 (#342 — 제자리 편집기). 빈 줄은 앞 '\n' 바로 뒤. 맞출 수 없으면 빈 벡터
+[[nodiscard]] std::vector<int> text_line_starts(std::u32string_view text,
+                                                const std::vector<std::string>& line_texts);
+
+namespace detail {
+// (줄 번호, 조각 글) 을 순서대로 text 에 맞춘다. 조각의 공백이 text 에 없으면(끼운 간격) 건너뛰고,
+// text 의 공백이 조각에 없으면(줄 경계) 건너뛴다. 줄 번호가 바뀌는 조각의 맞춘 첫 자리가 줄 시작
+[[nodiscard]] std::vector<int> align_line_starts(
+    std::u32string_view text, const std::vector<std::pair<int, std::u32string>>& pieces);
+}  // namespace detail
 
 // '\n' 으로 나누고 '\r' 을 버린다. 끝의 빈 줄은 유지하지 않는다
 [[nodiscard]] std::vector<std::string> split_lines(std::string_view utf8);

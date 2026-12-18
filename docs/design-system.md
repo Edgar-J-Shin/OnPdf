@@ -144,6 +144,12 @@ OnPdf 는 Qt 6 Widgets 앱이다. 버튼·입력칸·메뉴·대화상자 같은
 썸네일 카드(`ThumbnailDelegate`)는 `page`·`ui_accent`(현재 쪽 3px 링·다중 선택 배경)·`divider`·
 글자 단계(현재 쪽 `kBodyStrong`, 나머지 `kCaption`)를 직접 쓴다.
 
+**제자리 텍스트 편집기**(`InlineTextEditor`, #342): 문서 위 편집기는 종이 위에 있으므로 바탕은
+`colors.page`, 서식 없는 글은 PDF 기본 채움 색(검정 — 문서의 값), 테두리는 `accent` 2px(문서 위
+선택과 같은 색). 글꼴에 없는 글자의 물결 밑줄은 `primitive::kWarnMark` 를 모양 테마와 무관하게 쓴다 — 다크
+테마의 `shell.warn_mark` 는 어두운 바탕용이라 흰 종이에서 3:1 이 안 된다(`design_test`
+`MissingGlyphUnderlineIsVisibleOnPaper`).
+
 ## 5. 라이트/다크 전환 흐름
 
 시스템 모양이 바뀌거나 설정에서 고르면 Qt 가 앱 팔레트를 바꾸고 모든 위젯에 `PaletteChange` →

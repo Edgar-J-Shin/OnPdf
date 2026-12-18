@@ -168,6 +168,12 @@ class PdfiumDocument final : public EditableDocument {
                                                          std::string_view id) const override;
   [[nodiscard]] Result<std::vector<double>> measure_run_glyphs(
       int page_index, std::string_view id, int run, std::string_view utf8) const override;
+  [[nodiscard]] Result<std::vector<std::optional<double>>> run_glyph_table(
+      int page_index, std::string_view id, int run, std::string_view utf8) const override;
+  // 여러 구간을 한 번에 (#342): 쪽 줄 분석(구간 원천 찾기)을 한 번만 한다 — 구간마다
+  // run_glyph_table 을 부르면 구간 수만큼 분석한다. run_chars[i] 가 비면 결과 [i] 도 빈 표
+  [[nodiscard]] Result<std::vector<std::vector<std::optional<double>>>> run_glyph_tables(
+      int page_index, std::string_view id, const std::vector<std::string>& run_chars) const;
   [[nodiscard]] Result<LineEditResult> replace_paragraph(
       int page_index, std::string_view id, const ParagraphReplacement& replacement) override;
   [[nodiscard]] Result<std::vector<TextRunInfo>> line_runs(int page_index,

@@ -19,10 +19,13 @@
 #include "document_view.h"
 #include "edit_controller.h"
 #include "font_catalog_loader.h"
+#include "inline_edit_model.h"
+#include "inline_text_editor.h"
 #include "print_job.h"
 #include "properties_panel.h"
 #include "settings.h"
 #include "structure_job.h"
+#include "text_edit_target.h"
 #include "top_bar.h"
 #include <QColor>
 #include <QImage>
@@ -278,8 +281,17 @@ class MainWindow : public QMainWindow {
   void edit_text_at(int page, onpdf::Point pt);
   // 폼 채우기 (#51). 선택지(콤보·목록)는 메뉴가 이 함수를 부른다 (테스트도)
   bool choose_form_option(int page, const engine::FieldRef& ref, std::vector<int> indices);
-  // 열린 오버레이 편집기를 확정하고 폼 편집이 끝날 때까지 기다린다 (저장·닫기·인쇄 전)
-  void settle_form_edits();
+  // 열린 오버레이 편집기(폼 칸·문서 위 텍스트 편집기)를 확정하고 그 편집이 끝날 때까지 기다린다
+  // (저장·닫기·인쇄 전). 텍스트 편집기가 글꼴에 없는 글자로 막혀 열린 채면 false — 호출자는 멈춘다
+  bool settle_form_edits();
+  // ---- 문서 위 텍스트 편집기 (#342) ----
+  enum class InlineSettle {
+    kNone,       // 편집기 없음, 또는 바꾼 것 없이 닫았다
+    kCommitted,  // 확정 명령을 시작했다 (끝나기 전)
+    kBlocked,    // 글꼴에 없는 글자·바쁨으로 열린 채
+  };
+  InlineSettle settle_inline_edit();
+  [[nodiscard]] InlineTextEditor* inline_editor() const;
   [[nodiscard]] QAction* paste_action() const noexcept { return paste_action_; }
   [[nodiscard]] bool has_text_font() const noexcept { return text_font_ != nullptr; }
   // 시스템 글꼴 카탈로그 (#73). 로더가 끝나면 자동으로 들어오고, 테스트는 가짜 카탈로그를 주입한다
@@ -551,8 +563,6 @@ class MainWindow : public QMainWindow {
                              bool allow_overlap = false, bool push_below = false,
                              edit::TextRestyle restyle = {});
   [[nodiscard]] static QString push_refusal_text(std::string_view reason);
-  bool edit_paragraph_text(int page, const std::string& id, const QString& current,
-                           const std::vector<engine::TextRunInfo>& runs);
   struct PendingParagraph {  // 겹침으로 거절된 문단 수정을 확인 뒤 다시 실행 (#248)
     int page = -1;
     std::string id;
@@ -573,6 +583,47 @@ class MainWindow : public QMainWindow {
       std::optional<QString> utf8, std::optional<double> size, std::optional<engine::Color> color,
       std::shared_ptr<const edit::FontFace> face = nullptr,  // 없으면 지금 글꼴 (#73)
       edit::TextRestyle restyle = {});
+  // replace_selected_text 의 몸통 — 고른 상자가 아니라 주어진 상자 (#342: 편집기 확정 때 선택이
+  // 이미 바뀌었을 수 있다)
+  bool replace_text_box(const DocumentView::SelectedObject& box, std::optional<QString> utf8,
+                        std::optional<double> size, std::optional<engine::Color> color,
+                        std::shared_ptr<const edit::FontFace> face = nullptr,
+                        edit::TextRestyle restyle = {});
+  // ---- 문서 위 텍스트 편집기 (#342, main_window_inline_edit.cpp) ----
+  struct TextCommit {
+    // kDeclined: 사용자가 확인 창(서식 바뀜·서명 경고·겹침)을 거절했다 — 편집기는 열어 둔다
+    enum class Status { kUnchanged, kStarted, kMissing, kBusy, kDeclined };
+    Status status = Status::kUnchanged;
+    std::u32string missing;  // kMissing: 글꼴에 없는 글자
+  };
+  struct InlineEditSession {
+    TextEditTarget target;
+    std::shared_ptr<InlineEditModel> model;
+    QPointer<InlineTextEditor> editor;
+    int serial = 0;
+    int document_generation = 0;
+    int edit_generation = 0;
+    QTimer* refresh = nullptr;  // 편집기가 소유
+  };
+  // 줄·문단·상자 수정의 입구: 회전 쪽은 모달 입력 창, 나머지는 문서 위 편집기
+  void begin_text_edit(TextEditTarget target);
+  // 확정 한 곳 (편집기·모달 공용): 정규화·대체 글꼴·없는 글자 판정·확인·Command 실행
+  TextCommit commit_text_edit(const TextEditTarget& target, const QString& raw);
+  // 확정과 같은 규칙의 글꼴에 없는 글자 (입력 중 밑줄)
+  [[nodiscard]] std::u32string missing_chars(const TextEditTarget& target, const QString& text);
+  void edit_text_modal(const TextEditTarget& target);
+  void apply_inline_commit();  // 편집기의 확정 요청
+  void end_inline_edit();
+  void refresh_inline_edit();  // 입력 뒤 100ms: 밑줄·구간 글꼴·새 글자 폭 요청
+  void request_glyph_tables(const std::map<int, std::u32string>& chars);
+  void request_inline_paragraph();  // 문단으로 고친 상자의 기하 (워커)
+  [[nodiscard]] std::vector<InlineTextEditor::Span> editor_spans(const TextEditTarget& target);
+  [[nodiscard]] QString editor_font_family(const std::shared_ptr<const edit::FontFace>& face);
+  void wait_for_edit(int timeout_ms);
+  std::optional<InlineEditSession> inline_edit_;
+  int inline_edit_serial_ = 0;
+  bool committing_inline_ = false;
+  std::optional<InlineSettle> inline_settle_result_;
   void load_bundled_text_font();
   // 대체 글꼴 (#73): 카탈로그에서 base_font_name 과 같은 이름 → 한글이면 기본 Sans → 번들. 후보마다
   // 글자가 다 있는지 본다. 서명 문서는 CFF 후보를 제외한다(증분 저장은 후처리를 못 한다)

@@ -371,15 +371,8 @@ Result<engine::ChangeSet> ReplaceParagraphCommand::execute(engine::EditableDocum
   if (runs.empty()) return make_error(ErrorCode::kInvalidState, "paragraph has no runs");
   // 1. 글 대응 → 구간별 글 (간격 토큰은 앞 조각 끝의 공백 글자로 — 줄이 다시 나뉘므로 위치 간격은
   // 의미가 없다)
-  const std::vector<MappedRun> mapped = utf8_ ? map_line_runs(runs, *utf8_) : unchanged_runs(runs);
-  if (mapped.empty()) return make_error(ErrorCode::kInvalidArgument, "empty text");
-  std::vector<ParagraphStyleRun> styled;
-  for (const MappedRun& m : mapped) {
-    if (m.gap_is_space && !styled.empty() && !styled.back().text.empty() &&
-        styled.back().text.back() != U' ' && styled.back().text.back() != U'\n')
-      styled.back().text += U' ';
-    styled.push_back({m.source, decode_utf8(m.utf8)});
-  }
+  const std::vector<ParagraphStyleRun> styled = style_paragraph_text(runs, utf8_);  // (#342)
+  if (styled.empty()) return make_error(ErrorCode::kInvalidArgument, "empty text");
   const double base = runs.front().font_size;
   const double ratio = size_ && base > 0.0 ? *size_ / base : 1.0;
   // 2. 구간마다 원본 글꼴/대체 글꼴과 글자 폭 표

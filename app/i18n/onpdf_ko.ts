@@ -677,6 +677,22 @@
         <translation>텍스트 삭제</translation>
     </message>
     <message>
+        <source>To delete the text, select it and press Delete</source>
+        <translation>글을 지우려면 선택한 뒤 Delete 키를 누르세요</translation>
+    </message>
+    <message>
+        <source>Applying edits. Try again in a moment</source>
+        <translation>편집을 적용하는 중입니다. 잠시 뒤 다시 시도하세요</translation>
+    </message>
+    <message>
+        <source>Esc to cancel · %1 to apply</source>
+        <translation>Esc 취소 · %1 적용</translation>
+    </message>
+    <message>
+        <source>Some characters are not in the font: %1</source>
+        <translation>글꼴에 없는 글자가 있습니다: %1</translation>
+    </message>
+    <message>
         <source>Edit Text</source>
         <translation>텍스트 수정</translation>
     </message>
@@ -1767,6 +1783,10 @@ No files were created.</source>
     <message>
         <source>Search</source>
         <translation>검색</translation>
+    </message>
+    <message>
+        <source>Applied the text you were editing. Try again</source>
+        <translation>편집 중이던 글을 적용했습니다. 다시 시도하세요</translation>
     </message>
     <message>
         <source>Links and form fields cannot be erased</source>

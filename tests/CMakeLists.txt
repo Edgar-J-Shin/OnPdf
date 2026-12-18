@@ -160,6 +160,7 @@ if(ONPDF_BUILD_APP)
     app/image_tool_test.cpp
     app/object_actions_test.cpp
     app/right_panel_test.cpp
+    app/inline_editor_test.cpp
   app/page_tab_test.cpp
   app/recent_documents_test.cpp
     app/form_tool_test.cpp
