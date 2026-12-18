@@ -35,6 +35,7 @@ using onpdf::test::ScopedTempDir;
 using onpdf::test::spin_until;
 using onpdf::test::testdata;
 using onpdf::test::when_dialog;
+using onpdf::test::when_inline_editor;
 
 class TextLineToolTest : public ::testing::Test {
  protected:
@@ -131,11 +132,11 @@ TEST_F(TextLineToolTest, HoverSelectEditDeleteUndo) {
   EXPECT_TRUE(window_.statusBar()->currentMessage().contains(QStringLiteral("Helvetica")));
   EXPECT_TRUE(window_.delete_annotation_action()->isEnabled());
   // Enter → 수정 창 → 대체 글꼴(비임베딩 Helvetica)로 교체 + 안내 + 새 상자 선택
-  when_dialog("text_input", [](QWidget* w) {
-    auto* edit = w->findChild<QPlainTextEdit*>(QStringLiteral("note_text"));
+  when_inline_editor([](InlineTextEditor* w) {
+    auto* edit = w->text_edit();
     ASSERT_NE(edit, nullptr);
     edit->setPlainText(QStringLiteral("Hello edited line"));
-    static_cast<AnnotationDialog*>(w)->accept();
+    w->request_commit();
   });
   QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
   QApplication::sendEvent(view(), &enter);
@@ -321,11 +322,11 @@ TEST_F(TextLineToolTest, EmbeddedRunsAreKeptWhenEditing) {
   window_.tool_action(AnnotationTool::kText)->trigger();
   click(center_of(0, bold));
   ASSERT_TRUE(view()->selected_line().has_value());
-  when_dialog("text_input", [](QWidget* w) {
-    auto* edit = w->findChild<QPlainTextEdit*>(QStringLiteral("note_text"));
+  when_inline_editor([](InlineTextEditor* w) {
+    auto* edit = w->text_edit();
     ASSERT_NE(edit, nullptr);
     edit->setPlainText(QStringLiteral("한글 제목 둘째 메모 작성자"));
-    static_cast<AnnotationDialog*>(w)->accept();
+    w->request_commit();
   });
   QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
   QApplication::sendEvent(view(), &enter);
@@ -337,11 +338,11 @@ TEST_F(TextLineToolTest, EmbeddedRunsAreKeptWhenEditing) {
   EXPECT_TRUE(box.runs[0].font_name.ends_with("-Bold")) << box.runs[0].font_name;
   EXPECT_FALSE(box.runs[1].font_name.ends_with("-Bold")) << box.runs[1].font_name;
   // 상자 재수정 (선택 도구에서 두 번 클릭과 같은 경로)
-  when_dialog("text_input", [](QWidget* w) {
-    auto* edit = w->findChild<QPlainTextEdit*>(QStringLiteral("note_text"));
+  when_inline_editor([](InlineTextEditor* w) {
+    auto* edit = w->text_edit();
     ASSERT_NE(edit, nullptr);
     edit->setPlainText(QStringLiteral("한글 제목 둘째 메모 작성자 셋째"));
-    static_cast<AnnotationDialog*>(w)->accept();
+    w->request_commit();
   });
   box = *view()->selected_text_box();
   Q_EMIT view()->text_edit_requested(box.page, box);
@@ -373,14 +374,14 @@ TEST_F(TextLineToolTest, TripleClickSelectsParagraphAndEditReflows) {
   EXPECT_TRUE(view()->selected_line()->paragraph);
   EXPECT_TRUE(window_.statusBar()->currentMessage().contains(QStringLiteral("문단")))
       << window_.statusBar()->currentMessage().toStdString();
-  EXPECT_EQ(onpdf::test::find_dialog("text_input"), nullptr) << "세 번째 클릭이 줄 수정을 막았다";
+  EXPECT_EQ(onpdf::test::find_inline_editor(), nullptr) << "세 번째 클릭이 줄 수정을 막았다";
   const QString edited = QString::fromStdString(text) + QStringLiteral(" And one more sentence.");
-  when_dialog("text_input", [&](QWidget* w) {
-    auto* edit = w->findChild<QPlainTextEdit*>(QStringLiteral("note_text"));
+  when_inline_editor([&](InlineTextEditor* w) {
+    auto* edit = w->text_edit();
     ASSERT_NE(edit, nullptr);
     EXPECT_EQ(edit->toPlainText().toStdString(), text);
     edit->setPlainText(edited);
-    static_cast<AnnotationDialog*>(w)->accept();
+    w->request_commit();
   });
   QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
   QApplication::sendEvent(view(), &enter);
@@ -392,11 +393,11 @@ TEST_F(TextLineToolTest, TripleClickSelectsParagraphAndEditReflows) {
   EXPECT_TRUE(window_.undo_action()->text().contains(QStringLiteral("문단")))
       << window_.undo_action()->text().toStdString();
   // 상자 재수정도 문단
-  when_dialog("text_input", [](QWidget* w) {
-    auto* edit = w->findChild<QPlainTextEdit*>(QStringLiteral("note_text"));
+  when_inline_editor([](InlineTextEditor* w) {
+    auto* edit = w->text_edit();
     ASSERT_NE(edit, nullptr);
     edit->setPlainText(edit->toPlainText() + QStringLiteral(" Again."));
-    static_cast<AnnotationDialog*>(w)->accept();
+    w->request_commit();
   });
   Q_EMIT view()->text_edit_requested(box.page, box);
   ASSERT_TRUE(wait_text_contains(0, QStringLiteral("Again.")));
@@ -443,11 +444,11 @@ TEST_F(TextLineToolTest, ParagraphOverlapAsksBeforePlacing) {
   const QString longer = QString::fromStdString(line.paragraph->text) +
                          QStringLiteral(" 저장 열기 회전 쪽 저장 열기 회전 쪽 저장 열기 회전 쪽");
   const auto answer_text = [&] {
-    when_dialog("text_input", [&](QWidget* w) {
-      auto* edit = w->findChild<QPlainTextEdit*>(QStringLiteral("note_text"));
+    when_inline_editor([&](InlineTextEditor* w) {
+      auto* edit = w->text_edit();
       ASSERT_NE(edit, nullptr);
       edit->setPlainText(longer);
-      static_cast<AnnotationDialog*>(w)->accept();
+      w->request_commit();
     });
   };
   bool asked = false;
@@ -492,11 +493,11 @@ TEST_F(TextLineToolTest, ParagraphOverlapOffersPushBelow) {
     window_.findChild<QAction*>(QStringLiteral("select_paragraph"))->trigger();
     ASSERT_TRUE(view()->selected_line()->paragraph);
     const QString longer = QString::fromStdString(line.paragraph->text) + extra;
-    when_dialog("text_input", [&](QWidget* w) {
-      auto* edit = w->findChild<QPlainTextEdit*>(QStringLiteral("note_text"));
+    when_inline_editor([&](InlineTextEditor* w) {
+      auto* edit = w->text_edit();
       ASSERT_NE(edit, nullptr);
       edit->setPlainText(longer);
-      static_cast<AnnotationDialog*>(w)->accept();
+      w->request_commit();
     });
     bool seen = false;
     answer_overlap(push, nullptr, push_enabled, &seen);
@@ -545,11 +546,11 @@ TEST_F(TextLineToolTest, FallbackFontComesFromCatalog) {
   window_.tool_action(AnnotationTool::kText)->trigger();
   click(center_of(0, hello_info));
   ASSERT_TRUE(view()->selected_line().has_value());
-  when_dialog("text_input", [](QWidget* w) {
-    auto* edit = w->findChild<QPlainTextEdit*>(QStringLiteral("note_text"));
+  when_inline_editor([](InlineTextEditor* w) {
+    auto* edit = w->text_edit();
     ASSERT_NE(edit, nullptr);
     edit->setPlainText(QStringLiteral("Hello 한글 CID"));
-    static_cast<AnnotationDialog*>(w)->accept();
+    w->request_commit();
   });
   QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
   QApplication::sendEvent(view(), &enter);
@@ -588,11 +589,11 @@ TEST_F(TextLineToolTest, FallbackFontComesFromCatalog) {
   const engine::TextLineInfo again_info = *again;
   click(center_of(0, again_info));
   ASSERT_TRUE(view()->selected_line().has_value());
-  when_dialog("text_input", [](QWidget* w) {
-    auto* edit = w->findChild<QPlainTextEdit*>(QStringLiteral("note_text"));
+  when_inline_editor([](InlineTextEditor* w) {
+    auto* edit = w->text_edit();
     ASSERT_NE(edit, nullptr);
     edit->setPlainText(QStringLiteral("Hello 한글 again"));
-    static_cast<AnnotationDialog*>(w)->accept();
+    w->request_commit();
   });
   QApplication::sendEvent(view(), &enter);
   ASSERT_TRUE(wait_text_contains(0, QStringLiteral("Hello 한글 again")));
@@ -714,8 +715,12 @@ TEST_F(TextLineToolTest, ScaledLineKeepsEffectiveSizeAndStaysSelectable) {
   EXPECT_TRUE(view()->selected_text_box().has_value()) << "텍스트 도구도 OnPdf 상자를 고른다";
   EXPECT_FALSE(view()->selected_line().has_value());
   QApplication::processEvents();
-  // 두 번 클릭이 여는 수정 창(모달)은 바로 닫는다 — 요청 신호가 났는지만 본다
-  when_dialog("text_input", [](QWidget* w) { static_cast<AnnotationDialog*>(w)->reject(); });
+  // 두 번 클릭이 여는 문서 위 편집기는 바로 닫는다 — 요청 신호가 났는지만 본다
+  bool cancelled = false;
+  when_inline_editor([&cancelled](InlineTextEditor* w) {
+    cancelled = true;
+    w->cancel();
+  });
   const QPointF center =
       view()->page_point_to_viewport(0, {bbox.x + bbox.w / 2, bbox.y + bbox.h / 2});
   send_mouse(QEvent::MouseButtonPress, center, Qt::LeftButton, Qt::LeftButton);
@@ -723,6 +728,8 @@ TEST_F(TextLineToolTest, ScaledLineKeepsEffectiveSizeAndStaysSelectable) {
   send_mouse(QEvent::MouseButtonPress, center, Qt::LeftButton, Qt::LeftButton);
   send_mouse(QEvent::MouseButtonRelease, center, Qt::LeftButton, Qt::NoButton);
   EXPECT_GE(edit_requests, 1) << "같은 상자 두 번 클릭 = 재수정";
+  // 폴링이 다음 테스트로 새지 않게 편집기를 닫을 때까지 (#342)
+  EXPECT_TRUE(spin_until([&] { return cancelled; }));
 }
 
 }  // namespace

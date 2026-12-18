@@ -5,6 +5,7 @@
 
 #include <QObject>
 #include <QString>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -48,6 +49,9 @@ class EditController : public QObject {
   }
   void mark_saved();  // 현재 상태를 저장 지점으로
 
+  // 실행·취소·다시 실행 직전에 부른다 (#342 — 문서 위 편집기를 먼저 확정). false 면 실행하지 않는다
+  void set_before_run(std::function<bool()> hook) { before_run_ = std::move(hook); }
+
   // 최근 실행 (#334 속성 패널): 적용된 Command 최신순, 그 Command 가 바꾼 쪽 (모르면 -1)
   struct RecentEdit {
     std::string id;
@@ -74,6 +78,7 @@ class EditController : public QObject {
   void resync_after_failure();
 
   UiDispatcher& dispatcher_;
+  std::function<bool()> before_run_;
   engine::DocumentHandle handle_;
   edit::UndoStack stack_;
   // 실행한 Command 가 바꾼 쪽. 스택에서 밀려나면 지운다 (최근 실행)

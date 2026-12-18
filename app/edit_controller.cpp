@@ -53,6 +53,8 @@ void EditController::mark_saved() {
 
 bool EditController::dispatch(std::shared_ptr<edit::Command> command, Op op) {
   if (!command || busy_ || !handle_.valid()) return false;
+  if (before_run_ && !before_run_()) return false;
+  if (busy_) return false;  // 훅이 다른 편집을 시작했다
   busy_ = true;
   emit state_changed();
   const int generation = generation_;

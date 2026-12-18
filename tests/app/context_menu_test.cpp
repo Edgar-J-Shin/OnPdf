@@ -39,6 +39,7 @@ using onpdf::test::ScopedTempDir;
 using onpdf::test::spin_until;
 using onpdf::test::testdata;
 using onpdf::test::when_dialog;
+using onpdf::test::when_inline_editor;
 
 TEST(RecentCommandsTest, MovesToFrontWithoutDuplicatesUpToLimit) {
   QStringList list;
@@ -223,11 +224,12 @@ TEST_F(ContextMenuTest, PartOfABoxSelectedAsTextIsNotCutAsAWhole) {
   // 고르지 않은 상자 위라도 텍스트 편집은 그 상자를 연다
   view()->clear_text_box_selection();
   QString shown;
-  when_dialog("text_input", [&](QWidget* w) {
-    shown = w->findChild<QPlainTextEdit*>(QStringLiteral("note_text"))->toPlainText();
-    static_cast<AnnotationDialog*>(w)->reject();
+  when_inline_editor([&](InlineTextEditor* w) {
+    shown = w->text_edit()->toPlainText();
+    w->cancel();
   });
   window_.edit_text_at(0, center(box));
+  ASSERT_TRUE(spin_until([&] { return !shown.isEmpty(); }));  // 편집기는 비동기로 뜬다 (#342)
   EXPECT_EQ(shown, QStringLiteral("한글 문서"));
 }
 
@@ -286,9 +288,9 @@ TEST_F(ContextMenuTest, EditsTheLineOrParagraphUnderTheCursor) {
   auto* edit = menu.findChild<QAction*>(QStringLiteral("menu_edit_text"));
   ASSERT_NE(edit, nullptr);
   QString shown;
-  when_dialog("text_input", [&](QWidget* w) {
-    shown = w->findChild<QPlainTextEdit*>(QStringLiteral("note_text"))->toPlainText();
-    static_cast<AnnotationDialog*>(w)->reject();
+  when_inline_editor([&](InlineTextEditor* w) {
+    shown = w->text_edit()->toPlainText();
+    w->cancel();
   });
   edit->trigger();
   ASSERT_TRUE(spin_until([&] { return !shown.isEmpty(); }));
@@ -305,9 +307,9 @@ TEST_F(ContextMenuTest, EditsTheWholeParagraphOrTheSelectedBox) {
   QString shown;
   const auto capture = [&] {
     shown.clear();
-    when_dialog("text_input", [&](QWidget* w) {
-      shown = w->findChild<QPlainTextEdit*>(QStringLiteral("note_text"))->toPlainText();
-      static_cast<AnnotationDialog*>(w)->reject();
+    when_inline_editor([&](InlineTextEditor* w) {
+      shown = w->text_edit()->toPlainText();
+      w->cancel();
     });
   };
   capture();
@@ -322,6 +324,7 @@ TEST_F(ContextMenuTest, EditsTheWholeParagraphOrTheSelectedBox) {
   window_.populate_view_menu(&menu);
   capture();
   menu.findChild<QAction*>(QStringLiteral("menu_edit_text"))->trigger();
+  ASSERT_TRUE(spin_until([&] { return !shown.isEmpty(); }));
   EXPECT_EQ(shown, QStringLiteral("한글"));
 }
 

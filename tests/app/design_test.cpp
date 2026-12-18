@@ -292,6 +292,16 @@ TEST(DesignShell, RolesMeetWcagAA) {
   }
 }
 
+// 제자리 편집기의 "글꼴에 없는 글자" 밑줄(#342): 종이 위 비글자 표시 3:1
+TEST(DesignShell, MissingGlyphUnderlineIsVisibleOnPaper) {
+  for (Platform p : kPlatforms) {
+    for (Scheme s : kSchemes) {
+      SCOPED_TRACE(label(p, s));
+      EXPECT_GE(contrast_ratio(primitive::kWarnMark, make_theme(p, s).colors.page), 3.0);
+    }
+  }
+}
+
 TEST(DesignShell, MarksKeepFigmaValues) {
   // 보정은 글자 역할에만: 점·바탕은 시안 값 그대로
   const ShellRoles s = shell_roles(Scheme::kLight);

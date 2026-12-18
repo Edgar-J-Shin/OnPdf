@@ -135,6 +135,8 @@ struct TextObjectInfo {
   ParagraphAlign align = ParagraphAlign::kLeft;  // 마크 "align" (첫 줄 객체에만)
   double first_offset = 0.0;  // 마크 "px": 첫 줄 시작의 상자 안 x (#331, 문단 상자는 0)
   bool paragraph = false;     // 마크 "para": 문단으로 고친 상자의 첫 객체 (#248)
+  bool upright =
+      true;  // 화면에서 가로로 읽힌다(쪽 /Rotate 0 + 행렬 회전 없음) — 제자리 편집기 (#342)
 };
 
 }  // namespace onpdf::engine

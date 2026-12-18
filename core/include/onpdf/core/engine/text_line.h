@@ -55,7 +55,8 @@ struct TextLineInfo {
   bool mixed_fonts = false;   // 줄 안에 글꼴·크기가 섞여 있다 (수정은 첫 객체 글꼴 하나로 — 안내)
   bool mixed_colors = false;  // 줄 안에 채움 색이 섞여 있다 (수정은 첫 객체 색 하나로 — 안내, #238)
   bool editable = true;       // false 면 reason
-  std::string reason;         // "nested-form" | "multi-line-object" | "vertical" | "no-objects"
+  bool upright = true;  // 화면에서 가로로 읽힌다(쪽 /Rotate 0 + 글 방향 +x) — 제자리 편집기 (#342)
+  std::string reason;   // "nested-form" | "multi-line-object" | "vertical" | "no-objects"
   int object_count = 0;
   double text_width = 0.0;        // 잉크 폭(앞뒤 공백 제외, 쪽 포인트) (#77)
   double letter_spacing = 0.0;    // 원 줄의 글자당 추가 간격(pt) = (잉크 폭 − 같은 글꼴 자연

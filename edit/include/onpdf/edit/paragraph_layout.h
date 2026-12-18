@@ -19,6 +19,7 @@
 #include "onpdf/core/engine/text_line.h"
 
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -50,5 +51,16 @@ struct LaidParagraph {
     const std::function<double(int source, char32_t c)>& advance,
     const std::function<double(int source)>& em, double width, double first_indent,
     engine::ParagraphAlign align);
+
+// 문단 구간에 새 글을 나눠 담은 구간 글 (#342 — ReplaceParagraphCommand 1단계를 꺼냈다: 제자리
+// 편집기가 같은 함수로 미리 나눈다). utf8 이 없으면 글 그대로(서식만 바꿀 때). 구간 사이 간격이
+// 추출상 공백이면 앞 구간 끝에 공백 글자를 붙인다 — 줄이 다시 나뉘므로 위치 간격은 의미가 없다
+[[nodiscard]] std::vector<ParagraphStyleRun> style_paragraph_text(
+    const std::vector<engine::TextRunInfo>& runs, const std::optional<std::string>& utf8);
+
+// 줄마다 시작 글자(코드 포인트) 위치 — 조각 글을 순서대로 text 에 맞춘다 (#342). 조각 사이 공백·
+// 끼워 넣은 간격 공백은 건너뛴다. 맞출 수 없으면 빈 벡터 (호출자는 줄을 나누지 않는다)
+[[nodiscard]] std::vector<int> paragraph_line_starts(std::u32string_view text,
+                                                     const LaidParagraph& laid);
 
 }  // namespace onpdf::edit

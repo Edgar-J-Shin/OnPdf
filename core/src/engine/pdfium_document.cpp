@@ -1608,6 +1608,7 @@ Result<std::vector<TextObjectInfo>> PdfiumDocument::text_objects(int page_index)
   if (!page) return std::unexpected(page.error());
   const detail::PageSpace space = detail::PageSpace::of(page->get());
   std::vector<TextObjectInfo> out;
+  const int page_rotation = FPDFPage_GetRotation(page->get());
   ScopedTextPage text_page;  // 옛 객체(원문 블롭 없음)의 글자 추출에만 연다
   const int count = FPDFPage_CountObjects(page->get());
   for (int i = 0; i < count; ++i) {
@@ -1669,6 +1670,9 @@ Result<std::vector<TextObjectInfo>> PdfiumDocument::text_objects(int page_index)
     FS_MATRIX m{};
     if (FPDFPageObj_GetMatrix(obj, &m)) {
       info.baseline_origin = space.to_pt(m.e, m.f);
+      // 제자리 편집기 (#342): 쪽 회전·행렬 회전이 없을 때만 화면에서 가로
+      info.upright = page_rotation == 0 && std::abs(m.b) < 1e-6f && std::abs(m.c) < 1e-6f &&
+                     m.a > 0 && m.d > 0;
       // 유효 크기 (#141): ofont 상자는 원본 행렬을 복사하므로 `Tf` 크기에 세로 배율을 곱해야 화면
       // 크기다 (text_lines 의 eff_size 와 같은 규칙). 예: `/F1 1 Tf` + `Tm 12 0 0 12` → 12
       const double vy = std::hypot(static_cast<double>(m.c), static_cast<double>(m.d));
@@ -3756,6 +3760,9 @@ TextLineInfo line_info_of(FPDF_DOCUMENT doc, const detail::PageAnalysis& analysi
     }
   }
   info.object_count = static_cast<int>(line.members.size());
+  // 제자리 편집기 (#342): 쪽이 돌아 있거나 글이 기울면 화면에서 가로가 아니다
+  info.upright =
+      FPDFPage_GetRotation(space.page) == 0 && line.dir_x > 0.999 && std::abs(line.dir_y) < 0.001;
   // 서식 구간 (#239)
   {
     const Rect unit = space.to_rect(0, 1, 0, 1);
@@ -4247,6 +4254,34 @@ Result<TextParagraphInfo> PdfiumDocument::text_paragraph(int page_index,
   return *para->info;
 }
 
+namespace {
+
+// 문단·상자·줄 id 의 서식 구간 원천 (measure_run_glyphs·run_glyph_table 공용)
+Result<std::vector<RunSource>> resolve_run_sources(FPDF_DOCUMENT doc, FPDF_PAGE page,
+                                                   const detail::PageSpace& space,
+                                                   std::string_view id) {
+  if (id.starts_with(kParagraphPrefix) || id.starts_with(kBoxPrefix)) {
+    auto para = paragraph_of(doc, page, space, id);
+    if (para) return std::move(para->sources);
+    if (!id.starts_with(kBoxPrefix)) return std::unexpected(para.error());
+  }
+  return run_sources_of(doc, page, space, id);
+}
+
+// 원천 글꼴로 글자 하나의 전진 폭 (쪽 포인트, 자간 제외)
+Result<double> source_glyph_width(const RunSource& src, const detail::PageSpace& space,
+                                  char32_t c) {
+  const Rect unit = space.to_rect(0, 1, 0, 1);
+  const double scale = std::max(unit.w, unit.h);
+  const double hx = std::hypot(src.matrix[0], src.matrix[1]);
+  float w = 0;
+  if (!FPDFFont_GetGlyphWidth(src.font, static_cast<uint32_t>(c), src.size, &w))
+    return make_error(ErrorCode::kInvalidState, "FPDFFont_GetGlyphWidth failed");
+  return static_cast<double>(w) * (hx > 0 ? hx : 1.0) * scale;
+}
+
+}  // namespace
+
 Result<std::vector<double>> PdfiumDocument::measure_run_glyphs(int page_index, std::string_view id,
                                                                int run,
                                                                std::string_view utf8) const {
@@ -4254,36 +4289,69 @@ Result<std::vector<double>> PdfiumDocument::measure_run_glyphs(int page_index, s
   auto page = load_page(page_index);
   if (!page) return std::unexpected(page.error());
   const detail::PageSpace space = detail::PageSpace::of(page->get());
-  std::vector<RunSource> sources;
-  if (id.starts_with(kParagraphPrefix) || id.starts_with(kBoxPrefix)) {
-    auto para = paragraph_of(doc_.get(), page->get(), space, id);
-    if (para) {
-      sources = std::move(para->sources);
-    } else if (id.starts_with(kBoxPrefix)) {
-      auto s2 = run_sources_of(doc_.get(), page->get(), space, id);
-      if (!s2) return std::unexpected(s2.error());
-      sources = std::move(*s2);
-    } else {
-      return std::unexpected(para.error());
-    }
-  } else {
-    auto s2 = run_sources_of(doc_.get(), page->get(), space, id);
-    if (!s2) return std::unexpected(s2.error());
-    sources = std::move(*s2);
-  }
-  if (run < 0 || run >= static_cast<int>(sources.size()))
+  auto sources = resolve_run_sources(doc_.get(), page->get(), space, id);
+  if (!sources) return std::unexpected(sources.error());
+  if (run < 0 || run >= static_cast<int>(sources->size()))
     return make_error(ErrorCode::kInvalidArgument, "run out of range");
-  const RunSource& src = sources[static_cast<std::size_t>(run)];
+  const RunSource& src = (*sources)[static_cast<std::size_t>(run)];
   if (src.font == nullptr) return make_error(ErrorCode::kInvalidState, "no font");
-  const Rect unit = space.to_rect(0, 1, 0, 1);
-  const double scale = std::max(unit.w, unit.h);
-  const double hx = std::hypot(src.matrix[0], src.matrix[1]);
   std::vector<double> out;
   for (const char32_t c : detail::utf8_to_utf32(utf8)) {
-    float w = 0;
-    if (!FPDFFont_GetGlyphWidth(src.font, static_cast<uint32_t>(c), src.size, &w))
-      return make_error(ErrorCode::kInvalidState, "FPDFFont_GetGlyphWidth failed");
-    out.push_back(static_cast<double>(w) * (hx > 0 ? hx : 1.0) * scale);
+    auto w = source_glyph_width(src, space, c);
+    if (!w) return std::unexpected(w.error());
+    out.push_back(*w);
+  }
+  return out;
+}
+
+namespace {
+// 원천 하나의 글자별 폭 표 (원본 글꼴이 못 그리는 글자는 nullopt — 확정 때 대체 글꼴)
+Result<std::vector<std::optional<double>>> glyph_table_of(const RunSource& src,
+                                                          const detail::PageSpace& space,
+                                                          std::string_view utf8) {
+  std::vector<std::optional<double>> out;
+  for (const char32_t c : detail::utf8_to_utf32(utf8)) {
+    if (!source_covers(src, std::u32string(1, c))) {
+      out.emplace_back(std::nullopt);
+      continue;
+    }
+    auto w = source_glyph_width(src, space, c);
+    if (!w) return std::unexpected(w.error());
+    out.emplace_back(*w);
+  }
+  return out;
+}
+}  // namespace
+
+Result<std::vector<std::optional<double>>> PdfiumDocument::run_glyph_table(
+    int page_index, std::string_view id, int run, std::string_view utf8) const {
+  if (run < 0) return make_error(ErrorCode::kInvalidArgument, "run out of range");
+  std::vector<std::string> run_chars(static_cast<std::size_t>(run) + 1);
+  run_chars.back() = std::string(utf8);
+  auto tables = run_glyph_tables(page_index, id, run_chars);
+  if (!tables) return std::unexpected(tables.error());
+  return std::move(tables->back());
+}
+
+Result<std::vector<std::vector<std::optional<double>>>> PdfiumDocument::run_glyph_tables(
+    int page_index, std::string_view id, const std::vector<std::string>& run_chars) const {
+  PdfiumLibrary::assert_current_thread();
+  auto page = load_page(page_index);
+  if (!page) return std::unexpected(page.error());
+  const detail::PageSpace space = detail::PageSpace::of(page->get());
+  auto sources = resolve_run_sources(doc_.get(), page->get(), space, id);  // 한 번만
+  if (!sources) return std::unexpected(sources.error());
+  std::vector<std::vector<std::optional<double>>> out;
+  out.reserve(run_chars.size());
+  for (std::size_t run = 0; run < run_chars.size(); ++run) {
+    if (run_chars[run].empty()) {
+      out.emplace_back();
+      continue;
+    }
+    if (run >= sources->size()) return make_error(ErrorCode::kInvalidArgument, "run out of range");
+    auto table = glyph_table_of((*sources)[run], space, run_chars[run]);
+    if (!table) return std::unexpected(table.error());
+    out.push_back(std::move(*table));
   }
   return out;
 }
