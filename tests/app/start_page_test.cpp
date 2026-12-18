@@ -14,12 +14,24 @@
 #include <QMimeData>
 #include <QStringList>
 #include <QUrl>
+#include <QtGlobal>
 #include <gtest/gtest.h>
 
 namespace onpdf::app {
 namespace {
 
 using onpdf::test::key_click;
+
+// QDragEnterEvent 의 위치 인자: Qt 6.12 는 QPointF (QPoint 는 폐기 예정), 6.11(CI·배포)은 QPoint 만
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+QPointF drag_pos(const QPoint& p) {
+  return QPointF(p);
+}
+#else
+QPoint drag_pos(const QPoint& p) {
+  return p;
+}
+#endif
 
 std::vector<RecentDocument> two_docs(bool pin_second = false) {
   std::vector<RecentDocument> docs(2);
@@ -149,7 +161,7 @@ TEST(StartPageTest, DropAreaHighlightsAndAcceptsOnlyPdf) {
     QMimeData mime;
     mime.setUrls({QUrl::fromLocalFile(file)});
     const QPoint at = page.drop_zone()->geometry().center();
-    QDragEnterEvent enter(QPointF(at), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QDragEnterEvent enter(drag_pos(at), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
     QApplication::sendEvent(&page, &enter);
     EXPECT_TRUE(enter.isAccepted());
     EXPECT_TRUE(page.drop_highlighted());
@@ -164,7 +176,8 @@ TEST(StartPageTest, DropAreaHighlightsAndAcceptsOnlyPdf) {
 
   QMimeData text;
   text.setText(QStringLiteral("hello"));
-  QDragEnterEvent enter(QPointF(10, 10), Qt::CopyAction, &text, Qt::LeftButton, Qt::NoModifier);
+  QDragEnterEvent enter(drag_pos(QPoint(10, 10)), Qt::CopyAction, &text, Qt::LeftButton,
+                        Qt::NoModifier);
   enter.ignore();
   QApplication::sendEvent(&page, &enter);
   EXPECT_FALSE(enter.isAccepted()) << "파일이 아닌 끌기는 받지 않는다";
