@@ -22,6 +22,30 @@
     </message>
 </context>
 <context>
+    <name>onpdf::app::CompareDialog</name>
+    <message numerus="yes">
+        <source>%n page(s) changed</source>
+        <translation>
+            <numerusform>%n page changed</numerusform>
+            <numerusform>%n pages changed</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n change(s) on this page: %1</source>
+        <translation>
+            <numerusform>%n change on this page: %1</numerusform>
+            <numerusform>%n changes on this page: %1</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n change(s)</source>
+        <translation>
+            <numerusform>%n change</numerusform>
+            <numerusform>%n changes</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
     <name>onpdf::app::MainWindow</name>
     <message numerus="yes">
         <source>%n line(s)</source>

@@ -117,6 +117,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -930,6 +931,9 @@ void MainWindow::continue_open(const QString& path, const QString& password) {
   crash::set_last_action("open");
   ensure_render_process();  // (#137)
   backed_up_path_.clear();  // 새로 연 파일은 다음 덮어쓰기 저장 때 다시 백업한다 (#315)
+  opened_page_count_ = 0;   // (#344) 열기에 성공하면 채운다
+  disk_ids_.reset();
+  backup_ids_.reset();
   session_.open(path, password);
 }
 
@@ -995,6 +999,7 @@ void MainWindow::on_opened(const QString& path, int page_count) {
   page_grid_->set_document(session_.handle(), dispatcher_);
   annotation_index_->set_document(session_.handle(), dispatcher_);
   font_notice_ignored_.clear();
+  opened_page_count_ = page_count;  // 쪽 id 1..N = 이 순서 (#344)
   thumbnail_panel_->set_current_page(std::max(0, view_->current_page()));
   page_grid_->set_current_page(std::max(0, view_->current_page()));
   ++document_generation_;
@@ -4501,6 +4506,7 @@ void MainWindow::on_view_context_menu(const QPoint& global_pos, int page, onpdf:
 
 void MainWindow::on_document_changed(const onpdf::engine::ChangeSet& change) {
   ++edit_generation_;
+  if (compare_dialog_) compare_dialog_->set_stale();  // (#344) 결과는 두고 새로 고침 안내
   pending_insert_.reset();
   if (!change.outline_changed) decorations_absent_for_.reset();  // (#264) 내용이 바뀌었다
   if (change.structural) warn_if_numbers_stale();
@@ -4631,6 +4637,8 @@ bool MainWindow::start_save(const QString& path, std::function<void()> then) {
     backed_up_path_ = path;
     if (!backup::make(session_.path())) {
       backed_up_path_.clear();  // 다음 저장에서 다시 시도한다. 저장 자체는 막지 않는다
+    } else {
+      backup_ids_ = disk_ids_;  // 백업한 디스크 파일의 쪽 순서 (#344 — 없으면 연 순서)
     }
   }
   saving_ = true;
@@ -4644,14 +4652,21 @@ bool MainWindow::start_save(const QString& path, std::function<void()> then) {
   engine::SaveOptions options;
   options.form_appearances = form_appearance_builder_;  // 폼 한글 값 AP 임베딩 (#163)
   options.security = output_security_;                  // 문서 보안 (#181)
+  // 저장한 순간의 쪽 id (#344): 저장 중에는 편집이 막혀 있어 저장한 상태 그대로다. 저장 결과와
+  // 어느 쪽이 먼저 오든 둘 다 오면 disk_ids_ 에
+  struct SavedIds {
+    std::optional<std::vector<std::uint64_t>> ids;
+    bool saved = false;
+  };
+  auto saved_ids = std::make_shared<SavedIds>();
   session_.handle().save(
       onpdf::path_from_utf8(std::string(utf8.constData(), static_cast<std::size_t>(utf8.size()))),
       std::move(options),
       // 워커 스레드: 메인으로 넘기기만
-      [dispatcher, self, path, generation,
+      [dispatcher, self, path, generation, saved_ids,
        then = std::move(then)](onpdf::Result<engine::SaveResult> result) {
         auto shared = std::make_shared<onpdf::Result<engine::SaveResult>>(std::move(result));
-        dispatcher->post_to(self, [path, generation, then, shared](MainWindow* window) {
+        dispatcher->post_to(self, [path, generation, then, shared, saved_ids](MainWindow* window) {
           window->saving_ = false;
           window->top_bar_->set_save_busy(false);
           QTimer::singleShot(0, window, [window] {
@@ -4678,6 +4693,9 @@ bool MainWindow::start_save(const QString& path, std::function<void()> then) {
             return;
           }
           window->session_.set_path(path);
+          saved_ids->saved = true;
+          // 아직 ids 가 없으면 빈 목록(대응 불가) — ids 가 오면 채운다
+          window->disk_ids_ = saved_ids->ids.value_or(std::vector<std::uint64_t>{});
           if (window
                   ->output_security_) {  // 디스크 파일의 암호가 바뀌었다 (#181) — 분할·다시 열기용
             window->session_.set_password(
@@ -4701,6 +4719,16 @@ bool MainWindow::start_save(const QString& path, std::function<void()> then) {
           then();
         });
       });
+  session_.handle().load_page_ids(
+      engine::Priority::kHigh,
+      [dispatcher, self, generation, saved_ids](onpdf::Result<std::vector<std::uint64_t>> ids) {
+        auto shared = std::make_shared<onpdf::Result<std::vector<std::uint64_t>>>(std::move(ids));
+        dispatcher->post_to(self, [generation, saved_ids, shared](MainWindow* window) {
+          if (generation != window->document_generation_ || !*shared) return;
+          saved_ids->ids = std::move(**shared);
+          if (saved_ids->saved) window->disk_ids_ = saved_ids->ids;
+        });
+      });
   return true;
 }
 
@@ -4711,13 +4739,61 @@ CompareDialog* MainWindow::compare_with_original() {
   if (compare_dialog_) compare_dialog_->close();  // 새로 고침: 지금 상태로 다시 만든다
   auto* dialog = new CompareDialog(worker_, dispatcher_, this);
   compare_dialog_ = dialog;
+  connect(dialog, &CompareDialog::page_selected, this, [this](int page) {
+    if (session_.has_document() && page >= 0 && page < view_->page_count()) view_->go_to_page(page);
+  });
+  connect(dialog, &CompareDialog::refresh_requested, this,
+          [this] { QTimer::singleShot(0, this, [this] { compare_with_original(); }); });
+
   const QString path = session_.path();
   const bool has_backup = backup::exists_for(path);
-  const QString before = has_backup ? backup::path_for(path) : path;
-  const QString label =
-      has_backup ? tr("Original (before you first saved)") : tr("Original (saved file)");
-  const QString password = session_.password();
-  const int page = std::max(0, view_->current_page());
+  auto info = std::make_shared<CompareDialog::StartInfo>();
+  info->before_path = has_backup ? backup::path_for(path) : path;
+  const QString name = QFileInfo(path).fileName();
+  if (has_backup) {
+    info->before_caption =
+        tr("Original · %1 · backup from %2")
+            .arg(name, QLocale().toString(backup::time_for(path), QLocale::ShortFormat));
+  } else {
+    info->before_caption =
+        tr("Original · %1 · saved %2")
+            .arg(name, QLocale().toString(QFileInfo(path).lastModified(), QLocale::ShortFormat));
+  }
+  info->after_caption = tr("Current · %1").arg(save_state_text());
+  info->password = session_.password();
+  info->show_revert_hint = has_backup;
+  info->page = std::max(0, view_->current_page());
+  for (const std::optional<FontNotice>* notice : {&font_notice_, &pending_font_notice_}) {
+    if (!*notice || (*notice)->page < 0 || font_notice_ignored_.contains((*notice)->box)) continue;
+    const FontNotice& n = **notice;
+    info->font_notices.insert(n.page,
+                              n.original_family.isEmpty()
+                                  ? tr("A font was substituted on this page: %1").arg(n.used_family)
+                                  : tr("A font was substituted on this page: %1 → %2")
+                                        .arg(n.original_family, n.used_family));
+  }
+
+  // 임시 저장과 쪽 id 가 둘 다 오면 시작한다 (둘 다 메인 스레드에서 dialog 로)
+  struct Pending {
+    std::optional<std::vector<std::uint64_t>> ids;
+    bool ids_done = false;
+    bool saved = false;
+    QString error;
+  };
+  auto pending = std::make_shared<Pending>();
+  const bool before_is_backup = has_backup;
+  QPointer<MainWindow> self(this);
+  auto maybe_start = [self, pending, info, before_is_backup](CompareDialog* dialog) {
+    if (!pending->saved || !pending->ids_done) return;
+    if (!pending->error.isEmpty()) {
+      dialog->fail(
+          CompareDialog::tr("Could not prepare the current document: %1").arg(pending->error));
+      return;
+    }
+    if (self && pending->ids)
+      info->origin_of_after = self->compare_origin(*pending->ids, before_is_backup);
+    dialog->start(*info);
+  };
   const QByteArray utf8 = dialog->current_file_path().toUtf8();
   engine::SaveOptions options;
   options.form_appearances = form_appearance_builder_;  // 저장과 같은 모양으로 (#163)
@@ -4726,22 +4802,66 @@ CompareDialog* MainWindow::compare_with_original() {
   session_.handle().save(
       onpdf::path_from_utf8(std::string(utf8.constData(), static_cast<std::size_t>(utf8.size()))),
       std::move(options),
-      [dispatcher, target, before, label, password,
-       page](onpdf::Result<engine::SaveResult> result) {  // 워커 스레드: 메인으로 넘기기만
-        const bool ok = result.has_value();
-        const QString message = ok ? QString() : QString::fromStdString(result.error().message);
-        dispatcher->post_to(
-            target, [ok, message, before, label, password, page](CompareDialog* dialog) {
-              if (!ok) {
-                dialog->fail(
-                    CompareDialog::tr("Could not prepare the current document: %1").arg(message));
-                return;
-              }
-              dialog->start(before, label, password, page);
-            });
+      [dispatcher, target, pending, maybe_start](onpdf::Result<engine::SaveResult> result) {
+        // 워커 스레드: 메인으로 넘기기만
+        const QString message = result ? QString() : QString::fromStdString(result.error().message);
+        dispatcher->post_to(target, [pending, maybe_start, message](CompareDialog* dialog) {
+          pending->saved = true;
+          pending->error = message;
+          maybe_start(dialog);
+        });
+      });
+  session_.handle().load_page_ids(
+      engine::Priority::kHigh,
+      [dispatcher, target, pending, maybe_start](onpdf::Result<std::vector<std::uint64_t>> ids) {
+        auto shared = std::make_shared<onpdf::Result<std::vector<std::uint64_t>>>(std::move(ids));
+        dispatcher->post_to(target, [pending, maybe_start, shared](CompareDialog* dialog) {
+          pending->ids_done = true;
+          if (*shared) pending->ids = std::move(**shared);
+          maybe_start(dialog);
+        });
       });
   dialog->show();
   return dialog;
+}
+
+std::optional<std::vector<int>> MainWindow::compare_origin(
+    const std::vector<std::uint64_t>& current_ids, bool before_is_backup) const {
+  // 원본 쪽 번호 ← 쪽 id. 백업은 이번 세션에 만든 것만 — 그때의 디스크 순서(backup_ids_, 없으면
+  // 연 순서). 디스크 파일은 이번 세션에 저장했으면 그때의 목록, 아니면 연 순서. 다른 세션 백업은
+  // 알 수 없다
+  const std::optional<std::vector<std::uint64_t>>* known = nullptr;  // nullptr = 알 수 없음
+  bool opened_order = false;
+  if (before_is_backup) {
+    if (QFileInfo(backed_up_path_).canonicalFilePath() ==
+        QFileInfo(session_.path()).canonicalFilePath()) {
+      if (backup_ids_)
+        known = &backup_ids_;
+      else
+        opened_order = true;
+    }
+  } else if (disk_ids_) {
+    known = &disk_ids_;
+  } else {
+    opened_order = true;
+  }
+  std::map<std::uint64_t, int> index_of;
+  if (opened_order) {
+    for (int k = 1; k <= opened_page_count_; ++k) index_of[static_cast<std::uint64_t>(k)] = k - 1;
+  } else if (known != nullptr) {
+    for (std::size_t i = 0; i < (*known)->size(); ++i)
+      index_of.emplace((**known)[i], static_cast<int>(i));
+  }
+  std::vector<int> origin;
+  origin.reserve(current_ids.size());
+  bool any = false;
+  for (const std::uint64_t id : current_ids) {
+    const auto it = index_of.find(id);
+    origin.push_back(it == index_of.end() ? -1 : it->second);
+    any = any || it != index_of.end();
+  }
+  if (!any && !current_ids.empty()) return std::nullopt;  // 하나도 맞지 않으면 번호 대응 + 안내
+  return origin;
 }
 
 void MainWindow::on_revert_action() {

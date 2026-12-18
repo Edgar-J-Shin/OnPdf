@@ -27,6 +27,7 @@ add_library(onpdf_core STATIC
   src/view/text_index.cpp
   src/view/text_selection.cpp
   src/view/search.cpp
+  src/view/compare.cpp
   src/view/outline.cpp
   src/view/print_layout.cpp
 )

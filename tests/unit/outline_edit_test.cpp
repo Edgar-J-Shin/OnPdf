@@ -235,6 +235,26 @@ TEST(OutlineEdit, NewTargetsFollowPageEditsAndUndo) {
   insert.discard(*doc);
 }
 
+// 전후 비교의 쪽 대응 (#344): 연 직후 id 는 1..N, 구조 편집은 id 를 함께 옮긴다
+TEST(PageIds, StartAtOneAndFollowPageEdits) {
+  auto doc = PdfiumDocument::open(testdata("outline-edit.pdf"));
+  ASSERT_TRUE(doc.has_value());
+  const auto opened = doc->page_ids();
+  ASSERT_GE(opened.size(), 3u);
+  for (std::size_t i = 0; i < opened.size(); ++i) EXPECT_EQ(opened[i], i + 1);
+  edit::DeletePagesCommand remove({0});
+  ASSERT_TRUE(remove.execute(*doc).has_value());
+  auto ids = doc->page_ids();
+  EXPECT_EQ(ids.front(), 2u);
+  EXPECT_EQ(ids.size(), opened.size() - 1);
+  edit::MovePagesCommand move({0}, static_cast<int>(ids.size()) - 1);  // 맨 뒤로 (옮긴 뒤 자리)
+  ASSERT_TRUE(move.execute(*doc).has_value());
+  EXPECT_EQ(doc->page_ids().back(), 2u);
+  ASSERT_TRUE(move.undo(*doc).has_value());
+  ASSERT_TRUE(remove.undo(*doc).has_value());
+  EXPECT_EQ(doc->page_ids(), opened) << "삭제 취소는 원래 id 를 되찾는다";
+}
+
 TEST(OutlineEdit, BlockedDocumentsRefuseEdits) {
   struct Case {
     const char* file;

@@ -49,6 +49,8 @@ add_library(onpdf_app_lib STATIC
   structure_job.h structure_job.cpp
   backup_store.h backup_store.cpp
   compare_dialog.h compare_dialog.cpp
+  compare_pane.h compare_pane.cpp
+  compare_scan.h compare_scan.cpp
   font_catalog_loader.h font_catalog_loader.cpp
   palette.h
   design/tokens.h

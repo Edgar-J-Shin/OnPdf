@@ -166,8 +166,24 @@
         <translation>원본과 비교</translation>
     </message>
     <message>
-        <source>Opening…</source>
-        <translation>여는 중…</translation>
+        <source>%1 removed</source>
+        <translation>%1 지움</translation>
+    </message>
+    <message>
+        <source>%1 changed</source>
+        <translation>%1 바뀜</translation>
+    </message>
+    <message>
+        <source>Text edit</source>
+        <translation>글자 수정</translation>
+    </message>
+    <message>
+        <source>Image</source>
+        <translation>이미지</translation>
+    </message>
+    <message>
+        <source>Other change</source>
+        <translation>그 밖의 변경</translation>
     </message>
     <message>
         <source>Original</source>
@@ -178,12 +194,80 @@
         <translation>지금 문서</translation>
     </message>
     <message>
+        <source>Side by Side</source>
+        <translation>나란히</translation>
+    </message>
+    <message>
+        <source>Overlay</source>
+        <translation>겹쳐 보기</translation>
+    </message>
+    <message>
+        <source>Changes Only</source>
+        <translation>변경만</translation>
+    </message>
+    <message>
+        <source>Opacity of the current version</source>
+        <translation>현재 판의 불투명도</translation>
+    </message>
+    <message>
+        <source>Fit Width</source>
+        <translation>폭 맞춤</translation>
+    </message>
+    <message>
+        <source>Zoom Out</source>
+        <translation>축소</translation>
+    </message>
+    <message>
+        <source>Zoom In</source>
+        <translation>확대</translation>
+    </message>
+    <message>
+        <source>To go back to the original, use File &gt; Revert to Original.</source>
+        <translation>원본으로 돌아가려면 파일 &gt; 원본으로 되돌리기를 쓰세요.</translation>
+    </message>
+    <message>
+        <source>The page order can&apos;t be compared, so pages with the same number are shown together.</source>
+        <translation>쪽 순서를 비교할 수 없어 같은 번호의 쪽끼리 보여 줍니다.</translation>
+    </message>
+    <message>
+        <source>The document has changed since this comparison.</source>
+        <translation>비교한 뒤 문서가 바뀌었습니다.</translation>
+    </message>
+    <message>
+        <source>Refresh</source>
+        <translation>새로 고침</translation>
+    </message>
+    <message>
         <source>Previous Page</source>
         <translation>이전 쪽</translation>
     </message>
     <message>
         <source>Next Page</source>
         <translation>다음 쪽</translation>
+    </message>
+    <message>
+        <source>Previous Change</source>
+        <translation>이전 변경</translation>
+    </message>
+    <message>
+        <source>Next Change</source>
+        <translation>다음 변경</translation>
+    </message>
+    <message>
+        <source>Previous Page (Page Up)</source>
+        <translation>이전 쪽 (Page Up)</translation>
+    </message>
+    <message>
+        <source>Next Page (Page Down)</source>
+        <translation>다음 쪽 (Page Down)</translation>
+    </message>
+    <message>
+        <source>Previous Change (P)</source>
+        <translation>이전 변경 (P)</translation>
+    </message>
+    <message>
+        <source>Next Change (N)</source>
+        <translation>다음 변경 (N)</translation>
     </message>
     <message>
         <source>Close</source>
@@ -198,6 +282,20 @@
         <translation>이 쪽을 보여 줄 수 없습니다.</translation>
     </message>
     <message>
+        <source>Looking for changes %1/%2</source>
+        <translation>바뀐 곳 찾는 중 %1/%2</translation>
+    </message>
+    <message>
+        <source>No changed pages</source>
+        <translation>바뀐 쪽 없음</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n page(s) changed</source>
+        <translation>
+            <numerusform>바뀐 쪽 %n개</numerusform>
+        </translation>
+    </message>
+    <message>
         <source>Rendering…</source>
         <translation>그리는 중…</translation>
     </message>
@@ -210,8 +308,64 @@
         <translation>지금 문서에는 이 쪽이 없습니다.</translation>
     </message>
     <message>
-        <source>Page %1 of %2</source>
-        <translation>%2쪽 중 %1쪽</translation>
+        <source>New page — not in the original</source>
+        <translation>새 쪽 — 원본에 없음</translation>
+    </message>
+    <message>
+        <source>Original page %1 — removed</source>
+        <translation>원본 %1쪽 — 지움</translation>
+    </message>
+    <message>
+        <source>Original page %1 → current page %2</source>
+        <translation>원본 %1쪽 → 현재 %2쪽</translation>
+    </message>
+    <message>
+        <source>Page size or rotation changed</source>
+        <translation>쪽 크기나 회전이 바뀜</translation>
+    </message>
+    <message>
+        <source>Looking for changes on this page…</source>
+        <translation>이 쪽에서 바뀐 곳을 찾는 중…</translation>
+    </message>
+    <message>
+        <source>This page can&apos;t be shown, so it was not compared.</source>
+        <translation>이 쪽은 표시할 수 없어 비교하지 않았습니다.</translation>
+    </message>
+    <message>
+        <source>Could not compare this page.</source>
+        <translation>이 쪽을 비교하지 못했습니다.</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n change(s) on this page: %1</source>
+        <translation>
+            <numerusform>이 쪽에서 바뀐 곳 %n개: %1</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>No changes on this page.</source>
+        <translation>이 쪽에는 바뀐 곳이 없습니다.</translation>
+    </message>
+    <message>
+        <source>%1 / %2</source>
+        <translation>%1 / %2</translation>
+    </message>
+    <message>
+        <source>No changes</source>
+        <translation>바뀐 곳 없음</translation>
+    </message>
+    <message>
+        <source>Change %1 of %2</source>
+        <translation>변경 %2곳 중 %1</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n change(s)</source>
+        <translation>
+            <numerusform>변경 %n곳</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>%1. %2</source>
+        <translation>%1. %2</translation>
     </message>
     <message>
         <source>Could not prepare the current document: %1</source>
@@ -2133,6 +2287,26 @@ The original file was not changed.</source>
         <translation>저장했습니다</translation>
     </message>
     <message>
+        <source>Original · %1 · backup from %2</source>
+        <translation>원본 · %1 · 백업 %2</translation>
+    </message>
+    <message>
+        <source>Original · %1 · saved %2</source>
+        <translation>원본 · %1 · 저장 %2</translation>
+    </message>
+    <message>
+        <source>Current · %1</source>
+        <translation>현재 · %1</translation>
+    </message>
+    <message>
+        <source>A font was substituted on this page: %1</source>
+        <translation>이 쪽에서 글꼴을 대신했습니다: %1</translation>
+    </message>
+    <message>
+        <source>A font was substituted on this page: %1 → %2</source>
+        <translation>이 쪽에서 글꼴을 대신했습니다: %1 → %2</translation>
+    </message>
+    <message>
         <source>Unsaved Changes</source>
         <translation>저장하지 않은 변경</translation>
     </message>
@@ -2827,14 +3001,6 @@ The current file was not changed.</source>
     <message>
         <source>Show the original file and the current document side by side, page by page</source>
         <translation>원본 파일과 지금 문서를 쪽마다 나란히 보여 줍니다</translation>
-    </message>
-    <message>
-        <source>Original (before you first saved)</source>
-        <translation>원본 (처음 저장하기 전)</translation>
-    </message>
-    <message>
-        <source>Original (saved file)</source>
-        <translation>원본 (저장된 파일)</translation>
     </message>
     <message>
         <source>Copy S&amp;tyle</source>

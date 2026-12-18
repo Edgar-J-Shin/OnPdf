@@ -55,6 +55,7 @@ constexpr const char* kKeyRecent = "files/recent";
 constexpr const char* kKeyRecentMeta = "files/recent_meta";  // 경로 → "<ISO 시각>|<쪽 수>" (#338)
 constexpr const char* kKeyPinned = "files/pinned";
 constexpr const char* kKeyStartView = "shell/start_view";
+constexpr const char* kKeyCompareView = "shell/compare_view";
 
 struct RecentMeta {
   QDateTime opened;
@@ -654,6 +655,20 @@ StartView Settings::start_view() const {
 
 void Settings::set_start_view(StartView view) {
   write(kKeyStartView, QString::fromLatin1(view == StartView::kList ? "list" : "cards"));
+}
+
+CompareView Settings::compare_view() const {
+  const QString value = read_string(kKeyCompareView, QStringLiteral("side")).toLower();
+  if (value == QLatin1String("overlay")) return CompareView::kOverlay;
+  if (value == QLatin1String("changes")) return CompareView::kChanges;
+  return CompareView::kSide;
+}
+
+void Settings::set_compare_view(CompareView view) {
+  const char* value = view == CompareView::kOverlay   ? "overlay"
+                      : view == CompareView::kChanges ? "changes"
+                                                      : "side";
+  write(kKeyCompareView, QString::fromLatin1(value));
 }
 
 void Settings::forget_recent_meta(const QString& path) {

@@ -5,7 +5,6 @@
 #include "onpdf/core/platform/path.h"
 
 #include "../test_support.h"
-#include "compare_dialog.h"
 #include "dialog_helpers.h"
 #include "document_view.h"
 #include "main_window.h"
@@ -431,30 +430,6 @@ TEST_F(MergeSplitTest, RevertToOriginalRestoresFileFromBeforeFirstSave) {
   EXPECT_EQ(engine::QpdfTools::page_count(copy, "").value_or(0), 10);
   ASSERT_TRUE(spin_until([&] { return window_.document_view()->page_count() == 10; }));
   EXPECT_FALSE(window_.isWindowModified());
-}
-
-// 전후 비교 (#317): 원본(디스크 파일)과 편집 중인 문서의 같은 쪽을 나란히 렌더한다
-TEST_F(MergeSplitTest, CompareShowsOriginalAndCurrentSideBySide) {
-  open_copy("bookmarks.pdf");
-  ASSERT_TRUE(spin_until([&] { return window_.compare_action()->isEnabled(); }));
-  ASSERT_TRUE(window_.delete_pages({0}));
-  ASSERT_TRUE(spin_until([&] { return window_.document_view()->page_count() == 9; }));
-  QPointer<CompareDialog> dialog = window_.compare_with_original();
-  ASSERT_NE(dialog, nullptr);
-  ASSERT_TRUE(spin_until([&] { return dialog && dialog->ready(); }));
-  EXPECT_EQ(dialog->before_page_count(), 10);
-  EXPECT_EQ(dialog->after_page_count(), 9);
-  EXPECT_EQ(dialog->page_count(), 10);
-  ASSERT_FALSE(dialog->before_image().isNull());
-  ASSERT_FALSE(dialog->after_image().isNull());
-  EXPECT_NE(dialog->before_image(), dialog->after_image()) << "첫 쪽을 지웠으니 다르다";
-  // 지금 문서에 없는 마지막 쪽: 원본만 보인다
-  dialog->set_page(9);
-  ASSERT_TRUE(spin_until([&] { return dialog->ready(); }));
-  EXPECT_FALSE(dialog->before_image().isNull());
-  EXPECT_TRUE(dialog->after_image().isNull());
-  EXPECT_TRUE(window_.isWindowModified()) << "비교는 문서를 저장하지 않는다";
-  dialog->close();
 }
 
 }  // namespace

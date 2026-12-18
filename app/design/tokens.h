@@ -66,6 +66,8 @@ inline constexpr Rgba kSearchCurrent{255, 140, 0, 150};
 inline constexpr Rgba kInkPreview{200, 0, 120, 200};
 inline constexpr Rgba kRedactionMark{220, 30, 30, 255};  // 리댁션 표시 테두리 (#207)
 inline constexpr Rgba kRedactionCover{0, 0, 0, 255};     // 덮개 기본 색
+inline constexpr Rgba kCompareBefore{200, 30, 30};  // 전후 비교 원본 상자 (#344)
+inline constexpr Rgba kCompareAfter{24, 128, 64};   // 현재 상자
 // 셸 (Figma "OnPDF UI/UX 제안" 2026-12-15, #323). 상단 바·작업 탭·칩·다크 툴바가 쓴다
 inline constexpr Rgba kShellSurface{255, 255, 255};   // 상단 바·패널 바탕
 inline constexpr Rgba kShellTrack{243, 243, 241};     // #f3f3f1 세그먼트 바탕·검색 칸
@@ -121,6 +123,8 @@ struct ColorRoles {
   Rgba ink_preview;
   Rgba redaction_mark;   // 리댁션 표시 테두리·선택 (#207)
   Rgba redaction_cover;  // 리댁션 덮개 기본 색 (설정의 기본값)
+  Rgba compare_before;   // 전후 비교 원본 상자(점선)·배지 (#344)
+  Rgba compare_after;    // 현재 상자(실선)·배지
   // 상태
   Rgba critical_bg;  // 입력칸 오류 (검색 결과 없음)
   Rgba critical_text;
@@ -235,6 +239,8 @@ inline constexpr int kXxl = 32;
   c.ink_preview = kInkPreview;
   c.redaction_mark = kRedactionMark;
   c.redaction_cover = kRedactionCover;
+  c.compare_before = kCompareBefore;
+  c.compare_after = kCompareAfter;
   c.critical_bg = light ? kCriticalBgLight : kCriticalBgDark;
   c.critical_text = light ? kBlack : kWhite;
   c.caution_bg = light ? kCautionBgLight : kCautionBgDark;

@@ -135,6 +135,9 @@ class DocumentHandle {
   // 문단 id 또는 문단으로 고친 OnPdf 상자 id 의 문단 기하 (#342 — EditableDocument::text_paragraph)
   TaskHandle load_text_paragraph(int page_index, std::string id, Priority priority,
                                  std::function<void(Result<TextParagraphInfo>)> on_done) const;
+  // 모든 쪽의 id (#344 — PdfiumDocument::page_ids)
+  TaskHandle load_page_ids(Priority priority,
+                           std::function<void(Result<std::vector<std::uint64_t>>)> on_done) const;
   // 쪽 객체(텍스트·이미지) 목록 (뷰 선택·이동·크기용 스냅샷, #49). 계약은 load_annotations 와 같다
   TaskHandle load_page_objects(
       int page_index, Priority priority,

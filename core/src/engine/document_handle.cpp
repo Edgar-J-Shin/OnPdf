@@ -400,6 +400,14 @@ TaskHandle DocumentHandle::load_text_paragraph(
       std::move(on_done));
 }
 
+TaskHandle DocumentHandle::load_page_ids(
+    Priority priority, std::function<void(Result<std::vector<std::uint64_t>>)> on_done) const {
+  return DocumentHandleAccess::post_document_task<std::vector<std::uint64_t>>(
+      *this, priority, TaskKind::kQuery, -1,
+      [](PdfiumDocument& doc) -> Result<std::vector<std::uint64_t>> { return doc.page_ids(); },
+      std::move(on_done));
+}
+
 TaskHandle DocumentHandle::load_page_objects(
     int page_index, Priority priority,
     std::function<void(Result<std::vector<PageObjectInfo>>)> on_done) const {

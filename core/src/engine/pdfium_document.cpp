@@ -2918,6 +2918,12 @@ void PdfiumDocument::ensure_page_ids() const {
   for (auto& id : page_ids_) id = next_page_id_++;
 }
 
+std::vector<std::uint64_t> PdfiumDocument::page_ids() const {
+  PdfiumLibrary::assert_current_thread();
+  ensure_page_ids();
+  return page_ids_;
+}
+
 std::uint64_t PdfiumDocument::page_id(int page_index) const {
   PdfiumLibrary::assert_current_thread();
   ensure_page_ids();

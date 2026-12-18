@@ -50,6 +50,7 @@ OnPdf 는 Qt 6 Widgets 앱이다. 버튼·입력칸·메뉴·대화상자 같은
 | `selection_fill` | 글자 선택 | `accent` 35% ||||
 | `form_field_fill` | 채울 수 있는 폼 칸 | `accent` 13% ||||
 | `search_hit` / `search_current` | 검색 결과 / 현재 결과 | 노랑 43% / 주황 59% (모양 무관) ||||
+| `compare_before` / `compare_after` | 전후 비교 원본 상자(점선) / 현재 상자(실선)·번호 배지 | `#C81E1E` / `#188040` (모양 무관 — 종이 위) ||||
 | `critical_bg` | 입력칸 오류 | `#FDE7E9` | `#442726` | `#FDE7E9` | `#442726` |
 | `caution_bg` | 안내 띠 | `#FFF4CE` | `#433519` | `#FFF4CE` | `#433519` |
 | `chrome` | 툴바 바탕 근사값 (앱은 칠하지 않음 — 대비 검사·스페시먼용) | `#F3F3F3` | `#202020` | `#ECECEC` | `#323232` |
@@ -149,6 +150,11 @@ OnPdf 는 Qt 6 Widgets 앱이다. 버튼·입력칸·메뉴·대화상자 같은
 선택과 같은 색). 글꼴에 없는 글자의 물결 밑줄은 `primitive::kWarnMark` 를 모양 테마와 무관하게 쓴다 — 다크
 테마의 `shell.warn_mark` 는 어두운 바탕용이라 흰 종이에서 3:1 이 안 된다(`design_test`
 `MissingGlyphUnderlineIsVisibleOnPaper`).
+
+**전후 비교 상자**(`ComparePane`, #344): 원본 자리는 `compare_before` **점선** 2px, 지금 자리는
+`compare_after` **실선** 2px — 선 모양과 번호 배지로도 구분해 색만으로 나누지 않는다. 배지는 상자 색
+원 + `on_accent` 숫자(4.5:1), 고른 변경은 3px + 같은 색 반투명 후광. 두 색 모두 종이 위 3:1
+(`design_test` `DocumentOverlaysVisibleOnPaper`).
 
 ## 5. 라이트/다크 전환 흐름
 
