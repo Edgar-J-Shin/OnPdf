@@ -3,7 +3,8 @@
 // 상단 바 (#323, Figma "메인 편집 화면" ①): 52px 한 줄.
 //   [■ OnPdf] [파일 이름]      ⟨ 보기 | 주석 | 편집 | 페이지 ⟩      [● 저장 상태] [기능 검색 ⌘K]
 //   [저장] [⋯]
-// 신호만 낸다 — MainWindow 를 모른다. 문서가 없으면 작업 탭·저장 상태·저장 버튼을 숨긴다.
+// 신호만 낸다 — MainWindow 를 모른다. 문서가 없으면 작업 탭·저장 상태·저장 버튼을 숨기고
+// 오른쪽에 "설정" 을 보인다 (#338).
 // "⋯" (메뉴 더 보기)는 메뉴 막대를 숨기는 형태(Windows)에서만 보인다.
 
 #include "design/shell_widgets.h"
@@ -39,6 +40,8 @@ class TopBar : public QWidget {
   [[nodiscard]] design::SearchField* search_field() const noexcept { return search_; }
   [[nodiscard]] design::ShellButton* save_button() const noexcept { return save_; }
   [[nodiscard]] design::ShellButton* menu_button() const noexcept { return menu_; }
+  // 문서가 없을 때만 보인다 (#338)
+  [[nodiscard]] design::ShellButton* settings_button() const noexcept { return settings_; }
   [[nodiscard]] QString document_title() const;
 
   [[nodiscard]] QSize sizeHint() const override;
@@ -48,7 +51,8 @@ class TopBar : public QWidget {
   void work_tab_requested(onpdf::app::WorkTab tab);
   void command_search_requested();
   void save_requested();
-  void menu_requested(const QPoint& global_pos);  // 버튼 왼쪽 아래 (메뉴를 띄울 자리)
+  void menu_requested(const QPoint& global_pos);
+  void settings_requested();  // 버튼 왼쪽 아래 (메뉴를 띄울 자리)
 
  protected:
   void paintEvent(QPaintEvent* event) override;
@@ -70,6 +74,7 @@ class TopBar : public QWidget {
   design::SearchField* search_ = nullptr;
   design::ShellButton* save_ = nullptr;
   design::ShellButton* menu_ = nullptr;
+  design::ShellButton* settings_ = nullptr;
   bool has_document_ = false;
   bool compact_menu_ = false;
   bool arranging_ = false;

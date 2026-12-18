@@ -1761,6 +1761,10 @@ No files were created.</source>
         <translation>확인</translation>
     </message>
     <message>
+        <source>Could not show the file</source>
+        <translation>파일을 보여 줄 수 없습니다</translation>
+    </message>
+    <message>
         <source>Search</source>
         <translation>검색</translation>
     </message>
@@ -3433,6 +3437,32 @@ The current file was not changed.</source>
     </message>
 </context>
 <context>
+    <name>onpdf::app::RecentModel</name>
+    <message>
+        <source>Just now</source>
+        <translation>방금</translation>
+    </message>
+    <message>
+        <source>Today %1</source>
+        <translation>오늘 %1</translation>
+    </message>
+    <message>
+        <source>Yesterday</source>
+        <translation>어제</translation>
+    </message>
+    <message>
+        <source>MMMM d</source>
+        <comment>date format of this year&apos;s dates</comment>
+        <translation>MMMM d일</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n page(s)</source>
+        <translation>
+            <numerusform>%n쪽</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
     <name>onpdf::app::RedactionDialog</name>
     <message>
         <source>Apply Redactions</source>
@@ -3814,28 +3844,60 @@ The current file was not changed.</source>
 <context>
     <name>onpdf::app::StartPage</name>
     <message>
-        <source>Open a PDF to read, annotate and edit it.</source>
-        <translation>PDF를 열어 읽고, 주석을 달고, 편집하세요.</translation>
+        <source>Drop PDF files here</source>
+        <translation>PDF 파일을 여기에 끌어다 놓으세요</translation>
     </message>
     <message>
-        <source>Open File...</source>
-        <translation>파일 열기...</translation>
+        <source>Or start below. No sign-in needed.</source>
+        <translation>또는 아래에서 시작하세요. 로그인 없이 바로 쓸 수 있어요.</translation>
     </message>
     <message>
-        <source>Merge PDFs...</source>
-        <translation>PDF 합치기...</translation>
+        <source>Open File</source>
+        <translation>파일 열기</translation>
     </message>
     <message>
-        <source>Recent</source>
+        <source>Merge PDFs</source>
+        <translation>여러 PDF 합치기</translation>
+    </message>
+    <message>
+        <source>Recent documents</source>
         <translation>최근 문서</translation>
     </message>
     <message>
-        <source>No recent files</source>
+        <source>No recent documents</source>
         <translation>최근 문서 없음</translation>
     </message>
     <message>
-        <source>You can also drop a PDF anywhere in this window.</source>
-        <translation>PDF를 이 창 아무 곳에나 끌어 놓아도 열립니다.</translation>
+        <source>Show as cards</source>
+        <translation>카드로 보기</translation>
+    </message>
+    <message>
+        <source>Show as list</source>
+        <translation>목록으로 보기</translation>
+    </message>
+    <message>
+        <source>Show in Finder</source>
+        <translation>Finder 에서 보기</translation>
+    </message>
+    <message>
+        <source>Show in Explorer</source>
+        <translation>탐색기에서 보기</translation>
+    </message>
+    <message>
+        <source>Show in Folder</source>
+        <translation>폴더에서 보기</translation>
+    </message>
+    <message>
+        <source>Unpin</source>
+        <translation>고정 해제</translation>
+    </message>
+    <message>
+        <source>Pin</source>
+        <translation>고정</translation>
+    </message>
+    <message>
+        <source>Remove from List</source>
+        <translation>목록에서 지우기</translation>
     </message>
 </context>
 <context>
@@ -4007,6 +4069,10 @@ The current file was not changed.</source>
     <message>
         <source>More menus</source>
         <translation>메뉴 더 보기</translation>
+    </message>
+    <message>
+        <source>Settings</source>
+        <translation>설정</translation>
     </message>
 </context>
 <context>

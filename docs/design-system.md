@@ -248,3 +248,14 @@ Figma 시안 "OnPDF UI/UX 제안"(파일 `3jxTXNkZ1qfpCmuKhJB3iP`)의 화면 틀
      `shell.line`, 모서리 `dark_bar_radius`).
    - 격자 선택은 색 + 모양 둘 다(3px `ui_accent` 테두리 + 체크 배지, 번호도 강조색·굵게) — 색만으로
      구별하지 않는다. 끌기 배지는 `ui_accent` 알약 + `on_accent` 글.
+
+15. **7단계(#338): 시작 화면.**
+   - 바탕 `colors.canvas`, 가운데 열 최대 1120px. 드롭 영역은 `shell.brand` 점선(평소 알파 0.45, 끌어
+     올리면 진하게 + `shell.brand_soft` 칠) — 색만이 아니라 선 굵기도 바뀐다.
+   - 버튼은 셸 버튼: [파일 열기] kPrimary + `set_key_text`, [여러 PDF 합치기] kGhost. 제목 `kTitle`,
+     안내 `kBody` `shell.text_muted`.
+   - 카드: `shell.surface` + `shell.line` 1px 둥근 8, hover·선택은 `shell.brand` 1.5px(포커스만이면
+     점선). 썸네일 칸 124×160(없으면 `shell.track` + 글줄 자리표시 / 암호 문서는 자물쇠), 이름
+     `kBodyStrong`(가운데 생략), 메타 `kCaption` `shell.text_muted`, 고정은 `shell.brand` 핀. 목록 보기는
+     줄 56px, hover 바탕 `shell.brand_soft`.
+   - 자물쇠·핀은 delegate 안에서 그린다(Glyph 표에 넣지 않았다 — 시작 화면에서만 쓴다).

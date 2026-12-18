@@ -1,5 +1,6 @@
 #include "settings.h"
 
+#include "recent_thumbs.h"
 #include <QColor>
 #include <QDateTime>
 #include <QDir>
@@ -51,6 +52,34 @@ constexpr const char* kKeyWorkTab = "general/work_tab";
 constexpr const char* kKeyDarkPaper = "view/dark_paper";
 constexpr const char* kKeyPropertiesPanel = "view/properties_panel";  // 옛 키 — shell/right_* 로
 constexpr const char* kKeyRecent = "files/recent";
+constexpr const char* kKeyRecentMeta = "files/recent_meta";  // 경로 → "<ISO 시각>|<쪽 수>" (#338)
+constexpr const char* kKeyPinned = "files/pinned";
+constexpr const char* kKeyStartView = "shell/start_view";
+
+struct RecentMeta {
+  QDateTime opened;
+  int pages = -1;
+  bool locked = false;
+};
+
+RecentMeta parse_recent_meta(const QVariant& value) {
+  RecentMeta out;
+  const QStringList parts = value.toString().split(QLatin1Char('|'));
+  if (parts.size() != 2 && parts.size() != 3) return out;
+  const QDateTime when = QDateTime::fromString(parts[0], Qt::ISODate);
+  if (when.isValid()) out.opened = when;
+  bool ok = false;
+  const int pages = parts[1].toInt(&ok);
+  if (ok && pages >= 0) out.pages = pages;
+  out.locked = parts.size() == 3 && parts[2] == QLatin1String("1");
+  return out;
+}
+
+QString format_recent_meta(const QDateTime& opened, int pages, bool locked) {
+  return QStringLiteral("%1|%2|%3")
+      .arg(opened.isValid() ? opened.toString(Qt::ISODate) : QString(), QString::number(pages),
+           locked ? QStringLiteral("1") : QStringLiteral("0"));
+}
 constexpr const char* kKeyRecentCommands = "shell/recent_commands";
 
 QString& default_path_storage() {
@@ -525,12 +554,112 @@ void Settings::add_recent(const QString& path) {
   QStringList list = store_->value(QLatin1String(kKeyRecent)).toStringList();
   list.removeAll(absolute);
   list.prepend(absolute);
-  while (list.size() > kMaxRecent) list.removeLast();
+  const QStringList pinned = store_->value(QLatin1String(kKeyPinned)).toStringList();
+  while (list.size() > kMaxRecent) {
+    const QString dropped = list.takeLast();
+    if (!pinned.contains(dropped)) forget_recent_meta(dropped);  // 고정은 메타·썸네일 유지
+  }
   write(kKeyRecent, list);
+  // 열어 본 시각 (#338). 쪽 수·암호는 그대로 둔다 (set_recent_info 가 채운다)
+  QVariantMap meta = store_->value(QLatin1String(kKeyRecentMeta)).toMap();
+  const RecentMeta old = parse_recent_meta(meta.value(absolute));
+  meta.insert(absolute, format_recent_meta(QDateTime::currentDateTime(), old.pages, old.locked));
+  write(kKeyRecentMeta, meta);
 }
 
 void Settings::clear_recent() {
+  const QStringList pinned = store_->value(QLatin1String(kKeyPinned)).toStringList();
+  for (const QString& path : store_->value(QLatin1String(kKeyRecent)).toStringList()) {
+    if (!pinned.contains(path)) forget_recent_meta(path);
+  }
   write(kKeyRecent, QStringList{});
+}
+
+std::vector<RecentEntry> Settings::recent_documents() {
+  const QStringList pinned_stored = store_->value(QLatin1String(kKeyPinned)).toStringList();
+  QStringList pinned;
+  for (const QString& path : pinned_stored) {
+    if (!path.isEmpty() && QFileInfo::exists(path) && !pinned.contains(path)) {
+      pinned << path;
+    } else if (!path.isEmpty() && !QFileInfo::exists(path)) {
+      forget_recent_meta(path);
+    }
+  }
+  if (pinned != pinned_stored) write(kKeyPinned, pinned);
+  const QStringList recent = recent_files();
+  const QVariantMap meta = store_->value(QLatin1String(kKeyRecentMeta)).toMap();
+  std::vector<RecentEntry> out;
+  auto add = [&](const QString& path, bool is_pinned) {
+    const RecentMeta m = parse_recent_meta(meta.value(path));
+    out.push_back(RecentEntry{path, m.opened, m.pages, is_pinned, m.locked});
+  };
+  for (const QString& path : pinned) add(path, true);
+  for (const QString& path : recent) {
+    if (!pinned.contains(path)) add(path, false);
+  }
+  // 목록에 없는 경로의 메타는 버린다 (사라진 파일 — recent_files 가 목록에서만 뺀다)
+  QVariantMap kept_meta;
+  for (const RecentEntry& entry : out) {
+    if (meta.contains(entry.path)) kept_meta.insert(entry.path, meta.value(entry.path));
+  }
+  if (kept_meta.size() != meta.size()) write(kKeyRecentMeta, kept_meta);
+  return out;
+}
+
+void Settings::set_recent_info(const QString& path, int pages, bool locked) {
+  if (path.isEmpty()) return;
+  const QString absolute = QFileInfo(path).absoluteFilePath();
+  QVariantMap meta = store_->value(QLatin1String(kKeyRecentMeta)).toMap();
+  const RecentMeta old = parse_recent_meta(meta.value(absolute));
+  meta.insert(absolute,
+              format_recent_meta(old.opened.isValid() ? old.opened : QDateTime::currentDateTime(),
+                                 pages < 0 ? old.pages : pages, locked));
+  write(kKeyRecentMeta, meta);
+}
+
+void Settings::remove_recent(const QString& path) {
+  if (path.isEmpty()) return;
+  const QString absolute = QFileInfo(path).absoluteFilePath();
+  QStringList recent = store_->value(QLatin1String(kKeyRecent)).toStringList();
+  recent.removeAll(absolute);
+  write(kKeyRecent, recent);
+  QStringList pinned = store_->value(QLatin1String(kKeyPinned)).toStringList();
+  pinned.removeAll(absolute);
+  write(kKeyPinned, pinned);
+  forget_recent_meta(absolute);
+}
+
+void Settings::set_recent_pinned(const QString& path, bool on) {
+  if (path.isEmpty()) return;
+  const QString absolute = QFileInfo(path).absoluteFilePath();
+  QStringList pinned = store_->value(QLatin1String(kKeyPinned)).toStringList();
+  if (on == pinned.contains(absolute)) return;
+  if (on) {
+    if (pinned.size() >= kMaxRecent) return;  // 고정 상한
+    pinned << absolute;
+  } else {
+    pinned.removeAll(absolute);
+    // 최근 목록에도 없으면 (오래전에 밀려난 고정) 메타·썸네일도 정리
+    if (!store_->value(QLatin1String(kKeyRecent)).toStringList().contains(absolute))
+      forget_recent_meta(absolute);
+  }
+  write(kKeyPinned, pinned);
+}
+
+StartView Settings::start_view() const {
+  return read_string(kKeyStartView, QStringLiteral("cards")).toLower() == QLatin1String("list")
+             ? StartView::kList
+             : StartView::kCards;
+}
+
+void Settings::set_start_view(StartView view) {
+  write(kKeyStartView, QString::fromLatin1(view == StartView::kList ? "list" : "cards"));
+}
+
+void Settings::forget_recent_meta(const QString& path) {
+  QVariantMap meta = store_->value(QLatin1String(kKeyRecentMeta)).toMap();
+  if (meta.remove(path) > 0) write(kKeyRecentMeta, meta);
+  recent_thumbs::remove(path);
 }
 
 QStringList Settings::recent_commands() const {
