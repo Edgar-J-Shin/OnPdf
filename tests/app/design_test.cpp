@@ -53,6 +53,11 @@ TEST(DesignTokens, DocumentOverlaysVisibleOnPaper) {
       // 리댁션 표시 테두리는 흰 종이 위에서 보이고, 덮개 기본 색은 종이와 확실히 구분된다 (#207)
       EXPECT_GE(contrast_ratio(c.redaction_mark, c.page), 3.0);
       EXPECT_GE(contrast_ratio(c.redaction_cover, c.page), 7.0);
+      // 전후 비교 상자는 종이 위 3:1, 번호 배지 글자(on_accent) 는 4.5:1 (#344)
+      EXPECT_GE(contrast_ratio(c.compare_before, c.page), 3.0);
+      EXPECT_GE(contrast_ratio(c.compare_after, c.page), 3.0);
+      EXPECT_GE(contrast_ratio(c.on_accent, c.compare_before), 4.5);
+      EXPECT_GE(contrast_ratio(c.on_accent, c.compare_after), 4.5);
     }
   }
 }

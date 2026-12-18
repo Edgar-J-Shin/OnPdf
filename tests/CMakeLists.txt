@@ -31,6 +31,7 @@ onpdf_add_test(onpdf_unit_tests
   unit/text_selection_test.cpp
   unit/text_page_test.cpp
   unit/search_test.cpp
+  unit/compare_test.cpp
   unit/outline_test.cpp
   unit/print_layout_test.cpp
   unit/undo_stack_test.cpp
@@ -152,6 +153,7 @@ if(ONPDF_BUILD_APP)
     app/edit_test.cpp
     app/annotation_test.cpp
     app/merge_split_test.cpp
+    app/compare_test.cpp
     app/repair_test.cpp
     app/document_security_test.cpp
     app/password_prep_test.cpp

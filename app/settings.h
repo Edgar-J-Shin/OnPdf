@@ -28,6 +28,7 @@ enum class StartZoom { kFitWidth, kFitPage, kActualSize, kLast };
 enum class ZoomKind { kFitWidth, kFitPage, kCustom };  // DocumentView::ZoomMode 와 1:1 (Qt 무관)
 enum class SidebarStart { kVisible, kHidden, kLast };
 enum class StartView { kCards, kList };  // 시작 화면 최근 문서 (#338)
+enum class CompareView { kSide, kOverlay, kChanges };  // 전후 비교 보기 (#344)
 enum class DirKind { kOpen, kSave, kInsert, kImage, kMerge, kSplit, kRepair };
 
 // 시작 화면의 최근 문서 한 줄 (#338). 시각·쪽 수는 그 문서를 열거나 저장했을 때 기록한 값
@@ -145,6 +146,8 @@ class Settings : public QObject {
   void set_recent_pinned(const QString& path, bool pinned);
   [[nodiscard]] StartView start_view() const;  // shell/start_view, 기본 카드
   void set_start_view(StartView view);
+  [[nodiscard]] CompareView compare_view() const;  // shell/compare_view, 기본 나란히
+  void set_compare_view(CompareView view);
   // 명령 팔레트의 최근 사용 (#328): 동작 objectName, 최근이 앞. 상태라 "기본값으로" 가 지우지
   // 않는다
   [[nodiscard]] QStringList recent_commands() const;

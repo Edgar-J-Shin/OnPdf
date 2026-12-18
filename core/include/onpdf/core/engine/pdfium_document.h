@@ -292,6 +292,8 @@ class PdfiumDocument final : public EditableDocument {
   [[nodiscard]] std::optional<OutlinePlan> outline_plan() const;
   // 쪽 id (#256): 쪽 구조 편집과 그 취소를 따라가는 쪽 정체성 (테스트·진단용)
   [[nodiscard]] std::uint64_t page_id(int page_index) const;
+  // 모든 쪽의 id, 쪽 순서 (#344 — 전후 비교가 원본 쪽과 맞춘다. 연 직후 1..N)
+  [[nodiscard]] std::vector<std::uint64_t> page_ids() const;
   // 인쇄 권한(FPDF_GetDocPermissions)과 문서가 정한 인쇄 기본값(/ViewerPreferences)
   [[nodiscard]] Result<view::PrintPreferences> print_preferences() const;
   // 쪽의 사용자 좌표 → 쪽 포인트(좌상단 원점, 회전 반영)

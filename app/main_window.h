@@ -184,6 +184,9 @@ class MainWindow : public QMainWindow {
   // 전후 비교 (#317): 원본(백업, 없으면 디스크 파일)과 지금 문서를 나란히 보여 주는 창을 연다.
   // 지금 문서는 임시 파일로 저장해 연다. 이미 열려 있으면 새로 고친다
   CompareDialog* compare_with_original();
+  // 비교 원본의 쪽 번호로 지금 쪽 id 를 옮긴다 (#344). 대응할 수 없으면 nullopt
+  [[nodiscard]] std::optional<std::vector<int>> compare_origin(
+      const std::vector<std::uint64_t>& current_ids, bool before_is_backup) const;
   [[nodiscard]] QAction* compare_action() const noexcept { return compare_action_; }
   [[nodiscard]] QAction* undo_action() const noexcept { return undo_action_; }
   [[nodiscard]] QAction* redo_action() const noexcept { return redo_action_; }
@@ -876,6 +879,13 @@ class MainWindow : public QMainWindow {
   QAction* export_image_action_ = nullptr;
   QPointer<CompareDialog> compare_dialog_;
   QString backed_up_path_;  // 이번에 연 뒤 이미 원본을 백업한 경로 (#315) — 한 번만 백업한다
+  // 전후 비교의 쪽 대응 기준 (#344): 열 때 쪽 수(쪽 id 1..N = 그 순서), 이번 세션에 저장했으면
+  // 저장한 순간의 쪽 id 목록(그 안의 위치 = 디스크 파일의 쪽 번호)
+  int opened_page_count_ = 0;
+  std::optional<std::vector<std::uint64_t>> disk_ids_;
+  // 이번 세션 백업의 쪽 순서 (리뷰 W1): 백업할 때의 disk_ids_ — 없으면 연 순서. 다른 이름으로
+  // 저장한 파일에 다시 저장하면 백업은 그 파일이라 연 순서가 아니다
+  std::optional<std::vector<std::uint64_t>> backup_ids_;
   QAction* undo_action_ = nullptr;
   QAction* redo_action_ = nullptr;
   QAction* rotate_cw_action_ = nullptr;
