@@ -284,6 +284,16 @@ Save a repaired copy? The original file is not changed.</numerusform>
     </message>
 </context>
 <context>
+    <name>onpdf::app::RecentModel</name>
+    <message numerus="yes">
+        <source>%n page(s)</source>
+        <translation>
+            <numerusform>%n page</numerusform>
+            <numerusform>%n pages</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
     <name>onpdf::app::RedactionDialog</name>
     <message numerus="yes">
         <source>%n mark(s)</source>

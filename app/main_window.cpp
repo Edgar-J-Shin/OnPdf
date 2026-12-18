@@ -52,6 +52,7 @@
 #include "properties_panel.h"
 #include "qt_image.h"
 #include "recent_commands.h"
+#include "recent_thumbs.h"
 #include "redaction_dialog.h"
 #include "right_panel.h"
 #include "search_panel.h"
@@ -161,6 +162,24 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   connect(start_page_, &StartPage::merge_requested, this, &MainWindow::on_merge_action);
   connect(start_page_, &StartPage::recent_requested, this,
           [this](const QString& path) { open_file(path); });
+  // 시작 화면 (#338): 드롭·폴더에서 보기·고정·목록에서 지우기·보기 방식
+  start_page_->set_view_mode(settings_->start_view());
+  connect(start_page_, &StartPage::pdf_dropped, this, &MainWindow::open_dropped_path);
+  connect(start_page_, &StartPage::drop_rejected, this,
+          [this] { show_transient(tr("Only PDF files can be opened")); });
+  connect(start_page_, &StartPage::reveal_requested, this, [this](const QString& path) {
+    if (!reveal_in_file_manager(path)) show_transient(tr("Could not show the file"));
+  });
+  connect(start_page_, &StartPage::remove_requested, this, [this](const QString& path) {
+    settings_->remove_recent(path);
+    rebuild_recent_menu();
+  });
+  connect(start_page_, &StartPage::pin_requested, this, [this](const QString& path, bool on) {
+    settings_->set_recent_pinned(path, on);
+    rebuild_recent_menu();
+  });
+  connect(start_page_, &StartPage::view_mode_changed, this,
+          [this](StartView view) { settings_->set_start_view(view); });
 
   // 사이드바(썸네일·목차) | 문서
   // 왼쪽 패널 (#326): 알약 탭 썸네일·목차·주석·검색
@@ -237,6 +256,7 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
     if (save_action_ != nullptr && save_action_->isEnabled()) save_action_->trigger();
   });
   connect(top_bar_, &TopBar::menu_requested, this, &MainWindow::show_more_menu);
+  connect(top_bar_, &TopBar::settings_requested, this, &MainWindow::open_preferences);
 
   outline_highlight_timer_ = new QTimer(this);
   outline_highlight_timer_->setObjectName(QStringLiteral("outline_highlight_timer"));
@@ -967,6 +987,7 @@ void MainWindow::on_opened(const QString& path, int page_count) {
   thumbnail_panel_->set_current_page(std::max(0, view_->current_page()));
   page_grid_->set_current_page(std::max(0, view_->current_page()));
   ++document_generation_;
+  record_recent(path, session_.handle().info().security.requires_open_password);  // (#338)
   pending_insert_.reset();
   signature_warned_ = false;
   load_outline(true);
@@ -1078,7 +1099,7 @@ void MainWindow::update_title() {
   update_view_controls();
   if (start_page_ != nullptr && start_page_->isHidden() != session_.has_document()) {
     // 문서가 생기거나 사라질 때만 바꾼다 (편집마다 부르므로 목록을 매번 다시 읽지 않는다)
-    if (!session_.has_document()) start_page_->set_recent(settings_->recent_files());
+    if (!session_.has_document()) refresh_start_page();
     start_page_->setVisible(!session_.has_document());
     view_->setVisible(session_.has_document());
     // 문서가 닫히면 쪽 정리 화면도 닫는다 (새 문서는 문서 보기로 연다)
@@ -4680,6 +4701,11 @@ bool MainWindow::start_save(const QString& path, std::function<void()> then) {
           window->security_pending_ = false;
           window->edit_->mark_saved();          // state_changed → 제목·동작 갱신
           window->settings_->add_recent(path);  // (#129)
+          // 저장한 디스크 파일의 열기 암호 (#338): 이번 저장의 보안 설정, 없으면 연 때 그대로
+          window->record_recent(
+              path, window->output_security_
+                        ? !window->output_security_->user_password.empty()
+                        : window->session_.handle().info().security.requires_open_password);
           window->remember_dir(DirKind::kSave, path);
           window->update_title();  // 편집 없이 보안만 바꾼 저장 (#181)
           window->show_transient(
@@ -6190,7 +6216,9 @@ void MainWindow::rebuild_recent_menu() {
   });
   clear->setObjectName(QStringLiteral("recent_clear"));
   clear->setEnabled(!files.isEmpty());
-  if (start_page_ != nullptr) start_page_->set_recent(files);  // 시작 화면 목록도 같이
+  // 시작 화면 목록도 같이 — 문서가 열려 있으면 숨어 있으니 썸네일을 다시 읽지 않는다(update_title
+  // 이 문서가 사라질 때 채운다)
+  if (!session_.has_document()) refresh_start_page();
 }
 
 QString MainWindow::start_dir(DirKind kind, const QString& preferred) const {
@@ -6540,9 +6568,64 @@ void MainWindow::dropEvent(QDropEvent* event) {
     return;
   }
   event->acceptProposedAction();
+  open_dropped_path(path);
+}
+
+void MainWindow::open_dropped_path(const QString& path) {
   // 열기는 다음 이벤트 턴에: open_file 은 인쇄 중이면 모달 확인을 띄우는데, drop 처리 안에서 중첩
   // 이벤트 루프를 돌리면 끌기 원본(macOS Finder·Windows OLE)이 drop 완료를 기다리며 멈춘다 (#27)
   QTimer::singleShot(0, this, [this, path] { open_file(path); });
+}
+
+// ---------------------------------------------------------------- 최근 문서 (#338)
+
+void MainWindow::refresh_start_page() {
+  if (start_page_ == nullptr) return;
+  std::vector<RecentDocument> docs;
+  QStringList keep;
+  for (RecentEntry& entry : settings_->recent_documents()) {
+    keep << entry.path;
+    RecentDocument doc;
+    doc.thumb = entry.locked ? QImage() : recent_thumbs::load(entry.path);
+    doc.entry = std::move(entry);
+    docs.push_back(std::move(doc));
+  }
+  recent_thumbs::prune(keep);
+  start_page_->set_documents(std::move(docs));
+}
+
+void MainWindow::record_recent(const QString& path, bool locked) {
+  if (!session_.has_document() || path.isEmpty()) return;
+  const engine::DocumentInfo& info = session_.handle().info();
+  settings_->set_recent_info(path, info.page_count, locked);
+  // 열기 암호가 있는 문서는 첫 쪽 그림을 디스크에 남기지 않는다
+  if (locked || info.page_sizes.empty()) {
+    recent_thumbs::remove(path);
+    return;
+  }
+  const engine::PageSize size = info.page_sizes.front();
+  if (size.width <= 0 || size.height <= 0) return;
+  // 폭 248px, 아주 긴 쪽은 높이 2배까지
+  const double scale =
+      std::min(recent_thumbs::kWidth / size.width, 2.0 * recent_thumbs::kWidth / size.height);
+  engine::RenderOptions options;
+  options.scale = static_cast<float>(scale);
+  const int generation = document_generation_;
+  UiDispatcher* dispatcher = &dispatcher_;
+  QPointer<MainWindow> self(this);
+  // 렌더 거절(위험 쪽 #121)·실패·취소는 썸네일 없이 둔다 (자리표시). 결과를 기다리지 않는다
+  (void)session_.handle().render_page(
+      0, options, engine::Priority::kLow,
+      [dispatcher, self, generation, path](onpdf::Result<onpdf::Bitmap> result) {
+        if (!result) return;
+        auto shared = std::make_shared<onpdf::Bitmap>(std::move(*result));
+        dispatcher->post_to(self, [generation, path, shared](MainWindow* window) {
+          if (generation != window->document_generation_) return;  // 다른 문서를 열었다
+          recent_thumbs::save(path, to_qimage(std::move(*shared)));
+          if (window->start_page_ != nullptr && window->start_page_->isVisible())
+            window->refresh_start_page();
+        });
+      });
 }
 
 }  // namespace onpdf::app

@@ -21,6 +21,8 @@ add_library(onpdf_app_lib STATIC
   view_control_bar.h view_control_bar.cpp
   tool_strip.h tool_strip.cpp
   start_page.h start_page.cpp
+  recent_documents.h recent_documents.cpp
+  recent_thumbs.h recent_thumbs.cpp
   annotation_panel.h annotation_panel.cpp
   annotation_index.h annotation_index.cpp
   annotation_cards.h annotation_cards.cpp

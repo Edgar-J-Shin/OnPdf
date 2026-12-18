@@ -139,6 +139,10 @@ TopBar::TopBar(QWidget* parent) : QWidget(parent) {
   menu_->setToolTip(tr("More menus"));
   connect(menu_, &QAbstractButton::clicked, this,
           [this] { emit menu_requested(menu_->mapToGlobal(QPoint(0, menu_->height()))); });
+  // 문서가 없을 때 오른쪽 위 "설정" (시작 화면 시안 8:320, #338)
+  settings_ = new design::ShellButton(design::ShellButton::Variant::kGhost, tr("Settings"), this);
+  settings_->setObjectName(QStringLiteral("top_settings"));
+  connect(settings_, &QAbstractButton::clicked, this, &TopBar::settings_requested);
   update_visibility();
 }
 
@@ -216,6 +220,7 @@ int TopBar::right_width(int level, int search_width) const {
   int w = search_width;
   if (has_document_ && !chip_->text().isEmpty()) w += chip_->width_for(level >= 1) + gap;
   if (has_document_) w += gap + save_->sizeHint().width();
+  if (!has_document_) w += gap + settings_->sizeHint().width();
   if (compact_menu_) w += gap + menu_->sizeHint().width();
   return w;
 }
@@ -274,6 +279,10 @@ void TopBar::arrange() {
     x -= save_->sizeHint().width();
     place(save_, x, save_->sizeHint().width());
     x -= gap;
+  } else {
+    x -= settings_->sizeHint().width();
+    place(settings_, x, settings_->sizeHint().width());
+    x -= gap;
   }
   x -= search_w;
   place(search_, x, search_w);
@@ -304,6 +313,7 @@ void TopBar::update_visibility() {
   title_->setVisible(has_document_);
   chip_->setVisible(has_document_ && !chip_->text().isEmpty());
   save_->setVisible(has_document_);
+  settings_->setVisible(!has_document_);
   menu_->setVisible(compact_menu_);
   updateGeometry();
   arrange();

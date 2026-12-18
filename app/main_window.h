@@ -673,9 +673,15 @@ class MainWindow : public QMainWindow {
   // 문서를 열 때 시작 배율. set_document 가 zoom_changed 를 내 "마지막 값" 을 덮어쓰므로 값은 그
   // 전에 읽어 넘긴다
   void apply_start_zoom(StartZoom start, ZoomKind last_kind, double last_zoom);
-  void restore_window_state();       // 생성자 끝: 창 크기·분할·사이드바
-  void save_window_state();          // closeEvent 가 accept 하기 직전
-  void rebuild_recent_menu();        // 파일 > 최근 파일 (aboutToShow)
+  void restore_window_state();  // 생성자 끝: 창 크기·분할·사이드바
+  void save_window_state();     // closeEvent 가 accept 하기 직전
+  void rebuild_recent_menu();
+  // 시작 화면 최근 문서 (#338): 설정 + 썸네일 캐시로 다시 채운다
+  void refresh_start_page();
+  // 열기·저장 성공: 쪽 수·암호 여부 기록 + 첫 쪽 썸네일 (암호 문서는 남기지 않는다)
+  void record_recent(const QString& path, bool locked);
+  void open_dropped_path(
+      const QString& path);  // 다음 이벤트 턴에 연다 (#27)        // 파일 > 최근 파일 (aboutToShow)
   void sync_text_size_combo();       // text_size_ 를 콤보에 비춘다
   void show_text_size(double size);  // 목록에 없으면 입력칸에 정확한 값 (#141)
   [[nodiscard]] static std::optional<double> parse_text_size(QString text);
