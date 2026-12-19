@@ -134,8 +134,8 @@ TEST(InsertImagePagesCommand, RejectsBadCountAndPosition) {
   std::vector<engine::ImageSource> many(kMaxImagePages + 1, green_jpeg());
   InsertImagePagesCommand too_many(0, {612, 792}, std::move(many));
   EXPECT_FALSE(too_many.execute(doc));
-  InsertImagePagesCommand far(5, {612, 792}, {green_jpeg()});
-  EXPECT_FALSE(far.execute(doc));
+  InsertImagePagesCommand past_end(5, {612, 792}, {green_jpeg()});
+  EXPECT_FALSE(past_end.execute(doc));
   EXPECT_EQ(doc.page_count(), 1);
 }
 
