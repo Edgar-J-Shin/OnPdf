@@ -35,6 +35,7 @@ onpdf_add_test(onpdf_unit_tests
   unit/outline_test.cpp
   unit/print_layout_test.cpp
   unit/undo_stack_test.cpp
+  unit/change_merge_test.cpp
   unit/rotate_page_test.cpp
   unit/page_ops_test.cpp
   unit/delete_pages_test.cpp
@@ -162,6 +163,7 @@ if(ONPDF_BUILD_APP)
     app/image_tool_test.cpp
     app/object_actions_test.cpp
     app/right_panel_test.cpp
+    app/undo_history_test.cpp
     app/inline_editor_test.cpp
   app/page_tab_test.cpp
   app/recent_documents_test.cpp

@@ -316,7 +316,8 @@ TEST_F(RightPanelTest, FontNoticeCardListsMissingCharacters) {
   EXPECT_TRUE(window_.font_notice_text().isEmpty());
 }
 
-// 최근 실행: 최신순 + 쪽, 실행 취소하면 빠지고, 줄을 누르면 그 쪽으로
+// 최근 실행(이력, #347): 최신순 + 쪽 + 시작 줄, 실행 취소한 것은 다시 실행 줄로 남고, 줄을 누르면
+// 그 쪽으로
 TEST_F(RightPanelTest, RecentEditsListNewestFirstAndGoToPage) {
   open_copy("simple.pdf");
   window_.set_work_tab(WorkTab::kEdit);
@@ -328,15 +329,17 @@ TEST_F(RightPanelTest, RecentEditsListNewestFirstAndGoToPage) {
   ASSERT_TRUE(window_.add_note(1, {100, 100}, QStringLiteral("둘")));
   ASSERT_TRUE(spin_until([&] { return idle(); }));
   ASSERT_TRUE(window_.add_note(0, {200, 200}, QStringLiteral("셋")));
-  ASSERT_TRUE(spin_until([&] { return idle() && recent->count() == 3; }));
+  ASSERT_TRUE(spin_until([&] { return idle() && recent->count() == 4; }));
   EXPECT_EQ(recent->item(0)->data(Qt::UserRole).toInt(), 0);
   EXPECT_EQ(recent->item(1)->data(Qt::UserRole).toInt(), 1);
   EXPECT_TRUE(recent->item(1)->text().contains(QStringLiteral("2")));
+  EXPECT_EQ(recent->item(3)->data(Qt::UserRole).toInt(), -1) << "시작 줄";
   ASSERT_TRUE(window_.edit_controller()->undo());
-  ASSERT_TRUE(spin_until([&] { return idle() && recent->count() == 2; }));
-  EXPECT_EQ(recent->item(0)->data(Qt::UserRole).toInt(), 1) << "되돌린 것은 빠진다";
+  ASSERT_TRUE(spin_until([&] { return idle() && recent->item(1)->font().bold(); }));
+  EXPECT_EQ(recent->count(), 4) << "되돌린 것은 다시 실행 줄로 남는다";
+  EXPECT_FALSE(recent->item(0)->font().bold());
   view()->go_to_page(0);
-  emit recent->itemClicked(recent->item(0));
+  emit recent->itemClicked(recent->item(1));
   ASSERT_TRUE(spin_until([&] { return view()->current_page() == 1; }));
 }
 

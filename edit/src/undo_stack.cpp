@@ -31,6 +31,7 @@ std::vector<std::shared_ptr<Command>> UndoStack::push(std::shared_ptr<Command> e
     evicted.push_back(std::move(items_.front()));
     items_.erase(items_.begin());
     --index_;
+    trimmed_ = true;
     if (clean_index_) {
       if (*clean_index_ == 0) {
         clean_index_.reset();  // 저장 지점이 잘려 나갔다
@@ -52,6 +53,10 @@ std::vector<std::shared_ptr<Command>> UndoStack::recent(std::size_t n) const {
   return out;
 }
 
+std::shared_ptr<Command> UndoStack::command_at(std::size_t i) const {
+  return i < items_.size() ? items_[i] : nullptr;
+}
+
 std::shared_ptr<Command> UndoStack::redo_target() const {
   return can_redo() ? items_[index_] : nullptr;
 }
@@ -68,12 +73,14 @@ void UndoStack::clear() {
   items_.clear();
   index_ = 0;
   clean_index_ = 0;
+  trimmed_ = false;
 }
 
 void UndoStack::invalidate() {
   items_.clear();
   index_ = 0;
   clean_index_.reset();
+  trimmed_ = true;
 }
 
 }  // namespace onpdf::edit

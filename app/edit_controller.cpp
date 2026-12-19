@@ -1,5 +1,6 @@
 #include "edit_controller.h"
 
+#include "onpdf/edit/change_merge.h"
 #include "onpdf/edit/page_ops.h"
 
 #include "ui_dispatcher.h"
@@ -87,10 +88,7 @@ void EditController::finish(Op op, std::shared_ptr<edit::Command> command, int g
   if (!result) {
     if (op == Op::kExecute)
       discard_on_worker({std::move(command)});  // 스택에 오르지 않으므로 스냅샷을 해제한다
-    // 취소가 실패하면 그 아래 항목도 되돌릴 수 없다 (예: 줄 수정의 상태 토큰이 메모리 상한으로
-    // 폐기됨, #65) → 기록을 비운다
-    if (op == Op::kUndo) stack_.invalidate();
-    resync_after_failure();
+    handle_failure(op, result.error());
     emit state_changed();
     emit failed(result.error().code, QString::fromStdString(result.error().message));
     return;
@@ -118,13 +116,112 @@ void EditController::finish(Op op, std::shared_ptr<edit::Command> command, int g
   emit state_changed();
 }
 
-std::vector<EditController::RecentEdit> EditController::recent_edits(std::size_t n) const {
-  std::vector<RecentEdit> out;
-  for (const auto& command : stack_.recent(n)) {
+void EditController::handle_failure(Op op, const Error&) {
+  // 취소가 실패하면 그 아래 항목도 되돌릴 수 없다 (예: 줄 수정의 상태 토큰이 메모리 상한으로
+  // 폐기됨, #65) → 기록을 비운다
+  if (op == Op::kUndo) stack_.invalidate();
+  resync_after_failure();
+}
+
+EditController::History EditController::history() const {
+  History out;
+  out.position = stack_.position();
+  out.clean_position = stack_.clean_position();
+  out.trimmed = stack_.trimmed();
+  out.entries.reserve(stack_.size());
+  for (std::size_t i = 0; i < stack_.size(); ++i) {
+    const auto command = stack_.command_at(i);
     const auto it = pages_.find(command.get());
-    out.push_back({std::string(command->id()), it != pages_.end() ? it->second : -1});
+    out.entries.push_back({std::string(command->id()), it != pages_.end() ? it->second : -1});
   }
   return out;
+}
+
+// 워커가 쓰고 완료 콜백(post_to) 뒤 메인이 읽는다 — 큐 순서가 happens-before
+struct EditController::JumpState {
+  int done = 0;                // 성공한 단계
+  std::optional<Error> error;  // 멈춘 단계의 오류
+};
+
+bool EditController::jump_to(std::size_t position) {
+  const std::size_t now = stack_.position();
+  if (busy_ || !handle_.valid() || position == now || position > stack_.size()) return false;
+  if (before_run_ && !before_run_()) return false;
+  if (busy_ || stack_.position() != now) return false;  // 훅이 다른 편집을 시작했다
+  const bool undo = position < now;
+  // 실행 순서대로: 실행 취소는 now−1 … position, 다시 실행은 now … position−1
+  std::vector<std::shared_ptr<edit::Command>> commands;
+  if (undo) {
+    for (std::size_t i = now; i-- > position;) commands.push_back(stack_.command_at(i));
+  } else {
+    for (std::size_t i = now; i < position; ++i) commands.push_back(stack_.command_at(i));
+  }
+  const int total = static_cast<int>(commands.size());
+  busy_ = true;
+  emit state_changed();
+  const int generation = generation_;
+  UiDispatcher* dispatcher = &dispatcher_;
+  QPointer<EditController> self(this);
+  auto state = std::make_shared<JumpState>();
+  handle_.modify(
+      [commands = std::move(commands), undo, state, dispatcher, self, generation,
+       total](engine::EditableDocument& doc) -> Result<engine::ChangeSet> {
+        std::vector<engine::ChangeSet> steps;
+        for (const auto& command : commands) {
+          auto result = undo ? command->undo(doc) : command->execute(doc);
+          // 단계마다 자간 정산 (한 단계 실행과 같은 문서 상태를 거치게, #87)
+          const engine::SpacingSettleResult spacing = doc.settle_letter_spacing();
+          if (!result) {
+            state->error = result.error();
+            break;
+          }
+          if (spacing.lost) result->spacing_lost = true;
+          steps.push_back(std::move(*result));
+          state->done = static_cast<int>(steps.size());
+          if (total >= 2) {
+            const int done = state->done;
+            dispatcher->post_to(self, [generation, done, total, undo](EditController* c) {
+              if (generation == c->generation_) emit c->jump_progress(done, total, undo);
+            });
+          }
+        }
+        return edit::merge_changes(steps);
+      },
+      // 워커 스레드: 메인으로 넘기기만
+      [dispatcher, self, undo, total, state, generation](Result<engine::ChangeSet> result) {
+        auto shared = std::make_shared<Result<engine::ChangeSet>>(std::move(result));
+        dispatcher->post_to(self, [undo, total, state, generation, shared](EditController* c) {
+          c->finish_jump(undo, total, state, generation, std::move(*shared));
+        });
+      });
+  return true;
+}
+
+void EditController::finish_jump(bool undo, int total, std::shared_ptr<JumpState> state,
+                                 int generation, Result<engine::ChangeSet> merged) {
+  if (generation != generation_) return;  // 그 사이 문서가 바뀌었다
+  busy_ = false;
+  const int done = state->done;
+  if (done > 0 && merged) {
+    handle_.apply_change(*merged);  // 메인 스레드에서만 문서 정보를 고친다
+    for (int i = 0; i < done; ++i) {
+      if (undo)
+        stack_.did_undo();
+      else
+        stack_.did_redo();
+    }
+    emit document_changed(*merged);
+  }
+  std::optional<Error> error = state->error;
+  if (!error && !merged) error = merged.error();
+  if (error) {
+    handle_failure(undo ? Op::kUndo : Op::kRedo, *error);
+    emit state_changed();
+    emit failed(error->code, QString::fromStdString(error->message));
+  } else {
+    emit state_changed();
+  }
+  emit jump_finished(done, total, undo);
 }
 
 void EditController::resync_after_failure() {

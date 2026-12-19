@@ -1135,6 +1135,30 @@ The font was not changed.</source>
         <translation>%1 · %2쪽</translation>
     </message>
     <message>
+        <source>Start of history</source>
+        <translation>기록의 시작</translation>
+    </message>
+    <message>
+        <source>Opened document</source>
+        <translation>연 상태</translation>
+    </message>
+    <message>
+        <source>No document is open</source>
+        <translation>열린 문서가 없습니다</translation>
+    </message>
+    <message>
+        <source>Wait until the current edit finishes</source>
+        <translation>지금 편집이 끝날 때까지 기다리세요</translation>
+    </message>
+    <message>
+        <source>Wait until saving finishes</source>
+        <translation>저장이 끝날 때까지 기다리세요</translation>
+    </message>
+    <message>
+        <source>Wait until printing finishes</source>
+        <translation>인쇄가 끝날 때까지 기다리세요</translation>
+    </message>
+    <message>
         <source>Password protected</source>
         <translation>암호 보호</translation>
     </message>
@@ -1945,6 +1969,34 @@ No files were created.</source>
     <message>
         <source>Links and form fields cannot be erased</source>
         <translation>링크와 폼 칸은 지울 수 없습니다</translation>
+    </message>
+    <message>
+        <source>Undoing… %1/%2</source>
+        <translation>실행 취소 중… %1/%2</translation>
+    </message>
+    <message>
+        <source>Redoing… %1/%2</source>
+        <translation>다시 실행 중… %1/%2</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n step(s) undone</source>
+        <translation>
+            <numerusform>%n단계 실행 취소함</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n step(s) redone</source>
+        <translation>
+            <numerusform>%n단계 다시 실행함</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Undo &amp;History…</source>
+        <translation>실행 취소 이력(&amp;H)…</translation>
+    </message>
+    <message>
+        <source>Go back to any point in the list of edits</source>
+        <translation>편집 목록의 원하는 시점으로 돌아갑니다</translation>
     </message>
     <message>
         <source>Cu&amp;t</source>
@@ -3522,6 +3574,10 @@ The current file was not changed.</source>
         <translation>최근 실행</translation>
     </message>
     <message>
+        <source>Go Back to This Point</source>
+        <translation>이 시점으로 되돌리기</translation>
+    </message>
+    <message>
         <source>Text Properties</source>
         <translation>텍스트 속성</translation>
     </message>
@@ -3618,8 +3674,32 @@ The current file was not changed.</source>
         <translation>아직 편집하지 않았습니다</translation>
     </message>
     <message>
+        <source> · now</source>
+        <translation> · 지금</translation>
+    </message>
+    <message>
+        <source> · can redo</source>
+        <translation> · 다시 실행 가능</translation>
+    </message>
+    <message>
+        <source> · saved</source>
+        <translation> · 저장됨</translation>
+    </message>
+    <message>
         <source>Go to page %1</source>
         <translation>%1쪽으로 이동</translation>
+    </message>
+    <message>
+        <source>Redo to This Point</source>
+        <translation>이 시점까지 다시 실행</translation>
+    </message>
+    <message>
+        <source>Choose a point in the list</source>
+        <translation>목록에서 시점을 고르세요</translation>
+    </message>
+    <message>
+        <source>The document is already at this point</source>
+        <translation>문서가 이미 이 시점입니다</translation>
     </message>
 </context>
 <context>

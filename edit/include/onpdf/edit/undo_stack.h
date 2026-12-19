@@ -31,6 +31,12 @@ class UndoStack {
   [[nodiscard]] bool can_undo() const noexcept { return index_ > 0; }
   [[nodiscard]] bool can_redo() const noexcept { return index_ < items_.size(); }
   [[nodiscard]] std::size_t size() const noexcept { return items_.size(); }
+  // 이력 (#347): 위치 p = 앞에서 p 개가 적용된 상태 (지금 = position()). 저장 지점의 위치
+  [[nodiscard]] std::size_t position() const noexcept { return index_; }
+  [[nodiscard]] std::optional<std::size_t> clean_position() const noexcept { return clean_index_; }
+  [[nodiscard]] std::shared_ptr<Command> command_at(std::size_t i) const;  // 범위 밖 nullptr
+  // 위치 0 이 문서를 연 상태가 아니다 (상한으로 잘렸거나 invalidate 됐다)
+  [[nodiscard]] bool trimmed() const noexcept { return trimmed_; }
 
   void set_clean() noexcept { clean_index_ = index_; }
   // 저장 지점과 같은 위치면 깨끗하다. 저장 지점이 버려졌으면(분기·상한) 다시는 깨끗해지지 않는다
@@ -50,6 +56,7 @@ class UndoStack {
   std::size_t index_ = 0;  // 다음 다시 실행 위치 (= 적용된 Command 수)
   std::optional<std::size_t> clean_index_ = 0;
   std::size_t limit_;
+  bool trimmed_ = false;
 };
 
 }  // namespace onpdf::edit
