@@ -23,6 +23,7 @@
 #include "image_batch_import.h"
 #include "inline_edit_model.h"
 #include "inline_text_editor.h"
+#include "new_document_dialog.h"
 #include "print_job.h"
 #include "properties_panel.h"
 #include "settings.h"
@@ -235,6 +236,14 @@ class MainWindow : public QMainWindow {
   // 하나로 넣는다 (전부 아니면 없음). 시작했으면 true
   bool insert_image_pages(const QStringList& paths, int at);
   [[nodiscard]] bool image_import_active() const noexcept { return image_import_->active(); }
+  // ---- 새 PDF (#351) ----
+  // 파일 > 새 PDF… / 시작 화면 [새 PDF]·이미지 드롭: 수정된 문서면 먼저 묻고 대화상자를 연다.
+  // images 가 있으면 이미지 종류로 그 목록을 채운다
+  void on_new_document(const QStringList& images = {});
+  // 대화상자 뒤 (테스트 진입점): 이미지면 디코딩 → PDFium 워커에서 path 에 안전 쓰기 → 연다.
+  // 열린 문서와 같은 파일이거나 이미 만드는 중이면 false
+  bool create_new_document(const NewDocumentRequest& request, const QString& path);
+  [[nodiscard]] bool new_document_active() const noexcept { return pending_new_.has_value(); }
   // 쪽 메뉴·단축키의 대상: 썸네일 목록에 포커스와 선택이 있으면 선택, 아니면 현재 쪽
   [[nodiscard]] std::vector<int> target_pages() const;
   // ---- 주석 (툴바·메뉴·뷰 신호와 같은 경로, 테스트용으로도 쓴다). 시작하면 true ----
@@ -909,6 +918,7 @@ class MainWindow : public QMainWindow {
   QAction* split_action_ = nullptr;
   QAction* extract_pages_action_ = nullptr;
   QAction* repair_action_ = nullptr;    // 복구 저장 (#281)
+  QAction* new_document_action_ = nullptr;  // 새 PDF (#351)
   QAction* security_action_ = nullptr;  // (#181)
   StructureJob* structure_job_ = nullptr;
   QProgressDialog* structure_progress_ = nullptr;
@@ -1003,6 +1013,35 @@ class MainWindow : public QMainWindow {
   std::optional<PendingImagePages> pending_image_pages_;
   std::shared_ptr<edit::InsertImagePagesCommand> last_image_pages_command_;
   void start_image_import(PendingImagePages pending, std::vector<bool> force_pixels);
+  // 새 PDF (#351): 디코딩(이미지면) → 워커 create_document_safely → open. JPEG 을 PDFium 이 못
+  // 넣으면 JPEG 만 픽셀로 한 번 더 (#349 와 같다)
+  // 저장 질문에서 "저장 안 함" 을 고른 순간의 상태 (리뷰 W1): 열 때까지 그대로면 다시 묻지 않는다
+  struct DiscardedChanges {
+    int edits = 0;          // edit_generation_
+    bool security = false;  // security_pending_
+  };
+  struct PendingNewDocument {
+    NewDocumentRequest request;
+    QString path;
+    int generation = 0;  // new_doc_generation_ — 다른 문서를 열기 시작하면 버린다
+    std::optional<DiscardedChanges> discarded;  // 저장 질문에서 "저장 안 함" 을 골랐다
+    bool retried = false;                       // 픽셀 재시도를 했다
+    std::vector<bool> jpeg;                     // 이미지별: 원본 JPEG 바이트로 넣었다
+  };
+  ImageBatchImport* new_doc_import_ = nullptr;
+  std::optional<PendingNewDocument> pending_new_;
+  int new_doc_generation_ = 0;
+  void show_new_document_dialog(const QStringList& images,
+                                std::optional<DiscardedChanges> discarded);
+  bool start_new_document_job(const NewDocumentRequest& request, const QString& path,
+                              std::optional<DiscardedChanges> discarded);
+  void start_new_document(std::vector<bool> force_pixels);
+  void on_new_doc_import_finished();
+  void write_new_document(std::vector<engine::NewPageSpec> pages);
+  void on_new_document_written(int generation, const QString& path,
+                               onpdf::Result<engine::SaveResult> result);
+  void fail_new_document(const QString& reason);
+  void cancel_new_document();
   void on_image_import_finished();
   void run_image_pages();  // 디코딩이 끝났고 편집할 수 있을 때
   void cancel_image_import();

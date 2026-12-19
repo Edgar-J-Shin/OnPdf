@@ -2,6 +2,7 @@
 //   onpdf_cli info   <in.pdf>
 //   onpdf_cli render <in.pdf> <out.png> [--page N] [--scale S] [--rotate 0|90|180|270]
 
+#include "onpdf/core/engine/new_document.h"
 #include "onpdf/core/engine/pdfium_document.h"
 #include "onpdf/core/engine/pdfium_library.h"
 #include "onpdf/core/engine/qpdf_tools.h"
@@ -12,6 +13,7 @@
 #include "onpdf/core/platform/path.h"
 #include "onpdf/core/view/tile.h"
 #include "onpdf/core/view/tile_source.h"
+#include "onpdf/edit/new_document.h"
 
 #include <algorithm>
 #include <charconv>
@@ -47,6 +49,8 @@ int usage() {
       "출력하고 0)\n"
       "  onpdf_cli repair <in.pdf> <out.pdf> [--password PW]         (qpdf 복구 재작성으로 깨끗한 "
       "사본 — 원본 불변 #281)\n"
+      "  onpdf_cli new    <out.pdf> [--pages N] [--size a4|letter|legal|a5|a3] [--landscape]\n"
+      "                   (빈 쪽으로 된 새 PDF #351)\n"
       "  onpdf_cli protect <in.pdf> <out.pdf> [--user U] [--owner O] [--print full|low|none]\n"
       "                   [--no-copy] [--no-modify] [--no-annotate] [--no-forms] [--no-assemble]\n"
       "                   [--password PW]   (AES-256 암호·권한. 입력 암호는 권한 암호)\n"
@@ -89,6 +93,9 @@ struct Args {
   bool whole_word = false;
   bool printing = false;
   int every = 0;
+  int new_pages = 1;         // new: 쪽 수
+  std::string paper = "a4";  // new: a4|letter|legal|a5|a3
+  bool landscape = false;    // new
   std::string ranges;
   bool each = false;
   std::string pattern;
@@ -175,6 +182,13 @@ bool parse_args(int argc, char** argv, Args& args) {
     } else if (a == "--ranges") {
       if (!next(v)) return false;
       args.ranges = std::string(v);
+    } else if (a == "--pages") {
+      if (!next(v) || !parse_number(v, args.new_pages)) return false;
+    } else if (a == "--size") {
+      if (!next(v)) return false;
+      args.paper = std::string(v);
+    } else if (a == "--landscape") {
+      args.landscape = true;
     } else if (a == "--each") {
       args.each = true;
     } else if (a == "--pattern") {
@@ -553,6 +567,31 @@ int cmd_repair(const Args& args) {
   return 0;
 }
 
+// 빈 쪽 PDF 만들기 (#351). 앱의 "새 PDF" 와 같은 함수
+int cmd_new(const Args& args) {
+  if (args.positional.size() != 1) return usage();
+  using onpdf::edit::Paper;
+  Paper paper = Paper::kA4;
+  if (args.paper == "letter") {
+    paper = Paper::kLetter;
+  } else if (args.paper == "legal") {
+    paper = Paper::kLegal;
+  } else if (args.paper == "a5") {
+    paper = Paper::kA5;
+  } else if (args.paper == "a3") {
+    paper = Paper::kA3;
+  } else if (args.paper != "a4") {
+    return usage();
+  }
+  const auto out = onpdf::path_from_utf8(args.positional[0]);
+  auto saved = onpdf::engine::create_document_safely(
+      out, onpdf::edit::blank_pages(paper, args.landscape, args.new_pages));
+  if (!saved) return fail(saved.error());
+  std::printf("created %d blank page(s) -> %s (%ju bytes)\n", args.new_pages,
+              onpdf::path_to_utf8(saved->path).c_str(), static_cast<std::uintmax_t>(saved->bytes));
+  return 0;
+}
+
 // 보안을 걸거나(protect) 풀어(unprotect) 저장한다 (#181). 입력은 권한(소유자) 암호로 연다
 int cmd_security(const Args& args, bool protect) {
   if (args.positional.size() != 2) return usage();
@@ -629,6 +668,7 @@ int run(int argc, char** argv) {
   if (args.command == "split") return cmd_split(args);
   if (args.command == "check") return cmd_check(args);
   if (args.command == "repair") return cmd_repair(args);
+  if (args.command == "new") return cmd_new(args);
   if (args.command == "protect") return cmd_security(args, true);
   if (args.command == "unprotect") return cmd_security(args, false);
   if (args.command == "redact") return cmd_redact(args);

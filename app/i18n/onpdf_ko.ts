@@ -1959,6 +1959,10 @@ No files were created.</source>
         <translation>확인</translation>
     </message>
     <message>
+        <source>Drop a PDF to open it, or image files to make a new PDF</source>
+        <translation>PDF 는 놓으면 열리고, 이미지 파일은 놓으면 새 PDF 로 만듭니다</translation>
+    </message>
+    <message>
         <source>Could not show the file</source>
         <translation>파일을 보여 줄 수 없습니다</translation>
     </message>
@@ -1993,6 +1997,14 @@ No files were created.</source>
         <translation>
             <numerusform>%n단계 다시 실행함</numerusform>
         </translation>
+    </message>
+    <message>
+        <source>&amp;New PDF...</source>
+        <translation>새 PDF(&amp;N)...</translation>
+    </message>
+    <message>
+        <source>Create a PDF with blank pages or from image files</source>
+        <translation>빈 쪽이나 이미지 파일로 PDF 를 만듭니다</translation>
     </message>
     <message>
         <source>Undo &amp;History…</source>
@@ -2169,6 +2181,56 @@ No files were created.</source>
         <translation>
             <numerusform>이미지 %n장을 쪽으로 넣었습니다</numerusform>
         </translation>
+    </message>
+    <message>
+        <source>Still creating the previous new PDF</source>
+        <translation>앞의 새 PDF 를 아직 만드는 중입니다</translation>
+    </message>
+    <message>
+        <source>Untitled.pdf</source>
+        <translation>제목 없음.pdf</translation>
+    </message>
+    <message>
+        <source>New PDF</source>
+        <translation>새 PDF</translation>
+    </message>
+    <message numerus="yes">
+        <source>A new PDF can have 1 to %n page(s)</source>
+        <translation>
+            <numerusform>새 PDF 는 1~%n쪽까지 만들 수 있습니다</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>The new PDF must be a different file from the open document</source>
+        <translation>새 PDF 는 열린 문서와 다른 파일이어야 합니다</translation>
+    </message>
+    <message>
+        <source>Creating %1…</source>
+        <translation>%1 만드는 중…</translation>
+    </message>
+    <message>
+        <source>Creating pages… %1/%2</source>
+        <translation>쪽 만드는 중… %1/%2</translation>
+    </message>
+    <message>
+        <source>Created %1 (not opened)</source>
+        <translation>%1 을(를) 만들었습니다 (열지 않음)</translation>
+    </message>
+    <message>
+        <source>Could not create %1</source>
+        <translation>%1 을(를) 만들지 못했습니다</translation>
+    </message>
+    <message>
+        <source>Could not create %1.</source>
+        <translation>%1 을(를) 만들지 못했습니다.</translation>
+    </message>
+    <message>
+        <source>%1
+
+No file was created or changed.</source>
+        <translation>%1
+
+파일을 만들거나 바꾸지 않았습니다.</translation>
     </message>
     <message>
         <source>Could not insert the images: %1</source>
@@ -3121,6 +3183,121 @@ The current file was not changed.</source>
     <message>
         <source>Copied the opacity and line width (this annotation&apos;s color cannot be read). Select another annotation and paste it</source>
         <translation>불투명도와 선 두께를 복사했습니다 (이 주석의 색은 읽을 수 없습니다). 다른 주석을 골라 붙여 넣으세요</translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::NewDocumentDialog</name>
+    <message>
+        <source>A4 (210 × 297 mm)</source>
+        <translation>A4 (210 × 297 mm)</translation>
+    </message>
+    <message>
+        <source>Letter (8.5 × 11 in)</source>
+        <translation>Letter (8.5 × 11 in)</translation>
+    </message>
+    <message>
+        <source>Legal (8.5 × 14 in)</source>
+        <translation>Legal (8.5 × 14 in)</translation>
+    </message>
+    <message>
+        <source>A5 (148 × 210 mm)</source>
+        <translation>A5 (148 × 210 mm)</translation>
+    </message>
+    <message>
+        <source>A3 (297 × 420 mm)</source>
+        <translation>A3 (297 × 420 mm)</translation>
+    </message>
+    <message>
+        <source>New PDF</source>
+        <translation>새 PDF</translation>
+    </message>
+    <message>
+        <source>&amp;Blank pages</source>
+        <translation>빈 쪽(&amp;B)</translation>
+    </message>
+    <message>
+        <source>From &amp;images</source>
+        <translation>이미지로(&amp;I)</translation>
+    </message>
+    <message>
+        <source>Paper &amp;size:</source>
+        <translation>용지 크기(&amp;S):</translation>
+    </message>
+    <message>
+        <source>Portrait</source>
+        <translation>세로</translation>
+    </message>
+    <message>
+        <source>Landscape</source>
+        <translation>가로</translation>
+    </message>
+    <message>
+        <source>&amp;Orientation:</source>
+        <translation>방향(&amp;O):</translation>
+    </message>
+    <message>
+        <source>&amp;Pages:</source>
+        <translation>쪽 수(&amp;P):</translation>
+    </message>
+    <message>
+        <source>&amp;Add Images…</source>
+        <translation>이미지 추가(&amp;A)…</translation>
+    </message>
+    <message>
+        <source>&amp;Remove</source>
+        <translation>빼기(&amp;R)</translation>
+    </message>
+    <message>
+        <source>Move &amp;Up</source>
+        <translation>위로(&amp;U)</translation>
+    </message>
+    <message>
+        <source>Move &amp;Down</source>
+        <translation>아래로(&amp;D)</translation>
+    </message>
+    <message>
+        <source>Fit to paper (turn the page to match each image)</source>
+        <translation>용지에 맞춤 (이미지 방향에 맞춰 쪽을 돌림)</translation>
+    </message>
+    <message>
+        <source>Image size (96 dpi)</source>
+        <translation>이미지 크기 그대로 (96 dpi)</translation>
+    </message>
+    <message>
+        <source>Page si&amp;ze:</source>
+        <translation>쪽 크기(&amp;Z):</translation>
+    </message>
+    <message>
+        <source>You can also drop image files here.</source>
+        <translation>이미지 파일을 여기에 끌어 놓아도 됩니다.</translation>
+    </message>
+    <message>
+        <source>&amp;Create…</source>
+        <translation>만들기(&amp;C)…</translation>
+    </message>
+    <message>
+        <source>%1 — %2 × %3 px</source>
+        <translation>%1 — %2 × %3 px</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s) are not images and were left out.</source>
+        <translation>
+            <numerusform>이미지가 아닌 파일 %n개는 뺐습니다.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Add at least one image.</source>
+        <translation>이미지를 하나 이상 추가하세요.</translation>
+    </message>
+    <message numerus="yes">
+        <source>Use at most %n image(s).</source>
+        <translation>
+            <numerusform>이미지는 %n장까지 쓸 수 있습니다.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Add Images</source>
+        <translation>이미지 추가</translation>
     </message>
 </context>
 <context>
@@ -4162,12 +4339,16 @@ The current file was not changed.</source>
         <translation>PDF 파일을 여기에 끌어다 놓으세요</translation>
     </message>
     <message>
-        <source>Or start below. No sign-in needed.</source>
-        <translation>또는 아래에서 시작하세요. 로그인 없이 바로 쓸 수 있어요.</translation>
+        <source>Drop image files to make a new PDF from them. No sign-in needed.</source>
+        <translation>이미지 파일을 놓으면 새 PDF 로 만듭니다. 로그인은 필요 없습니다.</translation>
     </message>
     <message>
         <source>Open File</source>
         <translation>파일 열기</translation>
+    </message>
+    <message>
+        <source>New PDF</source>
+        <translation>새 PDF</translation>
     </message>
     <message>
         <source>Merge PDFs</source>

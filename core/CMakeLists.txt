@@ -12,6 +12,7 @@ add_library(onpdf_core STATIC
   src/engine/save.cpp
   src/engine/document_security.cpp
   src/engine/structure.cpp
+  src/engine/new_document.cpp
   src/engine/qpdf_tools.cpp
   src/engine/cff_charset.cpp
   src/engine/outline_overlay.cpp

@@ -162,13 +162,20 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   page_organizer_->hide();
   connect(start_page_, &StartPage::open_requested, this, &MainWindow::on_open_action);
   connect(start_page_, &StartPage::merge_requested, this, &MainWindow::on_merge_action);
+  connect(start_page_, &StartPage::new_requested, this, [this] { on_new_document(); });
+  // 이미지 드롭 → 새 PDF (#351). 대화상자는 다음 턴에: 드롭 처리 안에서 모달을 돌리면 끌기 원본이
+  // 멈춘다 (#27)
+  connect(start_page_, &StartPage::images_dropped, this, [this](const QStringList& paths) {
+    QTimer::singleShot(0, this, [this, paths] { on_new_document(paths); });
+  });
   connect(start_page_, &StartPage::recent_requested, this,
           [this](const QString& path) { open_file(path); });
   // 시작 화면 (#338): 드롭·폴더에서 보기·고정·목록에서 지우기·보기 방식
   start_page_->set_view_mode(settings_->start_view());
   connect(start_page_, &StartPage::pdf_dropped, this, &MainWindow::open_dropped_path);
-  connect(start_page_, &StartPage::drop_rejected, this,
-          [this] { show_transient(tr("Only PDF files can be opened")); });
+  connect(start_page_, &StartPage::drop_rejected, this, [this] {
+    show_transient(tr("Drop a PDF to open it, or image files to make a new PDF"));
+  });
   connect(start_page_, &StartPage::reveal_requested, this, [this](const QString& path) {
     if (!reveal_in_file_manager(path)) show_transient(tr("Could not show the file"));
   });
@@ -293,6 +300,12 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
     if (total > 1) show_transient(tr("Reading images… %1/%2").arg(done).arg(total));
   });
   connect(image_import_, &ImageBatchImport::finished, this, &MainWindow::on_image_import_finished);
+  new_doc_import_ = new ImageBatchImport(dispatcher_, this);  // 새 PDF (#351)
+  connect(new_doc_import_, &ImageBatchImport::progress, this, [this](int done, int total) {
+    if (total > 1) show_transient(tr("Reading images… %1/%2").arg(done).arg(total));
+  });
+  connect(new_doc_import_, &ImageBatchImport::finished, this,
+          &MainWindow::on_new_doc_import_finished);
   catalog_loader_ = new FontCatalogLoader(dispatcher_, this);
   connect(catalog_loader_, &FontCatalogLoader::ready, this, [this] {
     if (font_catalog_ == nullptr)
@@ -558,6 +571,12 @@ void set_hint(QAction* action, const QString& hint) {
 
 void MainWindow::build_menus() {
   QMenu* file = menuBar()->addMenu(tr("&File"));
+  // 새 PDF (#351): 빈 쪽 또는 이미지로. 저장 위치를 먼저 고르고 만든 파일을 연다
+  new_document_action_ = file->addAction(tr("&New PDF..."), this, [this] { on_new_document(); });
+  new_document_action_->setShortcut(design::shortcut(design::Shortcut::kNewDocument));
+  new_document_action_->setStatusTip(tr("Create a PDF with blank pages or from image files"));
+  name_action(new_document_action_, "new_document");
+  set_hint(new_document_action_, new_document_action_->statusTip());
   QAction* open =
       file->addAction(tr("&Open..."), QKeySequence::Open, this, &MainWindow::on_open_action);
   recent_menu_ = file->addMenu(tr("Open &Recent"));  // (#129)
@@ -969,6 +988,7 @@ void MainWindow::continue_open(const QString& path, const QString& password) {
   last_action_ = marker.last_action;
   crash::set_last_action("open");
   ensure_render_process();  // (#137)
+  cancel_new_document();    // 만들던 새 PDF 는 열지 않는다 (#351)
   backed_up_path_.clear();  // 새로 연 파일은 다음 덮어쓰기 저장 때 다시 백업한다 (#315)
   opened_page_count_ = 0;   // (#344) 열기에 성공하면 채운다
   disk_ids_.reset();
@@ -1700,6 +1720,202 @@ void MainWindow::run_image_pages() {
     return;
   }
   show_undo_notice(tr("Inserted %n image(s) as pages", nullptr, command->count()), command);
+}
+
+// ---------------------------------------------------------------- 새 PDF (#351)
+
+void MainWindow::on_new_document(const QStringList& images) {
+  if (worker_stalled()) {  // 새 문서도 워커에서 만든다 (#121)
+    show_stall_warning();
+    return;
+  }
+  if (pending_new_) {
+    show_transient(tr("Still creating the previous new PDF"));
+    return;
+  }
+  // 수정된 문서면 먼저 묻는다. "저장 안 함" 이면 만든 뒤 열 때 다시 묻지 않는다 (그사이 편집이
+  // 없을 때만)
+  maybe_save([this, images] {
+    std::optional<DiscardedChanges> discarded;
+    if (document_modified()) discarded = DiscardedChanges{edit_generation_, security_pending_};
+    show_new_document_dialog(images, discarded);
+  });
+}
+
+void MainWindow::show_new_document_dialog(const QStringList& images,
+                                          std::optional<DiscardedChanges> discarded) {
+  NewDocumentDialog dialog(settings_->new_document_defaults(), this);
+  if (!images.isEmpty()) dialog.set_images(images);
+  if (dialog.exec() != QDialog::Accepted) return;
+  const NewDocumentRequest request = dialog.request();
+  settings_->set_new_document_defaults(request.options);
+  QString name = tr("Untitled.pdf");
+  if (request.options.images && !request.images.isEmpty())
+    name = QFileInfo(request.images.front()).completeBaseName() + QStringLiteral(".pdf");
+  const QString path = QFileDialog::getSaveFileName(this, tr("New PDF"),
+                                                    QDir(start_dir(DirKind::kNew)).filePath(name),
+                                                    tr("PDF documents (*.pdf)"));
+  if (path.isEmpty()) return;
+  remember_dir(DirKind::kNew, path);
+  start_new_document_job(request, path, discarded);
+}
+
+bool MainWindow::create_new_document(const NewDocumentRequest& request, const QString& path) {
+  return start_new_document_job(request, path, std::nullopt);
+}
+
+bool MainWindow::start_new_document_job(const NewDocumentRequest& request, const QString& path,
+                                        std::optional<DiscardedChanges> discarded) {
+  if (path.isEmpty()) return false;
+  if (pending_new_) {
+    show_transient(tr("Still creating the previous new PDF"));
+    return false;
+  }
+  const int count =
+      request.options.images ? static_cast<int>(request.images.size()) : request.count;
+  if (count < 1 || count > engine::kMaxNewPages) {
+    show_transient(tr("A new PDF can have 1 to %n page(s)", nullptr, engine::kMaxNewPages));
+    return false;
+  }
+  if (session_.has_document()) {  // 열린 문서 위에 만들면 그 문서의 원본을 잃는다
+    const auto out = onpdf::path_from_utf8(path.toUtf8().toStdString());
+    const auto open = onpdf::path_from_utf8(session_.path().toUtf8().toStdString());
+    std::error_code ec;
+    if (std::filesystem::exists(out, ec) && std::filesystem::equivalent(out, open, ec)) {
+      show_transient(tr("The new PDF must be a different file from the open document"));
+      return false;
+    }
+  }
+  PendingNewDocument pending;
+  pending.request = request;
+  pending.path = path;
+  pending.generation = ++new_doc_generation_;
+  pending.discarded = discarded;
+  pending_new_ = std::move(pending);
+  if (!request.options.images) {
+    write_new_document(
+        edit::blank_pages(request.options.paper, request.options.landscape, request.count));
+  } else {
+    start_new_document({});
+  }
+  return pending_new_.has_value();
+}
+
+void MainWindow::start_new_document(std::vector<bool> force_pixels) {
+  if (!pending_new_) return;
+  const QStringList& paths = pending_new_->request.images;
+  if (!new_doc_import_->start(paths, std::move(force_pixels))) {
+    pending_new_.reset();
+    return;
+  }
+  if (paths.size() > 1) show_transient(tr("Reading images… %1/%2").arg(0).arg(paths.size()));
+}
+
+void MainWindow::on_new_doc_import_finished() {
+  auto outcome = new_doc_import_->take_outcome();
+  if (!pending_new_) return;
+  if (!outcome) {
+    const Error& error = outcome.error().error;
+    fail_new_document(tr("Cannot read %1: %2")
+                          .arg(QFileInfo(outcome.error().path).fileName(),
+                               QString::fromStdString(error.message)));
+    return;
+  }
+  std::vector<engine::ImageSource> images;
+  std::vector<bool> jpeg;
+  images.reserve(outcome->size());
+  for (ImportedImage& image : *outcome) {
+    jpeg.push_back(std::holds_alternative<engine::JpegBytes>(image.spec.source));
+    images.push_back(std::move(image.spec.source));
+  }
+  if (!pending_new_->retried) pending_new_->jpeg = std::move(jpeg);
+  const NewDocumentDefaults& options = pending_new_->request.options;
+  write_new_document(edit::image_pages(std::move(images), options.paper, options.fit));
+}
+
+void MainWindow::write_new_document(std::vector<engine::NewPageSpec> pages) {
+  if (!pending_new_) return;
+  show_transient(tr("Creating %1…").arg(QFileInfo(pending_new_->path).fileName()));
+  const int generation = pending_new_->generation;
+  const QString path = pending_new_->path;
+  const QByteArray utf8 = path.toUtf8();
+  const auto target =
+      onpdf::path_from_utf8(std::string(utf8.constData(), static_cast<std::size_t>(utf8.size())));
+  auto shared_pages = std::make_shared<std::vector<engine::NewPageSpec>>(std::move(pages));
+  const QPointer<MainWindow> self(this);
+  UiDispatcher* dispatcher = &dispatcher_;
+  // PDFium 은 워커에서만 (원칙 2). 결과는 메인으로 넘기기만
+  worker_.post(
+      [dispatcher, self, generation, path, target, shared_pages](bool cancelled) {
+        const auto progress = [dispatcher, self, generation](int done, int total) {
+          if (total < 10 || (done % 10 != 0 && done != total)) return;
+          dispatcher->post_to(self, [generation, done, total](MainWindow* window) {
+            if (window->pending_new_ && window->pending_new_->generation == generation)
+              window->show_transient(MainWindow::tr("Creating pages… %1/%2").arg(done).arg(total));
+          });
+        };
+        auto result =
+            cancelled ? onpdf::Result<engine::SaveResult>(
+                            std::unexpected(Error{ErrorCode::kCancelled, "cancelled"}))
+                      : engine::create_document_safely(target, std::move(*shared_pages), progress);
+        auto shared = std::make_shared<onpdf::Result<engine::SaveResult>>(std::move(result));
+        dispatcher->post_to(self, [generation, path, shared](MainWindow* window) {
+          window->on_new_document_written(generation, path, std::move(*shared));
+        });
+      },
+      engine::Priority::kHigh, engine::TaskKind::kSave);
+}
+
+void MainWindow::on_new_document_written(int generation, const QString& path,
+                                         onpdf::Result<engine::SaveResult> result) {
+  if (!pending_new_ || pending_new_->generation != generation) {
+    // 만드는 동안 다른 문서를 열었다: 워커 작업은 멈추지 않으므로 파일은 생겼을 수 있다 (리뷰 I1)
+    if (result) show_transient(tr("Created %1 (not opened)").arg(QFileInfo(path).fileName()));
+    return;
+  }
+  if (!result) {
+    // PDFium 이 넣지 못한 JPEG 은 픽셀로 한 번 더 (#349 와 같다)
+    const auto& jpeg = pending_new_->jpeg;
+    if (result.error().code == ErrorCode::kInvalidFormat && !pending_new_->retried &&
+        std::find(jpeg.begin(), jpeg.end(), true) != jpeg.end()) {
+      pending_new_->retried = true;
+      start_new_document(jpeg);
+      return;
+    }
+    fail_new_document(QString::fromStdString(result.error().message));
+    return;
+  }
+  const PendingNewDocument done = std::move(*pending_new_);
+  pending_new_.reset();
+  // 저장 질문에서 "저장 안 함" 을 골랐고 그 뒤 바뀐 것이 없으면 다시 묻지 않는다 — 만드는 동안
+  // 편집·보안 설정·리댁션 표시가 생겼으면 다시 묻는다 (리뷰 W1)
+  const bool unchanged = done.discarded && done.discarded->edits == edit_generation_ &&
+                         done.discarded->security == security_pending_ &&
+                         view_->redaction_marks().empty();
+  if (unchanged && !worker_stalled()) {
+    continue_open(done.path, {});
+  } else {
+    open_file(done.path);
+  }
+}
+
+void MainWindow::fail_new_document(const QString& reason) {
+  const QString name = pending_new_ ? QFileInfo(pending_new_->path).fileName() : QString();
+  pending_new_.reset();
+  show_transient(tr("Could not create %1").arg(name));
+  QMessageBox box(QMessageBox::Warning, tr("New PDF"), tr("Could not create %1.").arg(name),
+                  QMessageBox::Ok, this);
+  box.setObjectName(QStringLiteral("new_document_failed"));
+  box.setInformativeText(tr("%1\n\nNo file was created or changed.").arg(reason));
+  box.exec();
+}
+
+void MainWindow::cancel_new_document() {
+  if (new_doc_import_ != nullptr) new_doc_import_->cancel();
+  if (pending_new_) {
+    ++new_doc_generation_;
+    pending_new_.reset();
+  }
 }
 
 void MainWindow::cancel_image_import() {
@@ -6840,6 +7056,15 @@ void MainWindow::dropEvent(QDropEvent* event) {
   const QList<QUrl> urls = event->mimeData()->urls();
   if (urls.isEmpty()) return;
   const QString path = urls.first().toLocalFile();
+  if (!view_->has_document()) {  // 문서가 없을 때 이미지만 놓으면 그 이미지로 새 PDF (#351)
+    QStringList files;
+    for (const QUrl& url : urls) files << url.toLocalFile();
+    if (std::all_of(files.begin(), files.end(), looks_like_image_file)) {
+      event->acceptProposedAction();
+      QTimer::singleShot(0, this, [this, files] { on_new_document(files); });
+      return;
+    }
+  }
   if (looks_like_image_file(path) && view_->has_document()) {
     // 이미지 파일: 드롭한 자리에 놓는다 (#49). PDF 는 기존대로 연다
     const QPointF at = view_->viewport()->mapFrom(this, event->position().toPoint());

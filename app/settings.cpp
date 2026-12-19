@@ -56,6 +56,7 @@ constexpr const char* kKeyRecentMeta = "files/recent_meta";  // 경로 → "<ISO
 constexpr const char* kKeyPinned = "files/pinned";
 constexpr const char* kKeyStartView = "shell/start_view";
 constexpr const char* kKeyCompareView = "shell/compare_view";
+constexpr const char* kKeyNewDocument = "files/new_document";
 
 struct RecentMeta {
   QDateTime opened;
@@ -116,6 +117,8 @@ const char* dir_key(DirKind kind) {
       return "files/last_dir/split";
     case DirKind::kRepair:
       return "files/last_dir/repair";
+    case DirKind::kNew:
+      return "files/last_dir/new";
   }
   return "files/last_dir/open";
 }
@@ -669,6 +672,47 @@ void Settings::set_compare_view(CompareView view) {
                       : view == CompareView::kChanges ? "changes"
                                                       : "side";
   write(kKeyCompareView, QString::fromLatin1(value));
+}
+
+namespace {
+constexpr std::pair<edit::Paper, const char*> kPaperNames[] = {{edit::Paper::kA4, "a4"},
+                                                               {edit::Paper::kLetter, "letter"},
+                                                               {edit::Paper::kLegal, "legal"},
+                                                               {edit::Paper::kA5, "a5"},
+                                                               {edit::Paper::kA3, "a3"}};
+}  // namespace
+
+NewDocumentDefaults Settings::new_document_defaults() const {
+  NewDocumentDefaults out;
+  for (const QString& part : read_string(kKeyNewDocument, QString()).split(QLatin1Char(';'))) {
+    const QString key = part.section(QLatin1Char('='), 0, 0).trimmed();
+    const QString value = part.section(QLatin1Char('='), 1).trimmed().toLower();
+    if (key == QLatin1String("images")) {
+      out.images = value == QLatin1String("1");
+    } else if (key == QLatin1String("landscape")) {
+      out.landscape = value == QLatin1String("1");
+    } else if (key == QLatin1String("fit")) {
+      out.fit =
+          value == QLatin1String("natural") ? edit::ImageFit::kNatural : edit::ImageFit::kPaper;
+    } else if (key == QLatin1String("paper")) {
+      for (const auto& [paper, name] : kPaperNames)
+        if (value == QLatin1String(name)) out.paper = paper;
+    }
+  }
+  return out;
+}
+
+void Settings::set_new_document_defaults(const NewDocumentDefaults& defaults) {
+  const char* paper = "a4";
+  for (const auto& [p, name] : kPaperNames)
+    if (p == defaults.paper) paper = name;
+  write(kKeyNewDocument,
+        QStringLiteral("images=%1;paper=%2;landscape=%3;fit=%4")
+            .arg(defaults.images ? 1 : 0)
+            .arg(QLatin1String(paper))
+            .arg(defaults.landscape ? 1 : 0)
+            .arg(defaults.fit == edit::ImageFit::kNatural ? QStringLiteral("natural")
+                                                          : QStringLiteral("paper")));
 }
 
 void Settings::forget_recent_meta(const QString& path) {

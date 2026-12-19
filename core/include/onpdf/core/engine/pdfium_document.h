@@ -45,6 +45,9 @@ class PdfiumDocument final : public EditableDocument {
                                      std::string_view password = {});
   static Result<PdfiumDocument> open_from_memory(std::vector<std::uint8_t> data,
                                                  std::string_view password = {});
+  // 새 문서 (#351): first 크기의 빈 쪽 하나. 각 변 1~14400pt. 열기 경로(open_from_memory)를
+  // 그대로 지나므로 쪽 id·스캔 상태가 연 문서와 같다
+  static Result<PdfiumDocument> create_blank(PageSize first);
 
   PdfiumDocument(PdfiumDocument&&) noexcept;
   // 폼 환경 → 문서 → 원본 바이트 순으로 정리한다 (기본 대입은 옛 문서를 폼 환경보다 먼저 닫는다)

@@ -69,6 +69,8 @@ QKeySequence shortcut(Shortcut which, Platform platform) {
       return QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_4);
     case Shortcut::kReadingMode:  // Qt 의 CTRL = ⌘, META = ⌃ (macOS)
       return mac ? QKeySequence(Qt::META | Qt::CTRL | Qt::Key_R) : QKeySequence(Qt::Key_F9);
+    case Shortcut::kNewDocument:
+      return QKeySequence(Qt::CTRL | Qt::Key_N);
   }
   return {};
 }

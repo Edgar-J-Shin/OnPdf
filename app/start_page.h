@@ -1,9 +1,9 @@
 #pragma once
 
 // 시작 화면 (#297 → #338, Figma 8:320). 문서가 없을 때 문서 보기 자리에 보인다:
-//   ┌ 점선 드롭 영역: "PDF 를 끌어 놓으세요" · 안내 · [파일 열기  Ctrl O] [여러 PDF 합치기] ┐
-//   최근 문서 ……………………………………………… [목록으로 보기]
-//   [카드][카드][카드]…   (첫 쪽 썸네일 · 이름 · 시각 · 쪽 수, 고정은 핀)
+//   ┌ 점선 드롭 영역: "PDF 를 끌어 놓으세요" · 안내 · [파일 열기  Ctrl O] [새 PDF] [여러 PDF
+//   합치기] ┐ 최근 문서 ……………………………………………… [목록으로 보기] [카드][카드][카드]…   (첫 쪽 썸네일 ·
+//   이름 · 시각 · 쪽 수, 고정은 핀)
 // 데이터·설정을 모른다 — set_documents 로 받고 신호만 낸다. 썸네일은 MainWindow 가 문서를 열어
 // 둔 동안 만든 캐시(recent_thumbs)라 이 화면은 파일을 열지 않는다.
 
@@ -37,6 +37,7 @@ class StartPage : public QWidget {
   [[nodiscard]] QListView* recent_view() const noexcept { return recent_view_; }
   [[nodiscard]] RecentModel* model() const noexcept { return model_; }
   [[nodiscard]] design::ShellButton* open_button() const noexcept { return open_button_; }
+  [[nodiscard]] design::ShellButton* new_button() const noexcept { return new_button_; }
   [[nodiscard]] design::ShellButton* merge_button() const noexcept { return merge_button_; }
   [[nodiscard]] design::ShellButton* view_toggle() const noexcept { return view_toggle_; }
   [[nodiscard]] QLabel* empty_label() const noexcept { return empty_label_; }
@@ -47,9 +48,11 @@ class StartPage : public QWidget {
 
  signals:
   void open_requested();
+  void new_requested();
   void merge_requested();
   void recent_requested(const QString& path);
   void pdf_dropped(const QString& path);
+  void images_dropped(const QStringList& paths);  // 전부 이미지 → 새 PDF (#351)
   void drop_rejected();
   void reveal_requested(const QString& path);
   void remove_requested(const QString& path);
@@ -78,6 +81,7 @@ class StartPage : public QWidget {
   QLabel* hint_ = nullptr;
   QLabel* recent_title_ = nullptr;
   design::ShellButton* open_button_ = nullptr;
+  design::ShellButton* new_button_ = nullptr;
   design::ShellButton* merge_button_ = nullptr;
   design::ShellButton* view_toggle_ = nullptr;
   QListView* recent_view_ = nullptr;

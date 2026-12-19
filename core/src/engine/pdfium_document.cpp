@@ -3830,6 +3830,27 @@ Result<void> PdfiumDocument::prepare_for_save() const {
   return {};
 }
 
+Result<PdfiumDocument> PdfiumDocument::create_blank(PageSize first) {
+  PdfiumLibrary::assert_current_thread();
+  constexpr double kMaxPageSide = 14400.0;  // insert_blank_pages 와 같은 범위
+  if (!(first.width >= 1.0 && first.width <= kMaxPageSide && first.height >= 1.0 &&
+        first.height <= kMaxPageSide))
+    return make_error(ErrorCode::kInvalidArgument, "new document: page size out of range");
+  ScopedDocument doc(FPDF_CreateNewDocument());
+  if (!doc) return make_error(ErrorCode::kInvalidState, "FPDF_CreateNewDocument failed");
+  {
+    ScopedPage page(FPDFPage_New(doc.get(), 0, first.width, first.height));
+    if (!page) return make_error(ErrorCode::kInvalidState, "FPDFPage_New failed");
+  }
+  MemoryWriter writer{};
+  writer.version = 1;
+  writer.WriteBlock = &MemoryWriter::write_block;
+  if (!FPDF_SaveAsCopy(doc.get(), &writer, FPDF_NO_INCREMENTAL))
+    return make_error(ErrorCode::kIoError, "FPDF_SaveAsCopy failed");
+  doc.reset();
+  return open_from_memory(std::move(writer.bytes));
+}
+
 Result<std::vector<std::uint8_t>> PdfiumDocument::render_snapshot() const {
   PdfiumLibrary::assert_current_thread();
   MemoryWriter writer{};
