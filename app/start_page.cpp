@@ -4,6 +4,7 @@
 #include "design/shell_widgets.h"
 #include "design/theme.h"
 #include "design/tokens.h"
+#include "image_import.h"
 #include <QDragEnterEvent>
 #include <QFileInfo>
 #include <QHBoxLayout>
@@ -17,6 +18,7 @@
 #include <QPainterPath>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <algorithm>
 
 namespace onpdf::app {
 
@@ -24,12 +26,18 @@ namespace {
 
 constexpr int kMaxColumnWidth = 1120;
 
-QString first_local_file(const QMimeData* mime) {
-  if (mime == nullptr || !mime->hasUrls()) return {};
+QStringList local_files(const QMimeData* mime) {
+  QStringList out;
+  if (mime == nullptr || !mime->hasUrls()) return out;
   for (const QUrl& url : mime->urls()) {
-    if (url.isLocalFile()) return url.toLocalFile();
+    if (url.isLocalFile()) out.push_back(url.toLocalFile());
   }
-  return {};
+  return out;
+}
+
+QString first_local_file(const QMimeData* mime) {
+  const QStringList files = local_files(mime);
+  return files.isEmpty() ? QString() : files.front();
 }
 
 }  // namespace
@@ -103,7 +111,8 @@ StartPage::StartPage(QWidget* parent) : QWidget(parent) {
   title_->setAlignment(Qt::AlignCenter);
   title_->setWordWrap(true);
   zone->addWidget(title_);
-  hint_ = new QLabel(tr("Or start below. No sign-in needed."), drop_zone_);
+  hint_ = new QLabel(tr("Drop image files to make a new PDF from them. No sign-in needed."),
+                     drop_zone_);
   hint_->setAlignment(Qt::AlignCenter);
   hint_->setWordWrap(true);
   zone->addWidget(hint_);
@@ -115,10 +124,16 @@ StartPage::StartPage(QWidget* parent) : QWidget(parent) {
       new design::ShellButton(design::ShellButton::Variant::kPrimary, tr("Open File"), drop_zone_);
   open_button_->setObjectName(QStringLiteral("start_open"));
   open_button_->set_key_text(design::shortcut_text(QKeySequence(QKeySequence::Open)));
+  new_button_ =
+      new design::ShellButton(design::ShellButton::Variant::kGhost, tr("New PDF"), drop_zone_);
+  new_button_->setObjectName(QStringLiteral("start_new"));
+  new_button_->set_key_text(
+      design::shortcut_text(design::shortcut(design::Shortcut::kNewDocument)));
   merge_button_ =
       new design::ShellButton(design::ShellButton::Variant::kGhost, tr("Merge PDFs"), drop_zone_);
   merge_button_->setObjectName(QStringLiteral("start_merge"));
   buttons->addWidget(open_button_);
+  buttons->addWidget(new_button_);
   buttons->addWidget(merge_button_);
   buttons->addStretch(1);
   zone->addLayout(buttons);
@@ -158,6 +173,7 @@ StartPage::StartPage(QWidget* parent) : QWidget(parent) {
   column->addStretch(0);
 
   connect(open_button_, &QAbstractButton::clicked, this, &StartPage::open_requested);
+  connect(new_button_, &QAbstractButton::clicked, this, &StartPage::new_requested);
   connect(merge_button_, &QAbstractButton::clicked, this, &StartPage::merge_requested);
   connect(view_toggle_, &QAbstractButton::clicked, this, [this] {
     set_view_mode(view_ == StartView::kCards ? StartView::kList : StartView::kCards);
@@ -339,11 +355,15 @@ void StartPage::dragLeaveEvent(QDragLeaveEvent* event) {
 
 void StartPage::dropEvent(QDropEvent* event) {
   drop_zone_->set_highlight(false);
-  const QString path = first_local_file(event->mimeData());
-  if (path.isEmpty()) return;
+  const QStringList files = local_files(event->mimeData());
+  if (files.isEmpty()) return;
   event->acceptProposedAction();
+  // PDF 가 먼저면 연다. 전부 이미지면 그 이미지로 새 PDF (#351). 그 밖은 거절
+  const QString& path = files.front();
   if (QFileInfo(path).suffix().compare(QStringLiteral("pdf"), Qt::CaseInsensitive) == 0) {
     emit pdf_dropped(path);
+  } else if (std::all_of(files.begin(), files.end(), looks_like_image_file)) {
+    emit images_dropped(files);
   } else {
     emit drop_rejected();
   }

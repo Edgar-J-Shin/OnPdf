@@ -149,17 +149,22 @@ TEST(StartPageTest, ViewToggleSwitchesBetweenCardsAndList) {
   EXPECT_EQ(changes.size(), 2);
 }
 
-TEST(StartPageTest, DropAreaHighlightsAndAcceptsOnlyPdf) {
+TEST(StartPageTest, DropAreaHighlightsAndAcceptsPdfOrImages) {
   StartPage page;
   page.resize(1000, 700);
   page.show();
   QStringList dropped;
   int rejected = 0;
   QObject::connect(&page, &StartPage::pdf_dropped, [&](const QString& path) { dropped << path; });
+  QStringList images;
   QObject::connect(&page, &StartPage::drop_rejected, [&] { ++rejected; });
-  const auto drop = [&](const QString& file) {
+  QObject::connect(&page, &StartPage::images_dropped,
+                   [&](const QStringList& paths) { images << paths; });
+  const auto drop = [&](const QStringList& files) {
     QMimeData mime;
-    mime.setUrls({QUrl::fromLocalFile(file)});
+    QList<QUrl> urls;
+    for (const QString& file : files) urls << QUrl::fromLocalFile(file);
+    mime.setUrls(urls);
     const QPoint at = page.drop_zone()->geometry().center();
     QDragEnterEvent enter(drag_pos(at), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
     QApplication::sendEvent(&page, &enter);
@@ -169,10 +174,14 @@ TEST(StartPageTest, DropAreaHighlightsAndAcceptsOnlyPdf) {
     QApplication::sendEvent(&page, &ev);
     EXPECT_FALSE(page.drop_highlighted());
   };
-  drop(QStringLiteral("/tmp/보고서.PDF"));
-  drop(QStringLiteral("/tmp/photo.png"));
+  drop({QStringLiteral("/tmp/보고서.PDF")});
+  drop({QStringLiteral("/tmp/photo.png"), QStringLiteral("/tmp/scan.JPG")});   // 새 PDF (#351)
+  drop({QStringLiteral("/tmp/photo.png"), QStringLiteral("/tmp/notes.txt")});  // 섞이면 거절
+  drop({QStringLiteral("/tmp/notes.txt")});
   EXPECT_EQ(dropped, QStringList{QStringLiteral("/tmp/보고서.PDF")});
-  EXPECT_EQ(rejected, 1);
+  EXPECT_EQ(images,
+            (QStringList{QStringLiteral("/tmp/photo.png"), QStringLiteral("/tmp/scan.JPG")}));
+  EXPECT_EQ(rejected, 2);
 
   QMimeData text;
   text.setText(QStringLiteral("hello"));

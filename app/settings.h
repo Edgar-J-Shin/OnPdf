@@ -8,6 +8,7 @@
 //  - 창 상태·최근 파일·마지막 폴더는 "설정" 이 아니라 상태라 reset_preferences() 가 지우지 않는다
 
 #include "onpdf/core/engine/annotation.h"
+#include "onpdf/edit/new_document.h"
 
 #include "crash_report.h"
 #include <QByteArray>
@@ -29,7 +30,16 @@ enum class ZoomKind { kFitWidth, kFitPage, kCustom };  // DocumentView::ZoomMode
 enum class SidebarStart { kVisible, kHidden, kLast };
 enum class StartView { kCards, kList };  // 시작 화면 최근 문서 (#338)
 enum class CompareView { kSide, kOverlay, kChanges };  // 전후 비교 보기 (#344)
-enum class DirKind { kOpen, kSave, kInsert, kImage, kMerge, kSplit, kRepair };
+enum class DirKind { kOpen, kSave, kInsert, kImage, kMerge, kSplit, kRepair, kNew };
+
+// 새 PDF 대화상자의 마지막 선택 (#351)
+struct NewDocumentDefaults {
+  bool images = false;  // 종류: 빈 쪽 / 이미지
+  edit::Paper paper = edit::Paper::kA4;
+  bool landscape = false;  // 빈 쪽
+  edit::ImageFit fit = edit::ImageFit::kPaper;
+  bool operator==(const NewDocumentDefaults&) const = default;
+};
 
 // 시작 화면의 최근 문서 한 줄 (#338). 시각·쪽 수는 그 문서를 열거나 저장했을 때 기록한 값
 struct RecentEntry {
@@ -148,6 +158,9 @@ class Settings : public QObject {
   void set_start_view(StartView view);
   [[nodiscard]] CompareView compare_view() const;  // shell/compare_view, 기본 나란히
   void set_compare_view(CompareView view);
+  // files/new_document (#351): "images=0;paper=a4;landscape=0;fit=paper". 깨진 값은 기본
+  [[nodiscard]] NewDocumentDefaults new_document_defaults() const;
+  void set_new_document_defaults(const NewDocumentDefaults& defaults);
   // 명령 팔레트의 최근 사용 (#328): 동작 objectName, 최근이 앞. 상태라 "기본값으로" 가 지우지
   // 않는다
   [[nodiscard]] QStringList recent_commands() const;

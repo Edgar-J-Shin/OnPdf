@@ -28,6 +28,7 @@
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPushButton>
+#include <QSettings>
 #include <QSpinBox>
 #include <QTimer>
 #include <chrono>
@@ -188,6 +189,34 @@ TEST_F(SettingsTest, RoundTripAndClamp) {
     EXPECT_TRUE(g.recent_files().isEmpty());
   }
   Settings::set_default_path(saved);
+}
+
+// 새 PDF 대화상자 기본값 (#351 리뷰 W3): 왕복, 깨진 값은 기본값
+TEST_F(SettingsTest, NewDocumentDefaultsRoundTripAndFallback) {
+  {
+    Settings s;
+    EXPECT_EQ(s.new_document_defaults(), NewDocumentDefaults{}) << "처음엔 빈 쪽·A4·세로·용지 맞춤";
+  }
+  for (edit::Paper paper : edit::kPapers) {
+    NewDocumentDefaults want;
+    want.images = true;
+    want.paper = paper;
+    want.landscape = true;
+    want.fit = edit::ImageFit::kNatural;
+    {
+      Settings s;
+      s.set_new_document_defaults(want);
+      s.sync();
+    }
+    EXPECT_EQ(Settings().new_document_defaults(), want);
+  }
+  {
+    QSettings raw(Settings::default_path(), QSettings::IniFormat);
+    raw.setValue(QStringLiteral("files/new_document"),
+                 QStringLiteral("images=yes;paper=b5;landscape=2;fit=huge;junk"));
+    raw.sync();
+  }
+  EXPECT_EQ(Settings().new_document_defaults(), NewDocumentDefaults{});
 }
 
 TEST_F(SettingsTest, EditDefaultsApplyToWindowAndNewShapes) {

@@ -267,10 +267,34 @@ Save a repaired copy? The original file is not changed.</numerusform>
         </translation>
     </message>
     <message numerus="yes">
+        <source>A new PDF can have 1 to %n page(s)</source>
+        <translation>
+            <numerusform>A new PDF can have 1 to %n page</numerusform>
+            <numerusform>A new PDF can have 1 to %n pages</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
         <source>Saved %n page(s) to %1.</source>
         <translation>
             <numerusform>Saved %n page to %1.</numerusform>
             <numerusform>Saved %n pages to %1.</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::NewDocumentDialog</name>
+    <message numerus="yes">
+        <source>%n file(s) are not images and were left out.</source>
+        <translation>
+            <numerusform>%n file is not an image and was left out.</numerusform>
+            <numerusform>%n files are not images and were left out.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Use at most %n image(s).</source>
+        <translation>
+            <numerusform>Use at most %n image.</numerusform>
+            <numerusform>Use at most %n images.</numerusform>
         </translation>
     </message>
 </context>

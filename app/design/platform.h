@@ -52,6 +52,7 @@ enum class Shortcut {
   kWorkTab3,
   kWorkTab4,
   kReadingMode,  // Win: F9   mac: ⌃⌘R — #326
+  kNewDocument,  // 공통 Ctrl/⌘+N — #351
 };
 
 [[nodiscard]] QKeySequence shortcut(Shortcut which, Platform platform = host_platform());
