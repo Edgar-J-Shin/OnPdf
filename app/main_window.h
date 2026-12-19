@@ -9,6 +9,7 @@
 #include "onpdf/edit/font_catalog.h"
 #include "onpdf/edit/font_face.h"
 #include "onpdf/edit/form_commands.h"
+#include "onpdf/edit/image_pages.h"
 #include "onpdf/edit/object_commands.h"
 #include "onpdf/edit/outline_commands.h"
 #include "onpdf/edit/page_decoration_command.h"
@@ -19,6 +20,7 @@
 #include "document_view.h"
 #include "edit_controller.h"
 #include "font_catalog_loader.h"
+#include "image_batch_import.h"
 #include "inline_edit_model.h"
 #include "inline_text_editor.h"
 #include "print_job.h"
@@ -229,6 +231,10 @@ class MainWindow : public QMainWindow {
   // path 의 PDF 전체를 at 자리에 삽입. 암호가 필요하면 묻고 다시 시도한다(입력한 암호는 SASLprep
   // 결과 → 원문 순, #204)
   bool insert_pages_from(const QString& path, int at, const QString& password = {});
+  // 이미지 파일마다 새 쪽 하나를 at 자리에 (#349). 디코딩은 전용 스레드에서 하고 끝나면 Command
+  // 하나로 넣는다 (전부 아니면 없음). 시작했으면 true
+  bool insert_image_pages(const QStringList& paths, int at);
+  [[nodiscard]] bool image_import_active() const noexcept { return image_import_->active(); }
   // 쪽 메뉴·단축키의 대상: 썸네일 목록에 포커스와 선택이 있으면 선택, 아니면 현재 쪽
   [[nodiscard]] std::vector<int> target_pages() const;
   // ---- 주석 (툴바·메뉴·뷰 신호와 같은 경로, 테스트용으로도 쓴다). 시작하면 true ----
@@ -984,6 +990,22 @@ class MainWindow : public QMainWindow {
   };
   std::optional<PendingImage> pending_image_;
   std::shared_ptr<edit::AddImageCommand> last_image_command_;
+  // 이미지 쪽 삽입 (#349): 디코딩 → Command. JPEG 을 PDFium 이 못 넣으면 JPEG 만 픽셀로 한 번 더
+  struct PendingImagePages {
+    QStringList paths;
+    int at = 0;
+    int document = 0;        // 시작 때의 document_generation_
+    bool retried = false;    // 픽셀 재시도를 했다
+    std::vector<bool> jpeg;  // 파일별: 원본 JPEG 바이트로 넣는다 (재시도 대상)
+    std::optional<std::vector<engine::ImageSource>> images;  // 디코딩이 끝났으면
+  };
+  ImageBatchImport* image_import_ = nullptr;
+  std::optional<PendingImagePages> pending_image_pages_;
+  std::shared_ptr<edit::InsertImagePagesCommand> last_image_pages_command_;
+  void start_image_import(PendingImagePages pending, std::vector<bool> force_pixels);
+  void on_image_import_finished();
+  void run_image_pages();  // 디코딩이 끝났고 편집할 수 있을 때
+  void cancel_image_import();
   // 화살표 연타: 편집 중(busy)이면 모았다가 끝나면 한 번에 보낸다 (스택에서는 키보드 이동끼리
   // 합쳐진다)
   struct PendingNudge {

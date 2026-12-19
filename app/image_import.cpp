@@ -132,14 +132,18 @@ Result<void> write_image_file(const engine::ImageSource& image, const QString& p
   return {};
 }
 
-QString image_file_filter() {
+QString image_file_patterns() {
   QStringList patterns;
   for (const QByteArray& f : QImageReader::supportedImageFormats()) {
     if (!is_excluded_format(QString::fromLatin1(f)))
       patterns << QStringLiteral("*.") + QString::fromLatin1(f);
   }
   patterns.removeDuplicates();
-  return QObject::tr("Images (%1)").arg(patterns.join(QLatin1Char(' ')));
+  return patterns.join(QLatin1Char(' '));
+}
+
+QString image_file_filter() {
+  return QObject::tr("Images (%1)").arg(image_file_patterns());
 }
 
 bool looks_like_image_file(const QString& path) {

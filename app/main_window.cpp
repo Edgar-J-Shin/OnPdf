@@ -123,6 +123,7 @@
 #include <set>
 #include <string>
 #include <utility>
+#include <variant>
 
 namespace onpdf::app {
 
@@ -287,6 +288,11 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
 
   edit_ = new EditController(dispatcher_, this);
   structure_job_ = new StructureJob(dispatcher_, this);
+  image_import_ = new ImageBatchImport(dispatcher_, this);  // (#349)
+  connect(image_import_, &ImageBatchImport::progress, this, [this](int done, int total) {
+    if (total > 1) show_transient(tr("Reading images… %1/%2").arg(done).arg(total));
+  });
+  connect(image_import_, &ImageBatchImport::finished, this, &MainWindow::on_image_import_finished);
   catalog_loader_ = new FontCatalogLoader(dispatcher_, this);
   connect(catalog_loader_, &FontCatalogLoader::ready, this, [this] {
     if (font_catalog_ == nullptr)
@@ -479,6 +485,9 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
           [this](const std::vector<int>& pages, int drop_row) { move_pages(pages, drop_row); });
   connect(thumbnail_panel_, &ThumbnailPanel::insert_file_requested, this,
           [this](const QString& path, int drop_row) { insert_pages_from(path, drop_row); });
+  connect(thumbnail_panel_, &ThumbnailPanel::insert_images_requested, this,
+          [this](const QStringList& paths, int drop_row) { insert_image_pages(paths, drop_row); });
+  connect(thumbnail_panel_, &ThumbnailPanel::drop_refused, this, &MainWindow::show_transient);
   connect(thumbnail_panel_, &ThumbnailPanel::delete_requested, this,
           [this](const std::vector<int>& pages) { delete_pages(pages); });
   connect(thumbnail_panel_, &ThumbnailPanel::context_menu_requested, this,
@@ -498,6 +507,9 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
           [this](const std::vector<int>& pages, int drop_row) { move_pages(pages, drop_row); });
   connect(page_grid_, &ThumbnailPanel::insert_file_requested, this,
           [this](const QString& path, int drop_row) { insert_pages_from(path, drop_row); });
+  connect(page_grid_, &ThumbnailPanel::insert_images_requested, this,
+          [this](const QStringList& paths, int drop_row) { insert_image_pages(paths, drop_row); });
+  connect(page_grid_, &ThumbnailPanel::drop_refused, this, &MainWindow::show_transient);
   connect(page_grid_, &ThumbnailPanel::delete_requested, this,
           [this](const std::vector<int>& pages) { delete_pages(pages); });
   connect(page_grid_, &ThumbnailPanel::context_menu_requested, this,
@@ -708,7 +720,8 @@ void MainWindow::build_menus() {
   name_action(move_down_action_, "move_down");
   name_action(insert_pages_action_, "insert_pages");
   set_hint(delete_pages_action_, tr("Delete the selected pages (undo brings them back)"));
-  set_hint(insert_pages_action_, tr("Add the pages of another PDF after the current page"));
+  set_hint(insert_pages_action_,
+           tr("Add the pages of another PDF, or images as new pages, after the current page"));
   // 쪽 추출 (#313): 고른 쪽만 새 PDF 로 (원본 불변)
   extract_pages_action_ = page->addAction(tr("E&xtract Pages..."), this,
                                           [this] { on_extract_pages_action(target_pages()); });
@@ -995,6 +1008,7 @@ void MainWindow::on_opened(const QString& path, int page_count) {
     ++outline_generation_;
     ++document_generation_;
     pending_insert_.reset();
+    cancel_image_import();
     thumbnail_panel_->clear_document();
     page_grid_->clear_document();
     annotation_index_->clear_document();
@@ -1031,6 +1045,7 @@ void MainWindow::on_opened(const QString& path, int page_count) {
   ++document_generation_;
   record_recent(path, session_.handle().info().security.requires_open_password);  // (#338)
   pending_insert_.reset();
+  cancel_image_import();
   signature_warned_ = false;
   load_outline(true);
   reset_search();
@@ -1093,6 +1108,7 @@ QString MainWindow::command_label(std::string_view id) const {
   if (id == "move_pages") return tr("Move Pages");
   if (id == "insert_pages") return tr("Insert Pages");
   if (id == "duplicate_pages") return tr("Duplicate Pages");
+  if (id == "insert_image_pages") return tr("Insert Images as Pages");
   if (id == "insert_blank_pages") return tr("Insert Blank Page");
   if (id == "add_highlight") return tr("Add Highlight");
   if (id == "add_underline") return tr("Add Underline");
@@ -1251,6 +1267,11 @@ void MainWindow::update_edit_actions() {
   }
   thumbnail_panel_->set_editable(idle && can_assemble);
   page_grid_->set_editable(idle && can_assemble);
+  if (idle && can_assemble && pending_image_pages_ && pending_image_pages_->images &&
+      !last_image_pages_command_) {
+    // 디코딩이 끝났을 때 바빴다: 지금 넣는다 (이 함수 안에서 바로 실행하지 않는다 — 재진입)
+    QTimer::singleShot(0, this, [this] { run_image_pages(); });
+  }
   {  // 썸네일 크기 (#336): 끝 단계에서 꺼짐
     const int width = page_grid_->grid_thumb_width();
     thumb_smaller_action_->setEnabled(has_pages &&
@@ -1549,16 +1570,29 @@ void MainWindow::move_selection(int delta) {
 
 void MainWindow::on_insert_pages_action() {
   if (!insert_pages_action_->isEnabled() || !view_->has_document()) return;
-  const QString path = QFileDialog::getOpenFileName(
-      this, tr("PDF to Insert Pages From"),
+  // PDF 하나 또는 이미지 여러 장 (#349 — 이미지는 장마다 새 쪽)
+  const QStringList paths = QFileDialog::getOpenFileNames(
+      this, tr("PDF or Images to Insert Pages From"),
       start_dir(DirKind::kInsert, QFileInfo(session_.path()).absolutePath()),
-      tr("PDF documents (*.pdf)"));
-  if (path.isEmpty()) return;
-  remember_dir(DirKind::kInsert, path);
+      // 첫 형식이 둘 다 받아야 이미지도 고를 수 있다는 것이 보인다 (#349 리뷰 W3)
+      tr("PDF documents and images (*.pdf %1)").arg(image_file_patterns()) + QStringLiteral(";;") +
+          tr("PDF documents (*.pdf)") + QStringLiteral(";;") + image_file_filter());
+  if (paths.isEmpty()) return;
+  remember_dir(DirKind::kInsert, paths.front());
   // 현재 쪽 뒤. 쪽 정리 화면에서는 고른 쪽들 뒤
   const std::vector<int> targets = target_pages();
-  insert_pages_from(path,
-                    targets.empty() ? std::max(0, view_->current_page()) + 1 : targets.back() + 1);
+  const int at = targets.empty() ? std::max(0, view_->current_page()) + 1 : targets.back() + 1;
+  int images = 0;
+  for (const QString& path : paths) images += looks_like_image_file(path) ? 1 : 0;
+  if (images == paths.size()) {
+    insert_image_pages(paths, at);
+  } else if (images == 0 && paths.size() == 1) {
+    insert_pages_from(paths.front(), at);
+  } else if (images == 0) {
+    show_transient(tr("Choose one PDF at a time"));
+  } else {
+    show_transient(tr("Insert PDF files and images separately"));
+  }
 }
 
 bool MainWindow::insert_pages_from(const QString& path, int at, const QString& password) {
@@ -1576,6 +1610,102 @@ bool MainWindow::insert_pages_with(const QString& path, int at, QStringList cand
   return edit_->run(std::make_shared<edit::InsertPagesCommand>(
       onpdf::path_from_utf8(std::string(utf8.constData(), static_cast<std::size_t>(utf8.size()))),
       password.toStdString(), std::vector<int>{}, at));
+}
+
+bool MainWindow::insert_image_pages(const QStringList& paths, int at) {
+  if (!insert_pages_action_->isEnabled() || !view_->has_document() || paths.isEmpty()) return false;
+  if (image_import_->active() || pending_image_pages_) {
+    show_transient(tr("Still inserting the previous images"));
+    return false;
+  }
+  if (paths.size() > edit::kMaxImagePages) {
+    show_transient(tr("Drop at most %n image(s) at a time", nullptr, edit::kMaxImagePages));
+    return false;
+  }
+  const int count = session_.handle().info().page_count;
+  if (!warn_signature_once()) return false;
+  PendingImagePages pending;
+  pending.paths = paths;
+  pending.at = std::clamp(at, 0, count);
+  pending.document = document_generation_;
+  start_image_import(std::move(pending), {});
+  return true;
+}
+
+void MainWindow::start_image_import(PendingImagePages pending, std::vector<bool> force_pixels) {
+  const QStringList paths = pending.paths;
+  pending_image_pages_ = std::move(pending);
+  if (!image_import_->start(paths, std::move(force_pixels))) {
+    pending_image_pages_.reset();
+    return;
+  }
+  if (paths.size() > 1) show_transient(tr("Reading images… %1/%2").arg(0).arg(paths.size()));
+}
+
+void MainWindow::on_image_import_finished() {
+  auto outcome = image_import_->take_outcome();
+  if (!pending_image_pages_ || pending_image_pages_->document != document_generation_) {
+    pending_image_pages_.reset();
+    return;
+  }
+  if (!outcome) {
+    pending_image_pages_.reset();
+    const Error& error = outcome.error().error;
+    show_transient(tr("Cannot read %1: %2")
+                       .arg(QFileInfo(outcome.error().path).fileName(),
+                            QString::fromStdString(error.message)));
+    return;
+  }
+  std::vector<engine::ImageSource> images;
+  std::vector<bool> jpeg;
+  images.reserve(outcome->size());
+  for (ImportedImage& image : *outcome) {
+    jpeg.push_back(std::holds_alternative<engine::JpegBytes>(image.spec.source));
+    images.push_back(std::move(image.spec.source));
+  }
+  pending_image_pages_->jpeg = std::move(jpeg);
+  pending_image_pages_->images = std::move(images);
+  run_image_pages();
+}
+
+void MainWindow::run_image_pages() {
+  if (!pending_image_pages_ || !pending_image_pages_->images || last_image_pages_command_) return;
+  if (pending_image_pages_->document != document_generation_ || !view_->has_document()) {
+    pending_image_pages_.reset();
+    return;
+  }
+  // 바쁘면(다른 편집·저장·인쇄) update_edit_actions 가 끝난 뒤 다시 부른다
+  if (!insert_pages_action_->isEnabled()) {
+    if (!session_.handle().info().permissions.assemble) pending_image_pages_.reset();
+    return;
+  }
+  const auto& sizes = session_.handle().info().page_sizes;
+  const int count = static_cast<int>(sizes.size());
+  if (count == 0) {
+    pending_image_pages_.reset();
+    return;
+  }
+  // 디코딩 동안 쪽이 줄었을 수 있다
+  const int at = std::clamp(pending_image_pages_->at, 0, count);
+  pending_image_pages_->at = at;
+  // 보이는 크기 (회전 반영) — 빈 쪽 넣기와 같은 이웃 쪽
+  const engine::PageSize neighbor = sizes[static_cast<std::size_t>(at > 0 ? at - 1 : 0)];
+  auto command = std::make_shared<edit::InsertImagePagesCommand>(
+      at, neighbor, std::move(*pending_image_pages_->images));
+  pending_image_pages_->images.reset();
+  last_image_pages_command_ = command;
+  if (!edit_->run(command)) {
+    last_image_pages_command_.reset();
+    pending_image_pages_.reset();
+    return;
+  }
+  show_undo_notice(tr("Inserted %n image(s) as pages", nullptr, command->count()), command);
+}
+
+void MainWindow::cancel_image_import() {
+  image_import_->cancel();
+  pending_image_pages_.reset();
+  last_image_pages_command_.reset();
 }
 
 void MainWindow::on_edit_failed(onpdf::ErrorCode code, const QString& message) {
@@ -1621,6 +1751,22 @@ void MainWindow::on_edit_failed(onpdf::ErrorCode code, const QString& message) {
     }
   }
   if (object_edit_failed(code, message)) return;  // (#331)
+  if (last_image_pages_command_) {                // 이미지 쪽 삽입 (#349): 문서는 그대로다
+    last_image_pages_command_.reset();
+    PendingImagePages pending = std::move(*pending_image_pages_);
+    pending_image_pages_.reset();
+    const bool any_jpeg = std::ranges::find(pending.jpeg, true) != pending.jpeg.end();
+    if (code == ErrorCode::kInvalidFormat && !pending.retried && any_jpeg) {
+      // PDFium 이 넣지 못한 JPEG(CMYK·일부 프로그레시브 등): JPEG 만 픽셀로 다시 디코딩한다
+      std::vector<bool> force = pending.jpeg;
+      pending.retried = true;
+      pending.images.reset();
+      start_image_import(std::move(pending), std::move(force));
+      return;
+    }
+    show_transient(tr("Could not insert the images: %1").arg(message));
+    return;
+  }
   if (pending_image_) {
     const PendingImage pending = *pending_image_;
     pending_image_.reset();
@@ -4536,6 +4682,10 @@ void MainWindow::on_document_changed(const onpdf::engine::ChangeSet& change) {
   ++edit_generation_;
   if (compare_dialog_) compare_dialog_->set_stale();  // (#344) 결과는 두고 새로 고침 안내
   pending_insert_.reset();
+  if (last_image_pages_command_) {  // 이미지 쪽 삽입 결과 (#349)
+    last_image_pages_command_.reset();
+    pending_image_pages_.reset();
+  }
   if (!change.outline_changed) decorations_absent_for_.reset();  // (#264) 내용이 바뀌었다
   if (change.structural) warn_if_numbers_stale();
   if (last_decoration_command_) {  // 쪽 꾸밈 적용 결과 (#260)

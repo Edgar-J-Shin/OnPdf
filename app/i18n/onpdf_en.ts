@@ -253,6 +253,20 @@ Save a repaired copy? The original file is not changed.</numerusform>
         </translation>
     </message>
     <message numerus="yes">
+        <source>Drop at most %n image(s) at a time</source>
+        <translation>
+            <numerusform>Drop at most %n image at a time</numerusform>
+            <numerusform>Drop at most %n images at a time</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Inserted %n image(s) as pages</source>
+        <translation>
+            <numerusform>Inserted %n image as a page</numerusform>
+            <numerusform>Inserted %n images as pages</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
         <source>Saved %n page(s) to %1.</source>
         <translation>
             <numerusform>Saved %n page to %1.</numerusform>
@@ -407,6 +421,20 @@ Save a repaired copy? The original file is not changed.</numerusform>
         <translation>
             <numerusform>%n page → after p.%1</numerusform>
             <numerusform>%n pages → after p.%1</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n image(s) → before p.1</source>
+        <translation>
+            <numerusform>%n image → before p.1</numerusform>
+            <numerusform>%n images → before p.1</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n image(s) → after p.%1</source>
+        <translation>
+            <numerusform>%n image → after p.%1</numerusform>
+            <numerusform>%n images → after p.%1</numerusform>
         </translation>
     </message>
 </context>
