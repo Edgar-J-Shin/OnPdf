@@ -43,6 +43,7 @@ add_library(onpdf_app_lib STATIC
   edit_controller.h edit_controller.cpp
   annotation_dialog.h annotation_dialog.cpp
   image_import.h image_import.cpp
+  image_batch_import.h image_batch_import.cpp
   form_field_editor.h form_field_editor.cpp
   inline_edit_model.h inline_edit_model.cpp inline_text_editor.h inline_text_editor.cpp
   text_edit_target.h

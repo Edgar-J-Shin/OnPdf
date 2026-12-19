@@ -3,12 +3,14 @@
 #include "onpdf/edit/page_ops.h"
 
 #include "design/theme.h"
+#include "image_import.h"
 #include "qt_image.h"
 #include "ui_dispatcher.h"
 #include <QAbstractListModel>
 #include <QApplication>
 #include <QContextMenuEvent>
 #include <QDrag>
+#include <QDragEnterEvent>
 #include <QDragMoveEvent>
 #include <QDropEvent>
 #include <QItemSelection>
@@ -67,12 +69,35 @@ void deliver_drop(ThumbnailPanel* panel, const QMimeData* data, int drop_row, in
     if (!pages.empty()) panel->request_move(pages, drop_row);
     return;
   }
+  // 바깥 파일: 전부 이미지면 새 쪽으로 (#349), 이미지와 다른 파일이 섞이면 거절, 아니면 첫 파일을
+  // 쪽 삽입 (PDF)
+  QStringList files;
+  QStringList images;
   for (const QUrl& url : data->urls()) {
-    if (url.isLocalFile()) {
-      panel->request_insert_file(url.toLocalFile(), drop_row);
-      break;
-    }
+    if (!url.isLocalFile()) continue;
+    const QString path = url.toLocalFile();
+    files.push_back(path);
+    if (looks_like_image_file(path)) images.push_back(path);
   }
+  if (files.isEmpty()) return;
+  if (!images.isEmpty() && images.size() == files.size()) {
+    panel->request_insert_images(images, drop_row);
+  } else if (!images.isEmpty()) {
+    panel->request_refuse_drop(ThumbnailPanel::tr("Drop PDF files and images separately"));
+  } else {
+    panel->request_insert_file(files.front(), drop_row);
+  }
+}
+
+// 바깥에서 끌어 오는 것이 전부 이미지 파일이면 그 수, 아니면 0 (#349 배지)
+int incoming_image_count(const QMimeData* data) {
+  if (data == nullptr || data->hasFormat(QString::fromLatin1(kPagesMime))) return 0;
+  int images = 0;
+  for (const QUrl& url : data->urls()) {
+    if (!url.isLocalFile() || !looks_like_image_file(url.toLocalFile())) return 0;
+    ++images;
+  }
+  return images;
 }
 
 }  // namespace
@@ -94,6 +119,13 @@ QString move_badge_text(const std::vector<int>& pages, int drop_row, int rows) {
   }
   return n == 1 ? ThumbnailPanel::tr("p.%1 → after p.%2").arg(pages.front() + 1).arg(drop_row)
                 : ThumbnailPanel::tr("%n page(s) → after p.%1", nullptr, n).arg(drop_row);
+}
+
+QString insert_badge_text(int images, int drop_row, int rows) {
+  if (images <= 0 || drop_row < 0 || drop_row > rows) return {};
+  return drop_row == 0
+             ? ThumbnailPanel::tr("%n image(s) → before p.1", nullptr, images)
+             : ThumbnailPanel::tr("%n image(s) → after p.%1", nullptr, images).arg(drop_row);
 }
 
 // 행 수만 알려 주는 모델. 그림은 델리게이트가 패널에서 직접 가져온다.
@@ -195,6 +227,14 @@ class ThumbnailList : public QListView {
 
   // ---- 격자(쪽 정리 화면): 놓일 자리는 썸네일의 왼쪽·오른쪽 절반으로 정하고 세로 강조선으로
   // 보인다. Qt 의 위·아래 표시는 가로로 흐르는 격자에 맞지 않는다 ----
+  // 바깥 이미지 수는 들어올 때 한 번만 센다 — 형식 판정이 파일을 읽을 수 있어 이동마다 하면
+  // 끌기가 끊긴다 (#349 리뷰 W2)
+  void dragEnterEvent(QDragEnterEvent* event) override {
+    QListView::dragEnterEvent(event);
+    panel_->set_incoming_images(panel_->grid_mode() && event->source() != this
+                                    ? incoming_image_count(event->mimeData())
+                                    : 0);
+  }
   void dragMoveEvent(QDragMoveEvent* event) override {
     QListView::dragMoveEvent(event);  // 가장자리 자동 스크롤
     if (!panel_->grid_mode()) return;
@@ -211,6 +251,7 @@ class ThumbnailList : public QListView {
   }
   void dragLeaveEvent(QDragLeaveEvent* event) override {
     set_indicator(-1);
+    panel_->set_incoming_images(0);
     QListView::dragLeaveEvent(event);
   }
   // 격자 끌기 그림 (#336): 첫 쪽 썸네일을 4° 기울여 반투명으로. 끝나면 원래 자리 표시를 지운다.
@@ -245,6 +286,7 @@ class ThumbnailList : public QListView {
         indicator_ >= 0 ? indicator_ : panel_->grid_drop_row(event->position().toPoint());
     set_indicator(-1);
     panel_->set_dragging_pages({});
+    panel_->set_incoming_images(0);
     if (panel_->editable() && acceptable_drop(event->mimeData()))
       deliver_drop(panel_, event->mimeData(), row, model()->rowCount());
     // 받지 않은 것으로 끝낸다: Qt 가 끌어 온 행을 모델에서 지우지 않게 (모델 dropMimeData 와 같다)
@@ -263,7 +305,9 @@ class ThumbnailList : public QListView {
     QPainter painter(viewport());
     painter.fillRect(line, design::to_qcolor(theme.colors.ui_accent));
     // "N쪽 → M쪽 뒤로" 배지: 선 아래 가운데 (viewport 안으로)
-    const QString text = move_badge_text(panel_->dragging_pages(), indicator_, model()->rowCount());
+    QString text = move_badge_text(panel_->dragging_pages(), indicator_, model()->rowCount());
+    if (text.isEmpty())
+      text = insert_badge_text(panel_->incoming_images(), indicator_, model()->rowCount());
     if (text.isEmpty()) return;
     painter.setRenderHint(QPainter::Antialiasing);
     QFont badge_font = design::font(design::TextRole::kCaption, font());
@@ -589,6 +633,9 @@ void ThumbnailPanel::set_grid_mode(bool grid) {
   list_->setDefaultDropAction(Qt::MoveAction);
   list_->setDropIndicatorShown(!grid);  // 격자는 세로 강조선을 직접 그린다
   list_->setDragEnabled(editable_);
+  // setMovement(Static) 이 viewport 의 놓기 받기를 끈다 — 그러면 격자에 놓은 쪽·파일이 창으로
+  // 넘어가 문서 보기의 드롭(열기·이미지 추가)이 된다 (#349)
+  list_->viewport()->setAcceptDrops(true);
   update_thumb_width(true);
 }
 
@@ -628,6 +675,12 @@ QRect ThumbnailPanel::drop_indicator_rect(int row) const {
 
 int ThumbnailPanel::drop_indicator_row() const {
   return static_cast<const ThumbnailList*>(list_)->drop_indicator_row();
+}
+
+void ThumbnailPanel::set_incoming_images(int count) {
+  if (count == incoming_images_) return;
+  incoming_images_ = count;
+  list_->viewport()->update();
 }
 
 void ThumbnailPanel::set_dragging_pages(std::vector<int> pages) {
@@ -691,6 +744,18 @@ void ThumbnailPanel::request_move(const std::vector<int>& pages, int drop_row) {
   QTimer::singleShot(0, this, [this, pages, drop_row] {
     if (editable_) emit move_requested(pages, drop_row);
   });
+}
+
+void ThumbnailPanel::request_insert_images(const QStringList& paths, int drop_row) {
+  if (!editable_) return;
+  QTimer::singleShot(0, this, [this, paths, drop_row] {
+    if (editable_) emit insert_images_requested(paths, drop_row);
+  });
+}
+
+void ThumbnailPanel::request_refuse_drop(const QString& reason) {
+  // 다음 턴에: drop 처리 안에서 상태 표시줄 외의 일을 하지 않는다 (#27)
+  QTimer::singleShot(0, this, [this, reason] { emit drop_refused(reason); });
 }
 
 void ThumbnailPanel::request_insert_file(const QString& path, int drop_row) {

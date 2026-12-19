@@ -156,6 +156,7 @@ class FakeDocument final : public engine::EditableDocument {
     int turns = 0;  // 시계 방향 90° 횟수 (#331)
   };
   int fail_add_image = 0;
+  int fail_add_image_after = -1;  // n 번 성공한 뒤 한 번 실패 (#349 보상 시험), -1 = 끔
   int fail_next_reattach = 0;  // 다음 n 번의 reattach_objects 가 실패 (취소 보상 테스트)
   [[nodiscard]] const std::vector<FakeImage>& images_on(int page) const {
     static const std::vector<FakeImage> kEmpty;
@@ -181,6 +182,11 @@ class FakeDocument final : public engine::EditableDocument {
       --fail_add_image;
       return make_error(ErrorCode::kInvalidState, "injected image failure");
     }
+    if (fail_add_image_after == 0) {
+      fail_add_image_after = -1;
+      return make_error(ErrorCode::kInvalidState, "injected image failure");
+    }
+    if (fail_add_image_after > 0) --fail_add_image_after;
     if (!(spec.rect.w > 0) || !(spec.rect.h > 0))
       return make_error(ErrorCode::kInvalidArgument, "rect");
     FakeImage image;

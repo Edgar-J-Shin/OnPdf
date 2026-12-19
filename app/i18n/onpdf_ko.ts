@@ -1715,6 +1715,10 @@ Editing it applies the style of its first part (%1, %2 pt) to the whole line.</s
         <translation>책갈피 추가(&amp;B)</translation>
     </message>
     <message>
+        <source>Add the pages of another PDF, or images as new pages, after the current page</source>
+        <translation>다른 PDF 의 쪽이나 이미지를 새 쪽으로 현재 쪽 뒤에 넣습니다</translation>
+    </message>
+    <message>
         <source>Page Numbers, Headers &amp;&amp; &amp;Watermark...</source>
         <translation>쪽 번호·머리말·워터마크(&amp;W)...</translation>
     </message>
@@ -2027,10 +2031,6 @@ No files were created.</source>
         <translation>고른 쪽을 지웁니다 (실행 취소로 되돌릴 수 있습니다)</translation>
     </message>
     <message>
-        <source>Add the pages of another PDF after the current page</source>
-        <translation>다른 PDF 의 쪽을 현재 쪽 뒤에 넣습니다</translation>
-    </message>
-    <message>
         <source>D&amp;uplicate Pages</source>
         <translation>쪽 복제(&amp;U)</translation>
     </message>
@@ -2099,6 +2099,10 @@ No files were created.</source>
         <translation>쪽 복제</translation>
     </message>
     <message>
+        <source>Insert Images as Pages</source>
+        <translation>이미지를 쪽으로 삽입</translation>
+    </message>
+    <message>
         <source>Insert Blank Page</source>
         <translation>빈 쪽 삽입</translation>
     </message>
@@ -2129,6 +2133,46 @@ No files were created.</source>
     <message>
         <source>Inserted a blank page</source>
         <translation>빈 쪽을 넣었습니다</translation>
+    </message>
+    <message>
+        <source>PDF or Images to Insert Pages From</source>
+        <translation>쪽으로 넣을 PDF 또는 이미지</translation>
+    </message>
+    <message>
+        <source>PDF documents and images (*.pdf %1)</source>
+        <translation>PDF 문서와 이미지 (*.pdf %1)</translation>
+    </message>
+    <message>
+        <source>Choose one PDF at a time</source>
+        <translation>PDF 는 한 번에 하나만 고르세요</translation>
+    </message>
+    <message>
+        <source>Insert PDF files and images separately</source>
+        <translation>PDF 와 이미지는 따로 넣으세요</translation>
+    </message>
+    <message>
+        <source>Still inserting the previous images</source>
+        <translation>앞서 넣은 이미지를 아직 처리하고 있습니다</translation>
+    </message>
+    <message numerus="yes">
+        <source>Drop at most %n image(s) at a time</source>
+        <translation>
+            <numerusform>이미지는 한 번에 %n장까지 넣을 수 있습니다</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Cannot read %1: %2</source>
+        <translation>%1 을(를) 읽을 수 없습니다: %2</translation>
+    </message>
+    <message numerus="yes">
+        <source>Inserted %n image(s) as pages</source>
+        <translation>
+            <numerusform>이미지 %n장을 쪽으로 넣었습니다</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Could not insert the images: %1</source>
+        <translation>이미지를 넣지 못했습니다: %1</translation>
     </message>
     <message>
         <source>Er&amp;aser</source>
@@ -2627,6 +2671,10 @@ If you force quit, unsaved changes are lost.</source>
     <message>
         <source>Print the document</source>
         <translation>문서를 인쇄한다</translation>
+    </message>
+    <message>
+        <source>Reading images… %1/%2</source>
+        <translation>이미지 읽는 중… %1/%2</translation>
     </message>
     <message>
         <source>Open &amp;Report Folder</source>
@@ -4267,6 +4315,10 @@ The current file was not changed.</source>
 <context>
     <name>onpdf::app::ThumbnailPanel</name>
     <message>
+        <source>Drop PDF files and images separately</source>
+        <translation>PDF 와 이미지는 따로 끌어 놓으세요</translation>
+    </message>
+    <message>
         <source>p.%1 → before p.1</source>
         <translation>%1쪽 → 1쪽 앞으로</translation>
     </message>
@@ -4284,6 +4336,18 @@ The current file was not changed.</source>
         <source>%n page(s) → after p.%1</source>
         <translation>
             <numerusform>%n개 쪽 → %1쪽 뒤로</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n image(s) → before p.1</source>
+        <translation>
+            <numerusform>이미지 %n장 → 1쪽 앞으로</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n image(s) → after p.%1</source>
+        <translation>
+            <numerusform>이미지 %n장 → %1쪽 뒤로</numerusform>
         </translation>
     </message>
     <message>

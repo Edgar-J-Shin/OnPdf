@@ -39,6 +39,8 @@ struct ImportedImage {
 
 // QFileDialog 필터 ("이미지 (*.png *.jpg …)")
 [[nodiscard]] QString image_file_filter();
+// 위 필터의 패턴만 ("*.png *.jpg …") — 다른 형식과 묶은 필터용 (#349)
+[[nodiscard]] QString image_file_patterns();
 // 확장자·MIME 로 이미지 파일인지 (드롭 분기)
 [[nodiscard]] bool looks_like_image_file(const QString& path);
 

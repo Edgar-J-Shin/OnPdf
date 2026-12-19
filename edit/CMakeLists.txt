@@ -3,6 +3,7 @@
 find_package(harfbuzz CONFIG REQUIRED)
 add_library(onpdf_edit STATIC
   src/undo_stack.cpp
+  src/image_pages.cpp
   src/change_merge.cpp
   src/page_ops.cpp
   src/rotate_page.cpp
