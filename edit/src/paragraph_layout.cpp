@@ -33,6 +33,11 @@ struct Word {
   }
 };
 
+// 문단 폭은 원래 줄의 잉크 범위로 잰다(엔진 build_paragraphs) — 배치는 글자 전진 폭이라 가장 긴
+// 줄은 첫·끝 글자의 옆 여백만큼 넘친다. 그만큼은 들어간 것으로 본다 (#353: 고치지 않은 문단의 가장
+// 긴 줄이 다음 줄로 밀리거나, 한 낱말 줄이 글자 단위로 잘렸다)
+constexpr double kBearingSlackEm = 0.2;
+
 struct Line {
   std::vector<Word> words;
   bool forced_start = false;  // 강제 줄바꿈 뒤 줄
@@ -73,6 +78,9 @@ LaidParagraph layout_paragraph(const std::vector<ParagraphStyleRun>& runs,
   std::vector<Line> lines(1);
   double used = 0.0;
   const auto avail = [&](std::size_t line) { return width - (line == 0 ? first_indent : 0.0); };
+  const auto bearing_slack = [&](const Word& word) {
+    return word.glyphs.empty() ? 0.0 : kBearingSlackEm * em(word.glyphs.front().source);
+  };
   for (Word& word : words) {
     if (word.forced_break_before && !lines.back().words.empty()) {
       lines.back().ends_forced = true;
@@ -82,15 +90,15 @@ LaidParagraph layout_paragraph(const std::vector<ParagraphStyleRun>& runs,
     } else if (word.forced_break_before) {
       lines.back().forced_start = lines.size() > 1;
     }
-    const double room = avail(lines.size() - 1);
+    const double room = avail(lines.size() - 1) + bearing_slack(word);
     if (!lines.back().words.empty() && used + word.body_width() > room) {
       lines.push_back({});
       used = 0.0;
     }
-    if (word.body_width() > avail(lines.size() - 1)) {  // 글자 단위로 자른다
+    if (word.body_width() > avail(lines.size() - 1) + bearing_slack(word)) {  // 글자 단위로 자른다
       Word piece;
       for (const Glyph& g : word.glyphs) {
-        const double limit = avail(lines.size() - 1);
+        const double limit = avail(lines.size() - 1) + bearing_slack(word);
         if (!piece.glyphs.empty() && g.c != U' ' && used + piece.full_width() + g.advance > limit) {
           used += piece.full_width();
           lines.back().words.push_back(std::move(piece));

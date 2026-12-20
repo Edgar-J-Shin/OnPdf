@@ -6625,6 +6625,11 @@ std::optional<double> MainWindow::parse_text_size(QString text) {
 }
 
 void MainWindow::apply_start_zoom(StartZoom start, ZoomKind last_kind, double last_zoom) {
+  // 직접 배율은 화면 위 가운데를 기준으로 — 가운데 기준이면 처음 깔린 맞춤 배율에서 바꿀 때
+  // 스크롤이 생겨 첫 쪽 윗부분이 가려졌다 (#353, 기본이 100% 가 되며 드러남)
+  const auto set_start_zoom = [this](double zoom) {
+    view_->set_zoom(zoom, QPointF(view_->viewport()->width() / 2.0, 0.0));
+  };
   switch (start) {
     case StartZoom::kFitWidth:
       view_->set_zoom_mode(ZoomMode::kFitWidth);
@@ -6633,7 +6638,7 @@ void MainWindow::apply_start_zoom(StartZoom start, ZoomKind last_kind, double la
       view_->set_zoom_mode(ZoomMode::kFitPage);
       break;
     case StartZoom::kActualSize:
-      view_->set_zoom(1.0);
+      set_start_zoom(1.0);
       break;
     case StartZoom::kLast:
       switch (last_kind) {
@@ -6644,7 +6649,7 @@ void MainWindow::apply_start_zoom(StartZoom start, ZoomKind last_kind, double la
           view_->set_zoom_mode(ZoomMode::kFitPage);
           break;
         case ZoomKind::kCustom:
-          view_->set_zoom(last_zoom);
+          set_start_zoom(last_zoom);
           break;
       }
       break;

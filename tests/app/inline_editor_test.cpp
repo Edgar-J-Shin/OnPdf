@@ -8,6 +8,7 @@
 
 #include "../test_support.h"
 #include "annotation_dialog.h"
+#include "design/theme.h"
 #include "dialog_helpers.h"
 #include "document_view.h"
 #include "edit_controller.h"
@@ -15,13 +16,17 @@
 #include "main_window.h"
 #include "ui_dispatcher.h"
 #include <QApplication>
+#include <QImage>
 #include <QInputMethodEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QScrollBar>
 #include <QStatusBar>
 #include <QTextBlock>
+#include <QTextCursor>
 #include <QTextDocument>
 #include <QTextEdit>
+#include <QTextLayout>
 #include <cmath>
 #include <filesystem>
 #include <gtest/gtest.h>
@@ -141,6 +146,98 @@ TEST_F(InlineEditorTest, EditTabDoubleClickOpensEditorOverTheLine) {
   EXPECT_EQ(find_inline_editor(), nullptr);
   ASSERT_TRUE(wait_text_contains(0, QStringLiteral("Hello edited inline")));
   EXPECT_TRUE(window_.isWindowModified());
+}
+
+TEST_F(InlineEditorTest, LineOutlineIsNotDrawnUnderTheEditor) {
+  // #353: 텍스트 도구로 고른 줄을 두 번 누르면 줄 선택 테두리와 편집기 테두리가 두 겹으로 보였다
+  open_copy("text-lines-basic.pdf");
+  window_.set_work_tab(WorkTab::kEdit);
+  view()->set_tool(AnnotationTool::kText);
+  ASSERT_TRUE(wait_lines(0));
+  const auto line = line_containing(0, QStringLiteral("The quick brown fox"));
+  ASSERT_TRUE(line.has_value());
+  const QPointF at = center_of(0, line->bbox);
+  send_mouse(QEvent::MouseButtonPress, at, Qt::LeftButton, Qt::LeftButton);
+  send_mouse(QEvent::MouseButtonRelease, at, Qt::LeftButton, Qt::NoButton);
+  ASSERT_TRUE(view()->selected_line().has_value());
+  const QColor accent = design::to_qcolor(design::current().colors.accent);
+  const auto accent_outside = [&](const QRect& skip) {
+    const QRect
+        outline =  // 매번 다시 잰다 — 편집기를 여닫으면 도구 줄이 바뀌어 쪽이 움직일 수 있다
+        view()->page_rect_to_viewport(0, line->bbox).adjusted(-2, -2, 2, 2).toAlignedRect();
+    const QImage img = view()->viewport()->grab().toImage();
+    const double dpr = img.devicePixelRatio();
+    int count = 0;
+    for (int x = outline.left() - 1; x <= outline.right() + 1; ++x)
+      for (int y = outline.top() - 1; y <= outline.bottom() + 1; ++y) {
+        const bool edge = x <= outline.left() + 1 || x >= outline.right() - 1 ||
+                          y <= outline.top() + 1 || y >= outline.bottom() - 1;
+        if (!edge || skip.contains(x, y)) continue;
+        const QColor c = img.pixelColor(static_cast<int>(x * dpr), static_cast<int>(y * dpr));
+        if (std::abs(c.red() - accent.red()) + std::abs(c.green() - accent.green()) +
+                std::abs(c.blue() - accent.blue()) <
+            60)
+          ++count;
+      }
+    return count;
+  };
+  ASSERT_GT(accent_outside({}), 0) << "편집 전에는 줄 선택 테두리가 보인다";
+  double_click(at);
+  InlineTextEditor* editor = nullptr;
+  ASSERT_TRUE(spin_until([&] { return (editor = find_inline_editor()) != nullptr; }));
+  onpdf::test::pump_events(50);
+  EXPECT_EQ(accent_outside(editor->geometry()), 0) << "편집기 밖에 줄 테두리가 남았다";
+  EXPECT_FALSE(editor->text_edit()->testAttribute(Qt::WA_MacShowFocusRect));
+  // 편집기 테두리는 선택 테두리와 같은 자리에서 시작하고, 높이는 Qt 줄 상자가 아니라 글자 잉크라
+  // 아래로 늘어나지 않는다 (선택 → 편집에서 테두리가 옮겨 가 보였다)
+  const QRectF target = view()->page_rect_to_viewport(0, line->bbox);
+  EXPECT_NEAR(editor->geometry().left(), target.left() - 3, 1.0);
+  EXPECT_NEAR(editor->geometry().top(), target.top() - 3, 1.0);
+  EXPECT_NEAR(editor->geometry().bottom() + 1, target.bottom() + 3, 3.0);
+  editor->cancel();
+  onpdf::test::pump_events(50);
+  if (view()->selected_line()) EXPECT_GT(accent_outside({}), 0) << "닫으면 선택 테두리가 돌아온다";
+}
+
+TEST_F(InlineEditorTest, SingleLineTextSpansTheOriginalWidth) {
+  // #353: PDF 글꼴이 없어 대체 글꼴로 그리면 글이 원래 줄보다 좁게(맑은 고딕 → Apple SD Gothic Neo
+  // 8%) 보였다 — 한 줄 편집기는 원래 줄 폭에 맞춘 자간으로 그린다 (배율을 바꿔도)
+  open_copy("text-lines-basic.pdf");
+  InlineTextEditor* editor = open_editor_on(QStringLiteral("The quick brown fox"));
+  ASSERT_NE(editor, nullptr);
+  const auto line = line_containing(0, QStringLiteral("The quick brown fox"));
+  ASSERT_TRUE(line.has_value());
+  const auto text_width = [&] {
+    const QTextLayout* l = editor->text_edit()->document()->begin().layout();
+    return l->lineCount() > 0 ? l->lineAt(0).naturalTextWidth() : 0.0;
+  };
+  const double target = view()->page_rect_to_viewport(0, line->bbox).width();
+  EXPECT_NEAR(text_width(), target, target * 0.02);
+  view()->set_zoom(view()->zoom() * 2.0);
+  onpdf::test::pump_events(50);
+  const double zoomed = view()->page_rect_to_viewport(0, line->bbox).width();
+  EXPECT_NEAR(text_width(), zoomed, zoomed * 0.02);
+  editor->cancel();
+}
+
+TEST_F(InlineEditorTest, RepaintRectsMatchTheLaidOutLines) {
+  // #353: 끌어 고르면 선택 아래쪽이 비어 있다가 다른 앱으로 가면 채워졌다 — Qt 는 다시 그릴 자리를
+  // blockBoundingRect 의 왼쪽 위 + 줄 위치로 잡는데, 블록 상자가 이미 줄 위치를 담고 있어 두 번
+  // 더해졌다. 커서 자리(같은 계산)가 줄 상자와 같아야 한다
+  open_copy("text-lines-basic.pdf");
+  InlineTextEditor* editor = open_editor_on(QStringLiteral("The quick brown fox"));
+  ASSERT_NE(editor, nullptr);
+  QTextEdit* edit = editor->text_edit();
+  const QTextLayout* l = edit->document()->begin().layout();
+  ASSERT_GT(l->lineCount(), 0);
+  const QTextLine line = l->lineAt(0);
+  QTextCursor cursor(edit->document());
+  cursor.setPosition(1);
+  const QRect r = edit->cursorRect(cursor);
+  const QPoint offset(edit->horizontalScrollBar()->value(), edit->verticalScrollBar()->value());
+  EXPECT_NEAR(r.top() + offset.y(), line.y(), 1.0);
+  EXPECT_NEAR(r.height(), line.height(), 1.0);
+  editor->cancel();
 }
 
 TEST_F(InlineEditorTest, ViewTabDoubleClickStillSelectsAWord) {
@@ -335,6 +432,34 @@ TEST_F(InlineEditorTest, ContextMenuEditGoesToTheEditTab) {
   window_.set_work_tab(WorkTab::kView);
   EXPECT_EQ(find_inline_editor(), nullptr);
   EXPECT_FALSE(window_.isWindowModified());
+}
+
+TEST_F(InlineEditorTest, EditorBackgroundIsTheColourBehindTheLine) {
+  // #353: 색 띠 위 흰 글을 편집하면 바탕이 흰 종이라 글이 보이지 않고, 고르면 반전되지 않은 것처럼
+  // 보였다 — 편집기 바탕은 줄 둘레의 렌더 색이다
+  open_copy("text-paragraphs-table.pdf");
+  window_.set_work_tab(WorkTab::kEdit);
+  ASSERT_TRUE(
+      spin_until([&] { return view()->pending_visible_tiles() == 0; }));  // 그려진 쪽에서 잰다
+  InlineTextEditor* editor = open_editor_on(QStringLiteral("Vision"));
+  ASSERT_NE(editor, nullptr);
+  const QColor paper = editor->paper();
+  EXPECT_LT(paper.blue() - paper.red(), 255);
+  EXPECT_GT(paper.blue() - paper.red(), 80) << paper.name().toStdString();  // 파란 띠
+  // 흰 글이 바탕 위에 보인다 (바탕과 크게 다른 픽셀이 있다)
+  onpdf::test::pump_events(100);
+  const QImage shot = editor->text_edit()->grab().toImage().convertToFormat(QImage::Format_RGB32);
+  int bright = 0;
+  for (int y = 0; y < shot.height(); ++y)
+    for (int x = 0; x < shot.width(); ++x)
+      if (qRed(shot.pixel(x, y)) > 200 && qGreen(shot.pixel(x, y)) > 200) ++bright;
+  EXPECT_GT(bright, 10);
+  editor->cancel();
+  // 흰 바탕 위 줄은 그대로 종이색
+  InlineTextEditor* plain = open_editor_on(QStringLiteral("Kim Minchul"));
+  ASSERT_NE(plain, nullptr);
+  EXPECT_EQ(plain->paper(), QColor(Qt::white));
+  plain->cancel();
 }
 
 }  // namespace

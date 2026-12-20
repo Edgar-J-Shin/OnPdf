@@ -204,7 +204,7 @@ void SettingsDialog::load() {
 void SettingsDialog::load_defaults() {
   select_data(language_, static_cast<int>(LanguageChoice::kSystem));
   select_data(appearance_, static_cast<int>(AppearanceChoice::kSystem));
-  select_data(start_zoom_, static_cast<int>(StartZoom::kFitWidth));
+  select_data(start_zoom_, static_cast<int>(StartZoom::kActualSize));
   select_data(sidebar_, static_cast<int>(SidebarStart::kLast));
   select_data(border_width_, Settings::kDefaultBorderWidth);
   select_data(opacity_, Settings::kDefaultOpacityPercent);

@@ -59,6 +59,9 @@ class InlineTextEditor : public QFrame {
   // 편집 대상 왼쪽 위의 뷰포트 좌표와 배율. 크기는 내용에 맞춘다
   void place(QPointF top_left, double px_per_pt);
   void focus_editor();
+  // 바탕색: 줄 뒤의 실제 색(표 머리의 흰 글처럼 종이와 같은 색 글이 보이도록). 기본은 종이
+  void set_paper(const QColor& paper);
+  [[nodiscard]] QColor paper() const;
   void relayout();  // 모델 표가 바뀌었다
   void set_missing(const std::u32string& chars);
   [[nodiscard]] const std::u32string& missing() const noexcept { return missing_; }
@@ -81,6 +84,7 @@ class InlineTextEditor : public QFrame {
 
  private:
   void apply_scale();
+  [[nodiscard]] double fit_tracking_px() const;
   void fit_size();
 
   int page_;
@@ -94,6 +98,9 @@ class InlineTextEditor : public QFrame {
   double px_per_pt_ = 1.0;
   bool finished_ = false;
   bool scaling_ = false;
+  // 한 줄: 처음 글·서식 — 배율마다 원래 줄 폭에 맞춘 자간을 다시 잰다 (#353)
+  QString fit_text_;
+  std::vector<Span> fit_spans_;
   std::u32string missing_;
 };
 

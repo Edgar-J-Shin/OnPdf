@@ -233,11 +233,12 @@ void Settings::set_appearance(AppearanceChoice choice) {
 }
 
 StartZoom Settings::start_zoom() const {
-  const QString s = read_string(kKeyStartZoom, QStringLiteral("fit_width")).toLower();
+  // 기본은 실제 크기 100% (#353 — 예전 기본은 폭 맞춤; 저장된 값은 그대로)
+  const QString s = read_string(kKeyStartZoom, QStringLiteral("actual")).toLower();
+  if (s == QLatin1String("fit_width")) return StartZoom::kFitWidth;
   if (s == QLatin1String("fit_page")) return StartZoom::kFitPage;
-  if (s == QLatin1String("actual")) return StartZoom::kActualSize;
   if (s == QLatin1String("last")) return StartZoom::kLast;
-  return StartZoom::kFitWidth;
+  return StartZoom::kActualSize;
 }
 
 void Settings::set_start_zoom(StartZoom zoom) {

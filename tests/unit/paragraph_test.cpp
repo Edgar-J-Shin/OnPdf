@@ -59,6 +59,17 @@ TEST(ParagraphLayout, GreedyWrapKeepsTrailingSpacesAndIndent) {
   EXPECT_DOUBLE_EQ(laid.pieces[0].x, 0.0);
 }
 
+TEST(ParagraphLayout, InkWidthLineFitsDespiteSideBearings) {
+  // #353: 문단 폭은 잉크 기준이라 전진 폭 합이 조금 넘는다 — 가장 긴 줄·한 낱말 줄이 그대로 남아야
+  // 한다
+  const auto one = edit::layout_paragraph({{0, U"abcdefghij"}}, kMono, kEm, 99, 0,
+                                          engine::ParagraphAlign::kLeft);
+  EXPECT_EQ(lines_of(one), "abcdefghij") << "한 낱말 줄을 글자 단위로 나누지 않는다";
+  const auto two = edit::layout_paragraph({{0, U"aaaa bbbbb ccc"}}, kMono, kEm, 99, 0,
+                                          engine::ParagraphAlign::kLeft);
+  EXPECT_EQ(lines_of(two), "aaaa bbbbb |ccc");
+}
+
 TEST(ParagraphLayout, LongWordBreaksByCharacterAndForcedBreak) {
   const auto laid = edit::layout_paragraph({{0, U"abcdefghijklmn op\nqr"}}, kMono, kEm, 100, 0,
                                            engine::ParagraphAlign::kLeft);
@@ -477,6 +488,40 @@ TEST(Paragraphs, DetectsCenterAndRightButNotNumberColumns) {
   EXPECT_EQ(right->line_count, 3);
   EXPECT_EQ(para_of("56,789"), nullptr) << "공백 없는 숫자 열은 문단이 아니다";
   EXPECT_NE(para_of("Right column first"), a) << "옆 단은 따로";
+}
+
+TEST(Paragraphs, TableColumnsAreNotParagraphsAndProseSplitsAtShortLines) {
+  // #353: 행간이 일정한 이름·값 표 열을 왼쪽 정렬 문단으로 묶어, 이름 칸을 두 번 누르면 문단
+  // 편집기가 열리고 글자 단위로 나뉘었다
+  auto doc = engine::PdfiumDocument::open(testdata("text-paragraphs-table.pdf"));
+  ASSERT_TRUE(doc);
+  auto lines = doc->text_lines(0);
+  ASSERT_TRUE(lines);
+  const auto para_of = [&](const std::string& needle) {
+    const TextLineInfo* l = find_line(*lines, needle);
+    EXPECT_NE(l, nullptr) << needle;
+    return l ? l->paragraph : nullptr;
+  };
+  // 이름 열(공백 없는 한 낱말)은 꽉 찬 줄이 아니라 문단이 아니다. 다음 줄 첫 낱말이 정말 안
+  // 들어가는 값 두 줄("OnPdf Labs Inc." + "Kim", "Seoul, Korea" + URL)은 줄바꿈과 구별할 수 없지만,
+  // 행간이 넓고 같은 기준선마다 옆 열의 칸이 있어 표의 한 열이다
+  for (const char* cell :
+       {"Company", "CEO", "Founded", "Employees", "Address", "Homepage", "OnPdf Labs",
+        "Kim Minchul", "March 1999", "158", "Seoul, Korea", "http://example.com"})
+    EXPECT_EQ(para_of(cell), nullptr) << cell;
+  auto first = para_of("The quick brown fox");
+  ASSERT_NE(first, nullptr);
+  EXPECT_EQ(first->line_count, 3);
+  EXPECT_EQ(para_of("until it ends."), first);
+  auto second = para_of("Another paragraph starts");
+  ASSERT_NE(second, nullptr);
+  EXPECT_NE(second, first) << "짧은 끝 줄에서 나뉜다";
+  EXPECT_EQ(second->line_count, 3);
+  EXPECT_EQ(para_of("tells them apart."), second);
+  // 가운데 정렬 두 줄 제목: 짧은 첫 줄 + 긴 둘째 줄은 줄바꿈이 아니다 (1차의 들여쓴 첫 줄로도,
+  // 2차의 가운데 맞춤으로도)
+  EXPECT_EQ(para_of("ONPDF LABS"), nullptr);
+  EXPECT_EQ(para_of("COMPANY PROFILE"), nullptr);
 }
 
 // 같은 기준선(0.5pt)끼리 묶은 줄의 잉크 [왼쪽, 오른쪽]
