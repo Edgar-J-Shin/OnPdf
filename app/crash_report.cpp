@@ -1,5 +1,7 @@
 #include "crash_report.h"
 
+#include "onpdf/core/platform/file_access.h"
+
 #include <QCoreApplication>
 #include <QFile>
 #include <QFileInfo>
@@ -93,6 +95,12 @@ QString app_version() {
   return QStringLiteral(ONPDF_VERSION);
 }
 
+QString app_distribution() {
+  return platform::distribution() == platform::Distribution::kAppStore
+             ? QStringLiteral("App Store")
+             : QStringLiteral("direct");
+}
+
 QUrl issue_url(const SessionMarker& marker, const std::optional<CrashRecord>& record) {
   const QString signal = record ? record->signal_text : QStringLiteral("unknown");
   const QString stage = marker.stage.isEmpty() ? QStringLiteral("unknown") : marker.stage;
@@ -104,7 +112,7 @@ QUrl issue_url(const SessionMarker& marker, const std::optional<CrashRecord>& re
       "Please attach the files from the crash report folder (Help > Open Report "
       "Folder). -->\n\n");
   body += QStringLiteral("| | |\n|---|---|\n");
-  body += QStringLiteral("| OnPdf | %1 |\n").arg(app_version());
+  body += QStringLiteral("| OnPdf | %1 (%2) |\n").arg(app_version(), app_distribution());
   body += QStringLiteral("| OS | %1 (%2) |\n")
               .arg(QSysInfo::prettyProductName(), QSysInfo::currentCpuArchitecture());
   body += QStringLiteral("| Qt | %1 |\n").arg(QString::fromLatin1(qVersion()));

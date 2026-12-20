@@ -2,7 +2,9 @@
 
 #include "onpdf/core/platform/path.h"
 
+#include <fstream>
 #include <string>
+#include <system_error>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -150,6 +152,60 @@ Result<void> flush_directory(const std::filesystem::path& dir) {
     return std::unexpected(posix_error("folder fsync failed:", dir, errno));
   return {};
 #endif
+}
+
+Result<void> install_new_file(const std::filesystem::path& from, const std::filesystem::path& to,
+                              std::optional<std::filesystem::perms> permissions) {
+  std::error_code ec;
+#ifdef _WIN32
+  if (!CopyFileW(from.c_str(), to.c_str(), TRUE /* 있으면 실패 */))
+    return std::unexpected(windows_error("cannot copy to", to));
+#else
+  {
+    std::ifstream in(from, std::ios::binary);
+    if (!in) return std::unexpected(posix_error("cannot read", from, errno));
+    Fd fd(::open(to.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666));
+    if (fd.get() < 0) return std::unexpected(posix_error("cannot create", to, errno));
+    char buffer[64 * 1024];
+    bool ok = true;
+    int err = 0;
+    while (ok && in) {
+      in.read(buffer, sizeof buffer);
+      const std::streamsize n = in.gcount();
+      for (std::streamsize done = 0; done < n;) {
+        const ssize_t w = ::write(fd.get(), buffer + done, static_cast<size_t>(n - done));
+        if (w < 0) {
+          if (errno == EINTR) continue;
+          err = errno;
+          ok = false;
+          break;
+        }
+        done += w;
+      }
+    }
+    if (ok && in.bad()) {
+      ok = false;
+      err = EIO;
+    }
+    if (!ok) {
+      ::unlink(to.c_str());
+      return std::unexpected(posix_error("cannot write", to, err));
+    }
+  }
+#endif
+  if (permissions) {
+    std::filesystem::permissions(to, *permissions, std::filesystem::perm_options::replace, ec);
+    if (ec) {
+      std::filesystem::remove(to, ec);
+      return make_error(ErrorCode::kIoError, "cannot copy permissions: " + ec.message());
+    }
+  }
+  if (auto flushed = flush_file_to_disk(to); !flushed) {
+    std::filesystem::remove(to, ec);
+    return flushed;
+  }
+  std::filesystem::remove(from, ec);
+  return {};
 }
 
 }  // namespace onpdf::platform

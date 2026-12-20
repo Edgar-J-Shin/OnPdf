@@ -54,6 +54,8 @@ constexpr const char* kKeyPropertiesPanel = "view/properties_panel";  // 옛 키
 constexpr const char* kKeyRecent = "files/recent";
 constexpr const char* kKeyRecentMeta = "files/recent_meta";  // 경로 → "<ISO 시각>|<쪽 수>" (#338)
 constexpr const char* kKeyPinned = "files/pinned";
+// 경로 → 보안 범위 북마크(base64) — 샌드박스에서 다시 열기 (#360)
+constexpr const char* kKeyBookmarks = "files/bookmarks";
 constexpr const char* kKeyStartView = "shell/start_view";
 constexpr const char* kKeyCompareView = "shell/compare_view";
 constexpr const char* kKeyNewDocument = "files/new_document";
@@ -509,6 +511,7 @@ void Settings::clear_session_marker() {
   store_->beginGroup(QStringLiteral("session"));
   store_->remove(QString());
   store_->endGroup();
+  prune_bookmarks();  // 최근 목록에 없던 파일의 북마크 (#360)
   store_->sync();
 }
 
@@ -546,10 +549,13 @@ QStringList Settings::recent_files() {
   const QStringList stored = store_->value(QLatin1String(kKeyRecent)).toStringList();
   QStringList kept;
   for (const QString& path : stored) {
-    if (!path.isEmpty() && QFileInfo::exists(path) && !kept.contains(path)) kept << path;
+    if (!path.isEmpty() && available(path) && !kept.contains(path)) kept << path;
     if (kept.size() >= kMaxRecent) break;
   }
-  if (kept != stored) write(kKeyRecent, kept);
+  if (kept != stored) {
+    write(kKeyRecent, kept);
+    prune_bookmarks();
+  }
   return kept;
 }
 
@@ -565,6 +571,7 @@ void Settings::add_recent(const QString& path) {
     if (!pinned.contains(dropped)) forget_recent_meta(dropped);  // 고정은 메타·썸네일 유지
   }
   write(kKeyRecent, list);
+  prune_bookmarks();
   // 열어 본 시각 (#338). 쪽 수·암호는 그대로 둔다 (set_recent_info 가 채운다)
   QVariantMap meta = store_->value(QLatin1String(kKeyRecentMeta)).toMap();
   const RecentMeta old = parse_recent_meta(meta.value(absolute));
@@ -578,19 +585,23 @@ void Settings::clear_recent() {
     if (!pinned.contains(path)) forget_recent_meta(path);
   }
   write(kKeyRecent, QStringList{});
+  prune_bookmarks();
 }
 
 std::vector<RecentEntry> Settings::recent_documents() {
   const QStringList pinned_stored = store_->value(QLatin1String(kKeyPinned)).toStringList();
   QStringList pinned;
   for (const QString& path : pinned_stored) {
-    if (!path.isEmpty() && QFileInfo::exists(path) && !pinned.contains(path)) {
+    if (!path.isEmpty() && available(path) && !pinned.contains(path)) {
       pinned << path;
-    } else if (!path.isEmpty() && !QFileInfo::exists(path)) {
+    } else if (!path.isEmpty() && !available(path)) {
       forget_recent_meta(path);
     }
   }
-  if (pinned != pinned_stored) write(kKeyPinned, pinned);
+  if (pinned != pinned_stored) {
+    write(kKeyPinned, pinned);
+    prune_bookmarks();
+  }
   const QStringList recent = recent_files();
   const QVariantMap meta = store_->value(QLatin1String(kKeyRecentMeta)).toMap();
   std::vector<RecentEntry> out;
@@ -632,6 +643,7 @@ void Settings::remove_recent(const QString& path) {
   pinned.removeAll(absolute);
   write(kKeyPinned, pinned);
   forget_recent_meta(absolute);
+  prune_bookmarks();
 }
 
 void Settings::set_recent_pinned(const QString& path, bool on) {
@@ -649,6 +661,80 @@ void Settings::set_recent_pinned(const QString& path, bool on) {
       forget_recent_meta(absolute);
   }
   write(kKeyPinned, pinned);
+  if (!on) prune_bookmarks();
+}
+
+// ---------------------------------------------------------------- 북마크 (#360)
+
+bool Settings::available(const QString& path) const {
+  // 샌드박스에서는 권한 없는 경로의 존재를 볼 수 없다 — 북마크가 있으면 누를 때 판정한다
+  return QFileInfo::exists(path) || has_bookmark(path);
+}
+
+QByteArray Settings::bookmark(const QString& path) const {
+  const QVariantMap map = store_->value(QLatin1String(kKeyBookmarks)).toMap();
+  return QByteArray::fromBase64(map.value(QFileInfo(path).absoluteFilePath()).toString().toLatin1());
+}
+
+bool Settings::has_bookmark(const QString& path) const {
+  return store_->value(QLatin1String(kKeyBookmarks))
+      .toMap()
+      .contains(QFileInfo(path).absoluteFilePath());
+}
+
+void Settings::set_bookmark(const QString& path, const QByteArray& data) {
+  if (path.isEmpty()) return;
+  const QString absolute = QFileInfo(path).absoluteFilePath();
+  QVariantMap map = store_->value(QLatin1String(kKeyBookmarks)).toMap();
+  if (data.isEmpty()) {
+    map.remove(absolute);
+  } else {
+    map.insert(absolute, QString::fromLatin1(data.toBase64()));
+  }
+  write(kKeyBookmarks, map);
+}
+
+void Settings::rename_document(const QString& from, const QString& to) {
+  if (from.isEmpty() || to.isEmpty()) return;
+  const QString a = QFileInfo(from).absoluteFilePath();
+  const QString b = QFileInfo(to).absoluteFilePath();
+  if (a == b) return;
+  auto rename_in = [&](const char* key) {
+    QStringList list = store_->value(QLatin1String(key)).toStringList();
+    const qsizetype i = list.indexOf(a);
+    if (i < 0) return;
+    list.removeAll(b);
+    list[list.indexOf(a)] = b;
+    write(key, list);
+  };
+  rename_in(kKeyRecent);
+  rename_in(kKeyPinned);
+  for (const char* key : {kKeyRecentMeta, kKeyBookmarks}) {
+    QVariantMap map = store_->value(QLatin1String(key)).toMap();
+    if (!map.contains(a)) continue;
+    map.insert(b, map.take(a));
+    write(key, map);
+  }
+  if (store_->value(QLatin1String(kKeySessionPath)).toString() == a)
+    store_->setValue(QLatin1String(kKeySessionPath), b);
+}
+
+void Settings::prune_bookmarks() {
+  QVariantMap map = store_->value(QLatin1String(kKeyBookmarks)).toMap();
+  if (map.isEmpty()) return;
+  const QStringList recent = store_->value(QLatin1String(kKeyRecent)).toStringList();
+  const QStringList pinned = store_->value(QLatin1String(kKeyPinned)).toStringList();
+  const QString session = store_->value(QLatin1String(kKeySessionPath)).toString();
+  bool changed = false;
+  for (auto it = map.begin(); it != map.end();) {
+    if (recent.contains(it.key()) || pinned.contains(it.key()) || it.key() == session) {
+      ++it;
+    } else {
+      it = map.erase(it);
+      changed = true;
+    }
+  }
+  if (changed) write(kKeyBookmarks, map);
 }
 
 StartView Settings::start_view() const {

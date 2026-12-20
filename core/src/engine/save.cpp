@@ -3,6 +3,7 @@
 #include "onpdf/core/engine/pdfium_document.h"
 #include "onpdf/core/engine/pdfium_library.h"
 #include "onpdf/core/engine/qpdf_tools.h"
+#include "onpdf/core/platform/file_access.h"
 #include "onpdf/core/platform/fs_sync.h"
 #include "onpdf/core/platform/path.h"
 
@@ -255,7 +256,12 @@ Result<std::vector<SaveResult>> write_files_safely(
     std::filesystem::path dir;
     std::filesystem::path normalized;
     std::optional<std::filesystem::perms> keep_permissions;
+    bool existed = false;  // 대상이 이미 있었다 (없으면 다른 볼륨일 때 복사 설치를 허용한다)
+    // 임시 파일을 만들 폴더 (#360 — 보통 같은 폴더, 샌드박스면 같은 볼륨의 시스템 폴더)
+    std::unique_ptr<platform::ReplacementDir> temp_dir;
   };
+  // 선언 순서가 소멸 순서를 정한다: temps(임시 파일)가 prepared(임시 폴더)보다 먼저 소멸해야
+  // 폴더를 지우기 전에 파일이 지워진다 — temps 를 prepared 뒤에 선언한다
   std::vector<Prepared> prepared;
   std::vector<std::filesystem::path> prepared_normalized;
   std::vector<std::unique_ptr<TempFile>> temps;
@@ -298,12 +304,16 @@ Result<std::vector<SaveResult>> write_files_safely(
       if (!can_write_existing(p.real))
         return make_error(ErrorCode::kNotWritable, "cannot write " + path_to_utf8(p.real));
       p.keep_permissions = status.permissions();
+      p.existed = true;
     }
-    auto temp = std::make_unique<TempFile>(temp_path_in(p.dir));
-    // 파일은 쓸 수 있어도 폴더에 새 파일을 만들 수 없는 경우(일부 공유·클라우드 폴더)를 따로 알린다
+    p.temp_dir = std::make_unique<platform::ReplacementDir>(
+        hooks.temp_dir_for ? hooks.temp_dir_for(p.real) : platform::replacement_dir_for(p.real));
+    auto temp = std::make_unique<TempFile>(temp_path_in(p.temp_dir->path()));
+    // 파일은 쓸 수 있어도 폴더에 새 파일을 만들 수 없는 경우(일부 공유·클라우드 폴더, 샌드박스)를
+    // 따로 알린다
     if (std::ofstream probe(temp->path(), std::ios::binary | std::ios::trunc); !probe) {
       return make_error(ErrorCode::kFolderNotWritable,
-                        "cannot create files in folder " + path_to_utf8(p.dir));
+                        "cannot create files in folder " + path_to_utf8(p.temp_dir->path()));
     }
     temp_paths.push_back(temp->path());
     temps.push_back(std::move(temp));
@@ -337,13 +347,22 @@ Result<std::vector<SaveResult>> write_files_safely(
   // 전부 검증됐다: 순서대로 교체. (여러 파일일 때 중간 실패는 이미 바뀐 파일을 되돌리지 않는다 —
   // 같은 폴더 rename 이라 드물다)
   for (std::size_t i = 0; i < targets.size(); ++i) {
-    if (auto replaced = platform::replace_file(temp_paths[i], prepared[i].real); !replaced)
-      return std::unexpected(replaced.error());
+    auto replaced = platform::replace_file(temp_paths[i], prepared[i].real);
+    if (!replaced && !prepared[i].existed && prepared[i].temp_dir->owned()) {
+      // 임시 폴더가 다른 볼륨이라 이름 바꾸기가 안 됐다(#360). 대상이 없던 새 파일이면 지킬 원본이
+      // 없으므로 복사해 넣는다 — 실패하면 만든 대상을 지운다
+      replaced = platform::install_new_file(temp_paths[i], prepared[i].real,
+                                            prepared[i].keep_permissions);
+    }
+    if (!replaced) return std::unexpected(replaced.error());
     temps[i]->release();
   }
-  for (const auto& p : prepared)
-    (void)platform::flush_directory(
-        p.dir);  // 이미 교체는 끝났으므로 실패해도 저장 실패로 보지 않는다
+  // 이미 교체는 끝났으므로 실패해도 저장 실패로 보지 않는다. 샌드박스에서는 하지 않는다 (#360): 권한은
+  // 파일에만 있어 폴더를 열면 실패하거나, 문서·데스크탑 폴더면 개인정보 보호 확인 창이 떠 저장이 그
+  // 창을 기다리며 멈춘다
+  if (!platform::is_sandboxed()) {
+    for (const auto& p : prepared) (void)platform::flush_directory(p.dir);
+  }
   return results;
 }
 

@@ -1,5 +1,7 @@
 #include "onpdf/core/platform/ipc.h"
 
+#include "onpdf/core/platform/file_access.h"
+
 #include "onpdf/core/platform/path.h"
 
 #include <atomic>
@@ -220,10 +222,28 @@ SharedMemory::~SharedMemory() {
   reset();
 }
 
+namespace {
+std::string base36(std::uint64_t value) {
+  static constexpr char kDigits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+  std::string out;
+  do {
+    out.insert(out.begin(), kDigits[value % 36]);
+    value /= 36;
+  } while (value != 0);
+  return out;
+}
+}  // namespace
+
+std::string detail::shm_name(std::string_view group, std::uint64_t pid, std::uint64_t n) {
+  if (group.empty()) return "onpdf-r-" + std::to_string(pid) + "-" + std::to_string(n);
+  // 샌드박스(#360): 이름은 앱 그룹으로 시작하고 앞 '/' 가 없어야 하며 macOS 상한은 31자다 — 짧게
+  return std::string(group) + "/r" + base36(pid) + "-" + base36(n);
+}
+
 std::string SharedMemory::unique_name() {
   static std::atomic<std::uint64_t> counter{0};
-  return "onpdf-r-" + std::to_string(current_process_id()) + "-" +
-         std::to_string(counter.fetch_add(1) + 1);
+  return detail::shm_name(app_group_id(), static_cast<std::uint64_t>(current_process_id()),
+                          counter.fetch_add(1) + 1);
 }
 
 #ifdef _WIN32
@@ -292,14 +312,18 @@ void SharedMemory::reset() noexcept {
 #else
 
 namespace {
+// shm_open 은 선행 '/' 이름. 앱 그룹 이름("<그룹>/r…", 샌드박스 — #360)은 '/' 를 붙이지 않는다
 std::string shm_path(const std::string& name) {
-  return "/" +
-         name;  // shm_open 은 선행 '/' 이름 (macOS 는 31자 상한 — "onpdf-r-<pid>-<seq>" 는 안)
+  return name.find('/') != std::string::npos ? name : "/" + name;
 }
 }  // namespace
 
 Result<SharedMemory> SharedMemory::create(const std::string& name, std::size_t bytes) {
   const std::string path = shm_path(name);
+#ifdef __APPLE__
+  if (path.size() > kMaxShmName)  // 그대로 부르면 ENAMETOOLONG — 이유를 분명히
+    return make_error(ErrorCode::kInvalidArgument, "shared memory name too long: " + path);
+#endif
   shm_unlink(path.c_str());
   const int fd = shm_open(path.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
   if (fd < 0) return make_error(ErrorCode::kIoError, "shm_open(create) failed: " + path);

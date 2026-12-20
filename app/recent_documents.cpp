@@ -15,6 +15,10 @@
 
 namespace onpdf::app {
 
+#if defined(Q_OS_MACOS)
+bool reveal_in_finder(const QString& path);  // reveal_apple.mm
+#endif
+
 namespace {
 
 constexpr qreal kRadius = 8.0;
@@ -136,9 +140,7 @@ bool reveal_in_file_manager(const QString& path) {
   const QFileInfo info(path);
   if (!info.exists()) return false;
 #if defined(Q_OS_MACOS)
-  if (QProcess::startDetached(QStringLiteral("/usr/bin/open"),
-                              {QStringLiteral("-R"), info.absoluteFilePath()}))
-    return true;
+  if (reveal_in_finder(info.absoluteFilePath())) return true;  // NSWorkspace (#360)
 #elif defined(Q_OS_WIN)
   if (QProcess::startDetached(
           QStringLiteral("explorer.exe"),

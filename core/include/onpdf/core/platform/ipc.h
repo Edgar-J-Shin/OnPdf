@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -71,6 +72,11 @@ struct PipePair {
   Pipe write;
 };
 
+namespace detail {
+// 공유 메모리 이름 (테스트용으로 공개). group 이 비면 "onpdf-r-<pid>-<n>"
+[[nodiscard]] std::string shm_name(std::string_view group, std::uint64_t pid, std::uint64_t n);
+}  // namespace detail
+
 class SharedMemory {
  public:
   static Result<SharedMemory> create(const std::string& name, std::size_t bytes);  // 소유(지운다)
@@ -90,8 +96,11 @@ class SharedMemory {
   void reset() noexcept;
 
   // 이 프로세스에서 고유한 이름 ("onpdf-r-<pid>-<n>", 프로세스 전역 카운터 — 여러 RenderProcess 가
-  // 같은 프로세스에 있어도 겹치지 않는다. 플랫폼 접두는 구현이 붙인다)
+  // 같은 프로세스에 있어도 겹치지 않는다. 플랫폼 접두는 구현이 붙인다). 앱 그룹(Info.plist
+  // OnPdfAppGroup — App Store 빌드, #360)이 있으면 "<그룹>/r<pid36>-<n36>"
   static std::string unique_name();
+  // POSIX 이름 상한 (macOS PSHMNAMLEN). 넘으면 create 가 kInvalidArgument
+  static constexpr std::size_t kMaxShmName = 31;
 
  private:
   void* data_ = nullptr;

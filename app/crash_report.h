@@ -44,6 +44,8 @@ void set_report_dir_override(const QString& dir);  // 테스트·--self-test
 [[nodiscard]] QString app_version();
 // GitHub 새 이슈 URL. 버전·OS·Qt·PDFium·단계·신호·마지막 동작을 본문에 넣고 파일 경로·이름은 넣지
 // 않는다
+// 배포 경로 (#360): "App Store" 또는 "direct" (Info.plist OnPdfDistribution)
+[[nodiscard]] QString app_distribution();
 [[nodiscard]] QUrl issue_url(const SessionMarker& marker, const std::optional<CrashRecord>& record);
 // 단계 → 사람이 읽는 문구 ("opening a file" …, 번역 문맥 MainWindow)
 [[nodiscard]] QString stage_text(const QString& stage);

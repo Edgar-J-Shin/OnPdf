@@ -154,6 +154,13 @@ class Settings : public QObject {
   void set_recent_info(const QString& path, int pages, bool locked);
   void remove_recent(const QString& path);  // 최근·고정·메타·썸네일 모두에서
   void set_recent_pinned(const QString& path, bool pinned);
+  // 보안 범위 북마크 (#360, 샌드박스): 경로 → 북마크 바이트. 최근·고정·세션 표식 어디에도 없는
+  // 경로의 북마크는 목록이 바뀔 때 지운다. 빈 data 는 지우기
+  [[nodiscard]] QByteArray bookmark(const QString& path) const;
+  [[nodiscard]] bool has_bookmark(const QString& path) const;
+  void set_bookmark(const QString& path, const QByteArray& data);
+  // 파일을 옮겼다(북마크가 새 경로로 resolve 됨): 최근·고정·메타·북마크·세션 표식의 경로를 바꾼다
+  void rename_document(const QString& from, const QString& to);
   [[nodiscard]] StartView start_view() const;  // shell/start_view, 기본 카드
   void set_start_view(StartView view);
   [[nodiscard]] CompareView compare_view() const;  // shell/compare_view, 기본 나란히
@@ -199,6 +206,8 @@ class Settings : public QObject {
 
  private:
   void forget_recent_meta(const QString& path);  // 메타·썸네일 (#338)
+  [[nodiscard]] bool available(const QString& path) const;  // 있거나 북마크가 있다 (#360)
+  void prune_bookmarks();
   [[nodiscard]] QString read_string(const char* key, const QString& fallback) const;
   [[nodiscard]] int read_int(const char* key, int fallback) const;
   [[nodiscard]] double read_double(const char* key, double fallback) const;

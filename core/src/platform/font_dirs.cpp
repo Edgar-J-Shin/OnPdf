@@ -1,5 +1,8 @@
 #include "onpdf/core/platform/font_dirs.h"
 
+#include "file_access_detail.h"
+#include "onpdf/core/platform/file_access.h"
+
 #include <cstdlib>
 #include <string>
 
@@ -40,8 +43,12 @@ std::vector<FontDir> system_font_dirs() {
   dirs.push_back({"/System/Library/Fonts", false});
   dirs.push_back({"/System/Library/Fonts/Supplemental", false});
   dirs.push_back({"/Library/Fonts", false});
-  if (const auto home = env_path("HOME"); !home.empty())
+  if (is_sandboxed()) {
+    // HOME 이 컨테이너라 ~/Library/Fonts 를 볼 수 없다 — CoreText 가 아는 사용자 글꼴 파일 (#360)
+    for (auto& file : detail::user_font_files()) dirs.push_back({std::move(file), false, true});
+  } else if (const auto home = env_path("HOME"); !home.empty()) {
     dirs.push_back({home / "Library" / "Fonts", false});
+  }
 #else
   dirs.push_back({"/usr/share/fonts", true});
   dirs.push_back({"/usr/local/share/fonts", true});
