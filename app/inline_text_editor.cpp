@@ -4,9 +4,12 @@
 #include "design/tokens.h"
 #include <QAbstractTextDocumentLayout>
 #include <QFocusEvent>
+#include <QFontMetricsF>
+#include <QGlyphRun>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QPainter>
+#include <QRawFont>
 #include <QSyntaxHighlighter>
 #include <QTextBlock>
 #include <QTextCursor>
@@ -21,6 +24,10 @@ namespace onpdf::app {
 
 namespace {
 constexpr int kBorder = 2;  // 테두리 (px)
+// 편집기 바깥 끝 ~ 글 영역 (px): 테두리 선의 중심이 대상 상자 바깥 2px — 뷰의 선택 테두리(상자를
+// 2px 넓힌 사각형에 2px 펜)와 같은 자리라 선택에서 편집으로 넘어가도 테두리가 움직이지 않는다
+// (#353)
+constexpr int kInset = kBorder + 1;
 
 // UTF-16 글을 코드 포인트로 나누고, 코드 포인트 위치 → UTF-16 위치 표 (끝 포함)
 std::u32string to_code_points(const QString& text, std::vector<int>& utf16_of) {
@@ -50,6 +57,7 @@ class EditLayout final : public QAbstractTextDocumentLayout {
 
   void set_scale(double px_per_pt) { px_ = px_per_pt; }
   void set_min_width(double px) { min_width_ = px; }
+  void set_min_height(double px) { min_height_ = px; }
   void relayout() { documentChanged(0, 0, 0); }
 
   void draw(QPainter* painter, const PaintContext& ctx) override {
@@ -68,8 +76,12 @@ class EditLayout final : public QAbstractTextDocumentLayout {
         selections.push_back(r);
       }
       b.layout()->draw(painter, {}, selections);
-      if (ctx.cursorPosition >= bpos && ctx.cursorPosition < bpos + b.length())
+      if (ctx.cursorPosition >= bpos && ctx.cursorPosition < bpos + b.length()) {
+        // 커서는 바탕(줄 뒤의 색)과 대비되게 — 어두운 띠 위에서 검은 커서가 묻혔다
+        const QColor base = ctx.palette.color(QPalette::Base);
+        painter->setPen(base.lightnessF() < 0.5 ? QColor(Qt::white) : QColor(Qt::black));
         b.layout()->drawCursor(painter, {}, ctx.cursorPosition - bpos, 1);
+      }
     }
   }
 
@@ -97,7 +109,13 @@ class EditLayout final : public QAbstractTextDocumentLayout {
   QSizeF documentSize() const override { return size_; }
   QRectF frameBoundingRect(QTextFrame*) const override { return {{0, 0}, size_}; }
   QRectF blockBoundingRect(const QTextBlock& block) const override {
-    return block.layout()->boundingRect();
+    // 줄 자리는 블록 안 좌표가 아니라 문서 좌표다(블록 위치 0). Qt 는 커서·선택을 다시 그릴 자리를
+    // "이 상자의 왼쪽 위 + 줄 위치" 로 잡으므로 왼쪽 위는 블록 위치(0,0)여야 한다 — 줄 상자를
+    // 그대로 돌려주면 첫 줄 y(위로 6px 등)가 두 번 더해져 끌어 고를 때 선택 아래쪽이 다시
+    // 그려지지 않았다 (#353)
+    const QRectF r = block.layout()->boundingRect();
+    const QPointF at = block.layout()->position();
+    return {at, QSizeF(std::max(0.0, r.right() - at.x()), std::max(0.0, r.bottom() - at.y()))};
   }
 
   [[nodiscard]] int line_count() const {
@@ -188,12 +206,22 @@ class EditLayout final : public QAbstractTextDocumentLayout {
         line.setPosition({x, baseline - line.ascent()});
         last_baseline = baseline;
         max_right = std::max(max_right, x + line.naturalTextWidth());
-        max_bottom = std::max(max_bottom, baseline + line.descent());
+        // 높이는 Qt 줄 상자(아래 여백 포함)가 아니라 글자 잉크 아래끝 — 선택 테두리(PDF 잉크
+        // 상자)와 같은 크기로 열린다 (#353). 문서 높이 = 편집기 높이라 스크롤 범위가 없어 글이
+        // 밀리지 않는다
+        max_bottom = std::max(max_bottom, baseline);
+        for (const QGlyphRun& run : line.glyphRuns()) {  // run.boundingRect() 는 줄 높이다
+          const QRawFont font = run.rawFont();
+          const QList<quint32> glyphs = run.glyphIndexes();
+          const QList<QPointF> at = run.positions();
+          for (qsizetype g = 0; g < glyphs.size() && g < at.size(); ++g)
+            max_bottom = std::max(max_bottom, at[g].y() + font.boundingRect(glyphs[g]).bottom());
+        }
         ++i;
       }
       l->endLayout();
     }
-    size_ = {std::ceil(max_right) + 2.0, std::ceil(max_bottom) + 1.0};
+    size_ = {std::ceil(max_right) + 2.0, std::max(min_height_, std::ceil(max_bottom) + 1.0)};
     emit documentSizeChanged(size_);
     emit update();
   }
@@ -203,6 +231,7 @@ class EditLayout final : public QAbstractTextDocumentLayout {
   bool single_;
   double px_ = 1.0;
   double min_width_ = 0.0;
+  double min_height_ = 0.0;
   QSizeF size_;
 };
 
@@ -254,11 +283,13 @@ InlineTextEditor::InlineTextEditor(int page, onpdf::Rect target,
   setFrameShape(QFrame::NoFrame);
   setFocusPolicy(Qt::NoFocus);
   auto* box = new QHBoxLayout(this);
-  box->setContentsMargins(kBorder, kBorder, kBorder, kBorder);
+  box->setContentsMargins(kInset, kInset, kInset, kInset);
   box->setSpacing(0);
   edit_ = new QTextEdit(this);
   edit_->setObjectName(QStringLiteral("inline_text_edit"));
   edit_->setFrameShape(QFrame::NoFrame);
+  // macOS 스타일의 포커스 링을 끈다 — 우리 테두리 안쪽에 두 번째 테두리로 보였다 (#353)
+  edit_->setAttribute(Qt::WA_MacShowFocusRect, false);
   edit_->setAcceptRichText(false);
   edit_->setLineWrapMode(QTextEdit::NoWrap);
   edit_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -288,6 +319,17 @@ InlineTextEditor::InlineTextEditor(int page, onpdf::Rect target,
 
 InlineTextEditor::~InlineTextEditor() = default;
 
+void InlineTextEditor::set_paper(const QColor& paper) {
+  if (!paper.isValid()) return;
+  QPalette palette = edit_->palette();
+  palette.setColor(QPalette::Base, paper);
+  edit_->setPalette(palette);
+}
+
+QColor InlineTextEditor::paper() const {
+  return edit_->palette().color(QPalette::Base);
+}
+
 void InlineTextEditor::set_content(const QString& text, const std::vector<Span>& spans) {
   scaling_ = true;
   edit_->document()->setUndoRedoEnabled(false);
@@ -307,10 +349,39 @@ void InlineTextEditor::set_content(const QString& text, const std::vector<Span>&
     }
     edit_->setCurrentCharFormat(spans.back().format);
   }
+  fit_text_ = text;
+  fit_spans_ = spans;
+  if (fit_spans_.empty() && !text.isEmpty())
+    fit_spans_.push_back({static_cast<int>(text.size()), {}});
   apply_scale();
   edit_->document()->setUndoRedoEnabled(true);
   scaling_ = false;
   edit_->moveCursor(QTextCursor::End);
+}
+
+double InlineTextEditor::fit_tracking_px() const {
+  // 한 줄 (#353): PDF 글꼴이 이 컴퓨터에 없으면 대체 글꼴로 그리는데, 글자 폭이 달라 글이 원래 줄
+  // 폭보다 좁거나 넓게 보였다(맑은 고딕 굵게 → Apple SD Gothic Neo 는 8% 좁다). 처음 글을 지금
+  // 배율의 실제 픽셀 글꼴(정수 픽셀 반올림 포함)로 재어, 원래 줄 폭과의 차이를 글자마다 고르게 나눈
+  // 자간으로 맞춘다. Qt 는 자간을 마지막 글자 뒤에도 더하므로 글자 수로 나눈다. 보기만 바꾼다 —
+  // 확정 결과의 폭은 엔진이 정한다
+  if (multiline_ || fit_text_.size() < 2 || target_.w <= 0.0) return 0.0;
+  double natural = 0.0;  // px
+  double em = 0.0;       // px
+  int at = 0;
+  for (const auto& span : fit_spans_) {
+    const double pt = span.format.property(kPointSizeProperty).toDouble();
+    if (pt <= 0.0) return 0.0;
+    QFont font = span.format.font();
+    font.setPixelSize(std::max(1, static_cast<int>(std::lround(pt * px_per_pt_))));
+    if (em == 0.0) em = font.pixelSize();
+    natural += QFontMetricsF(font).horizontalAdvance(fit_text_.mid(at, span.length));
+    at += span.length;
+  }
+  if (at != fit_text_.size()) return 0.0;  // 구간이 글과 맞지 않으면 손대지 않는다
+  const auto glyphs = static_cast<double>(fit_text_.toStdU32String().size());
+  const double tracking = (target_.w * px_per_pt_ - natural) / glyphs;
+  return std::clamp(tracking, -0.1 * em, 0.3 * em);
 }
 
 QString InlineTextEditor::text() const {
@@ -341,6 +412,7 @@ void InlineTextEditor::apply_scale() {
   // 서식마다 쪽 pt 크기 × 배율 = 픽셀 크기. 서식 바꾸기는 실행 취소 기록에 남기지 않는다
   const bool was_scaling = scaling_;
   scaling_ = true;
+  const double tracking = fit_tracking_px();
   QTextCursor cursor(edit_->document());
   cursor.beginEditBlock();
   for (QTextBlock b = edit_->document()->begin(); b.isValid(); b = b.next()) {
@@ -352,6 +424,7 @@ void InlineTextEditor::apply_scale() {
       if (pt <= 0.0) continue;
       QFont font = format.font();
       font.setPixelSize(std::max(1, static_cast<int>(std::lround(pt * px_per_pt_))));
+      font.setLetterSpacing(QFont::AbsoluteSpacing, tracking);
       format.setFont(font, QTextCharFormat::FontPropertiesSpecifiedOnly);
       cursor.setPosition(fragment.position());
       cursor.setPosition(fragment.position() + fragment.length(), QTextCursor::KeepAnchor);
@@ -363,6 +436,7 @@ void InlineTextEditor::apply_scale() {
   if (const double pt = current.property(kPointSizeProperty).toDouble(); pt > 0.0) {
     QFont font = current.font();
     font.setPixelSize(std::max(1, static_cast<int>(std::lround(pt * px_per_pt_))));
+    font.setLetterSpacing(QFont::AbsoluteSpacing, tracking);
     current.setFont(font, QTextCharFormat::FontPropertiesSpecifiedOnly);
     edit_->setCurrentCharFormat(current);
   }
@@ -375,6 +449,7 @@ void InlineTextEditor::place(QPointF top_left, double px_per_pt) {
     px_per_pt_ = px_per_pt;
     layout_->set_scale(px_per_pt_);
     layout_->set_min_width(target_.w * px_per_pt_);
+    layout_->set_min_height(target_.h * px_per_pt_);
     const bool undo = edit_->document()->isUndoRedoEnabled();
     edit_->document()->setUndoRedoEnabled(false);  // 배율 바꾸기는 실행 취소 대상이 아니다
     apply_scale();
@@ -388,8 +463,8 @@ void InlineTextEditor::fit_size() {
   const QSizeF doc = layout_->documentSize();
   const int w = static_cast<int>(std::ceil(std::max(doc.width(), target_.w * px_per_pt_)));
   const int h = static_cast<int>(std::ceil(std::max(doc.height(), 4.0)));
-  setGeometry(QRect(QPoint(qRound(top_left_.x()) - kBorder, qRound(top_left_.y()) - kBorder),
-                    QSize(w + 2 * kBorder, h + 2 * kBorder)));
+  setGeometry(QRect(QPoint(qRound(top_left_.x()) - kInset, qRound(top_left_.y()) - kInset),
+                    QSize(w + 2 * kInset, h + 2 * kInset)));
 }
 
 void InlineTextEditor::focus_editor() {
@@ -467,8 +542,8 @@ void InlineTextEditor::paintEvent(QPaintEvent* event) {
   pen.setWidth(kBorder);
   painter.setPen(pen);
   painter.setBrush(Qt::NoBrush);
-  painter.drawRect(
-      QRectF(rect()).adjusted(kBorder / 2.0, kBorder / 2.0, -kBorder / 2.0, -kBorder / 2.0));
+  const double edge = kInset - kBorder;  // 선 중심 = 글 영역 바깥 kBorder (2px 펜이 [-3, -1])
+  painter.drawRect(QRectF(rect()).adjusted(edge, edge, -edge, -edge));
 }
 
 }  // namespace onpdf::app

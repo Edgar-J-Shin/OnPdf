@@ -194,6 +194,8 @@ class DocumentView : public QAbstractScrollArea {
   void cancel_form_editor();
   [[nodiscard]] FormFieldEditor* form_editor() const;
   [[nodiscard]] QRectF page_rect_to_viewport(int page, const onpdf::Rect& r) const;
+  // 쪽 사각형 둘레(바깥 6px 고리)에 가장 많은 화면 색 — 편집기 바탕색. 잴 수 없으면 무효 색
+  [[nodiscard]] QColor background_around(int page, const onpdf::Rect& target);
   // ---- 문서 위 텍스트 편집기 (#342) ----
   // 편집기를 뷰포트 위에 띄운다 (뷰포트가 Qt 부모로 소유). 열려 있던 것은 버린다(호출자가 먼저
   // 확정)
@@ -226,8 +228,9 @@ class DocumentView : public QAbstractScrollArea {
   // 논리 배율(px/pt). anchor 는 뷰포트 논리 좌표; 그 아래 문서 지점이 고정된다
   void set_zoom(double zoom, QPointF anchor_viewport);
   void set_zoom(double zoom);  // 뷰포트 중앙 앵커
-  void zoom_in();
-  void zoom_out();
+  void zoom_in();              // 5% 눈금의 다음 값 (#353)
+  void zoom_out();             // 5% 눈금의 앞 값
+  [[nodiscard]] static double next_zoom_step(double zoom, int direction);
   [[nodiscard]] double zoom() const noexcept { return zoom_; }
   // 두 쪽 보기 (UX 계획 2단계): 한 줄에 쪽 두 개. 보던 쪽을 유지하고 맞춤 배율을 다시 계산한다
   void set_two_page(bool on);

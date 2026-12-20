@@ -13,6 +13,7 @@
 #include <QContextMenuEvent>
 #include <QCursor>
 #include <QFont>
+#include <QImage>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QNativeGestureEvent>
@@ -27,6 +28,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <map>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -432,11 +434,22 @@ void DocumentView::set_zoom(double zoom, QPointF anchor_viewport) {
   emit zoom_changed(zoom_);
 }
 
+// −/+ (#353): 지금 배율에 곱하지 않고 5% 단위 눈금의 다음·앞 값으로 (100 → 105 → 110, 맞춤 배율
+// 103% → 105 / 100). 핀치·Ctrl+휠은 그대로 연속 배율
+double DocumentView::next_zoom_step(double zoom, int direction) {
+  constexpr double kStep = 0.05;
+  constexpr double kEps = 1e-6;
+  const double steps = zoom / kStep;
+  const double next = direction > 0 ? (std::floor(steps + kEps) + 1.0) * kStep
+                                    : (std::ceil(steps - kEps) - 1.0) * kStep;
+  return std::clamp(next, kMinZoom, kMaxZoom);
+}
+
 void DocumentView::zoom_in() {
-  set_zoom(zoom_ * 1.25);
+  set_zoom(next_zoom_step(zoom_, +1));
 }
 void DocumentView::zoom_out() {
-  set_zoom(zoom_ / 1.25);
+  set_zoom(next_zoom_step(zoom_, -1));
 }
 
 // ---------------------------------------------------------------- 쪽 이동
@@ -897,11 +910,56 @@ FormFieldEditor* DocumentView::form_editor() const {
 void DocumentView::open_inline_editor(InlineTextEditor* editor) {
   close_inline_editor();
   inline_editor_ = editor;
+  // 바탕색은 줄 둘레의 렌더 색 — 편집기를 띄우기 전에(그 자리를 가리기 전에) 잰다. 색 띠 위의
+  // 흰 글이 흰 종이 바탕에 묻혀 고른 글이 반전되지 않은 것처럼 보였다 (#353)
+  if (layout_) editor->set_paper(background_around(editor->page(), editor->target()));
   editor->setParent(viewport());  // 뷰포트가 소유 (Qt 부모)
   place_inline_editor();
   editor->show();
   editor->raise();
   editor->focus_editor();
+  update_page(editor->page());  // 편집기 자리의 줄·상자 테두리를 지운다
+}
+
+QColor DocumentView::background_around(int page, const onpdf::Rect& target) {
+  // 선택 테두리(−3..−1px) 바깥 고리의 픽셀에서 가장 많은 색 (16단계로 묶어 세고 그 묶음의 평균)
+  constexpr int kRing = 6;
+  const QRect r =
+      page_rect_to_viewport(page, target).toAlignedRect().adjusted(-kRing, -kRing, kRing, kRing);
+  const QRect clipped = r & viewport()->rect();
+  if (clipped.width() < 3 || clipped.height() < 3) return {};
+  const QImage image = viewport()->grab(clipped).toImage().convertToFormat(QImage::Format_RGB32);
+  if (image.isNull()) return {};
+  struct Bucket {
+    int count = 0;
+    long long r = 0, g = 0, b = 0;
+  };
+  std::map<int, Bucket> buckets;
+  const auto add = [&](int x, int y) {
+    const QRgb c = image.pixel(x, y);
+    const int key = (qRed(c) >> 4) << 8 | (qGreen(c) >> 4) << 4 | (qBlue(c) >> 4);
+    Bucket& b = buckets[key];
+    ++b.count;
+    b.r += qRed(c);
+    b.g += qGreen(c);
+    b.b += qBlue(c);
+  };
+  const int w = image.width();
+  const int h = image.height();
+  for (int x = 0; x < w; ++x) {
+    add(x, 0);
+    add(x, h - 1);
+  }
+  for (int y = 1; y + 1 < h; ++y) {
+    add(0, y);
+    add(w - 1, y);
+  }
+  const Bucket* best = nullptr;
+  for (const auto& [key, b] : buckets)
+    if (best == nullptr || b.count > best->count) best = &b;
+  if (best == nullptr || best->count == 0) return {};
+  return QColor(static_cast<int>(best->r / best->count), static_cast<int>(best->g / best->count),
+                static_cast<int>(best->b / best->count));
 }
 
 InlineTextEditor* DocumentView::inline_editor() const {
@@ -918,6 +976,7 @@ void DocumentView::close_inline_editor() {
   if (!inline_editor_) return;
   InlineTextEditor* editor = inline_editor_.data();
   inline_editor_.clear();
+  update_page(editor->page());  // 가렸던 줄·상자 테두리를 다시 그린다
   const bool had_focus = editor->isAncestorOf(QApplication::focusWidget());
   editor->disconnect(this);
   editor->hide();
@@ -1836,6 +1895,15 @@ void DocumentView::paint_annotations(QPainter& painter, int page, const QRectF& 
       }
     }
   }
+  // 문서 위 편집기(#342)가 열린 동안은 그 자리와 겹치는 줄·상자 테두리를 그리지 않는다 — 편집기가
+  // 자기 테두리를 그려 두 겹으로 보였다 (#353)
+  const bool editing_here =
+      inline_editor_ && !inline_editor_->isHidden() && inline_editor_->page() == page;
+  const onpdf::Rect editing = editing_here ? inline_editor_->target() : onpdf::Rect{};
+  const auto under_editor = [&](const onpdf::Rect& r) {
+    return editing_here && r.x < editing.right() && editing.x < r.right() &&
+           r.y < editing.bottom() && editing.y < r.bottom();
+  };
   // 기존 줄 (#65): hover 는 점선(불가 줄은 회색), 선택은 실선 2px (핸들 없음)
   if (hovered_line_ && hovered_line_->first == page &&
       !(selected_line_ && selected_line_->page == page &&
@@ -1844,6 +1912,7 @@ void DocumentView::paint_annotations(QPainter& painter, int page, const QRectF& 
       for (const auto& l : *lines) {
         if (l.id != hovered_line_->second) continue;
         const onpdf::Rect& r = l.bbox;
+        if (under_editor(r)) continue;
         painter.setBrush(Qt::NoBrush);
         painter.setPen(design::selection_pen(l.editable, 1, Qt::DotLine));
         painter.drawRect(
@@ -1852,7 +1921,10 @@ void DocumentView::paint_annotations(QPainter& painter, int page, const QRectF& 
       }
     }
   }
-  if (selected_line_ && selected_line_->page == page) {
+  if (selected_line_ && selected_line_->page == page &&
+      !under_editor(selected_line_->paragraph && selected_line_->info.paragraph
+                        ? selected_line_->info.paragraph->bbox
+                        : selected_line_->info.bbox)) {
     const onpdf::Rect& r = selected_line_->paragraph && selected_line_->info.paragraph
                                ? selected_line_->info.paragraph->bbox
                                : selected_line_->info.bbox;
@@ -1862,7 +1934,7 @@ void DocumentView::paint_annotations(QPainter& painter, int page, const QRectF& 
         QRectF(page_logical.x() + r.x * k, page_logical.y() + r.y * k, r.w * k, r.h * k)
             .adjusted(-2, -2, 2, 2));
   }
-  if (selected_text_ && selected_text_->page == page) {
+  if (selected_text_ && selected_text_->page == page && !under_editor(selected_text_->bbox)) {
     const onpdf::Rect& r = selected_text_->bbox;
     const QRectF box(page_logical.x() + r.x * k, page_logical.y() + r.y * k, r.w * k, r.h * k);
     painter.setBrush(Qt::NoBrush);

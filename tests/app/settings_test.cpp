@@ -439,8 +439,12 @@ TEST_F(SettingsTest, DialogApplyCancelDefaultsAndLanguageNotice) {
 }
 
 TEST_F(SettingsTest, StartZoomApplied) {
-  Settings().set_start_zoom(StartZoom::kFitPage);
+  EXPECT_EQ(Settings().start_zoom(), StartZoom::kActualSize) << "기본은 100% (#353)";
   make_window();
+  ASSERT_TRUE(open("korean-embedded.pdf"));
+  EXPECT_EQ(view()->zoom_mode(), ZoomMode::kCustom);
+  EXPECT_DOUBLE_EQ(view()->zoom(), 1.0);
+  Settings().set_start_zoom(StartZoom::kFitPage);
   ASSERT_TRUE(open("simple.pdf"));
   EXPECT_EQ(view()->zoom_mode(), ZoomMode::kFitPage);
   // 마지막 값: 2.0 배로 두고 닫은 상태

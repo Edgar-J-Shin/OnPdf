@@ -442,6 +442,27 @@ TEST_F(DocumentViewTest, SelectionChangeRepaintsOnlySelectionArea) {
   EXPECT_LT(spy.bounds.width(), view_.viewport()->width());
 }
 
+// −/+ 는 지금 배율에 곱하지 않고 5% 눈금으로 (#353)
+TEST_F(DocumentViewTest, ZoomButtonsStepInFivePercent) {
+  EXPECT_DOUBLE_EQ(DocumentView::next_zoom_step(1.0, +1), 1.05);
+  EXPECT_DOUBLE_EQ(DocumentView::next_zoom_step(1.0, -1), 0.95);
+  EXPECT_NEAR(DocumentView::next_zoom_step(1.03, +1), 1.05, 1e-9) << "맞춤 배율은 다음 눈금으로";
+  EXPECT_NEAR(DocumentView::next_zoom_step(1.03, -1), 1.00, 1e-9);
+  EXPECT_NEAR(DocumentView::next_zoom_step(1.1, +1), 1.15, 1e-9) << "부동소수 1.1 = 22 눈금";
+  EXPECT_NEAR(DocumentView::next_zoom_step(1.15, -1), 1.10, 1e-9);
+  EXPECT_DOUBLE_EQ(DocumentView::next_zoom_step(DocumentView::kMaxZoom, +1),
+                   DocumentView::kMaxZoom);
+  EXPECT_DOUBLE_EQ(DocumentView::next_zoom_step(DocumentView::kMinZoom, -1),
+                   DocumentView::kMinZoom);
+  ASSERT_TRUE(open("simple.pdf"));
+  view_.set_zoom(1.0);
+  view_.zoom_in();
+  view_.zoom_in();
+  EXPECT_NEAR(view_.zoom(), 1.10, 1e-9);
+  view_.zoom_out();
+  EXPECT_NEAR(view_.zoom(), 1.05, 1e-9);
+}
+
 // 트랙패드 핀치(NativeGesture) 는 viewport 로 와서 그 지점을 앵커로 확대한다
 TEST_F(DocumentViewTest, PinchGestureZoomsAroundPoint) {
   ASSERT_TRUE(open("simple.pdf"));
