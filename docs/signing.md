@@ -6,7 +6,7 @@
 
 | 플랫폼 | 비밀 값 | 서명 단계 |
 |---|---|---|
-| macOS | `MACOS_CERT_P12`(base64 .p12), `MACOS_CERT_PASSWORD`, `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD` | 임시 키체인에 .p12 가져오기 → `codesign --force --deep --options runtime --timestamp -s "Developer ID Application: …"` → `--self-test` → DMG → `xcrun notarytool submit --wait` → `xcrun stapler staple` |
+| macOS | `MACOS_CERT_P12`(base64 .p12), `MACOS_CERT_PASSWORD`, `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD` | 임시 키체인에 .p12 가져오기 → `codesign --force --deep --options runtime --timestamp -s "Developer ID Application: …"` → `--self-test` → DMG → DMG 도 같은 Developer ID 로 `codesign --timestamp`(#355) → `xcrun notarytool submit --wait` → `xcrun stapler staple` → `spctl` 로 DMG·앱 판정 확인 |
 | Windows 배포용 | `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_SUBSCRIPTION_ID`, `SIGNING_ENDPOINT`, `SIGNING_ACCOUNT_NAME`, `SIGNING_CERT_PROFILE` | **Microsoft Artifact Signing**(#116): `azure/login`(GitHub OIDC, 비밀 키 없음) → `azure/artifact-signing-action@v2` 가 `onpdf_app.exe` 와 설치기(`…-setup.exe`)를 각각 서명(SHA256, 타임스탬프 `timestamp.acs.microsoft.com`) → `signtool verify /pa` 로 공개 신뢰 체인 확인. 설치기는 `/DSigned=1` 로 "서명 없음" 안내를 빼고 만든다 |
 | Windows 점검용 | `WINDOWS_CERT_PFX`(base64 .pfx), `WINDOWS_CERT_PASSWORD` | `signtool sign /f cert.pfx …` — 자체 서명으로 파이프라인만 확인(아래). 배포용과 **동시에 설정하면 실패** |
 
@@ -40,7 +40,9 @@ gh secret set APPLE_APP_PASSWORD    # 앱 암호 (xxxx-xxxx-xxxx-xxxx)
    codesign -dv --verbose=4 "/Volumes/OnPdf */OnPdf.app"      # Authority=Developer ID Application: …, Timestamp=…, flags=…(runtime)
    spctl --assess --type execute -vv "/Volumes/OnPdf */OnPdf.app"   # accepted, source=Notarized Developer ID
    xcrun stapler validate OnPdf-*-macos-arm64.dmg
+   spctl --assess --type open --context context:primary-signature -vv OnPdf-*-macos-arm64.dmg   # accepted, source=Notarized Developer ID (#355)
    ```
+   2026-12-20 첫 리허설(run 50591792835): arm64 앱은 accepted·Notarized Developer ID 였으나 DMG 자체는 서명이 없어 "no usable signature" — #355 에서 DMG 도 서명한다
 3. 공증이 거절되면 `xcrun notarytool log <submission-id> --apple-id … --team-id … --password …` 로 사유(JSON)를 본다. 흔한 사유: 하드닝 런타임 없는 바이너리(워크플로우는 `--options runtime` 을 쓴다), 서명 안 된 dylib(`finish_macos_bundle.py` 가 번들 밖 의존을 막는다), 타임스탬프 없음.
 
 ### 운영
