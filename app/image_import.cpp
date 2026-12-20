@@ -106,6 +106,9 @@ QString image_source_suffix(const engine::ImageSource& image) {
 
 Result<void> write_image_file(const engine::ImageSource& image, const QString& path) {
   QSaveFile file(path);
+  // 샌드박스(#360)에서는 사용자가 고른 파일에만 쓸 수 있어 같은 폴더 임시 파일을 못 만든다 — 그때는
+  // 직접 쓴다 (내보내기는 새 파일이 대부분이고, 원본 문서와 무관하다)
+  file.setDirectWriteFallback(true);
   const auto io_error = [&file] {
     return make_error(ErrorCode::kIoError, file.errorString().toStdString());
   };

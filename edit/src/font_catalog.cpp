@@ -11,6 +11,7 @@
 #include <hb.h>
 #include <iterator>
 #include <memory>
+#include <set>
 
 namespace onpdf::edit {
 namespace {
@@ -114,15 +115,21 @@ bool better(const FontEntry& a, const FontEntry& b) {
 FontCatalog FontCatalog::scan(const std::vector<platform::FontDir>& dirs, unsigned min_glyphs,
                               const std::function<bool()>& cancelled) {
   FontCatalog catalog;
+  std::set<std::filesystem::path> seen;  // 폴더와 낱 파일(#360)로 같은 글꼴을 두 번 읽지 않게
+  const auto visit = [&](const std::filesystem::path& file) {
+    if (cancelled && cancelled()) return;
+    std::error_code fec;
+    if (!std::filesystem::is_regular_file(file, fec) || !font_extension(file)) return;
+    if (!seen.insert(file.lexically_normal()).second) return;
+    scan_file(file, min_glyphs, catalog.entries_);
+  };
   for (const auto& dir : dirs) {
     std::error_code ec;
+    if (dir.file) {
+      visit(dir.path);
+      continue;
+    }
     if (!std::filesystem::is_directory(dir.path, ec)) continue;
-    const auto visit = [&](const std::filesystem::path& file) {
-      if (cancelled && cancelled()) return;
-      std::error_code fec;
-      if (std::filesystem::is_regular_file(file, fec) && font_extension(file))
-        scan_file(file, min_glyphs, catalog.entries_);
-    };
     if (dir.recursive) {
       for (std::filesystem::recursive_directory_iterator
                it(dir.path, std::filesystem::directory_options::skip_permission_denied, ec),

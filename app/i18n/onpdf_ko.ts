@@ -2107,6 +2107,10 @@ No files were created.</source>
         <translation>읽을 때 도구를 숨깁니다</translation>
     </message>
     <message>
+        <source>Mac App Store edition — updates come from the App Store</source>
+        <translation>Mac App Store 판 — 업데이트는 App Store 에서 받습니다</translation>
+    </message>
+    <message>
         <source>Duplicate Pages</source>
         <translation>쪽 복제</translation>
     </message>
@@ -2729,6 +2733,26 @@ If you force quit, unsaved changes are lost.</source>
             <numerusform>%1을(를) 그리는 렌더링이 %n초째 끝나지 않습니다. 문서에 위험한 내용이 있을 수 있습니다.
 강제 종료하면 저장하지 않은 변경은 잃습니다.</numerusform>
         </translation>
+    </message>
+    <message>
+        <source>Cannot Open the File</source>
+        <translation>파일을 열 수 없음</translation>
+    </message>
+    <message>
+        <source>OnPdf no longer has permission to open &apos;%1&apos;.</source>
+        <translation>OnPdf 에 &apos;%1&apos; 을(를) 열 권한이 더 이상 없습니다.</translation>
+    </message>
+    <message>
+        <source>&apos;%1&apos; could not be found. It may have been moved, renamed or deleted.</source>
+        <translation>&apos;%1&apos; 을(를) 찾을 수 없습니다. 옮겨졌거나 이름이 바뀌었거나 지워졌을 수 있습니다.</translation>
+    </message>
+    <message>
+        <source>Open it again with File &gt; Open.</source>
+        <translation>파일 &gt; 열기로 다시 여세요.</translation>
+    </message>
+    <message>
+        <source>Remove from List</source>
+        <translation>목록에서 지우기</translation>
     </message>
     <message>
         <source>Print the document</source>

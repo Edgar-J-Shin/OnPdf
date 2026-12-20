@@ -81,7 +81,8 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq poppler-utils && pdftoppm -v
 
       - name: Configure
-        run: cmake --preset ${{ matrix.preset }}
+        # macOS 는 샌드박스 통합 점검 도구도 만든다 (#360)
+        run: cmake --preset ${{ matrix.preset }} ${{ runner.os == 'macOS' && '-DONPDF_BUILD_SANDBOX_CHECK=ON' || '' }}
         env:
           QT_ROOT: ${{ env.QT_ROOT_DIR }}
 
@@ -95,6 +96,12 @@ jobs:
           ONPDF_CORPUS_REQUIRED: 1  # 코퍼스 파일이 빠지면 SKIP 이 아니라 실패 (#119)
           ONPDF_POPPLER_REQUIRED: ${{ runner.os == 'Linux' && '1' || '' }}  # Linux 는 Poppler 가 없으면 실패 (#173)
           ONPDF_COREGRAPHICS_REQUIRED: ${{ runner.os == 'macOS' && '1' || '' }}  # macOS 는 미리보기 엔진 검사 필수 (#179)
+
+      # App Sandbox 통합 점검 (#360): ad-hoc + 샌드박스 권한으로 서명한 점검 앱을 문서와 함께 열어
+      # 제품 안전 저장·북마크 다시 열기·렌더 자식(앱 그룹 공유 메모리)을 확인한다
+      - name: Sandbox check
+        if: runner.os == 'macOS'
+        run: tests/sandbox/run_sandbox_check.sh "build/${{ matrix.preset }}/bin/onpdf_sandbox_check.app" "$RUNNER_TEMP/sandbox check" - 0000000000.op
 
   app:
     name: app-linux (Qt)

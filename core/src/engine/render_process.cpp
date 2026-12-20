@@ -189,6 +189,15 @@ struct RenderProcessImpl {
     return true;
   }
 
+  void mark_unavailable(const std::string& why) {
+    {
+      std::lock_guard lock(mutex);
+      if (stats.unavailable) return;
+      stats.unavailable = true;
+    }
+    emit(RenderProcess::Event::Kind::kSpawnFailed, -1, why);
+  }
+
   bool spawn_failed(const std::string& why) {
     ++spawn_failures;
     if (spawn_failures >= options.max_spawn_failures) {
@@ -375,6 +384,9 @@ struct RenderProcessImpl {
       auto shm = platform::SharedMemory::create(platform::SharedMemory::unique_name(),
                                                 std::max<std::size_t>(needed, 4 * 1024 * 1024));
       if (!shm) {
+        // 공유 메모리를 못 만들면(샌드박스의 이름 규칙 — #360) 자식을 다시 띄워도 소용없다: 바로
+        // 쓸 수 없음으로 표시해 DocumentHandle 이 워커 렌더로 폴백하게 한다(재시도는 워커로 간다)
+        mark_unavailable("shared memory: " + shm.error().message);
         e.on_done(make_error(ErrorCode::kRenderProcessLost, "shared memory unavailable"));
         return;
       }

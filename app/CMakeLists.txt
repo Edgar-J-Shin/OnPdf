@@ -66,6 +66,7 @@ add_library(onpdf_app_lib STATIC
   crash_handler.h crash_handler.cpp
   crash_report.h crash_report.cpp
   settings.h settings.cpp
+  file_access_service.h file_access_service.cpp
   settings_dialog.h settings_dialog.cpp
   password_prep.h password_prep.cpp
   document_security_dialog.h document_security_dialog.cpp
@@ -85,6 +86,12 @@ target_compile_definitions(onpdf_app_lib PUBLIC
   ONPDF_PDFIUM_VERSION="${ONPDF_PDFIUM_VERSION}")
 if(WIN32)
   target_link_libraries(onpdf_app_lib PRIVATE dbghelp)  # MiniDumpWriteDump (#131)
+elseif(APPLE)
+  # Finder 에서 보기 (#360): 샌드박스에서도 되는 NSWorkspace — 외부 명령(open -R) 대신
+  enable_language(OBJCXX)
+  target_sources(onpdf_app_lib PRIVATE reveal_apple.mm)
+  set_source_files_properties(reveal_apple.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  target_link_libraries(onpdf_app_lib PRIVATE "-framework AppKit")
 endif()
 target_link_libraries(onpdf_app_lib PUBLIC onpdf::core onpdf::edit Qt6::Core Qt6::Gui Qt6::Widgets Qt6::PrintSupport)
 onpdf_set_warnings(onpdf_app_lib)

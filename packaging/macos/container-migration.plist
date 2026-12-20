@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- 컨테이너 마이그레이션 (#360 R9): 같은 번들 ID 의 DMG 판에서 처음 App Store 판을 실행하면 macOS 가
+     한 번 컨테이너로 옮긴다(복사가 아니라 이동 — DMG 판을 함께 쓰면 그쪽 설정은 비어 보인다).
+     옮긴 최근 문서에는 북마크가 없어 처음 누를 때 "다시 열어 주세요" 안내가 뜬다.
+     - com.onpdf-app.OnPdf.plist: QSettings (조직 도메인 onpdf.app)
+     - io.github.edgar-j-shin.onpdf.plist: 번들 ID 의 NSUserDefaults (Qt 창 상태 등)
+     - Application Support/OnPdf: 백업·최근 썸네일·충돌 보고 (AppLocalDataLocation) -->
+<plist version="1.0">
+<dict>
+  <key>Move</key>
+  <array>
+    <string>${Library}/Preferences/com.onpdf-app.OnPdf.plist</string>
+    <string>${Library}/Preferences/io.github.edgar-j-shin.onpdf.plist</string>
+    <string>${ApplicationSupport}/OnPdf</string>
+  </array>
+</dict>
+</plist>

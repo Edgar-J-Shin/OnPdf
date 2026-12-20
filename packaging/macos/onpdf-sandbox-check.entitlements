@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- 샌드박스 점검용 (#360): App Store 권한(onpdf-mas.entitlements)과 같은 파일·북마크·앱 그룹 권한.
+     @APP_GROUP@ 는 스크립트가 바꾼다 (없으면 그 줄을 뺀다) -->
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.app-sandbox</key>
+  <true/>
+  <key>com.apple.security.files.user-selected.read-write</key>
+  <true/>
+  <key>com.apple.security.files.bookmarks.app-scope</key>
+  <true/>
+  <key>com.apple.security.application-groups</key>
+  <array>
+    <string>@APP_GROUP@</string>
+  </array>
+  <key>com.apple.security.print</key>
+  <true/>
+</dict>
+</plist>

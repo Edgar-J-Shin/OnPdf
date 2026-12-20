@@ -21,6 +21,7 @@ add_library(onpdf_core STATIC
   src/platform/fs_sync.cpp
   src/platform/ipc.cpp
   src/platform/font_dirs.cpp
+  src/platform/file_access_common.cpp
   src/view/page_layout.cpp
   src/view/tile_cache.cpp
   src/view/tile_source.cpp
@@ -35,6 +36,15 @@ add_library(onpdf_core STATIC
 add_library(onpdf::core ALIAS onpdf_core)
 
 target_include_directories(onpdf_core PUBLIC include)
+# 샌드박스 파일 접근 (#360): macOS 는 Foundation·CoreText (ObjC++ — 이 .mm 하나), 그 밖은 같은 폴더
+if(APPLE)
+  enable_language(OBJCXX)
+  target_sources(onpdf_core PRIVATE src/platform/file_access_apple.mm)
+  set_source_files_properties(src/platform/file_access_apple.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  target_link_libraries(onpdf_core PUBLIC "-framework Foundation" "-framework CoreText")
+else()
+  target_sources(onpdf_core PRIVATE src/platform/file_access.cpp)
+endif()
 find_package(Threads REQUIRED)
 target_link_libraries(onpdf_core PUBLIC pdfium Threads::Threads)
 
