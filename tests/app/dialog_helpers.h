@@ -6,6 +6,7 @@
 // 최상위 창을 직접 훑는다. 대기가 시간 초과하면 describe_open_windows() 로 무엇이 떠 있었는지
 // 남긴다.
 
+#include "inline_text_editor.h"
 #include <QAbstractButton>
 #include <QApplication>
 #include <QDialog>
@@ -58,6 +59,35 @@ void when_dialog(const char* object_name, Fn fn) {
     poll->stop();
     poll->deleteLater();
     fn(w);
+  });
+  poll->start();
+}
+
+// 문서 위 텍스트 편집기 (#342): 띄웠고(창을 보이지 않은 테스트도 있어 isVisible 이 아니라
+// isHidden) 아직 확정·취소되지 않은 것. 없으면 nullptr
+inline onpdf::app::InlineTextEditor* find_inline_editor() {
+  for (QWidget* w : QApplication::topLevelWidgets()) {
+    for (auto* editor :
+         w->findChildren<onpdf::app::InlineTextEditor*>(QStringLiteral("inline_text_editor"))) {
+      if (!editor->isHidden() && !editor->finished()) return editor;
+    }
+  }
+  return nullptr;
+}
+
+// 문서 위 텍스트 편집기가 뜨면 fn(editor) 를 한 번 부른다 — when_dialog 와 같은 비동기 모양이라
+// 모달 입력 창(text_input)을 쓰던 테스트가 그대로 옮겨 온다. fn 안에서 text_edit() 로 글을 바꾸고
+// request_commit()(확정) 또는 cancel()
+template <class Fn>
+void when_inline_editor(Fn fn) {
+  auto* poll = new QTimer();
+  poll->setInterval(10);
+  QObject::connect(poll, &QTimer::timeout, poll, [poll, fn] {
+    onpdf::app::InlineTextEditor* editor = find_inline_editor();
+    if (editor == nullptr) return;
+    poll->stop();
+    poll->deleteLater();
+    fn(editor);
   });
   poll->start();
 }

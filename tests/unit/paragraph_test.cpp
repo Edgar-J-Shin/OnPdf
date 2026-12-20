@@ -5,6 +5,7 @@
 #include "onpdf/edit/font_face.h"
 #include "onpdf/edit/object_commands.h"
 #include "onpdf/edit/paragraph_layout.h"
+#include "onpdf/edit/text_layout.h"
 #include "onpdf/edit/text_line_commands.h"
 
 #include "../fake_document.h"
@@ -56,6 +57,17 @@ TEST(ParagraphLayout, GreedyWrapKeepsTrailingSpacesAndIndent) {
   EXPECT_EQ(laid.lines, 3);
   ASSERT_EQ(laid.pieces.size(), 3u) << "왼쪽 맞춤 줄은 같은 구간을 한 조각으로";
   EXPECT_DOUBLE_EQ(laid.pieces[0].x, 0.0);
+}
+
+TEST(ParagraphLayout, InkWidthLineFitsDespiteSideBearings) {
+  // #353: 문단 폭은 잉크 기준이라 전진 폭 합이 조금 넘는다 — 가장 긴 줄·한 낱말 줄이 그대로 남아야
+  // 한다
+  const auto one = edit::layout_paragraph({{0, U"abcdefghij"}}, kMono, kEm, 99, 0,
+                                          engine::ParagraphAlign::kLeft);
+  EXPECT_EQ(lines_of(one), "abcdefghij") << "한 낱말 줄을 글자 단위로 나누지 않는다";
+  const auto two = edit::layout_paragraph({{0, U"aaaa bbbbb ccc"}}, kMono, kEm, 99, 0,
+                                          engine::ParagraphAlign::kLeft);
+  EXPECT_EQ(lines_of(two), "aaaa bbbbb |ccc");
 }
 
 TEST(ParagraphLayout, LongWordBreaksByCharacterAndForcedBreak) {
@@ -399,6 +411,56 @@ TEST(ParagraphEdit, CommandOnFakeDocument) {
   cmd.discard(doc);
 }
 
+// 글꼴·정렬 바꾸기 (#331): 원본 글꼴로 그릴 수 있는 문단도 새 글꼴로 다시 줄바꿈, 정렬은 마크에
+// 남아 재수정이 이어 간다
+TEST(ParagraphEdit, NewFontAndAlignment) {
+  auto doc = engine::PdfiumDocument::open(testdata("text-paragraphs.pdf"));
+  ASSERT_TRUE(doc);
+  auto para = paragraph_with(*doc, "quick brown");
+  ASSERT_NE(para, nullptr);
+  const auto before = doc->render_page(0, {})->pixels;
+  edit::TextRestyle restyle;
+  restyle.face = test_face();
+  restyle.align = engine::ParagraphAlign::kCenter;
+  edit::ReplaceParagraphCommand cmd(0, para->id, std::nullopt, std::nullopt, std::nullopt, nullptr,
+                                    faces_for(*para), true, false, restyle);
+  EXPECT_EQ(cmd.id(), "format_paragraph");
+  auto done = cmd.execute(*doc);
+  ASSERT_TRUE(done) << done.error().message;
+  auto now = doc->text_paragraph(0, cmd.box());
+  ASSERT_TRUE(now);
+  EXPECT_EQ(now->alignment, engine::ParagraphAlign::kCenter);
+  EXPECT_EQ(now->text, para->text);
+  EXPECT_NEAR(now->width, para->width, 0.1);
+  EXPECT_NEAR(now->first_indent, 0.0, 0.01);
+  for (const auto& run : now->runs) EXPECT_FALSE(run.original_font);
+  // 줄마다 가운데가 문단 가운데 (문단 왼쪽은 원래 첫 줄 들여쓰기 전 자리)
+  std::map<int, Rect> rows;
+  for (const auto& o : box_objects(*doc, cmd.box())) {
+    const int row = static_cast<int>(std::lround(o.baseline_origin.y));
+    auto [it, fresh] = rows.try_emplace(row, o.bbox);
+    if (!fresh) it->second = it->second.united(o.bbox);
+  }
+  ASSERT_GE(rows.size(), 2u);
+  const double center = rows.begin()->second.x + rows.begin()->second.w / 2.0;
+  for (const auto& [row, rect] : rows) EXPECT_NEAR(rect.x + rect.w / 2.0, center, 3.0) << row;
+  // 재수정: 정렬 유지, 왼쪽으로 되돌리면 같은 폭
+  edit::TextRestyle left;
+  left.align = engine::ParagraphAlign::kLeft;
+  edit::ReplaceParagraphCommand again(0, cmd.box(), std::nullopt, std::nullopt, std::nullopt,
+                                      nullptr, {}, true, false, left);
+  ASSERT_TRUE(again.execute(*doc));
+  now = doc->text_paragraph(0, again.box());
+  EXPECT_EQ(now->alignment, engine::ParagraphAlign::kLeft);
+  EXPECT_NEAR(now->bbox.x, para->bbox.x, 2.0);
+  ASSERT_TRUE(again.undo(*doc));
+  ASSERT_TRUE(cmd.undo(*doc));
+  EXPECT_EQ(doc->render_page(0, {})->pixels, before);
+  ASSERT_TRUE(cmd.execute(*doc));
+  cmd.discard(*doc);
+  again.discard(*doc);
+}
+
 // ------------------------------------------------------------------ 2차 (#252)
 
 TEST(Paragraphs, DetectsCenterAndRightButNotNumberColumns) {
@@ -426,6 +488,40 @@ TEST(Paragraphs, DetectsCenterAndRightButNotNumberColumns) {
   EXPECT_EQ(right->line_count, 3);
   EXPECT_EQ(para_of("56,789"), nullptr) << "공백 없는 숫자 열은 문단이 아니다";
   EXPECT_NE(para_of("Right column first"), a) << "옆 단은 따로";
+}
+
+TEST(Paragraphs, TableColumnsAreNotParagraphsAndProseSplitsAtShortLines) {
+  // #353: 행간이 일정한 이름·값 표 열을 왼쪽 정렬 문단으로 묶어, 이름 칸을 두 번 누르면 문단
+  // 편집기가 열리고 글자 단위로 나뉘었다
+  auto doc = engine::PdfiumDocument::open(testdata("text-paragraphs-table.pdf"));
+  ASSERT_TRUE(doc);
+  auto lines = doc->text_lines(0);
+  ASSERT_TRUE(lines);
+  const auto para_of = [&](const std::string& needle) {
+    const TextLineInfo* l = find_line(*lines, needle);
+    EXPECT_NE(l, nullptr) << needle;
+    return l ? l->paragraph : nullptr;
+  };
+  // 이름 열(공백 없는 한 낱말)은 꽉 찬 줄이 아니라 문단이 아니다. 다음 줄 첫 낱말이 정말 안
+  // 들어가는 값 두 줄("OnPdf Labs Inc." + "Kim", "Seoul, Korea" + URL)은 줄바꿈과 구별할 수 없지만,
+  // 행간이 넓고 같은 기준선마다 옆 열의 칸이 있어 표의 한 열이다
+  for (const char* cell :
+       {"Company", "CEO", "Founded", "Employees", "Address", "Homepage", "OnPdf Labs",
+        "Kim Minchul", "March 1999", "158", "Seoul, Korea", "http://example.com"})
+    EXPECT_EQ(para_of(cell), nullptr) << cell;
+  auto first = para_of("The quick brown fox");
+  ASSERT_NE(first, nullptr);
+  EXPECT_EQ(first->line_count, 3);
+  EXPECT_EQ(para_of("until it ends."), first);
+  auto second = para_of("Another paragraph starts");
+  ASSERT_NE(second, nullptr);
+  EXPECT_NE(second, first) << "짧은 끝 줄에서 나뉜다";
+  EXPECT_EQ(second->line_count, 3);
+  EXPECT_EQ(para_of("tells them apart."), second);
+  // 가운데 정렬 두 줄 제목: 짧은 첫 줄 + 긴 둘째 줄은 줄바꿈이 아니다 (1차의 들여쓴 첫 줄로도,
+  // 2차의 가운데 맞춤으로도)
+  EXPECT_EQ(para_of("ONPDF LABS"), nullptr);
+  EXPECT_EQ(para_of("COMPANY PROFILE"), nullptr);
 }
 
 // 같은 기준선(0.5pt)끼리 묶은 줄의 잉크 [왼쪽, 오른쪽]
@@ -702,6 +798,147 @@ TEST(QpdfShift, RefusesWhatCannotMoveInPlace) {
   EXPECT_EQ(refusal("BT /F1 12 Tf /Im1 Do ET", shift_of({}, {0}, {}, 1, 0)), "in-text-object");
   EXPECT_EQ(refusal("/Im1 Do", shift_of({}, {0}, {}, 2, 0)), "count");
   EXPECT_EQ(refusal("q 0 0 0 0 0 0 cm /Im1 Do Q", shift_of({}, {0}, {}, 1, 0)), "singular");
+}
+
+// ------------------------------------------------------------------ 제자리 편집기 (#342)
+
+TEST(InlineEditLayout, ParagraphLineStartsFollowPieces) {
+  // 왼쪽 맞춤: 줄 끝 공백은 앞 줄 조각, 다음 줄은 다음 낱말에서
+  const std::u32string text = U"aaa bbb ccc ddd eee";
+  const auto laid =
+      edit::layout_paragraph({{0, text}}, kMono, kEm, 100, 20, engine::ParagraphAlign::kLeft);
+  EXPECT_EQ(edit::paragraph_line_starts(text, laid), (std::vector<int>{0, 8, 16}));
+  // 양쪽 맞춤은 낱말마다 조각을 나누지만 줄 시작은 같다
+  const auto just =
+      edit::layout_paragraph({{0, text}}, kMono, kEm, 100, 20, engine::ParagraphAlign::kJustified);
+  EXPECT_EQ(edit::paragraph_line_starts(text, just), (std::vector<int>{0, 8, 16}));
+  // 강제 줄바꿈과 빈 줄
+  const std::u32string forced = U"aa\n\nbb";
+  const auto f =
+      edit::layout_paragraph({{0, forced}}, kMono, kEm, 100, 0, engine::ParagraphAlign::kLeft);
+  EXPECT_EQ(edit::paragraph_line_starts(forced, f).front(), 0);
+  EXPECT_EQ(edit::paragraph_line_starts(forced, f).back(), 4) << lines_of(f);
+}
+
+TEST(InlineEditLayout, GapSpaceInsertedBetweenRunsIsSkipped) {
+  // 구간 사이 간격 공백은 편집 글에 없을 수 있다 (style_paragraph_text 가 끼운다)
+  const std::u32string text = U"boldword plain";
+  const auto laid = edit::layout_paragraph({{0, U"boldword "}, {1, U"plain"}}, kMono, kEm, 100, 0,
+                                           engine::ParagraphAlign::kLeft);
+  EXPECT_EQ(edit::paragraph_line_starts(text, laid), (std::vector<int>{0, 9}));
+  // 맞출 수 없는 글은 빈 벡터
+  EXPECT_TRUE(edit::paragraph_line_starts(U"zzz", laid).empty());
+}
+
+TEST(InlineEditLayout, TextLineStartsForBoxes) {
+  EXPECT_EQ(edit::text_line_starts(U"ab cd\nef", {"ab", "cd", "ef"}), (std::vector<int>{0, 3, 6}));
+  EXPECT_EQ(edit::text_line_starts(U"ab\n\ncd", {"ab", "", "cd"}), (std::vector<int>{0, 3, 4}));
+  EXPECT_EQ(edit::text_line_starts(U"", {}), (std::vector<int>{0}));
+}
+
+TEST(InlineEditLayout, StyleParagraphTextMatchesTheCommandRuns) {
+  auto doc = engine::PdfiumDocument::open(testdata("text-paragraphs.pdf"));
+  ASSERT_TRUE(doc);
+  auto para = paragraph_with(*doc, "quick brown");
+  ASSERT_NE(para, nullptr);
+  const auto styled = edit::style_paragraph_text(para->runs, std::nullopt);
+  ASSERT_GE(styled.size(), 2u) << "굵은 구간이 따로 있다";
+  std::u32string all;
+  for (const auto& r : styled) all += r.text;
+  EXPECT_EQ(edit::encode_utf8(all), para->text);
+  // 새 글은 구간에 나눠 담기고 이어 붙이면 새 글
+  const std::string fresh = para->text + " more";
+  const auto edited = edit::style_paragraph_text(para->runs, fresh);
+  all.clear();
+  for (const auto& r : edited) all += r.text;
+  EXPECT_EQ(edit::encode_utf8(all), fresh);
+}
+
+TEST(InlineEditLayout, GlyphTableMatchesMeasuredWidthsAndMarksMissing) {
+  auto doc = engine::PdfiumDocument::open(testdata("text-paragraphs.pdf"));
+  ASSERT_TRUE(doc);
+  for (const std::string needle : {"quick brown", "가나다라"}) {
+    auto para = paragraph_with(*doc, needle);
+    ASSERT_NE(para, nullptr) << needle;
+    const std::string chars = para->runs.front().text.substr(0, 6);
+    auto table = doc->run_glyph_table(0, para->id, 0, chars);
+    ASSERT_TRUE(table) << table.error().message;
+    auto covers = doc->run_font_covers(0, para->id, 0, chars);
+    ASSERT_TRUE(covers);
+    if (*covers) {
+      auto widths = doc->measure_run_glyphs(0, para->id, 0, chars);
+      ASSERT_TRUE(widths);
+      ASSERT_EQ(widths->size(), table->size());
+      for (std::size_t i = 0; i < table->size(); ++i) {
+        ASSERT_TRUE((*table)[i].has_value()) << needle << " #" << i;
+        EXPECT_DOUBLE_EQ(*(*table)[i], (*widths)[i]);
+      }
+    }
+    // 서브셋에 없을 글자 (원본 글꼴이 못 그린다 — 확정 때 대체 글꼴)
+    auto missing = doc->run_glyph_table(0, para->id, 0, "\xE2\x98\x83");  // U+2603
+    ASSERT_TRUE(missing);
+    ASSERT_EQ(missing->size(), 1u);
+    EXPECT_FALSE(missing->front().has_value()) << needle;
+  }
+}
+
+// 여러 구간을 한 번에 (리뷰 W2): 구간별 호출과 같은 결과, 빈 구간은 빈 표
+TEST(InlineEditLayout, GlyphTablesForAllRunsMatchPerRunTables) {
+  auto doc = engine::PdfiumDocument::open(testdata("text-lines-basic.pdf"));
+  ASSERT_TRUE(doc);
+  auto lines = doc->text_lines(0);
+  ASSERT_TRUE(lines);
+  const engine::TextLineInfo* mixed = nullptr;
+  for (const auto& l : *lines)
+    if (l.runs.size() >= 2) mixed = &l;
+  ASSERT_NE(mixed, nullptr) << "구간이 둘 이상인 줄";
+  std::vector<std::string> run_chars;
+  for (const auto& r : mixed->runs) run_chars.push_back(r.text.substr(0, 4));
+  run_chars.push_back("");  // 빈 구간은 묻지 않는다 (구간 수 밖이어도)
+  auto all = doc->run_glyph_tables(0, mixed->id, run_chars);
+  ASSERT_TRUE(all) << all.error().message;
+  ASSERT_EQ(all->size(), run_chars.size());
+  EXPECT_TRUE(all->back().empty());
+  for (std::size_t i = 0; i < mixed->runs.size(); ++i) {
+    auto one = doc->run_glyph_table(0, mixed->id, static_cast<int>(i), run_chars[i]);
+    ASSERT_TRUE(one);
+    EXPECT_EQ(*one, (*all)[i]) << "구간 " << i;
+  }
+  // 구간 수 밖의 비어 있지 않은 구간은 오류
+  std::vector<std::string> outside(mixed->runs.size() + 1);
+  outside.back() = "x";
+  EXPECT_FALSE(doc->run_glyph_tables(0, mixed->id, outside).has_value());
+}
+
+TEST(InlineEditLayout, DefaultGlyphTableUsesCoverageAndWidths) {
+  // 가짜 문서는 EditableDocument 기본 구현 (글자마다 covers + measure)
+  onpdf::test::FakeDocument doc({{612, 792}});
+  TextParagraphInfo info;
+  info.id = "q:fake/1";
+  engine::TextRunInfo run;
+  run.text = "ab";
+  run.font_size = 12;
+  info.runs = {run};
+  info.text = run.text;
+  doc.add_paragraph(0, info);
+  auto table = doc.run_glyph_table(0, info.id, 0, "a\xEA\xB0\x80");  // a 가
+  ASSERT_TRUE(table) << table.error().message;
+  ASSERT_EQ(table->size(), 2u);
+  EXPECT_EQ((*table)[0], std::optional<double>(6.0));
+  EXPECT_EQ((*table)[1], std::optional<double>(6.0));
+}
+
+TEST(InlineEditLayout, RotatedPagesAreNotUpright) {
+  auto doc = engine::PdfiumDocument::open(testdata("mixed-sizes.pdf"));
+  ASSERT_TRUE(doc);
+  auto upright = doc->text_lines(0);
+  ASSERT_TRUE(upright);
+  ASSERT_FALSE(upright->empty());
+  EXPECT_TRUE(upright->front().upright);
+  auto rotated = doc->text_lines(5);  // /Rotate 90
+  ASSERT_TRUE(rotated);
+  ASSERT_FALSE(rotated->empty());
+  EXPECT_FALSE(rotated->front().upright);
 }
 
 }  // namespace

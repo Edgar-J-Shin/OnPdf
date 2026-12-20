@@ -346,8 +346,21 @@ Result<JobReport> QpdfTools::merge(const std::vector<StructureInput>& inputs,
 Result<JobReport> QpdfTools::extract(const StructureInput& input, PageRange range,
                                      const std::filesystem::path& output,
                                      const ProgressFn& progress, const OutputSecurity& security) {
-  if (range.first < 1 || range.last < range.first)
-    return make_error(ErrorCode::kInvalidArgument, "bad page range");
+  return extract(input, std::vector<PageRange>{range}, output, progress, security);
+}
+
+Result<JobReport> QpdfTools::extract(const StructureInput& input,
+                                     const std::vector<PageRange>& ranges,
+                                     const std::filesystem::path& output,
+                                     const ProgressFn& progress, const OutputSecurity& security) {
+  if (ranges.empty()) return make_error(ErrorCode::kInvalidArgument, "no page range");
+  std::string text;
+  for (const PageRange& range : ranges) {
+    if (range.first < 1 || range.last < range.first)
+      return make_error(ErrorCode::kInvalidArgument, "bad page range");
+    if (!text.empty()) text += ',';
+    text += range_text(range);
+  }
   std::error_code ec;
   if (std::filesystem::exists(output, ec) && std::filesystem::equivalent(output, input.path, ec)) {
     return make_error(ErrorCode::kInvalidArgument,
@@ -355,8 +368,8 @@ Result<JobReport> QpdfTools::extract(const StructureInput& input, PageRange rang
   }
   std::string json = "{\"inputFile\": " + json_path(input.path);
   if (!input.password.empty()) json += ", \"password\": " + json_string(input.password);
-  json += ", \"outputFile\": " + json_path(output) + ", \"pages\": [" +
-          page_entry(input, range_text(range)) + "]" + security_json(security);
+  json += ", \"outputFile\": " + json_path(output) + ", \"pages\": [" + page_entry(input, text) +
+          "]" + security_json(security);
   if (progress) json += ", \"progress\": \"\"";
   json += "}";
   return run_job(json, progress);
@@ -916,11 +929,21 @@ Result<JobReport> QpdfTools::rewrite(const std::filesystem::path& input,
     return make_error(ErrorCode::kInvalidArgument, "output must differ from input");
   }
   const bool embed_forms = options.form_builder != nullptr && !options.form_fields.empty();
-  if (!options.convert_cff_keys.empty() || embed_forms || options.security || options.outline) {
+  if (!options.convert_cff_keys.empty() || embed_forms || options.security || options.outline ||
+      options.repair) {
     // 객체 모델 경로: 글꼴 사전을 고친 뒤 쓴다. QPDFWriter 는 트레일러에서 닿는 객체만 쓰므로
-    // 미참조 폐기는 같다
+    // 미참조 폐기는 같다. repair(#281)도 이 경로 — #264 재시도·경고 수집이 여기에만 있다
+    std::unique_ptr<QPDF> owned;
     try {
-      const auto owned = open_qpdf_file(input, password);  // (#264)
+      owned = open_qpdf_file(input, password);  // (#264)
+    } catch (const std::exception& e) {
+      // 열기 실패와 처리 실패를 구별한다 — 복구로도 못 여는 입력은 kInvalidFormat (#281,
+      // with_memory_document 와 같은 구분)
+      const std::string text = e.what();
+      if (is_password_error(text)) return make_error(ErrorCode::kPasswordRequired, text);
+      return make_error(ErrorCode::kInvalidFormat, "qpdf: " + tidy_error(text));
+    }
+    try {
       QPDF& q = *owned;
       JobReport report;
       report.converted_fonts = convert_cff_fonts(q, options.convert_cff_keys);
@@ -1659,6 +1682,201 @@ Result<SurgeryReport> QpdfTools::remove_text_show_ops(const std::vector<std::uin
           form.replaceStreamData(out, QPDFObjectHandle::newNull(), QPDFObjectHandle::newNull());
       }
     }
+    QPDFWriter w(q);
+    w.setOutputMemory();
+    w.setPreserveEncryption(true);
+    w.setObjectStreamMode(qpdf_o_preserve);
+    w.write();
+    auto result = w.getBufferSharedPointer();
+    report.bytes.assign(result->getBuffer(), result->getBuffer() + result->getSize());
+  } catch (const std::exception& e) {
+    return make_error(ErrorCode::kJobFailed, std::string("qpdf: ") + e.what());
+  }
+  return report;
+}
+
+// ---- 순서 바꾸기 (#331) ----
+namespace {
+
+constexpr Mat6 kIdentity{1, 0, 0, 1, 0, 0};
+
+std::optional<Mat6> mat_inverse(const Mat6& m) {
+  const double det = m[0] * m[3] - m[1] * m[2];
+  if (std::abs(det) < 1e-12) return std::nullopt;
+  const Mat6 l{m[3] / det, -m[1] / det, -m[2] / det, m[0] / det, 0, 0};
+  return Mat6{l[0], l[1], l[2], l[3], -(m[4] * l[0] + m[5] * l[2]), -(m[4] * l[1] + m[5] * l[3])};
+}
+bool near_identity(const Mat6& m) {
+  for (std::size_t i = 0; i < 6; ++i)
+    if (std::abs(m[i] - kIdentity[i]) > 1e-6) return false;
+  return true;
+}
+
+// 그림 블록이 기대는 상태: 좌표 변환과 ExtGState (색·선은 이미지에 쓰이지 않는다)
+struct ImageState {
+  Mat6 ctm = kIdentity;
+  std::vector<std::string> gs;
+  bool clipped = false;
+  std::vector<ImageState> saved;
+  void apply(const ContentOp& op) {
+    if (op.name == "q") {
+      ImageState copy = *this;
+      copy.saved.clear();
+      saved.push_back(std::move(copy));
+    } else if (op.name == "Q") {
+      if (saved.empty()) return;
+      ImageState top = std::move(saved.back());
+      saved.pop_back();
+      ctm = top.ctm;
+      gs = std::move(top.gs);
+      clipped = top.clipped;
+    } else if (op.name == "cm" && op.operands.size() >= 6) {
+      Mat6 m{};
+      for (std::size_t k = 0; k < 6; ++k) {
+        const QPDFObjectHandle& h = op.operands[op.operands.size() - 6 + k];
+        m[k] = h.isNumber() ? h.getNumericValue() : 0.0;
+      }
+      ctm = mat_mul(m, ctm);
+    } else if (op.name == "gs" && !op.operands.empty() && op.operands.back().isName()) {
+      gs.push_back(op.operands.back().unparse());
+    } else if (op.name == "W" || op.name == "W*") {
+      clipped = true;
+    }
+  }
+};
+
+bool paints(const ContentOp& op) {
+  if (is_show_op(op.name)) return non_empty_show(op.name, op.operands);
+  return op.name == "Do" || op.name == "BI" || op.name == "sh" ||
+         (is_path_paint(op.name) && op.name != "n");
+}
+
+bool begins_mark(const ContentOp& op, std::string_view mark_id) {
+  if (op.name != "BDC" || op.operands.size() < 2) return false;
+  const QPDFObjectHandle& tag = op.operands[op.operands.size() - 2];
+  QPDFObjectHandle dict = op.operands.back();
+  if (!tag.isNameAndEquals("/OnPdf") || !dict.isDictionary()) return false;
+  QPDFObjectHandle id = dict.getKey("/id");
+  return id.isString() && (id.getUTF8Value() == mark_id || id.getStringValue() == mark_id);
+}
+
+}  // namespace
+
+Result<ReorderReport> QpdfTools::reorder_content_stream(const std::vector<std::uint8_t>& in,
+                                                        std::string_view password, int page_index,
+                                                        std::string_view mark_id, bool to_front) {
+  ReorderReport report;
+  const auto refuse = [&](const char* why) {
+    report.refusal = why;
+    return report;
+  };
+  try {
+    const auto owned = open_qpdf_memory(in, password);  // (#264)
+    QPDF& q = *owned;
+    auto pages = QPDFPageDocumentHelper(q).getAllPages();
+    if (page_index < 0 || page_index >= static_cast<int>(pages.size()))
+      return make_error(ErrorCode::kInvalidArgument, "page index out of range");
+    QPDFPageObjectHelper& page = pages[static_cast<std::size_t>(page_index)];
+    std::vector<QPDFObjectHandle> streams = content_streams_of(page);
+    std::string joined;
+    std::vector<std::pair<std::size_t, std::size_t>> ranges;  // 이어 붙인 바이트에서 스트림 자리
+    for (QPDFObjectHandle& stream : streams) {
+      if (!joined.empty()) joined += '\n';
+      const std::size_t from = joined.size();
+      joined += stream_bytes(stream);
+      ranges.emplace_back(from, joined.size());
+    }
+    CollectOps parsed;
+    auto scratch = QPDFObjectHandle::newStream(&q, joined);  // 파서용 임시 객체
+    QPDFObjectHandle::parseContentStream(scratch, &parsed);
+    if (parsed.dangling) return refuse("dangling");
+    const std::vector<ContentOp>& ops = parsed.ops;
+
+    // 1. 그 객체의 마크 블록 `/OnPdf <<…>> BDC … EMC`: 그리기 하나, q/Q 가 닫혀 있다
+    std::size_t first = ops.size();
+    ImageState here;
+    for (std::size_t k = 0; k < ops.size(); ++k) {
+      if (begins_mark(ops[k], mark_id)) {
+        first = k;
+        break;
+      }
+      here.apply(ops[k]);
+    }
+    if (first == ops.size()) return refuse("not-found");
+    if (here.clipped) return refuse("clip");
+    std::size_t last = first;
+    int marks = 0, depth = 0, painted = 0;
+    for (; last < ops.size(); ++last) {
+      const ContentOp& op = ops[last];
+      if (op.name == "BDC" || op.name == "BMC") ++marks;
+      if (op.name == "q") ++depth;
+      if (op.name == "Q" && --depth < 0) return refuse("unbalanced");
+      if (op.name == "cm" && depth == 0) return refuse("unbalanced");
+      if (op.name == "BT" || op.name == "ET") return refuse("mixed");
+      if (paints(op)) ++painted;
+      if (op.name == "EMC" && --marks == 0) break;
+    }
+    if (last == ops.size() || depth != 0) return refuse("unbalanced");
+    if (painted != 1) return refuse("mixed");
+    for (std::size_t k = first + 1; k <= last; ++k)
+      if (begins_mark(ops[k], mark_id)) return refuse("mixed");
+    bool already = true;
+    for (std::size_t k = to_front ? last + 1 : 0; k < (to_front ? ops.size() : first); ++k)
+      already = already && !paints(ops[k]);
+    if (already) return refuse("already");
+
+    // 2. 블록을 잘라 낸 나머지. 스트림은 고치지 않고 이 쪽 전용 사본으로 바꾼다 (공유 스트림).
+    // 남은 것이 아무것도 그리지 않고 상태도 남기지 않으면 스트림째 뺀다
+    const std::size_t cut_from = ops[first].start, cut_to = ops[last].end;
+    const std::vector<ContentEdit> cut{{cut_from, cut_to, " "}};
+    std::vector<QPDFObjectHandle> rest;
+    for (std::size_t k = 0; k < streams.size(); ++k) {
+      const auto [from, to] = ranges[k];
+      if (cut_to <= from || cut_from >= to) {
+        rest.push_back(streams[k]);
+        continue;
+      }
+      bool needed = cut_from < from || cut_to > to;  // 블록이 스트림을 넘어간다
+      int level = 0;
+      for (std::size_t n = 0; n < ops.size() && !needed; ++n) {
+        if (ops[n].start < from || ops[n].start >= to || (n >= first && n <= last)) continue;
+        const std::string& name = ops[n].name;
+        if (name == "q") {
+          ++level;
+        } else if (name == "Q") {
+          needed = --level < 0;
+        } else {
+          needed = level == 0 || paints(ops[n]);
+        }
+      }
+      if (!needed && level == 0) continue;
+      rest.push_back(QPDFObjectHandle::newStream(&q, apply_edits(joined, cut, from, to, nullptr)));
+    }
+
+    // 3. 새 스트림: P × (새 자리의 변환) = 원래 변환
+    ImageState after;
+    if (to_front) {
+      for (std::size_t k = 0; k < ops.size(); ++k)
+        if (k < first || k > last) after.apply(ops[k]);
+      if (after.clipped) return refuse("clip");  // 남은 내용이 끝에 클립을 남긴다 (리뷰 I1)
+    }
+    const auto inverse = mat_inverse(after.ctm);
+    if (!inverse || !mat_inverse(here.ctm)) return refuse("singular");
+    const Mat6 fix = mat_mul(here.ctm, *inverse);
+    std::string body = "q\n";
+    if (!near_identity(fix)) {
+      for (const double v : fix) body += QPDFObjectHandle::newReal(v, 9).unparse() + " ";
+      body += "cm\n";
+    }
+    for (const std::string& name : here.gs) body += name + " gs\n";
+    body.append(joined, cut_from, cut_to - cut_from);
+    body += "\nQ\n";
+    const std::vector<QPDFObjectHandle> moved{QPDFObjectHandle::newStream(&q, body)};
+    // 배열은 이 쪽 전용으로 새로 만든다 — 다른 쪽과 공유하던 배열·스트림은 그대로
+    std::vector<QPDFObjectHandle> order = to_front ? rest : moved;
+    const std::vector<QPDFObjectHandle>& tail = to_front ? moved : rest;
+    order.insert(order.end(), tail.begin(), tail.end());
+    page.getObjectHandle().replaceKey("/Contents", QPDFObjectHandle::newArray(order));
     QPDFWriter w(q);
     w.setOutputMemory();
     w.setPreserveEncryption(true);
@@ -2557,6 +2775,9 @@ Result<DocumentScan> QpdfTools::scan_document(const std::vector<std::uint8_t>& b
       out.outline_titles = std::move(titles);
     } catch (const std::exception&) {
     }
+    // (#281) 같은 파싱 — 위 순회가 끌어낸 lazy 파싱 경고까지 이 시점에 모두 모인다
+    for (const auto& warning : q.getWarnings()) out.qpdf_warnings.push_back(warning.what());
+    out.qpdf_health = out.qpdf_warnings.empty() ? QpdfHealth::kOk : QpdfHealth::kWarned;
     return out;
   });
 }

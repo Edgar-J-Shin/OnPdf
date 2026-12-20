@@ -62,6 +62,7 @@ GENERATED = {
     "text-lines-runs.pdf": docs.make_text_lines_runs,
     "text-paragraphs.pdf": docs.make_text_paragraphs,
     "text-paragraphs-flow.pdf": docs.make_text_paragraphs_flow,
+    "text-paragraphs-table.pdf": docs.make_text_paragraphs_table,
     "outline-edit.pdf": docs.make_outline_edit,
     "deco-pages.pdf": docs.make_deco_pages,
     "text-lines-form.pdf": docs.make_text_lines_form,
@@ -70,6 +71,7 @@ GENERATED = {
     "redact-ocr.pdf": docs.make_redact_ocr,
     "redact-image.pdf": docs.make_redact_image,
     "redact-shared.pdf": docs.make_redact_shared,
+    "image-order.pdf": docs.make_image_order,
     "redact-marked.pdf": docs.make_redact_marked,
     "redact-quote.pdf": docs.make_redact_quote,
 }

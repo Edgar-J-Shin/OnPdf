@@ -8,6 +8,7 @@
 #include "document_view.h"
 #include "image_import.h"
 #include "main_window.h"
+#include "selection_toolbar.h"
 #include "ui_dispatcher.h"
 #include <QAbstractButton>
 #include <QAction>
@@ -182,6 +183,11 @@ TEST_F(ImageToolTest, MoveResizeDeleteAndUndo) {
   ASSERT_TRUE(window_.add_image_file(write_png("a.png", 100, 50), 0, {100, 400}, false));
   ASSERT_TRUE(wait_images(0, 1));
   ASSERT_TRUE(spin_until([&] { return view()->selected_object().has_value(); }));
+  // 선택 막대 (#330·#331): 교체·회전·맨 뒤로 │ 내보내기·삭제
+  SelectionToolbar* bar = window_.selection_toolbar();
+  ASSERT_TRUE(spin_until([&] { return bar->isVisible(); }));
+  ASSERT_EQ(bar->buttons().size(), 5);
+  EXPECT_EQ(bar->buttons().last().action, window_.delete_annotation_action());
   // 몸통 드래그 → 이동
   settle_clicks();
   drag(vp(0, 150, 425), vp(0, 190, 455));
@@ -232,6 +238,9 @@ TEST_F(ImageToolTest, ExistingImageIsSelectableButLocked) {
   EXPECT_EQ(view()->selected_object()->kind, engine::ObjectKind::kImage);
   EXPECT_TRUE(view()->selected_object_locked());
   EXPECT_FALSE(window_.delete_annotation_action()->isEnabled()) << "삭제 버튼도 꺼진다";
+  test::pump_events(300);
+  EXPECT_TRUE(window_.selection_toolbar()->isVisible());
+  ASSERT_EQ(window_.selection_toolbar()->buttons().size(), 1) << "내보내기만 (#331)";
 
   int attempts = 0;
   QObject::connect(view(), &DocumentView::locked_object_edit_attempted, [&] { ++attempts; });
@@ -298,9 +307,9 @@ TEST_F(ImageToolTest, PasteFromClipboardCentersOnCurrentPage) {
   EXPECT_NEAR(pasted.bbox.x + pasted.bbox.w / 2, 306, 1.0) << "쪽 가운데";
   EXPECT_NEAR(pasted.bbox.y + pasted.bbox.h / 2, 396, 1.0);
   EXPECT_NEAR(pasted.bbox.w, 100, 0.5);
-  // 이미지가 없으면 안내만
-  QApplication::clipboard()->setText(QStringLiteral("text only"));
-  EXPECT_FALSE(window_.paste_image());
+  // 붙일 것이 없으면 안내만 (글 붙여넣기는 context_menu_test)
+  QApplication::clipboard()->clear();
+  EXPECT_FALSE(window_.paste_clipboard());
   EXPECT_TRUE(window_.statusBar()->currentMessage().contains(QStringLiteral("클립보드")));
 }
 

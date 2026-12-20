@@ -7,10 +7,13 @@
 #include "design/theme.h"
 #include "document_tile_source.h"
 #include "form_field_editor.h"
+#include "inline_text_editor.h"
 #include "qt_image.h"
 #include <QApplication>
+#include <QContextMenuEvent>
 #include <QCursor>
 #include <QFont>
+#include <QImage>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QNativeGestureEvent>
@@ -25,6 +28,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <map>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -90,6 +94,7 @@ void DocumentView::set_document(const engine::DocumentHandle& handle, UiDispatch
   for (auto& [page, h] : line_requested_) h.cancel();
   line_requested_.clear();
   hovered_line_.reset();
+  hovered_annot_.reset();
   selected_line_.reset();
   selected_text_.reset();
   reselect_text_page_ = -1;
@@ -98,6 +103,7 @@ void DocumentView::set_document(const engine::DocumentHandle& handle, UiDispatch
   for (auto& [page, h] : form_requested_) h.cancel();
   form_requested_.clear();
   cancel_form_editor();
+  discard_inline_editor();
   pending_form_open_.reset();
   ink_points_.clear();
   ink_page_ = -1;
@@ -108,7 +114,7 @@ void DocumentView::set_document(const engine::DocumentHandle& handle, UiDispatch
   // 스크롤바는 스케줄러를 만들기 전에 초기화한다 (setValue 가 scrollContentsBy → 요청을 일으키므로)
   verticalScrollBar()->setValue(0);
   horizontalScrollBar()->setValue(0);
-  layout_ = std::make_unique<view::PageLayout>(handle.info().page_sizes);
+  layout_ = make_layout();
   source_ = std::make_unique<DocumentTileSource>(handle, dispatcher, this);
   source_->set_on_refused(
       [this](int page, const QString& reason) { on_tile_refused(page, reason); });
@@ -163,7 +169,11 @@ void DocumentView::invalidate_pages(const std::vector<int>& pages, bool sizes_ch
       it->second.cancel();
       line_requested_.erase(it);
     }
+    // 그 쪽의 줄 id·상자가 바뀌었다: 열린 편집기의 대상은 더 없다 (#342)
+    if (inline_editor_ && inline_editor_->page() == page) discard_inline_editor();
     if (hovered_line_ && hovered_line_->first == page) hovered_line_.reset();
+    // "#index" 주석은 지운 뒤 번호가 당겨져 다른 주석을 가리킨다
+    if (hovered_annot_ && hovered_annot_->first == page) hovered_annot_.reset();
     if (selected_line_ &&
         selected_line_->page ==
             page) {  // 편집 뒤 줄 id 가 바뀐다 → 해제 (새 상자는 select_after_refresh 로)
@@ -208,7 +218,7 @@ void DocumentView::invalidate_pages(const std::vector<int>& pages, bool sizes_ch
     const onpdf::Rect old_rect = layout_->page_rect(page);
     const double fraction = (viewport_doc().y - old_rect.y) / std::max(1.0, old_rect.h);
     const int scale_q = layout_->scale_q();
-    layout_ = std::make_unique<view::PageLayout>(handle_.info().page_sizes);
+    layout_ = make_layout();
     layout_->set_scale_q(scale_q);
     scheduler_->set_layout(layout_.get());
     relayout();  // 맞춤 배율 재계산 (가장 넓은 쪽이 바뀌었을 수 있다)
@@ -248,10 +258,12 @@ void DocumentView::rebuild_pages(int keep_page) {
   for (auto& [page, task] : annot_requested_) task.cancel();
   annot_requested_.clear();
   clear_annotation_selection();
+  hovered_annot_.reset();
   form_cache_.clear();  // 쪽 번호가 바뀌었다
   for (auto& [page, task] : form_requested_) task.cancel();
   form_requested_.clear();
   cancel_form_editor();
+  discard_inline_editor();
   pending_form_open_.reset();
   ink_points_.clear();
   ink_page_ = -1;
@@ -263,7 +275,7 @@ void DocumentView::rebuild_pages(int keep_page) {
   pressed_link_.reset();
   drag_ = Drag::kNone;
   const int scale_q = layout_->scale_q();
-  layout_ = std::make_unique<view::PageLayout>(handle_.info().page_sizes);
+  layout_ = make_layout();
   layout_->set_scale_q(scale_q);
   scheduler_ = std::make_unique<view::TileScheduler>(*source_, cache_);
   scheduler_->set_on_tile([this](const view::TileKey& key) { on_tile_ready(key); });
@@ -285,6 +297,7 @@ void DocumentView::clear_document(const QString& placeholder) {
   for (auto& [page, h] : form_requested_) h.cancel();
   form_requested_.clear();
   cancel_form_editor();
+  discard_inline_editor();
   pending_form_open_.reset();
   annot_cache_.clear();
   for (auto& [page, h] : annot_requested_) h.cancel();
@@ -299,6 +312,7 @@ void DocumentView::clear_document(const QString& placeholder) {
   for (auto& [page, h] : line_requested_) h.cancel();
   line_requested_.clear();
   hovered_line_.reset();
+  hovered_annot_.reset();
   selected_line_.reset();
   selected_text_.reset();
   reselect_text_page_ = -1;
@@ -307,6 +321,7 @@ void DocumentView::clear_document(const QString& placeholder) {
   for (auto& [page, h] : line_requested_) h.cancel();
   line_requested_.clear();
   hovered_line_.reset();
+  hovered_annot_.reset();
   selected_line_.reset();
   ink_points_.clear();
   ink_page_ = -1;
@@ -334,6 +349,49 @@ void DocumentView::clear_document(const QString& placeholder) {
 
 // ---------------------------------------------------------------- 배율
 
+std::unique_ptr<view::PageLayout> DocumentView::make_layout() const {
+  view::LayoutOptions options;
+  options.columns = two_page_ ? 2 : 1;
+  auto layout = std::make_unique<view::PageLayout>(handle_.info().page_sizes, options);
+  layout->set_top_inset(top_inset_ * dpr());
+  return layout;
+}
+
+void DocumentView::set_top_inset(int inset) {
+  if (top_inset_ == inset) return;
+  top_inset_ = inset;
+  if (!layout_) return;
+  layout_->set_top_inset(top_inset_ * dpr());
+  if (mode_ == ZoomMode::kFitPage) {
+    const int page = std::max(0, current_page());
+    relayout();  // 남은 높이에 다시 맞춘다
+    go_to_page(page);
+    return;
+  }
+  update_scrollbars();
+  schedule_update();
+  viewport()->update();
+}
+
+void DocumentView::set_two_page(bool on) {
+  if (two_page_ == on) return;
+  two_page_ = on;
+  if (!layout_ || !scheduler_) return;  // 다음 문서부터 (set_document 가 make_layout 을 부른다)
+  const int page = std::max(0, current_page());
+  const int scale_q = layout_->scale_q();
+  layout_ = make_layout();
+  layout_->set_scale_q(scale_q);
+  scheduler_->set_layout(layout_.get());
+  relayout();  // 맞춤 배율은 줄 폭 기준으로 다시
+  go_to_page(page);
+}
+
+void DocumentView::set_dark_paper(bool on) {
+  if (dark_paper_ == on) return;
+  dark_paper_ = on;
+  viewport()->update();
+}
+
 void DocumentView::set_zoom_mode(ZoomMode mode) {
   mode_ = mode;
   relayout();
@@ -357,7 +415,7 @@ void DocumentView::set_zoom(double zoom, QPointF anchor_viewport) {
   const double hoff_before = horizontal_offset_logical();
   const onpdf::Point doc_before{vp.x + (anchor_viewport.x() - hoff_before) * d,
                                 vp.y + anchor_viewport.y() * d};
-  const int page = layout_->page_at(doc_before.y);
+  const int page = layout_->page_at(doc_before);
   const onpdf::Rect r0 = layout_->page_rect(page);
   const double fx = (doc_before.x - r0.x) / std::max(1.0, r0.w);
   const double fy = (doc_before.y - r0.y) / std::max(1.0, r0.h);
@@ -376,11 +434,22 @@ void DocumentView::set_zoom(double zoom, QPointF anchor_viewport) {
   emit zoom_changed(zoom_);
 }
 
+// −/+ (#353): 지금 배율에 곱하지 않고 5% 단위 눈금의 다음·앞 값으로 (100 → 105 → 110, 맞춤 배율
+// 103% → 105 / 100). 핀치·Ctrl+휠은 그대로 연속 배율
+double DocumentView::next_zoom_step(double zoom, int direction) {
+  constexpr double kStep = 0.05;
+  constexpr double kEps = 1e-6;
+  const double steps = zoom / kStep;
+  const double next = direction > 0 ? (std::floor(steps + kEps) + 1.0) * kStep
+                                    : (std::ceil(steps - kEps) - 1.0) * kStep;
+  return std::clamp(next, kMinZoom, kMaxZoom);
+}
+
 void DocumentView::zoom_in() {
-  set_zoom(zoom_ * 1.25);
+  set_zoom(next_zoom_step(zoom_, +1));
 }
 void DocumentView::zoom_out() {
-  set_zoom(zoom_ / 1.25);
+  set_zoom(next_zoom_step(zoom_, -1));
 }
 
 // ---------------------------------------------------------------- 쪽 이동
@@ -389,7 +458,7 @@ void DocumentView::go_to_page(int page) {
   if (!layout_ || layout_->page_count() == 0) return;
   page = std::clamp(page, 0, layout_->page_count() - 1);
   const onpdf::Rect r = layout_->page_rect(page);
-  scroll_to_anchored(page, (r.y - layout_->options().margin) / dpr());
+  scroll_to_anchored(page, (r.y - layout_->top_margin()) / dpr());
 }
 
 void DocumentView::scroll_to_anchored(int page, double value_logical) {
@@ -449,6 +518,7 @@ void DocumentView::relayout() {
     return;
   }
   const double d = dpr();
+  layout_->set_top_inset(top_inset_ * d);  // 화면 배율이 바뀌었을 수 있다
   int scale_q = layout_->scale_q();
   switch (mode_) {
     case ZoomMode::kFitWidth:
@@ -469,6 +539,7 @@ void DocumentView::relayout() {
   zoom_ = view::dequantize_scale(scale_q) / d;
 
   // 현재 쪽의 상단을 유지하며 배율 적용
+  const bool at_top = verticalScrollBar()->value() == 0;
   const int page = std::max(0, current_page());
   const double top_fraction = [&] {
     const onpdf::Rect r = layout_->page_rect(page);
@@ -476,7 +547,9 @@ void DocumentView::relayout() {
   }();
   apply_scale_q(scale_q);
   const onpdf::Rect r1 = layout_->page_rect(page);
-  verticalScrollBar()->setValue(static_cast<int>(std::lround((r1.y + top_fraction * r1.h) / d)));
+  // 문서 맨 위에 있었으면 그대로 맨 위: 여백은 배율을 따라 줄지 않아 비율로 옮기면 몇 px 밀린다
+  verticalScrollBar()->setValue(
+      at_top ? 0 : static_cast<int>(std::lround((r1.y + top_fraction * r1.h) / d)));
   schedule_update();
   viewport()->update();
   emit zoom_changed(zoom_);
@@ -518,6 +591,7 @@ void DocumentView::schedule_update() {
   scheduler_->update(viewport_doc());
   request_text_indexes();
   place_form_editor();  // 스크롤·확대·크기 변경 때 칸을 따라간다
+  place_inline_editor();
   if (first_view_pending_ && scheduler_->pending_visible() == 0) {
     first_view_pending_ = false;
     emit first_view_rendered();
@@ -665,6 +739,15 @@ void DocumentView::paint_page(QPainter& painter, int page, const QRectF& page_lo
     const onpdf::Rect src = view::tile_rect_px(key, pt);
     painter.drawImage(QPointF(page_logical.x() + src.x / d, page_logical.y() + src.y / d),
                       to_qimage_shared(bitmap, d));  // 복사 없음
+  }
+
+  // 3-1. 어두운 종이: 흰색과의 차이 합성 = 색 뒤집기 (흰 종이 → 검정, 검은 글자 → 흰색). 흰색은
+  //      테마 색이 아니라 뒤집기 연산의 상수다
+  if (dark_paper_) {
+    painter.save();
+    painter.setCompositionMode(QPainter::CompositionMode_Difference);
+    painter.fillRect(page_logical, Qt::white);
+    painter.restore();
   }
 
   // 4. 폼 칸 강조 (#51), 검색 결과 (선택 아래)
@@ -822,6 +905,89 @@ void DocumentView::cancel_form_editor() {
 
 FormFieldEditor* DocumentView::form_editor() const {
   return form_editor_.data();
+}
+
+void DocumentView::open_inline_editor(InlineTextEditor* editor) {
+  close_inline_editor();
+  inline_editor_ = editor;
+  // 바탕색은 줄 둘레의 렌더 색 — 편집기를 띄우기 전에(그 자리를 가리기 전에) 잰다. 색 띠 위의
+  // 흰 글이 흰 종이 바탕에 묻혀 고른 글이 반전되지 않은 것처럼 보였다 (#353)
+  if (layout_) editor->set_paper(background_around(editor->page(), editor->target()));
+  editor->setParent(viewport());  // 뷰포트가 소유 (Qt 부모)
+  place_inline_editor();
+  editor->show();
+  editor->raise();
+  editor->focus_editor();
+  update_page(editor->page());  // 편집기 자리의 줄·상자 테두리를 지운다
+}
+
+QColor DocumentView::background_around(int page, const onpdf::Rect& target) {
+  // 선택 테두리(−3..−1px) 바깥 고리의 픽셀에서 가장 많은 색 (16단계로 묶어 세고 그 묶음의 평균)
+  constexpr int kRing = 6;
+  const QRect r =
+      page_rect_to_viewport(page, target).toAlignedRect().adjusted(-kRing, -kRing, kRing, kRing);
+  const QRect clipped = r & viewport()->rect();
+  if (clipped.width() < 3 || clipped.height() < 3) return {};
+  const QImage image = viewport()->grab(clipped).toImage().convertToFormat(QImage::Format_RGB32);
+  if (image.isNull()) return {};
+  struct Bucket {
+    int count = 0;
+    long long r = 0, g = 0, b = 0;
+  };
+  std::map<int, Bucket> buckets;
+  const auto add = [&](int x, int y) {
+    const QRgb c = image.pixel(x, y);
+    const int key = (qRed(c) >> 4) << 8 | (qGreen(c) >> 4) << 4 | (qBlue(c) >> 4);
+    Bucket& b = buckets[key];
+    ++b.count;
+    b.r += qRed(c);
+    b.g += qGreen(c);
+    b.b += qBlue(c);
+  };
+  const int w = image.width();
+  const int h = image.height();
+  for (int x = 0; x < w; ++x) {
+    add(x, 0);
+    add(x, h - 1);
+  }
+  for (int y = 1; y + 1 < h; ++y) {
+    add(0, y);
+    add(w - 1, y);
+  }
+  const Bucket* best = nullptr;
+  for (const auto& [key, b] : buckets)
+    if (best == nullptr || b.count > best->count) best = &b;
+  if (best == nullptr || best->count == 0) return {};
+  return QColor(static_cast<int>(best->r / best->count), static_cast<int>(best->g / best->count),
+                static_cast<int>(best->b / best->count));
+}
+
+InlineTextEditor* DocumentView::inline_editor() const {
+  return inline_editor_.data();
+}
+
+void DocumentView::place_inline_editor() {
+  if (!inline_editor_ || !layout_) return;
+  const QRectF r = page_rect_to_viewport(inline_editor_->page(), inline_editor_->target());
+  inline_editor_->place(r.topLeft(), layout_->scale() / dpr());
+}
+
+void DocumentView::close_inline_editor() {
+  if (!inline_editor_) return;
+  InlineTextEditor* editor = inline_editor_.data();
+  inline_editor_.clear();
+  update_page(editor->page());  // 가렸던 줄·상자 테두리를 다시 그린다
+  const bool had_focus = editor->isAncestorOf(QApplication::focusWidget());
+  editor->disconnect(this);
+  editor->hide();
+  editor->deleteLater();  // 신호를 보내는 중일 수 있다: 이벤트 루프에서 지운다
+  if (had_focus) setFocus(Qt::OtherFocusReason);
+}
+
+void DocumentView::discard_inline_editor() {
+  if (!inline_editor_) return;
+  close_inline_editor();
+  emit inline_editor_discarded();
 }
 
 void DocumentView::on_form_editor_done(bool commit, int advance) {
@@ -1165,6 +1331,17 @@ void DocumentView::select_after_refresh(int page, const std::string& key) {
   reselect_announce_ = true;
 }
 
+std::vector<engine::TextRunInfo> DocumentView::SelectedObject::style_runs() const {
+  if (!runs.empty()) return runs;
+  engine::TextRunInfo run;
+  run.text = text;
+  run.font_name = font_name;
+  run.font_size = font_size;
+  run.color = color;
+  run.original_font = original_font;
+  return {run};
+}
+
 std::optional<DocumentView::SelectedTextBox> DocumentView::text_box_by_id(
     int page, const std::string& box) const {
   const auto* objects = page_objects(page);
@@ -1206,6 +1383,9 @@ std::optional<DocumentView::SelectedTextBox> DocumentView::text_box_by_id(
       first = false;
       out.original_font = t.original_font;
       out.font_name = t.font_name;
+      out.align = t.align;
+      out.width = t.width;
+      out.upright = t.upright;
     } else {
       const double x0 = std::min(out.bbox.x, t.bbox.x), y0 = std::min(out.bbox.y, t.bbox.y);
       const double x1 = std::max(out.bbox.right(), t.bbox.right()),
@@ -1450,6 +1630,18 @@ void DocumentView::select_text_box_internal(int page, const SelectedTextBox& box
   emit text_box_selected(true, *selected_text_);
 }
 
+void DocumentView::select_annotation_internal(int page, const engine::AnnotationInfo& a) {
+  if (selected_text_ || reselect_text_page_ >= 0)
+    clear_text_box_selection();  // 주석과 텍스트 상자를 동시에 고르지 않는다 (리뷰 W3)
+  clear_line_selection();
+  const int previous_page = selected_annot_ ? selected_annot_->page : -1;
+  selected_annot_ = SelectedAnnotation{page, a};
+  clear_selection();
+  if (previous_page >= 0 && previous_page != page) update_page(previous_page);
+  update_page(page);
+  emit annotation_selected(true, a);  // 부르는 쪽의 사본 — 수신자가 선택을 바꿔도 안전하다
+}
+
 void DocumentView::clear_text_box_selection() {
   const bool pending = reselect_text_page_ >= 0;
   reselect_text_page_ = -1;
@@ -1479,6 +1671,14 @@ const engine::AnnotationInfo* DocumentView::annotation_at(int page, onpdf::Point
     if (it->editable && it->rect.contains(pt)) return &*it;
   }
   return nullptr;
+}
+
+bool DocumentView::locked_annotation_at(int page, onpdf::Point pt) const {
+  const auto* list = annotations(page);
+  return list != nullptr && std::any_of(list->begin(), list->end(), [&](const auto& a) {
+           return !a.editable && a.rect.contains(pt) &&
+                  !(a.flags & (engine::kAnnotFlagHidden | engine::kAnnotFlagNoView));
+         });
 }
 
 onpdf::Point DocumentView::clamp_to_page(int page, onpdf::Point pt) const {
@@ -1514,6 +1714,7 @@ void DocumentView::set_tool(AnnotationTool tool) {
   cancel_shape_drag();
   update_hover(viewport()->mapFromGlobal(QCursor::pos()));
   viewport()->update();
+  emit tool_changed(tool_);
 }
 
 onpdf::Rect DocumentView::shape_rect() const noexcept {
@@ -1681,6 +1882,28 @@ void DocumentView::paint_annotations(QPainter& painter, int page, const QRectF& 
       painter.drawRect(box.translated(move_delta_.x * k, move_delta_.y * k));
     }
   }
+  if (hovered_annot_ && hovered_annot_->first == page) {  // 지우개가 지울 주석 (#330)
+    if (const auto* list = annotations(page)) {
+      for (const auto& a : *list) {
+        if (a.id != hovered_annot_->second) continue;
+        const onpdf::Rect& r = a.rect;
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(design::selection_pen(true, 1, Qt::DotLine));
+        painter.drawRect(
+            QRectF(page_logical.x() + r.x * k, page_logical.y() + r.y * k, r.w * k, r.h * k)
+                .adjusted(-2, -2, 2, 2));
+      }
+    }
+  }
+  // 문서 위 편집기(#342)가 열린 동안은 그 자리와 겹치는 줄·상자 테두리를 그리지 않는다 — 편집기가
+  // 자기 테두리를 그려 두 겹으로 보였다 (#353)
+  const bool editing_here =
+      inline_editor_ && !inline_editor_->isHidden() && inline_editor_->page() == page;
+  const onpdf::Rect editing = editing_here ? inline_editor_->target() : onpdf::Rect{};
+  const auto under_editor = [&](const onpdf::Rect& r) {
+    return editing_here && r.x < editing.right() && editing.x < r.right() &&
+           r.y < editing.bottom() && editing.y < r.bottom();
+  };
   // 기존 줄 (#65): hover 는 점선(불가 줄은 회색), 선택은 실선 2px (핸들 없음)
   if (hovered_line_ && hovered_line_->first == page &&
       !(selected_line_ && selected_line_->page == page &&
@@ -1689,6 +1912,7 @@ void DocumentView::paint_annotations(QPainter& painter, int page, const QRectF& 
       for (const auto& l : *lines) {
         if (l.id != hovered_line_->second) continue;
         const onpdf::Rect& r = l.bbox;
+        if (under_editor(r)) continue;
         painter.setBrush(Qt::NoBrush);
         painter.setPen(design::selection_pen(l.editable, 1, Qt::DotLine));
         painter.drawRect(
@@ -1697,7 +1921,10 @@ void DocumentView::paint_annotations(QPainter& painter, int page, const QRectF& 
       }
     }
   }
-  if (selected_line_ && selected_line_->page == page) {
+  if (selected_line_ && selected_line_->page == page &&
+      !under_editor(selected_line_->paragraph && selected_line_->info.paragraph
+                        ? selected_line_->info.paragraph->bbox
+                        : selected_line_->info.bbox)) {
     const onpdf::Rect& r = selected_line_->paragraph && selected_line_->info.paragraph
                                ? selected_line_->info.paragraph->bbox
                                : selected_line_->info.bbox;
@@ -1707,7 +1934,7 @@ void DocumentView::paint_annotations(QPainter& painter, int page, const QRectF& 
         QRectF(page_logical.x() + r.x * k, page_logical.y() + r.y * k, r.w * k, r.h * k)
             .adjusted(-2, -2, 2, 2));
   }
-  if (selected_text_ && selected_text_->page == page) {
+  if (selected_text_ && selected_text_->page == page && !under_editor(selected_text_->bbox)) {
     const onpdf::Rect& r = selected_text_->bbox;
     const QRectF box(page_logical.x() + r.x * k, page_logical.y() + r.y * k, r.w * k, r.h * k);
     painter.setBrush(Qt::NoBrush);
@@ -1807,7 +2034,7 @@ std::optional<std::pair<int, onpdf::Point>> DocumentView::page_point_at(
   const onpdf::Point doc{
       (viewport_pos.x() - horizontal_offset_logical() + horizontalScrollBar()->value()) * d,
       (viewport_pos.y() + verticalScrollBar()->value()) * d};
-  const int page = layout_->page_at(doc.y);
+  const int page = layout_->page_at(doc);  // 두 쪽 보기면 x 로 왼쪽·오른쪽을 고른다
   if (page < 0) return std::nullopt;
   const onpdf::Point in_page = layout_->doc_to_page_px(page, doc);
   return std::make_pair(page, layout_->page_px_to_pt(page, in_page));
@@ -1815,8 +2042,8 @@ std::optional<std::pair<int, onpdf::Point>> DocumentView::page_point_at(
 
 std::optional<std::pair<int, onpdf::Point>> DocumentView::reading_position() const {
   if (!layout_ || layout_->page_count() == 0) return std::nullopt;
-  // 이동 함수들은 대상을 여백(margin) 만큼 아래에 둔다 → 그보다 1 논리 px 아래를 본다
-  const double probe_y = layout_->options().margin / dpr() + 1.0;
+  // 이동 함수들은 대상을 위 여백(top_margin) 만큼 아래에 둔다 → 그보다 1 논리 px 아래를 본다
+  const double probe_y = layout_->top_margin() / dpr() + 1.0;
   auto hit = page_point_at(QPointF(viewport()->width() / 2.0, probe_y));
   if (!hit) return std::nullopt;
   auto& [page, pt] = *hit;
@@ -1851,7 +2078,7 @@ void DocumentView::scroll_to_page_point(int page, onpdf::Point pt) {
   const double d = dpr();
   const double s = layout_->scale();
   const onpdf::Point doc = layout_->page_px_to_doc(page, {pt.x * s, pt.y * s});
-  scroll_to_anchored(page, doc.y / d - layout_->options().margin / d);
+  scroll_to_anchored(page, doc.y / d - layout_->top_margin() / d);
 }
 
 // ---------------------------------------------------------------- 선택
@@ -2016,7 +2243,7 @@ void DocumentView::reveal(int page, const std::vector<onpdf::Rect>& rects) {
   const QPointF top_left = page_point_to_viewport(page, {r.x, r.y});
   const QPointF bottom_right = page_point_to_viewport(page, {r.right(), r.bottom()});
   const QRectF target(top_left, bottom_right);
-  const QRectF vp(viewport()->rect());
+  const QRectF vp = QRectF(viewport()->rect()).adjusted(0, top_inset_, 0, 0);
   if (!vp.contains(target)) {
     if (target.top() < vp.top() || target.bottom() > vp.bottom()) {
       verticalScrollBar()->setValue(
@@ -2036,9 +2263,10 @@ void DocumentView::update_hover(QPointF viewport_pos) {
   QString target;
   Qt::CursorShape cursor = Qt::ArrowCursor;
   std::optional<std::pair<int, std::string>> hover_now;
+  std::optional<std::pair<int, std::string>> erase_now;
   if (tool_ == AnnotationTool::kNote || tool_ == AnnotationTool::kPen ||
       tool_ == AnnotationTool::kSquare || tool_ == AnnotationTool::kCircle ||
-      tool_ == AnnotationTool::kImage) {
+      tool_ == AnnotationTool::kImage || tool_ == AnnotationTool::kEraser) {
     cursor = Qt::CrossCursor;
   }
   if (tool_ == AnnotationTool::kText) cursor = Qt::IBeamCursor;
@@ -2046,6 +2274,12 @@ void DocumentView::update_hover(QPointF viewport_pos) {
   QString tooltip;
   if (auto hit = page_point_at(viewport_pos)) {
     const auto [page, pt] = *hit;
+    if (tool_ == AnnotationTool::kEraser) {
+      if (const engine::AnnotationInfo* a = annotation_at(page, pt)) {
+        cursor = Qt::PointingHandCursor;
+        erase_now = std::make_pair(page, a->id);
+      }
+    }
     if (tool_ == AnnotationTool::kRedact) {
       if (redaction_mark_at(page, pt) >= 0) {
         cursor = Qt::PointingHandCursor;
@@ -2101,6 +2335,11 @@ void DocumentView::update_hover(QPointF viewport_pos) {
     if (hovered_line_) update_page(hovered_line_->first);
     hovered_line_ = hover_now;
     if (hovered_line_) update_page(hovered_line_->first);
+  }
+  if (erase_now != hovered_annot_) {
+    if (hovered_annot_) update_page(hovered_annot_->first);
+    hovered_annot_ = erase_now;
+    if (hovered_annot_) update_page(hovered_annot_->first);
   }
   viewport()->setCursor(cursor);
   if (!tooltip.isEmpty()) {
@@ -2222,6 +2461,10 @@ void DocumentView::keyPressEvent(QKeyEvent* event) {
     return;
   }
   if (event->key() == Qt::Key_Escape) {
+    // 첫 Esc 는 선택·그리던 것을 지우고, 지울 것이 없으면 선택 도구로 돌아간다
+    const bool had_something = has_selection() || selected_annot_ || selected_text_ ||
+                               selected_line_ || selected_mark_ >= 0 || drag_ == Drag::kInk ||
+                               drag_ == Drag::kShape;
     clear_selection();
     clear_annotation_selection();
     clear_text_box_selection();
@@ -2236,6 +2479,7 @@ void DocumentView::keyPressEvent(QKeyEvent* event) {
       cancel_shape_drag();
       viewport()->update();
     }
+    if (!had_something && tool_ != AnnotationTool::kSelect) emit select_tool_requested();
     event->accept();
     return;
   }
@@ -2303,6 +2547,13 @@ void DocumentView::mousePressEvent(QMouseEvent* event) {
     QAbstractScrollArea::mousePressEvent(event);
     return;
   }
+  // 문서 위 편집기가 덮은 자리 (#342): 편집기 몫이다 — 두 번 클릭의 남은 누름이 포커스를 빼앗아
+  // 편집기를 확정하지 않게 (보통은 편집기 위젯이 받지만 뷰포트로 바로 온 이벤트도 같게)
+  if (inline_editor_ && !inline_editor_->isHidden() &&
+      inline_editor_->geometry().contains(event->position().toPoint())) {
+    event->accept();
+    return;
+  }
   setFocus();
   // 새 클릭은 이전 드래그의 보류 지점을 버린다 (늦게 온 인덱스가 새 선택을 덮어쓰지 않게)
   pending_anchor_.reset();
@@ -2335,6 +2586,8 @@ void DocumentView::mousePressEvent(QMouseEvent* event) {
   if (tool_ == AnnotationTool::kText) {
     if (auto hit = page_point_at(event->position())) {
       const auto [page, pt] = *hit;
+      // 두 번 클릭 자리 = 편집기 커서 (#342 — 수정 요청이 아니면 다음 편집 때 대상 밖이라 버려진다)
+      if (click_count_ == 2) edit_click_ = std::make_pair(page, pt);
       // 수정해서 OnPdf 상자가 된 줄 (#141): 텍스트 도구에서도 클릭 = 상자 선택, 두 번 클릭 = 재수정
       if (auto box = text_editable_ ? text_box_at(page, pt) : std::nullopt;
           box && box->kind == engine::ObjectKind::kText) {
@@ -2399,6 +2652,17 @@ void DocumentView::mousePressEvent(QMouseEvent* event) {
     }
     return;
   }
+  if (tool_ == AnnotationTool::kEraser) {  // 한 번 누름 = 주석 하나 (#330)
+    if (auto hit = page_point_at(event->position())) {
+      const auto [page, pt] = *hit;
+      if (const engine::AnnotationInfo* a = annotation_at(page, pt)) {
+        emit annotation_erase_requested(page, QString::fromStdString(a->id));
+      } else if (widget_at(page, pt) != nullptr || locked_annotation_at(page, pt)) {
+        emit erase_refused();
+      }
+    }
+    return;
+  }
   if (tool_ == AnnotationTool::kPen) {
     if (auto hit = page_point_at(event->position())) {
       const auto [page, pt] = *hit;
@@ -2446,18 +2710,10 @@ void DocumentView::mousePressEvent(QMouseEvent* event) {
     if (auto hit = page_point_at(event->position())) {
       const auto [page, pt] = *hit;
       if (const engine::AnnotationInfo* a = annotation_at(page, pt)) {
-        if (selected_text_ || reselect_text_page_ >= 0)
-          clear_text_box_selection();  // 주석과 텍스트 상자를 동시에 고르지 않는다 (리뷰 W3)
-        clear_line_selection();
         const bool same =
             selected_annot_ && selected_annot_->page == page && selected_annot_->info.id == a->id;
-        const int previous_page = selected_annot_ ? selected_annot_->page : -1;
         const engine::AnnotationInfo info = *a;  // 캐시가 바뀌어도 안전하게 복사
-        selected_annot_ = SelectedAnnotation{page, info};
-        clear_selection();
-        if (previous_page >= 0 && previous_page != page) update_page(previous_page);
-        update_page(page);
-        emit annotation_selected(true, info);
+        select_annotation_internal(page, info);
         if (same && click_count_ == 2) {
           emit annotation_edit_requested(page, info);
           drag_ = Drag::kNone;
@@ -2491,6 +2747,7 @@ void DocumentView::mousePressEvent(QMouseEvent* event) {
       // 선택한 상자의 두 번 클릭은 핸들보다 먼저: 폭 핸들이 상자 안쪽 가장자리와 겹친다 (#49)
       if (click_count_ == 2 && selected_text_ && selected_text_->page == page &&
           selected_text_->bbox.contains(pt) && selected_text_->kind == engine::ObjectKind::kText) {
+        edit_click_ = std::make_pair(page, pt);
         emit text_edit_requested(page, *selected_text_);
         drag_ = Drag::kNone;
         return;
@@ -2537,6 +2794,22 @@ void DocumentView::mousePressEvent(QMouseEvent* event) {
       } else {
         if (selected_text_) clear_text_box_selection();
         clear_line_selection();
+        // 편집 탭 (#342): 편집할 수 있는 기존 줄의 두 번 클릭 = 수정 (문단이면 문단). 편집할 수
+        // 없는 줄은 아래 낱말 선택 그대로
+        if (click_count_ == 2 && double_click_edits_ && text_editable_) {
+          if (const engine::TextLineInfo* line = text_line_at(page, pt);
+              line != nullptr && line->editable) {
+            const engine::TextLineInfo info = *line;  // 수신자가 캐시를 바꿀 수 있다
+            clear_selection();
+            drag_ = Drag::kNone;
+            edit_click_ = std::make_pair(page, pt);
+            if (info.paragraph != nullptr)
+              emit text_paragraph_edit_requested(page, info);
+            else
+              emit text_line_edit_requested(page, info);
+            return;
+          }
+        }
       }
     } else {
       if (selected_text_) clear_text_box_selection();
@@ -2825,12 +3098,80 @@ void DocumentView::leaveEvent(QEvent* event) {
   }
 }
 
+bool DocumentView::selection_contains(int page, onpdf::Point pt) const {
+  if (selection_.empty() || !selection_.contains_page(page)) return false;
+  const view::PageTextIndex* index = text_index(page);
+  if (index == nullptr) return false;
+  const view::TextRange range = selection_.range_on(page, index->char_count());
+  for (const onpdf::Rect& r : index->selection_rects(range))
+    if (r.contains(pt)) return true;
+  return false;
+}
+
+bool DocumentView::has_text_at(int page, onpdf::Point pt) const {
+  if (text_line_at(page, pt) != nullptr) return true;
+  const view::PageTextIndex* index = text_index(page);
+  return index != nullptr && index->hit_test(pt).has_value();
+}
+
+void DocumentView::select_for_context_menu(QPointF viewport_pos) {
+  const auto hit = page_point_at(viewport_pos);
+  if (has_selection()) {
+    // 선택 안을 누르면 그 글자에 대한 메뉴, 밖이면 선택을 풀고 누른 자리의 대상을 고른다
+    if (hit && selection_contains(hit->first, hit->second)) return;
+    clear_selection();
+  }
+  if (hit) {
+    const auto [page, pt] = *hit;
+    if (const engine::AnnotationInfo* a = annotation_at(page, pt)) {
+      const bool already =
+          selected_annot_ && selected_annot_->page == page && selected_annot_->info.id == a->id;
+      if (!already) {
+        const engine::AnnotationInfo info = *a;  // 수신자가 캐시를 바꿀 수 있다
+        select_annotation_internal(page, info);
+      }
+      return;
+    }
+    if (widget_at(page, pt) != nullptr) return;  // 폼 칸: 선택을 바꾸지 않는다
+    if (auto box = text_box_at(page, pt)) {
+      clear_annotation_selection();
+      clear_line_selection();
+      const bool already = selected_text_ && selected_text_->page == page &&
+                           selected_text_->kind == box->kind && selected_text_->box == box->box;
+      if (!already) select_text_box_internal(page, *box);
+      return;
+    }
+  }
+  // 빈 곳: 이전 선택에 작용하는 메뉴가 나오지 않게 푼다 (편집 뒤 재선택을 기다리던 것도)
+  clear_annotation_selection();
+  clear_text_box_selection();
+  clear_line_selection();
+}
+
+void DocumentView::contextMenuEvent(QContextMenuEvent* event) {
+  event->accept();
+  if (!layout_) return;
+  if (event->reason() == QContextMenuEvent::Keyboard) {  // 메뉴 키: 지금 선택에 대한 메뉴
+    emit context_menu_requested(event->globalPos(), -1, {});
+    return;
+  }
+  const QPointF pos(event->pos());
+  if (tool_ == AnnotationTool::kSelect && drag_ == Drag::kNone) select_for_context_menu(pos);
+  const auto hit = page_point_at(pos);
+  emit context_menu_requested(event->globalPos(), hit ? hit->first : -1,
+                              hit ? hit->second : onpdf::Point{});
+}
+
 bool DocumentView::viewportEvent(QEvent* event) {
   // 뷰포트를 떠나면(스크롤바 위로 가도) 호버 상태를 지운다 — Leave 는 viewport 에 오고 서브클래스
   // leaveEvent 로 오지 않는다
   if (event->type() == QEvent::Leave && !hovered_target_.isEmpty()) {
     hovered_target_.clear();
     emit link_hovered({});
+  }
+  if (event->type() == QEvent::Leave && hovered_annot_) {  // 지우개 점선 (#330)
+    update_page(hovered_annot_->first);
+    hovered_annot_.reset();
   }
   // 네이티브 제스처(트랙패드 핀치)는 viewport 위젯에 오며, QAbstractScrollArea 는 이를
   // 서브클래스 event() 로 넘기지 않으므로 여기서 받는다

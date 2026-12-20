@@ -236,6 +236,65 @@ Result<engine::ChangeSet> SetAnnotationOpacityCommand::undo(engine::EditableDocu
   return page_change({page_});
 }
 
+// ---------------------------------------------------------------- 서식 (#319)
+
+SetAnnotationStyleCommand::SetAnnotationStyleCommand(int page, std::string id,
+                                                     std::optional<engine::Color> color,
+                                                     std::optional<std::uint8_t> alpha,
+                                                     std::optional<double> border_width)
+    : page_(page),
+      annotation_id_(std::move(id)),
+      color_(color),
+      alpha_(alpha),
+      width_(border_width) {
+  if (color_ && alpha_) color_->a = *alpha_;
+}
+
+SetAnnotationStyleCommand::~SetAnnotationStyleCommand() = default;
+
+Result<engine::ChangeSet> SetAnnotationStyleCommand::execute(engine::EditableDocument& doc) {
+  if (!color_ && !alpha_ && !width_)
+    return make_error(ErrorCode::kInvalidArgument, "nothing to apply");
+  std::string id = annotation_id_;
+  if (width_) {
+    if (!width_command_)
+      width_command_ = std::make_unique<SetAnnotationBorderWidthCommand>(page_, id, *width_);
+    if (auto done = width_command_->execute(doc); !done) return std::unexpected(done.error());
+    id = width_command_->annotation_id();
+  }
+  if (color_) {
+    if (!color_command_)
+      color_command_ = std::make_unique<SetAnnotationColorCommand>(page_, id, *color_);
+    if (auto done = color_command_->execute(doc); !done) {
+      if (width_command_) (void)width_command_->undo(doc);  // 보상: 한 단계로 보이도록
+      return std::unexpected(done.error());
+    }
+  } else if (alpha_) {
+    if (!opacity_command_)
+      opacity_command_ = std::make_unique<SetAnnotationOpacityCommand>(page_, id, *alpha_);
+    if (auto done = opacity_command_->execute(doc); !done) {
+      if (width_command_) (void)width_command_->undo(doc);
+      return std::unexpected(done.error());
+    }
+  }
+  executed_ = true;
+  return page_change({page_});
+}
+
+Result<engine::ChangeSet> SetAnnotationStyleCommand::undo(engine::EditableDocument& doc) {
+  if (!executed_) return make_error(ErrorCode::kInvalidState, "undo before execute");
+  if (color_command_) {
+    if (auto done = color_command_->undo(doc); !done) return std::unexpected(done.error());
+  }
+  if (opacity_command_) {
+    if (auto done = opacity_command_->undo(doc); !done) return std::unexpected(done.error());
+  }
+  if (width_command_) {
+    if (auto done = width_command_->undo(doc); !done) return std::unexpected(done.error());
+  }
+  return page_change({page_});
+}
+
 // ---------------------------------------------------------------- 이동 (#217)
 
 MoveAnnotationCommand::MoveAnnotationCommand(int page, std::string id, Point delta, bool keyboard)

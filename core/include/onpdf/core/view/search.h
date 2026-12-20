@@ -32,6 +32,15 @@ struct SourceRange {
   int count = 0;
 };
 
+// 결과 하나의 문맥 (결과 목록 표시용, #326). UTF-8 한 줄 — 줄바꿈·제어 문자는 공백, 연속 공백은
+// 하나
+struct HitContext {
+  std::string text;     // 앞 ≤ 30 글자 + 일치 + 뒤 ≤ 60 글자 (글자 = 인덱스 글자, 코드 포인트 경계)
+  int match_start = 0;  // text 안 일치 시작 (바이트)
+  int match_size = 0;   // 일치 길이 (바이트)
+  [[nodiscard]] bool operator==(const HitContext&) const = default;
+};
+
 // 쪽 하나의 검색 결과. 쪽 인덱스 전체를 싣지 않고 결과별 하이라이트 사각형만 싣는다
 // (흔한 검색어에 1,000쪽 문서여도 메모리가 결과 수에 비례하도록).
 struct PageSearchResult {
@@ -39,6 +48,7 @@ struct PageSearchResult {
   int char_count = 0;                    // 그 쪽 PDFium 글자 수 (텍스트 없는 문서 판정용)
   std::vector<TextRange> ranges;         // 텍스트 인덱스 기준, 오름차순, 비어 있지 않음
   std::vector<std::vector<Rect>> rects;  // ranges[i] 의 줄 단위 하이라이트 사각형 (쪽 포인트)
+  std::vector<HitContext> contexts;      // ranges[i] 의 문맥 (비어 있을 수 있다 — 옛 실행기·테스트)
 };
 
 struct SearchHit {
@@ -49,6 +59,9 @@ struct SearchHit {
 
 // PDFium 범위 → 인덱스 범위. 줄바꿈 문자만 덮으면 빈 범위
 [[nodiscard]] TextRange map_source_range(const PageTextIndex& index, SourceRange source);
+
+// 결과 범위의 문맥. 범위가 인덱스 밖이면 빈 값
+[[nodiscard]] HitContext make_hit_context(const PageTextIndex& index, TextRange range);
 
 // 앞뒤 공백 제거, NBSP(U+00A0)·전각 공백(U+3000) → 공백. UTF-8
 [[nodiscard]] std::string normalize_query(std::string_view utf8);
@@ -90,9 +103,15 @@ class SearchSession {
   bool next();
   bool previous();
   [[nodiscard]] bool wrapped() const noexcept { return wrapped_; }
+  // 그 쪽의 index 번째 결과를 현재로 (결과 목록에서 고름). 없으면 false
+  bool select(int page, std::size_t index_on_page);
 
   [[nodiscard]] const std::vector<TextRange>* hits_on(int page) const;
   [[nodiscard]] const std::vector<std::vector<Rect>>* rects_on(int page) const;
+  // hits_on 과 같은 순서. 문맥이 없는 결과가 있으면 길이가 더 짧을 수 있다
+  [[nodiscard]] const std::vector<HitContext>* contexts_on(int page) const;
+  // 결과가 있는 쪽 번호 (오름차순) — 목록 모델용
+  [[nodiscard]] std::vector<int> pages_with_hits() const;
   // 현재 결과의 하이라이트 사각형 (없으면 빈 벡터)
   [[nodiscard]] std::vector<Rect> current_rects() const;
   // 현재 결과가 사용자 이동(next/previous) 이 아니라 자동 선택(첫 결과 도착) 으로 정해졌는지

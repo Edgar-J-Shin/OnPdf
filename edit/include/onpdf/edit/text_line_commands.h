@@ -9,10 +9,12 @@
 #include "onpdf/core/engine/text_line.h"
 #include "onpdf/edit/command.h"
 #include "onpdf/edit/font_face.h"
+#include "onpdf/edit/text_box_commands.h"  // TextRestyle
 
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace onpdf::edit {
@@ -31,6 +33,8 @@ class ReplaceTextLineCommand final : public Command {
                          std::optional<double> size, std::optional<engine::Color> color,
                          std::shared_ptr<const FontFace> fallback_face,
                          std::vector<std::shared_ptr<const FontFace>> run_faces);
+  // 새 글꼴 (#331): 원본 글꼴이 그릴 수 있어도 모든 구간을 이 글꼴로. 실행 전에 부른다
+  void set_new_face(std::shared_ptr<const FontFace> face) { new_face_ = std::move(face); }
   // 글이 바뀌면 "replace_line", 서식만이면 "format_line" (#69)
   [[nodiscard]] std::string_view id() const noexcept override {
     return utf8_ ? "replace_line" : "format_line";
@@ -43,6 +47,10 @@ class ReplaceTextLineCommand final : public Command {
   bool merge_with(const Command& next) override;
   [[nodiscard]] bool used_fallback() const noexcept { return used_fallback_; }
   [[nodiscard]] std::string fallback_family() const;  // 안내용 (#73). 구간 수정은 쓴 글꼴들
+  // 원래 글꼴에 없어 대체한 글자 (#334 글꼴 대체 카드, UTF-8). 글꼴을 골랐으면 쓰지 않는다
+  [[nodiscard]] const std::string& missing_text() const noexcept { return missing_text_; }
+  // 사용자가 고른 글꼴이다 — 대체가 아니다 (#331)
+  [[nodiscard]] bool font_chosen() const noexcept { return new_face_ != nullptr; }
   [[nodiscard]] int run_count() const noexcept { return run_count_; }  // 넣은 구간 수 (#239)
   [[nodiscard]] const std::string& box() const noexcept { return box_; }
   [[nodiscard]] const std::vector<std::string>& ids() const noexcept { return ids_; }
@@ -59,11 +67,13 @@ class ReplaceTextLineCommand final : public Command {
   std::optional<engine::Color> color_;
   std::shared_ptr<const FontFace> face_;
   std::vector<std::shared_ptr<const FontFace>> run_faces_;
+  std::shared_ptr<const FontFace> new_face_;
   std::vector<int> fallback_runs_;  // 대체 글꼴로 넣은 구간 (#239)
   int run_count_ = 0;
   engine::DocumentStateId before_ = 0;
   bool executed_ = false;
   bool used_fallback_ = false;
+  std::string missing_text_;  // (#334)
   std::string box_;
   std::vector<std::string> ids_;
   std::string previous_utf8_;  // OnPdf 상자 경로: 취소는 이전 글·크기·색으로 다시 교체
@@ -81,7 +91,8 @@ class ReplaceParagraphCommand final : public Command {
                           std::optional<double> size, std::optional<engine::Color> color,
                           std::shared_ptr<const FontFace> fallback_face,
                           std::vector<std::shared_ptr<const FontFace>> run_faces,
-                          bool allow_overlap = false, bool push_below = false);
+                          bool allow_overlap = false, bool push_below = false,
+                          TextRestyle restyle = {});
   [[nodiscard]] std::string_view id() const noexcept override {
     return utf8_ ? "edit_paragraph" : "format_paragraph";
   }
@@ -91,6 +102,10 @@ class ReplaceParagraphCommand final : public Command {
   bool merge_with(const Command& next) override;
   [[nodiscard]] bool used_fallback() const noexcept { return used_fallback_; }
   [[nodiscard]] std::string fallback_family() const;
+  [[nodiscard]] bool font_chosen() const noexcept { return restyle_.face != nullptr; }  // (#331)
+  [[nodiscard]] const std::string& missing_text() const noexcept {
+    return missing_text_;
+  }  // (#334)
   [[nodiscard]] const std::string& box() const noexcept { return box_; }
   [[nodiscard]] int page() const noexcept { return page_; }
   [[nodiscard]] int line_count() const noexcept { return line_count_; }
@@ -103,11 +118,13 @@ class ReplaceParagraphCommand final : public Command {
   std::optional<engine::Color> color_;
   std::shared_ptr<const FontFace> face_;
   std::vector<std::shared_ptr<const FontFace>> run_faces_;
+  TextRestyle restyle_;
   bool allow_overlap_ = false;
   bool push_below_ = false;
   engine::DocumentStateId before_ = 0;
   bool executed_ = false;
   bool used_fallback_ = false;
+  std::string missing_text_;  // (#334)
   std::vector<int> fallback_runs_;
   std::string box_;
   int line_count_ = 0;

@@ -46,6 +46,7 @@ class SettingsDialog : public QDialog {
   QLineEdit* author_ = nullptr;
   QSpinBox* cache_mb_ = nullptr;
   QCheckBox* hazard_notice_ = nullptr;
+  QCheckBox* repair_notice_ = nullptr;  // 손상 문서 복구 저장 안내 (#281)
   QSpinBox* stall_seconds_ = nullptr;
   QCheckBox* crash_notice_ = nullptr;
   QCheckBox* render_process_ = nullptr;

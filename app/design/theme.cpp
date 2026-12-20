@@ -6,7 +6,11 @@
 #include <QGuiApplication>
 #include <QPalette>
 #include <QStyleHints>
+#include <QWidget>
 #include <QtGlobal>
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+#include <QAccessibilityHints>
+#endif
 
 namespace onpdf::app::design {
 
@@ -41,9 +45,40 @@ Rgba document_accent(Rgba accent) {
   return c;
 }
 
+// 고대비 모드(Windows 고대비·macOS "대비 증가")면 앱 팔레트의 시스템 색. Qt 6.10 미만은 모른다
+std::optional<SystemColors> system_high_contrast() {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+  if (QGuiApplication::instance() == nullptr) return std::nullopt;
+  const QAccessibilityHints* hints = QGuiApplication::styleHints()->accessibility();
+  if (hints == nullptr || hints->contrastPreference() != Qt::ContrastPreference::HighContrast)
+    return std::nullopt;
+  const QPalette pal = QGuiApplication::palette();
+  const auto get = [&pal](QPalette::ColorGroup g, QPalette::ColorRole r) {
+    return from_qcolor(pal.color(g, r)).with_alpha(255);
+  };
+  return SystemColors{.window = get(QPalette::Active, QPalette::Window),
+                      .window_text = get(QPalette::Active, QPalette::WindowText),
+                      .highlight = get(QPalette::Active, QPalette::Highlight),
+                      .highlighted_text = get(QPalette::Active, QPalette::HighlightedText),
+                      .mid = get(QPalette::Active, QPalette::WindowText),
+                      .disabled_text = get(QPalette::Disabled, QPalette::WindowText)};
+#else
+  return std::nullopt;
+#endif
+}
+
+bool same_colors(const std::optional<SystemColors>& a, const std::optional<SystemColors>& b) {
+  if (a.has_value() != b.has_value()) return false;
+  if (!a) return true;
+  return a->window == b->window && a->window_text == b->window_text &&
+         a->highlight == b->highlight && a->highlighted_text == b->highlighted_text &&
+         a->mid == b->mid && a->disabled_text == b->disabled_text;
+}
+
 }  // namespace
 
-Theme make_theme(Platform platform, Scheme scheme, std::optional<Rgba> accent) {
+Theme make_theme(Platform platform, Scheme scheme, std::optional<Rgba> accent,
+                 std::optional<SystemColors> high_contrast) {
   Rgba a = accent.value_or(default_accent(platform, scheme)).with_alpha(255);
   if (!usable_accent(a, scheme)) a = default_accent(platform, scheme);
   return {.platform = platform,
@@ -52,7 +87,11 @@ Theme make_theme(Platform platform, Scheme scheme, std::optional<Rgba> accent) {
           .elevation = elevation(platform, scheme),
           .metrics = metrics(platform),
           .motion = motion(platform),
-          .type = type_ramp(platform)};
+          .type = type_ramp(platform),
+          .shell = high_contrast ? shell_roles_from_palette(*high_contrast) : shell_roles(scheme),
+          .shell_metrics = ShellMetrics{},
+          .shell_type = ShellType{},
+          .high_contrast = high_contrast.has_value()};
 }
 
 Scheme current_scheme() {
@@ -76,11 +115,15 @@ const Theme& current() {
   static Scheme cached_scheme = Scheme::kLight;
   static std::optional<Rgba> cached_accent;
   const Scheme scheme = current_scheme();
+  static std::optional<SystemColors> cached_contrast;
   const std::optional<Rgba> accent = system_accent();
-  if (!cached || cached_scheme != scheme || cached_accent != accent) {
-    cached = make_theme(host_platform(), scheme, accent);
+  const std::optional<SystemColors> contrast = system_high_contrast();
+  if (!cached || cached_scheme != scheme || cached_accent != accent ||
+      !same_colors(cached_contrast, contrast)) {
+    cached = make_theme(host_platform(), scheme, accent, contrast);
     cached_scheme = scheme;
     cached_accent = accent;
+    cached_contrast = contrast;
   }
   return *cached;
 }
@@ -123,10 +166,28 @@ void install(QApplication& app) {
     }
   }
   // macOS: 시스템 글꼴(.AppleSystemUIFont)이 이미 기본이고 한글 대체도 시스템이 고른다
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+  // 고대비 전환 (#323): current() 는 부를 때마다 다시 판단하므로 셸 위젯을 다시 그리게만 한다
+  if (const QAccessibilityHints* hints = QGuiApplication::styleHints()->accessibility()) {
+    QObject::connect(hints, &QAccessibilityHints::contrastPreferenceChanged, &app, [] {
+      for (QWidget* w : QApplication::allWidgets()) w->update();
+    });
+  }
+#endif
 }
 
 QFont font(TextRole role, const QFont& base) {
   const TypeStep& step = current().type.at(role);
+  QFont f = base;
+  if (base.pointSizeF() > 0)
+    f.setPointSizeF(base.pointSizeF() * step.scale);
+  else if (base.pixelSize() > 0)
+    f.setPixelSize(std::max(1, static_cast<int>(base.pixelSize() * step.scale + 0.5)));
+  f.setWeight(static_cast<QFont::Weight>(step.weight));
+  return f;
+}
+
+QFont shell_font(ShellTypeStep step, const QFont& base) {
   QFont f = base;
   if (base.pointSizeF() > 0)
     f.setPointSizeF(base.pointSizeF() * step.scale);

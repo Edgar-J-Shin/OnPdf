@@ -2,6 +2,50 @@
 <!DOCTYPE TS>
 <TS version="2.1" language="en" sourcelanguage="en">
 <context>
+    <name>onpdf::app::AnnotationCards</name>
+    <message numerus="yes">
+        <source>%n annotation(s)</source>
+        <translation>
+            <numerusform>%n annotation</numerusform>
+            <numerusform>%n annotations</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::AnnotationPanel</name>
+    <message numerus="yes">
+        <source>%n annotation(s)</source>
+        <translation>
+            <numerusform>%n annotation</numerusform>
+            <numerusform>%n annotations</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::CompareDialog</name>
+    <message numerus="yes">
+        <source>%n page(s) changed</source>
+        <translation>
+            <numerusform>%n page changed</numerusform>
+            <numerusform>%n pages changed</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n change(s) on this page: %1</source>
+        <translation>
+            <numerusform>%n change on this page: %1</numerusform>
+            <numerusform>%n changes on this page: %1</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n change(s)</source>
+        <translation>
+            <numerusform>%n change</numerusform>
+            <numerusform>%n changes</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
     <name>onpdf::app::MainWindow</name>
     <message numerus="yes">
         <source>%n line(s)</source>
@@ -22,6 +66,13 @@
         <translation>
             <numerusform>%n file with the same name will be overwritten. Continue?</numerusform>
             <numerusform>%n files with the same name will be overwritten. Continue?</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Saved a clean copy. %n issue(s) in the original were repaired.</source>
+        <translation>
+            <numerusform>Saved a clean copy. %n issue in the original was repaired.</numerusform>
+            <numerusform>Saved a clean copy. %n issues in the original were repaired.</numerusform>
         </translation>
     </message>
     <message numerus="yes">
@@ -149,6 +200,103 @@ Other pages, search, editing and saving work as usual.</numerusform>
 Other pages, search, editing and saving work as usual.</numerusform>
         </translation>
     </message>
+    <message numerus="yes">
+        <source>This document has structural damage that was repaired while opening (%n issue(s)). Other programs may fail to open it.
+Save a repaired copy? The original file is not changed.</source>
+        <translation>
+            <numerusform>This document has structural damage that was repaired while opening (%n issue). Other programs may fail to open it.
+Save a repaired copy? The original file is not changed.</numerusform>
+            <numerusform>This document has structural damage that was repaired while opening (%n issues). Other programs may fail to open it.
+Save a repaired copy? The original file is not changed.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n unsaved change(s)</source>
+        <translation>
+            <numerusform>%n unsaved change</numerusform>
+            <numerusform>%n unsaved changes</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n step(s) undone</source>
+        <translation>
+            <numerusform>%n step undone</numerusform>
+            <numerusform>%n steps undone</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n step(s) redone</source>
+        <translation>
+            <numerusform>%n step redone</numerusform>
+            <numerusform>%n steps redone</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Font substituted: %n character(s)</source>
+        <translation>
+            <numerusform>Font substituted: %n character</numerusform>
+            <numerusform>Font substituted: %n characters</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Deleted %n page(s)</source>
+        <translation>
+            <numerusform>Deleted %n page</numerusform>
+            <numerusform>Deleted %n pages</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Duplicated %n page(s)</source>
+        <translation>
+            <numerusform>Duplicated %n page</numerusform>
+            <numerusform>Duplicated %n pages</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Drop at most %n image(s) at a time</source>
+        <translation>
+            <numerusform>Drop at most %n image at a time</numerusform>
+            <numerusform>Drop at most %n images at a time</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Inserted %n image(s) as pages</source>
+        <translation>
+            <numerusform>Inserted %n image as a page</numerusform>
+            <numerusform>Inserted %n images as pages</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>A new PDF can have 1 to %n page(s)</source>
+        <translation>
+            <numerusform>A new PDF can have 1 to %n page</numerusform>
+            <numerusform>A new PDF can have 1 to %n pages</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Saved %n page(s) to %1.</source>
+        <translation>
+            <numerusform>Saved %n page to %1.</numerusform>
+            <numerusform>Saved %n pages to %1.</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::NewDocumentDialog</name>
+    <message numerus="yes">
+        <source>%n file(s) are not images and were left out.</source>
+        <translation>
+            <numerusform>%n file is not an image and was left out.</numerusform>
+            <numerusform>%n files are not images and were left out.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Use at most %n image(s).</source>
+        <translation>
+            <numerusform>Use at most %n image.</numerusform>
+            <numerusform>Use at most %n images.</numerusform>
+        </translation>
+    </message>
 </context>
 <context>
     <name>onpdf::app::OutlinePanel</name>
@@ -161,12 +309,63 @@ Other pages, search, editing and saving work as usual.</numerusform>
     </message>
 </context>
 <context>
+    <name>onpdf::app::PageOrganizer</name>
+    <message numerus="yes">
+        <source>%n page(s) selected. Drag to reorder or use the tools above to process them at once.</source>
+        <translation>
+            <numerusform>%n page selected. Drag to reorder or use the tools above to process them at once.</numerusform>
+            <numerusform>%n pages selected. Drag to reorder or use the tools above to process them at once.</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
     <name>onpdf::app::PrintPreviewDialog</name>
     <message numerus="yes">
         <source>%n sheet(s)</source>
         <translation>
             <numerusform>%n sheet</numerusform>
             <numerusform>%n sheets</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::PropertiesPanel</name>
+    <message numerus="yes">
+        <source>%n min ago</source>
+        <translation>
+            <numerusform>%n min ago</numerusform>
+            <numerusform>%n min ago</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n hour(s) ago</source>
+        <translation>
+            <numerusform>%n hour ago</numerusform>
+            <numerusform>%n hours ago</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n signature(s)</source>
+        <translation>
+            <numerusform>%n signature</numerusform>
+            <numerusform>%n signatures</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%1: %n character(s) not in the font embedded in the document, so %2 was used instead. They may look slightly different.</source>
+        <translation>
+            <numerusform>%1: this character is not in the font embedded in the document, so %2 was used instead. It may look slightly different.</numerusform>
+            <numerusform>%1: these %n characters are not in the font embedded in the document, so %2 was used instead. They may look slightly different.</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::RecentModel</name>
+    <message numerus="yes">
+        <source>%n page(s)</source>
+        <translation>
+            <numerusform>%n page</numerusform>
+            <numerusform>%n pages</numerusform>
         </translation>
     </message>
 </context>
@@ -212,6 +411,54 @@ Other pages, search, editing and saving work as usual.</numerusform>
         <translation>
             <numerusform>%n image extends beyond the marks and will be removed entirely</numerusform>
             <numerusform>%n images extend beyond the marks and will be removed entirely</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::StatusStrip</name>
+    <message numerus="yes">
+        <source>%n page(s)</source>
+        <translation>
+            <numerusform>%n page</numerusform>
+            <numerusform>%n pages</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n selected</source>
+        <translation>
+            <numerusform>%n selected</numerusform>
+            <numerusform>%n selected</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::ThumbnailPanel</name>
+    <message numerus="yes">
+        <source>%n page(s) → before p.1</source>
+        <translation>
+            <numerusform>%n page → before p.1</numerusform>
+            <numerusform>%n pages → before p.1</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n page(s) → after p.%1</source>
+        <translation>
+            <numerusform>%n page → after p.%1</numerusform>
+            <numerusform>%n pages → after p.%1</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n image(s) → before p.1</source>
+        <translation>
+            <numerusform>%n image → before p.1</numerusform>
+            <numerusform>%n images → before p.1</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n image(s) → after p.%1</source>
+        <translation>
+            <numerusform>%n image → after p.%1</numerusform>
+            <numerusform>%n images → after p.%1</numerusform>
         </translation>
     </message>
 </context>

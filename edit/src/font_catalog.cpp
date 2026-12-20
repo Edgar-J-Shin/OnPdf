@@ -62,6 +62,7 @@ void scan_file(const std::filesystem::path& p, unsigned min_glyphs, std::vector<
     e.family = name_of(face.get(), HB_OT_NAME_ID_FONT_FAMILY);
     if (e.family.empty() || e.family.front() == '.') continue;  // macOS 숨김 글꼴
     e.style = name_of(face.get(), HB_OT_NAME_ID_FONT_SUBFAMILY);
+    e.postscript = name_of(face.get(), HB_OT_NAME_ID_POSTSCRIPT_NAME);
     for (const hb_tag_t tag : {HB_TAG('C', 'F', 'F', ' '), HB_TAG('C', 'F', 'F', '2')}) {
       Blob table(hb_face_reference_table(face.get(), tag));
       if (table && hb_blob_get_length(table.get()) > 0) e.cff = true;
@@ -177,6 +178,15 @@ FontStyle FontCatalog::style_of(const FontEntry& entry) {
   return out;
 }
 
+std::vector<std::string> FontCatalog::families(bool allow_cff) const {
+  std::vector<std::string> out;
+  for (const FontEntry& e : entries_)
+    if (!e.family.empty() && (allow_cff || !e.cff)) out.push_back(e.family);
+  std::sort(out.begin(), out.end());
+  out.erase(std::unique(out.begin(), out.end()), out.end());
+  return out;
+}
+
 std::vector<const FontEntry*> FontCatalog::match(std::string_view base_font_name, bool allow_cff,
                                                  FontStyle want) const {
   std::vector<const FontEntry*> out = match(base_font_name, allow_cff);
@@ -196,6 +206,14 @@ std::vector<const FontEntry*> FontCatalog::match(std::string_view base_font_name
       }
     }
   }
+  // "TimesNewRomanPS-BoldMT" 처럼 패밀리 이름과 모양이 다른 PostScript 이름 (#331)
+  const auto exact = [&](const FontEntry& e) {
+    return !e.postscript.empty() && e.postscript == base_font_name;
+  };
+  for (const auto& e : entries_) {
+    if (exact(e) && (allow_cff || !e.cff) && std::find(out.begin(), out.end(), &e) == out.end())
+      out.push_back(&e);
+  }
   const auto distance = [&](const FontEntry& e) {
     const FontStyle style = style_of(e);
     return std::abs(style.weight - want.weight) + (style.italic != want.italic ? 150 : 0);
@@ -203,6 +221,7 @@ std::vector<const FontEntry*> FontCatalog::match(std::string_view base_font_name
   std::stable_sort(out.begin(), out.end(), [&](const FontEntry* a, const FontEntry* b) {
     const int da = distance(*a), db = distance(*b);
     if (da != db) return da < db;
+    if (exact(*a) != exact(*b)) return exact(*a);
     return better(*a, *b);
   });
   return out;

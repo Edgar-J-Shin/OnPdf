@@ -31,13 +31,19 @@ onpdf_add_test(onpdf_unit_tests
   unit/text_selection_test.cpp
   unit/text_page_test.cpp
   unit/search_test.cpp
+  unit/compare_test.cpp
   unit/outline_test.cpp
   unit/print_layout_test.cpp
   unit/undo_stack_test.cpp
+  unit/change_merge_test.cpp
+  unit/image_pages_test.cpp
+  unit/new_document_test.cpp
   unit/rotate_page_test.cpp
   unit/page_ops_test.cpp
   unit/delete_pages_test.cpp
+  unit/duplicate_pages_test.cpp
   unit/move_pages_test.cpp
+  unit/insert_blank_pages_test.cpp
   unit/insert_pages_test.cpp
   unit/annotation_test.cpp
   unit/annotation_commands_test.cpp
@@ -138,23 +144,42 @@ if(ONPDF_BUILD_APP)
     app/document_session_test.cpp
     app/document_view_test.cpp
     app/search_test.cpp
+    app/command_match_test.cpp
+    app/command_palette_test.cpp
+    app/context_menu_test.cpp
+    app/view_control_bar_test.cpp
+    app/selection_layout_test.cpp
+    app/start_page_test.cpp
     app/sidebar_test.cpp
     app/print_test.cpp
     app/print_preview_test.cpp
     app/edit_test.cpp
     app/annotation_test.cpp
     app/merge_split_test.cpp
+    app/compare_test.cpp
+    app/repair_test.cpp
     app/document_security_test.cpp
     app/password_prep_test.cpp
     app/text_tool_test.cpp
     app/text_line_tool_test.cpp
     app/image_tool_test.cpp
+    app/object_actions_test.cpp
+    app/right_panel_test.cpp
+    app/undo_history_test.cpp
+    app/image_pages_test.cpp
+    app/new_document_test.cpp
+    app/inline_editor_test.cpp
+  app/page_tab_test.cpp
+  app/recent_documents_test.cpp
     app/form_tool_test.cpp
     app/stall_test.cpp
     app/settings_test.cpp
     app/crash_report_test.cpp
     app/render_process_test.cpp
     app/design_test.cpp
+    app/top_bar_test.cpp
+    app/side_panel_test.cpp
+    app/status_strip_test.cpp
     app/redaction_tool_test.cpp
     app/outline_edit_test.cpp
     app/page_decorations_test.cpp
@@ -255,4 +280,12 @@ if(ONPDF_BUILD_SPIKES)
   target_link_libraries(onpdf_spike_image_watermark PRIVATE pdfium)
   onpdf_set_warnings(onpdf_spike_image_watermark)
   onpdf_set_runtime_rpath(onpdf_spike_image_watermark)
+  # Spike (#340): 문서 위 텍스트 편집기 오버레이 — Qt 줄바꿈·글리프 판정 비용·한글 조합
+  if(ONPDF_BUILD_APP)
+    find_package(Qt6 REQUIRED COMPONENTS Widgets)
+    add_executable(onpdf_spike_inplace_editor spike/inplace_editor_spike.cpp)
+    target_link_libraries(onpdf_spike_inplace_editor PRIVATE onpdf::core onpdf::edit Qt6::Widgets)
+    onpdf_set_warnings(onpdf_spike_inplace_editor)
+    onpdf_set_runtime_rpath(onpdf_spike_inplace_editor)
+  endif()
 endif()

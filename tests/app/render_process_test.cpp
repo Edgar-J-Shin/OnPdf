@@ -12,6 +12,7 @@
 #include "document_view.h"
 #include "main_window.h"
 #include "settings.h"
+#include "side_panel.h"
 #include "thumbnail_panel.h"
 #include "ui_dispatcher.h"
 #include <QAction>
@@ -115,6 +116,7 @@ TEST_F(RenderProcessAppTest, TilesComeFromChildWhenEnabled) {
               std::string::npos);
   // 썸네일도 자식에서
   ThumbnailPanel* thumbs = w.thumbnail_panel();
+  if (!w.sidebar()->isVisible()) w.sidebar_action()->trigger();  // 보기 탭은 접혀 시작한다 (#326)
   w.sidebar()->setCurrentWidget(thumbs);
   thumbs->request_visible_now();
   EXPECT_TRUE(spin_until([&] { return !thumbs->thumbnail(0).isNull(); }));

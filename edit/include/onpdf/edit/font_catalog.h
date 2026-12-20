@@ -25,7 +25,8 @@ struct FontEntry {
   bool cff = false;         // CFF/CFF2 외곽선 (저장 후처리가 필요 — 증분 저장에서는 후보 제외)
   bool hangul = false;      // '한'·'글' 둘 다 cmap 에 있다
   unsigned glyph_count = 0;
-  int weight = 400;  // OS/2 usWeightClass (스타일 축이 있으면 기본값)
+  int weight = 400;             // OS/2 usWeightClass (스타일 축이 있으면 기본값)
+  std::string postscript = {};  // name ID 6 (#331): 우리가 넣은 글꼴을 이름으로 되찾는다
 };
 
 class FontCatalog {
@@ -43,6 +44,9 @@ class FontCatalog {
   [[nodiscard]] const std::vector<FontEntry>& entries() const noexcept { return entries_; }
   [[nodiscard]] bool empty() const noexcept { return entries_.empty(); }
 
+  // 글꼴 고르기 목록 (#331): 패밀리 이름(중복 없이, 이름순). allow_cff 가 false 면 CFF 만 있는
+  // 패밀리는 뺀다
+  [[nodiscard]] std::vector<std::string> families(bool allow_cff) const;
   // base_font_name(서브셋 태그가 제거된 BaseFont, 예 "Helvetica", "Arial,Bold", "ArialMT")과 정규화
   // 이름이 같은 항목. Regular/400 우선, 그다음 glyf 우선, 그다음 면 번호. allow_cff 가 false 면 CFF
   // 제외
@@ -51,7 +55,8 @@ class FontCatalog {
   // 스타일을 아는 매칭 (#239): 이름이 같은 항목(없으면 Base14 별칭 — Helvetica→Arial·Liberation
   // Sans·Nimbus Sans, Times→Times New Roman·Liberation Serif·Nimbus Roman, Courier→Courier New·
   // Liberation Mono·Nimbus Mono) 가운데 굵기 차이 + 기울임 불일치(150)가 작은 순, 그다음 glyf·경로.
-  // want 가 {400, false} 면 Regular 가 먼저다 (match 와 첫 후보가 같다)
+  // want 가 {400, false} 면 Regular 가 먼저다 (match 와 첫 후보가 같다). PostScript 이름이 똑같은
+  // 항목은 패밀리 이름으로 찾지 못해도 넣고, 스타일이 같으면 맨 앞에 둔다 (#331)
   [[nodiscard]] std::vector<const FontEntry*> match(std::string_view base_font_name, bool allow_cff,
                                                     FontStyle want) const;
   // 항목의 굵기·기울임 (usWeightClass 가 400 이고 스타일 이름이 굵기를 말하면 이름 쪽)

@@ -6,6 +6,9 @@
 #include "onpdf/core/image/png_io.h"
 
 #include "../test_support.h"
+#include <algorithm>
+#include <array>
+#include <cstdio>
 #include <fstream>
 #include <gtest/gtest.h>
 #include <iterator>
@@ -327,6 +330,350 @@ TEST(PageObjects, ResizeKeepsForeignFlipAndUndoRestoresRender) {
   for (std::size_t k = 0; k < before->pixels.size(); ++k)
     diff += before->pixels[k] != restored->pixels[k];
   EXPECT_EQ(diff, 0) << "이전 사각형으로 되돌리면 원래 렌더";
+}
+
+// ---------------------------------------------------------------- 회전·교체·순서·추출 (#331)
+
+ImagePixels solid(int w, int h, std::uint8_t b, std::uint8_t g, std::uint8_t r) {
+  ImagePixels p;
+  p.width = w;
+  p.height = h;
+  for (int i = 0; i < w * h; ++i) p.bgra.insert(p.bgra.end(), {b, g, r, 255});
+  return p;
+}
+
+std::vector<std::uint8_t> pixels_of(const PdfiumDocument& doc, int page = 0) {
+  RenderOptions o;
+  o.scale = 1.0f;
+  auto bmp = doc.render_page(page, o);
+  EXPECT_TRUE(bmp);
+  return bmp ? bmp->pixels : std::vector<std::uint8_t>{};
+}
+
+std::string content_of(const PdfiumDocument& doc, int page) {
+  auto bytes = doc.save_to_memory();
+  EXPECT_TRUE(bytes);
+  auto text = QpdfTools::page_content(*bytes, "", page);
+  EXPECT_TRUE(text);
+  return text.value_or("");
+}
+
+const PageObjectInfo* find_info(const std::vector<PageObjectInfo>& v, const std::string& id) {
+  for (const auto& o : v)
+    if (o.id == id) return &o;
+  return nullptr;
+}
+
+std::array<int, 3> pixel(const Bitmap& b, double x, double y) {
+  const std::uint8_t* p = b.row(static_cast<int>(y)) + static_cast<int>(x) * 4;
+  return {p[2], p[1], p[0]};
+}
+
+// 쪽마다·회전마다: 왼쪽 절반이 빨강인 그림을 시계 방향으로 돌리면 빨강이 위로 온다
+TEST(PageObjects, RotateIsClockwiseOnAnyPageRotation) {
+  for (int rotation = 0; rotation < 4; ++rotation) {
+    auto doc = PdfiumDocument::open(testdata("empty-page.pdf"));
+    ASSERT_TRUE(doc);
+    ASSERT_TRUE(doc->set_page_rotation(0, rotation));
+    ImageSpec spec;
+    auto p = solid(40, 20, 255, 0, 0);  // 파랑
+    for (int y = 0; y < 20; ++y)
+      for (int x = 0; x < 20; ++x) {
+        p.bgra[static_cast<std::size_t>((y * 40 + x) * 4)] = 0;
+        p.bgra[static_cast<std::size_t>((y * 40 + x) * 4 + 2)] = 255;  // 왼쪽 빨강
+      }
+    spec.source = p;
+    spec.rect = {100, 100, 80, 40};
+    auto id = doc->add_image_object(0, spec);
+    ASSERT_TRUE(id);
+    const auto before = pixels_of(*doc);
+    ASSERT_TRUE(doc->rotate_object(0, *id, 1, {10, 5}));
+    auto objects = doc->page_objects(0);
+    ASSERT_TRUE(objects);
+    const Rect box = find_info(*objects, *id)->bbox;
+    EXPECT_NEAR(box.x, 130, 0.01);
+    EXPECT_NEAR(box.y, 85, 0.01);
+    EXPECT_NEAR(box.w, 40, 0.01);
+    EXPECT_NEAR(box.h, 80, 0.01);
+    RenderOptions o;
+    auto bmp = doc->render_page(0, o);
+    ASSERT_TRUE(bmp);
+    EXPECT_GT(pixel(*bmp, 150, 95)[0], 200) << "위가 빨강, rotation " << rotation;
+    EXPECT_GT(pixel(*bmp, 150, 155)[2], 200) << "아래가 파랑";
+    ASSERT_TRUE(doc->rotate_object(0, *id, -1, {-10, -5}));
+    // 처음 자리의 float 오차(50.000004) 때문에 가장자리 한 줄은 달라질 수 있다
+    const auto after = pixels_of(*doc);
+    ASSERT_EQ(after.size(), before.size());
+    std::size_t differing = 0;
+    for (std::size_t i = 0; i < after.size(); i += 4)
+      if (!std::equal(after.begin() + static_cast<std::ptrdiff_t>(i),
+                      after.begin() + static_cast<std::ptrdiff_t>(i + 4),
+                      before.begin() + static_cast<std::ptrdiff_t>(i)))
+        ++differing;
+    EXPECT_LE(differing, 160u);
+    EXPECT_FALSE(doc->rotate_object(0, "#obj0", 1, {}));
+  }
+}
+
+TEST(PageObjects, ReplaceImageKeepsFrameOrderAndOriginalContent) {
+  auto doc = PdfiumDocument::open(testdata("image-order.pdf"));
+  ASSERT_TRUE(doc);
+  ImageSpec spec;
+  spec.source = solid(40, 40, 0, 0, 255);
+  spec.rect = {100, 100, 80, 80};
+  auto id = doc->add_image_object(0, spec);
+  ASSERT_TRUE(id);
+  spec.rect = {140, 140, 80, 80};
+  spec.source = solid(4, 4, 0, 255, 0);
+  auto above = doc->add_image_object(0, spec);
+  ASSERT_TRUE(above);
+  const std::string original = content_of(*doc, 0).substr(0, 80);
+  ASSERT_TRUE(doc->rotate_object(0, *id, 1, {}));
+  const auto before = pixels_of(*doc);
+
+  auto token = doc->replace_image_object(0, *id, test_jpeg());  // 80×60 → 정사각 틀에 비율 유지
+  ASSERT_TRUE(token) << token.error().message;
+  auto objects = doc->page_objects(0);
+  ASSERT_TRUE(objects);
+  const PageObjectInfo* now = find_info(*objects, *id);
+  ASSERT_NE(now, nullptr);
+  EXPECT_EQ(now->filter, "DCTDecode");
+  EXPECT_NEAR(now->bbox.w, 60, 0.05) << "돌린 채로 (높이가 긴 쪽)";
+  EXPECT_NEAR(now->bbox.h, 80, 0.05);
+  EXPECT_NEAR(now->bbox.x, 110, 0.05) << "틀 가운데";
+  EXPECT_LT(now->index, find_info(*objects, *above)->index) << "순서 유지";
+  EXPECT_EQ(content_of(*doc, 0).substr(0, 80), original) << "원본 스트림은 다시 쓰지 않는다";
+  EXPECT_NE(pixels_of(*doc), before);
+  ASSERT_TRUE(doc->restore_document_state(*token));
+  doc->drop_document_state(*token);
+  EXPECT_EQ(pixels_of(*doc), before);
+
+  JpegBytes broken;
+  broken.bytes = {1, 2, 3, 4, 5};
+  EXPECT_FALSE(doc->replace_image_object(0, *id, broken));
+  EXPECT_EQ(pixels_of(*doc), before) << "실패하면 그대로";
+}
+
+// 맨 뒤로 → 저장·다시 열기에도 순서가 남고, 원본 콘텐츠 바이트와 이미지 밖 픽셀은 그대로다
+TEST(PageObjects, SendToBackKeepsEverythingElse) {
+  struct Case {
+    const char* file;
+    int page;
+    const char* keep;  // 원본 콘텐츠 조각
+  };
+  for (const Case& c :
+       {Case{"simple.pdf", 0, nullptr}, Case{"text-lines-kern.pdf", 0, nullptr},
+        Case{"text-lines-split.pdf", 0, nullptr}, Case{"redact-shared.pdf", 0, nullptr},
+        Case{"image-order.pdf", 0, nullptr}}) {
+    SCOPED_TRACE(c.file);
+    auto doc = PdfiumDocument::open(testdata(c.file));
+    ASSERT_TRUE(doc);
+    const std::string original = content_of(*doc, c.page);
+    const auto page_count_before = doc->page_count();
+    const auto other = page_count_before > 1 ? pixels_of(*doc, 1) : std::vector<std::uint8_t>{};
+    ImageSpec spec;
+    spec.source = solid(8, 8, 0, 200, 255);
+    spec.rect = {60, 60, 400, 300};
+    auto id = doc->add_image_object(c.page, spec);
+    ASSERT_TRUE(id);
+    const auto on_top = pixels_of(*doc, c.page);
+    auto result = doc->reorder_object(c.page, *id, ObjectOrder::kToBack);
+    ASSERT_TRUE(result) << result.error().message;
+    EXPECT_FALSE(result->hidden);
+    const auto behind = pixels_of(*doc, c.page);
+    EXPECT_NE(behind, on_top) << "글·도형이 이미지 위로";
+    auto objects = doc->page_objects(c.page);
+    ASSERT_TRUE(objects);
+    EXPECT_EQ(find_info(*objects, *id)->index, 0);
+    EXPECT_NEAR(find_info(*objects, *id)->bbox.x, 60, 0.05);
+    EXPECT_NEAR(find_info(*objects, *id)->bbox.h, 300, 0.05);
+    EXPECT_NE(content_of(*doc, c.page).find(original), std::string::npos) << "원본 바이트 그대로";
+    if (!other.empty()) EXPECT_EQ(pixels_of(*doc, 1), other) << "다른 쪽";
+
+    // 저장 → 다시 열기
+    auto bytes = doc->save_to_memory();
+    ASSERT_TRUE(bytes);
+    auto again = PdfiumDocument::open_from_memory(*bytes);
+    ASSERT_TRUE(again);
+    EXPECT_EQ(pixels_of(*again, c.page), behind);
+
+    // 뒤에 깔린 이미지의 이동·삭제·취소는 원본을 다시 쓰지 않는다
+    ASSERT_TRUE(again->move_page_objects(c.page, {*id}, {12, 0}));
+    ASSERT_TRUE(again->move_page_objects(c.page, {*id}, {-12, 0}));
+    EXPECT_EQ(pixels_of(*again, c.page), behind);
+    auto detached = again->detach_objects(c.page, {*id});
+    ASSERT_TRUE(detached) << detached.error().message;
+    EXPECT_NE(content_of(*again, c.page).find(original), std::string::npos);
+    ASSERT_TRUE(again->reattach_objects(*detached));
+    EXPECT_NE(content_of(*again, c.page).find(original), std::string::npos);
+    EXPECT_EQ(pixels_of(*again, c.page), behind);
+
+    // 교체도 뒤에 남는다. 맨 앞으로는 처음 모습
+    auto token = again->replace_image_object(c.page, *id, solid(8, 6, 0, 200, 255));
+    ASSERT_TRUE(token);
+    objects = again->page_objects(c.page);
+    EXPECT_EQ(find_info(*objects, *id)->index, 0);
+    EXPECT_NE(content_of(*again, c.page).find(original), std::string::npos);
+    ASSERT_TRUE(again->restore_document_state(*token));
+    auto front = again->reorder_object(c.page, *id, ObjectOrder::kToFront);
+    ASSERT_TRUE(front) << front.error().message;
+    EXPECT_EQ(pixels_of(*again, c.page), on_top);
+    auto unchanged = again->reorder_object(c.page, *id, ObjectOrder::kToFront);
+    ASSERT_FALSE(unchanged);
+    EXPECT_EQ(unchanged.error().message, kOrderUnchanged);
+
+    // 토큰 복원
+    ASSERT_TRUE(doc->restore_document_state(result->before));
+    EXPECT_EQ(pixels_of(*doc, c.page), on_top);
+  }
+}
+
+TEST(PageObjects, SendToBackReportsHiddenAndRefusals) {
+  auto doc = PdfiumDocument::open(testdata("image-order.pdf"));
+  ASSERT_TRUE(doc);
+  ImageSpec spec;
+  spec.source = solid(8, 8, 0, 0, 255);
+  spec.rect = {100, 300, 100, 100};
+  auto id = doc->add_image_object(1, spec);
+  ASSERT_TRUE(id);
+  auto result = doc->reorder_object(1, *id, ObjectOrder::kToBack);
+  ASSERT_TRUE(result) << result.error().message;
+  EXPECT_TRUE(result->hidden) << "흰 배경이 덮는다";
+  // 원래 문서의 이미지는 대상이 아니다 (#57)
+  auto scanned = PdfiumDocument::open(testdata("scanned.pdf"));
+  ASSERT_TRUE(scanned);
+  EXPECT_FALSE(scanned->reorder_object(0, "#obj0", ObjectOrder::kToFront));
+  EXPECT_FALSE(scanned->replace_image_object(0, "#obj0", solid(2, 2, 0, 0, 0)));
+  auto signed_doc = PdfiumDocument::open(testdata("signed-dummy.pdf"));
+  ASSERT_TRUE(signed_doc);
+  auto sid = signed_doc->add_image_object(0, spec);
+  ASSERT_TRUE(sid);
+  auto refused = signed_doc->reorder_object(0, *sid, ObjectOrder::kToBack);
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().code, ErrorCode::kUnsupported);
+}
+
+// 떼어 둔 다른 이미지가 있어도 순서 바꾸기와 그 취소 뒤에 다시 붙는다
+TEST(PageObjects, ReorderCarriesDetachedObjects) {
+  auto doc = PdfiumDocument::open(testdata("image-order.pdf"));
+  ASSERT_TRUE(doc);
+  ImageSpec spec;
+  spec.source = solid(8, 8, 0, 0, 255);
+  spec.rect = {300, 300, 100, 100};
+  auto a = doc->add_image_object(0, spec);
+  spec.source = solid(8, 8, 0, 255, 0);
+  spec.rect = {200, 180, 160, 160};
+  auto b = doc->add_image_object(0, spec);
+  ASSERT_TRUE(a && b);
+  const std::string original = "200 400 300 200 re f";
+  const auto both = pixels_of(*doc);
+  auto detached = doc->detach_objects(0, {*a});
+  ASSERT_TRUE(detached);
+  auto result = doc->reorder_object(0, *b, ObjectOrder::kToBack);
+  ASSERT_TRUE(result) << result.error().message;
+  EXPECT_NE(content_of(*doc, 0).find(original), std::string::npos);
+  EXPECT_EQ(doc->page_objects(0)->size(), 1u);
+  ASSERT_TRUE(doc->restore_document_state(result->before));
+  ASSERT_TRUE(doc->reattach_objects(*detached));
+  EXPECT_EQ(pixels_of(*doc), both);
+  EXPECT_NE(content_of(*doc, 0).find(original), std::string::npos);
+}
+
+TEST(PageObjects, ExtractImageReturnsTheOriginal) {
+  auto doc = PdfiumDocument::open(testdata("empty-page.pdf"));
+  ASSERT_TRUE(doc);
+  ImageSpec spec;
+  const JpegBytes jpeg = test_jpeg();
+  spec.source = jpeg;
+  spec.rect = {100, 100, 30, 200};
+  auto j = doc->add_image_object(0, spec);
+  ASSERT_TRUE(j);
+  ASSERT_TRUE(doc->rotate_object(0, *j, 1, {}));
+  spec.source = alpha_pixels();
+  auto p = doc->add_image_object(0, spec);
+  ASSERT_TRUE(p);
+  const std::string content = content_of(*doc, 0);
+  auto got = doc->extract_image(0, *j);
+  ASSERT_TRUE(got) << got.error().message;
+  ASSERT_TRUE(std::holds_alternative<JpegBytes>(*got));
+  EXPECT_EQ(std::get<JpegBytes>(*got).bytes, jpeg.bytes) << "원본 바이트 그대로";
+  got = doc->extract_image(0, *p);
+  ASSERT_TRUE(got) << got.error().message;
+  ASSERT_TRUE(std::holds_alternative<ImagePixels>(*got));
+  const auto& px = std::get<ImagePixels>(*got);
+  EXPECT_EQ(px.width, 64);
+  EXPECT_EQ(px.height, 48);
+  const auto at = [&](int x, int y, int c) {
+    return px.bgra[static_cast<std::size_t>((y * 64 + x) * 4 + c)];
+  };
+  EXPECT_EQ(at(5, 5, 2), 255);
+  EXPECT_EQ(at(5, 5, 3), 255);
+  EXPECT_NEAR(at(50, 5, 3), 128, 1) << "반투명 유지";
+  EXPECT_NEAR(at(50, 5, 0), 255, 1);
+  EXPECT_EQ(at(50, 40, 3), 0);
+  EXPECT_EQ(content_of(*doc, 0), content) << "문서 불변";
+  // 원래 문서의 이미지
+  auto scanned = PdfiumDocument::open(testdata("scanned.pdf"));
+  ASSERT_TRUE(scanned);
+  auto objects = scanned->page_objects(0);
+  ASSERT_TRUE(objects);
+  ASSERT_FALSE(objects->empty());
+  auto foreign = scanned->extract_image(0, objects->front().id);
+  ASSERT_TRUE(foreign) << foreign.error().message;
+  EXPECT_FALSE(scanned->extract_image(0, "missing"));
+}
+
+// 꺼내지 않는 이미지: JPEG 2000 은 풀지 않고(손상 파일이 디코더 CHECK 로 죽는다, 리뷰 W1), 복사
+// 금지 문서는 엔진도 거절한다 (리뷰 I2)
+TEST(PageObjects, ExtractImageRefusesJpeg2000AndCopyProtection) {
+  // 디코딩하면 안 되는 엉터리 JPX 바이트: 거절은 필터만 보고 한다
+  const std::string data = "not a jpeg 2000 stream";
+  std::string pdf = "%PDF-1.7\n";
+  std::vector<std::size_t> offsets;
+  const auto object = [&](const std::string& body) {
+    offsets.push_back(pdf.size());
+    pdf += std::to_string(offsets.size()) + " 0 obj\n" + body + "\nendobj\n";
+  };
+  const std::string content = "q 100 0 0 100 50 50 cm /Im0 Do Q";
+  object("<< /Type /Catalog /Pages 2 0 R >>");
+  object("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+  object(
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R "
+      "/Resources << /XObject << /Im0 5 0 R >> >> >>");
+  object("<< /Length " + std::to_string(content.size()) + " >>\nstream\n" + content +
+         "\nendstream");
+  object(
+      "<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /BitsPerComponent 8 "
+      "/ColorSpace /DeviceRGB /Filter /JPXDecode /Length " +
+      std::to_string(data.size()) + " >>\nstream\n" + data + "\nendstream");
+  const std::size_t xref = pdf.size();
+  pdf += "xref\n0 " + std::to_string(offsets.size() + 1) + "\n0000000000 65535 f \n";
+  for (const std::size_t at : offsets) {
+    char line[24];
+    std::snprintf(line, sizeof line, "%010zu 00000 n \n", at);
+    pdf += line;
+  }
+  pdf += "trailer\n<< /Size " + std::to_string(offsets.size() + 1) +
+         " /Root 1 0 R >>\nstartxref\n" + std::to_string(xref) + "\n%%EOF\n";
+  auto jpx = PdfiumDocument::open_from_memory(std::vector<std::uint8_t>(pdf.begin(), pdf.end()));
+  ASSERT_TRUE(jpx) << jpx.error().message;
+  auto objects = jpx->page_objects(0);
+  ASSERT_TRUE(objects);
+  ASSERT_EQ(objects->size(), 1u);
+  auto refused = jpx->extract_image(0, objects->front().id);
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().code, ErrorCode::kUnsupported);
+
+  auto locked = PdfiumDocument::open(testdata("perm-no-extract.pdf"));
+  ASSERT_TRUE(locked);
+  ImageSpec spec;
+  spec.source = test_jpeg();
+  spec.rect = {100, 100, 30, 30};
+  auto id = locked->add_image_object(0, spec);
+  ASSERT_TRUE(id) << id.error().message;
+  auto denied = locked->extract_image(0, *id);
+  ASSERT_FALSE(denied);
+  EXPECT_EQ(denied.error().code, ErrorCode::kPermissionDenied);
 }
 
 }  // namespace

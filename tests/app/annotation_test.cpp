@@ -6,23 +6,37 @@
 
 #include "../test_support.h"
 #include "annotation_dialog.h"
+#include "annotation_panel.h"
 #include "dialog_helpers.h"
 #include "document_view.h"
 #include "main_window.h"
+#include "palette.h"
+#include "properties_panel.h"
+#include "selection_toolbar.h"
+#include "settings.h"
+#include "side_panel.h"
 #include "thumbnail_panel.h"
+#include "tool_strip.h"
 #include "ui_dispatcher.h"
+#include "undo_notice.h"
 #include <QAbstractButton>
 #include <QAction>
 #include <QApplication>
+#include <QContextMenuEvent>
 #include <QEventLoop>
+#include <QKeyEvent>
+#include <QKeySequence>
+#include <QLabel>
+#include <QMenu>
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPlainTextEdit>
 #include <QPrinter>
+#include <QScrollBar>
 #include <QStatusBar>
 #include <QTimer>
-#include <QToolBar>
 #include <QToolButton>
+#include <QTreeWidget>
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
@@ -119,11 +133,10 @@ TEST_F(AnnotationTest, ToolSwitchChangesCursor) {
   EXPECT_NE(view()->viewport()->cursor().shape(), Qt::CrossCursor);
 }
 
-TEST_F(AnnotationTest, ToolbarShowsToolsAsIcons) {
-  // 도구는 아이콘 버튼(이름은 툴팁·접근성 이름·메뉴), 두께·불투명도는 아이콘 + 값 (#208)
-  QToolBar* bar = window_.annotation_toolbar();
-  ASSERT_NE(bar, nullptr);
-  EXPECT_EQ(bar->toolButtonStyle(), Qt::ToolButtonIconOnly);
+TEST_F(AnnotationTest, EveryToolHasAnIconAndAStripButton) {
+  // 도구는 메뉴 아이콘(#208)과 그 탭의 도구 줄 버튼(#330)을 갖는다
+  ToolStrip* strip = window_.tool_strip();
+  ASSERT_NE(strip, nullptr);
   const auto has_ink = [](const QIcon& icon) {
     const QImage img = icon.pixmap(QSize(20, 20)).toImage();
     int ink = 0;
@@ -132,19 +145,23 @@ TEST_F(AnnotationTest, ToolbarShowsToolsAsIcons) {
     return ink > 15;
   };
   for (int i = 0; i < kAnnotationToolCount; ++i) {
-    QAction* action = window_.tool_action(static_cast<AnnotationTool>(i));
+    const auto tool = static_cast<AnnotationTool>(i);
+    QAction* action = window_.tool_action(tool);
     SCOPED_TRACE(action->text().toStdString());
     EXPECT_TRUE(has_ink(action->icon()));
     EXPECT_FALSE(action->toolTip().isEmpty());
-    auto* button = qobject_cast<QToolButton*>(bar->widgetForAction(action));
+    window_.set_work_tab(WorkTab::kAnnotate);
+    if (strip->tool_button(tool) == nullptr) window_.set_work_tab(WorkTab::kEdit);
+    design::ShellButton* button = strip->tool_button(tool);
     ASSERT_NE(button, nullptr);
-    EXPECT_EQ(button->toolButtonStyle(), Qt::ToolButtonIconOnly);
+    EXPECT_FALSE(button->text().isEmpty());
+    EXPECT_FALSE(button->text().contains(QLatin1Char('&')));
+    EXPECT_FALSE(button->accessibleName().isEmpty());
     EXPECT_TRUE(button->isCheckable());
   }
-  for (QToolButton* b : {window_.width_button(), window_.opacity_button()}) {
-    EXPECT_EQ(b->toolButtonStyle(), Qt::ToolButtonTextBesideIcon);
-    EXPECT_TRUE(has_ink(b->icon()));
+  for (design::ShellButton* b : {strip->width_button(), strip->opacity_button()}) {
     EXPECT_FALSE(b->text().isEmpty());
+    EXPECT_NE(b->menu(), nullptr);
   }
   EXPECT_TRUE(has_ink(window_.delete_annotation_action()->icon()));
 }
@@ -332,6 +349,211 @@ TEST_F(AnnotationTest, ExistingLinksAreNotSelectable) {
   click(view()->page_point_to_viewport(0, {186, 242}));
   ASSERT_TRUE(view()->selected_annotation().has_value());
   EXPECT_EQ(view()->selected_annotation()->kind, engine::AnnotationKind::kSquare);
+}
+
+// ---------------------------------------------------------------- 주석 목록 (UX 3단계)
+
+TEST_F(AnnotationTest, AnnotationListShowsAndSelectsAnnotations) {
+  ASSERT_TRUE(open("annotations.pdf"));
+  ASSERT_TRUE(wait_annotations(0, 6));
+  std::size_t expected = 0;
+  for (const engine::AnnotationInfo& a : *view()->annotations(0)) {
+    if (a.kind != engine::AnnotationKind::kLink && a.kind != engine::AnnotationKind::kOther &&
+        (a.flags & engine::kAnnotFlagHidden) == 0)
+      ++expected;
+  }
+  ASSERT_GT(expected, 0u);
+  auto* panel = window_.annotation_panel();
+  ASSERT_NE(panel, nullptr);
+  window_.sidebar()->setCurrentWidget(panel);  // 탭이 보일 때 읽는다
+  ASSERT_TRUE(spin_until([&] { return !panel->loading() && panel->annotation_count() > 0; }));
+  EXPECT_EQ(panel->annotation_count(), static_cast<int>(expected));  // 링크는 목록에 없다
+  QTreeWidget* tree = panel->tree();
+  ASSERT_GE(tree->topLevelItemCount(), 1);
+  QTreeWidgetItem* first = tree->topLevelItem(0)->child(0);
+  ASSERT_NE(first, nullptr);
+  // 다른 도구를 쓰던 중이어도 목록에서 고르면 선택 도구로 바꿔 그 주석을 고른다
+  use_tool(AnnotationTool::kHighlight);
+  emit tree->itemClicked(first, 0);
+  ASSERT_TRUE(spin_until([&] { return view()->selected_annotation().has_value(); }));
+  EXPECT_EQ(view()->tool(), AnnotationTool::kSelect);
+  EXPECT_EQ(QString::fromStdString(view()->selected_annotation()->id),
+            first->data(0, Qt::UserRole + 1).toString());
+}
+
+TEST_F(AnnotationTest, StatusBarShowsToolAndEscReturnsToSelect) {
+  ASSERT_TRUE(open("simple.pdf"));
+  auto* label = window_.findChild<QLabel*>(QStringLiteral("tool_state"));
+  ASSERT_NE(label, nullptr);
+  EXPECT_FALSE(label->isVisible());  // 선택 도구
+  use_tool(AnnotationTool::kHighlight);
+  EXPECT_TRUE(label->isVisible());
+  EXPECT_FALSE(label->text().contains(QLatin1Char('&')));
+  // 지울 것이 없을 때 Esc 는 선택 도구로 돌아간다
+  QKeyEvent esc(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+  QApplication::sendEvent(view(), &esc);
+  EXPECT_EQ(view()->tool(), AnnotationTool::kSelect);
+  EXPECT_TRUE(window_.tool_action(AnnotationTool::kSelect)->isChecked());
+  EXPECT_FALSE(label->isVisible());
+}
+
+TEST_F(AnnotationTest, WorkTabPicksTheToolStripItems) {
+  ASSERT_TRUE(open("simple.pdf"));
+  ToolStrip* strip = window_.tool_strip();
+  // 편집 탭: 텍스트·이미지·리댁션
+  window_.work_tab_action(WorkTab::kEdit)->trigger();
+  EXPECT_NE(strip->tool_button(AnnotationTool::kText), nullptr);
+  EXPECT_EQ(strip->tool_button(AnnotationTool::kHighlight), nullptr);
+  EXPECT_FALSE(strip->width_button()->isVisible());
+  use_tool(AnnotationTool::kImage);  // 텍스트 도구는 번들 글꼴이 있을 때만 켜진다
+  ASSERT_EQ(view()->tool(), AnnotationTool::kImage);
+  // 주석 탭: 마크업·메모·펜·도형·지우개만. 지금 도구(이미지)가 빠지면 선택 도구로
+  window_.work_tab_action(WorkTab::kAnnotate)->trigger();
+  EXPECT_EQ(window_.work_tab(), WorkTab::kAnnotate);
+  EXPECT_EQ(strip->mode(), ToolStrip::Mode::kAnnotate);
+  EXPECT_NE(strip->tool_button(AnnotationTool::kHighlight), nullptr);
+  EXPECT_NE(strip->tool_button(AnnotationTool::kEraser), nullptr);
+  EXPECT_EQ(strip->tool_button(AnnotationTool::kText), nullptr);
+  EXPECT_EQ(strip->tool_button(AnnotationTool::kRedact), nullptr);
+  EXPECT_EQ(view()->tool(), AnnotationTool::kSelect);
+  EXPECT_TRUE(window_.tool_action(AnnotationTool::kImage)->isEnabled());  // 메뉴에는 그대로
+  EXPECT_TRUE(strip->isVisible());
+  // 문서 위쪽 가운데에 뜨고, 첫 쪽은 그 아래에서 시작한다
+  const QRect bar = strip->geometry();
+  EXPECT_NEAR(bar.center().x(), view()->viewport()->rect().center().x(), 1);
+  EXPECT_EQ(view()->verticalScrollBar()->value(), 0);
+  EXPECT_GE(view()->page_point_to_viewport(0, {0, 0}).y(), bar.bottom() - strip->shadow_extent());
+  // 보기 탭: 도구 줄을 숨기고 여백도 되돌린다
+  window_.work_tab_action(WorkTab::kView)->trigger();
+  EXPECT_FALSE(strip->isVisible());
+  EXPECT_EQ(view()->top_inset(), 0);
+}
+
+TEST_F(AnnotationTest, ToolStripPicksToolsAndColors) {
+  ASSERT_TRUE(open("simple.pdf"));
+  window_.set_work_tab(WorkTab::kAnnotate);
+  ToolStrip* strip = window_.tool_strip();
+  design::ShellButton* pen = strip->tool_button(AnnotationTool::kPen);
+  pen->click();
+  EXPECT_EQ(view()->tool(), AnnotationTool::kPen);
+  EXPECT_TRUE(pen->isChecked());
+  pen->click();  // 켜진 도구를 다시 누르면 선택 도구로
+  EXPECT_EQ(view()->tool(), AnnotationTool::kSelect);
+  EXPECT_FALSE(pen->isChecked());
+  EXPECT_TRUE(strip->tool_button(AnnotationTool::kSelect)->isChecked());
+  strip->tool_button(AnnotationTool::kSelect)->click();
+  EXPECT_EQ(view()->tool(), AnnotationTool::kSelect);
+  // 메뉴에서 같은 도구를 다시 골라도 그대로
+  use_tool(AnnotationTool::kPen);
+  use_tool(AnnotationTool::kPen);
+  EXPECT_EQ(view()->tool(), AnnotationTool::kPen);
+  // 도형 ▾ 은 사각형·원을 모은다
+  design::ShellButton* shapes = strip->tool_button(AnnotationTool::kSquare);
+  EXPECT_EQ(shapes, strip->tool_button(AnnotationTool::kCircle));
+  EXPECT_FALSE(shapes->isChecked());
+  ASSERT_EQ(shapes->menu()->actions().size(), 2);
+  shapes->menu()->actions().last()->trigger();
+  EXPECT_EQ(view()->tool(), AnnotationTool::kCircle);
+  EXPECT_TRUE(shapes->isChecked());
+  // 색 동그라미: 고른 색이 새 주석의 색이 되고 하나만 켜진다
+  strip->swatch(1)->click();
+  EXPECT_EQ(window_.annotation_color(), kPalette[1]);
+  EXPECT_TRUE(strip->swatch(1)->isChecked());
+  EXPECT_FALSE(strip->swatch(0)->isChecked());
+  strip->swatch(1)->click();  // 다시 눌러도 꺼지지 않는다
+  EXPECT_TRUE(strip->swatch(1)->isChecked());
+  EXPECT_FALSE(strip->color_button()->swatch().has_value());
+  window_.set_annotation_color(kPalette[5]);  // 동그라미에 없는 색은 ▾ 가 보여 준다
+  EXPECT_FALSE(strip->swatch(1)->isChecked());
+  EXPECT_EQ(strip->color_button()->swatch(), kPalette[5]);
+  // 편집 탭은 새 텍스트의 색을 보여 준다
+  window_.settings().set_text_color({0, 0, 0, 255});
+  window_.set_work_tab(WorkTab::kEdit);
+  EXPECT_EQ(strip->color_button()->swatch(), (engine::Color{0, 0, 0, 255}));
+  window_.set_work_tab(WorkTab::kAnnotate);
+  EXPECT_EQ(strip->color_button()->swatch(), kPalette[5]);
+}
+
+TEST_F(AnnotationTest, NarrowToolStripShrinksIntoTheOverflowMenu) {
+  ASSERT_TRUE(open("simple.pdf"));
+  window_.set_work_tab(WorkTab::kAnnotate);
+  ToolStrip* strip = window_.tool_strip();
+  ASSERT_TRUE(strip->fit(10000));
+  EXPECT_EQ(strip->level(), 0);
+  EXPECT_FALSE(strip->overflow_button()->isVisibleTo(strip));
+  design::ShellButton* pen = strip->tool_button(AnnotationTool::kPen);
+  EXPECT_FALSE(pen->icon_only());
+  const int full = strip->sizeHint().width();
+  // 먼저 이름 → 아이콘
+  ASSERT_TRUE(strip->fit(full - 1));
+  EXPECT_EQ(strip->level(), 1);
+  EXPECT_TRUE(pen->icon_only());
+  EXPECT_FALSE(strip->overflow_button()->isVisibleTo(strip));
+  // 더 좁으면 "⋯" 로
+  ASSERT_TRUE(strip->fit(strip->sizeHint().width() - 1));
+  EXPECT_FALSE(strip->opacity_button()->isVisibleTo(strip));
+  EXPECT_TRUE(strip->overflow_button()->isVisibleTo(strip));
+  emit strip->overflow_menu()->aboutToShow();
+  EXPECT_TRUE(
+      strip->overflow_menu()->actions().contains(strip->opacity_button()->menu()->menuAction()));
+  EXPECT_FALSE(strip->fit(10));
+  EXPECT_EQ(strip->level(), strip->max_level());
+}
+
+TEST_F(AnnotationTest, EraserDeletesTheClickedAnnotation) {
+  open_copy("simple.pdf");
+  ASSERT_TRUE(wait_annotations(0, 0));
+  ASSERT_TRUE(window_.add_note(0, {300, 300}, QStringLiteral("하나")));
+  ASSERT_TRUE(wait_annotations(0, 1));
+  ASSERT_TRUE(window_.add_note(0, {300, 400}, QStringLiteral("둘")));
+  ASSERT_TRUE(wait_annotations(0, 2));
+  use_tool(AnnotationTool::kEraser);
+  ASSERT_EQ(view()->tool(), AnnotationTool::kEraser);
+  // 빈 곳: 아무 일도 없다
+  click(view()->page_point_to_viewport(0, {100, 600}));
+  EXPECT_FALSE(window_.edit_controller()->busy());
+  // 올린 주석에 점선: 문서를 떠나거나 지우면 남지 않는다
+  const QPointF first = view()->page_point_to_viewport(0, {300, 300});
+  send_mouse(QEvent::MouseMove, first, Qt::NoButton, Qt::NoButton);
+  ASSERT_TRUE(view()->hovered_annotation().has_value());
+  QEvent leave(QEvent::Leave);
+  QApplication::sendEvent(view()->viewport(), &leave);
+  EXPECT_FALSE(view()->hovered_annotation().has_value());
+  send_mouse(QEvent::MouseMove, first, Qt::NoButton, Qt::NoButton);
+  ASSERT_TRUE(view()->hovered_annotation().has_value());
+  click(first);
+  ASSERT_TRUE(wait_annotations(0, 1));
+  EXPECT_FALSE(view()->hovered_annotation().has_value());
+  EXPECT_EQ((*view()->annotations(0))[0].contents, "둘");
+  EXPECT_EQ(view()->tool(), AnnotationTool::kEraser) << "이어서 지울 수 있게 도구가 남는다";
+  EXPECT_TRUE(window_.undo_notice()->isVisible());
+  // 실행 취소 한 단계
+  ASSERT_TRUE(window_.edit_controller()->undo());
+  ASSERT_TRUE(wait_annotations(0, 2));
+  ASSERT_TRUE(window_.edit_controller()->redo());
+  ASSERT_TRUE(wait_annotations(0, 1));
+}
+
+TEST_F(AnnotationTest, AnnotationListFollowsEdits) {
+  open_copy("simple.pdf");
+  ASSERT_TRUE(wait_annotations(0, 0));
+  auto* panel = window_.annotation_panel();
+  window_.sidebar()->setCurrentWidget(panel);
+  ASSERT_TRUE(spin_until([&] { return !panel->loading(); }));
+  EXPECT_EQ(panel->annotation_count(), 0);
+  EXPECT_FALSE(panel->tree()->isVisible());
+  // 형광펜을 달면 목록에 한 줄이 생긴다
+  ASSERT_TRUE(wait_text(0));
+  use_tool(AnnotationTool::kHighlight);
+  drag_first_word();
+  ASSERT_TRUE(wait_annotations(0, 1));
+  const bool listed =
+      spin_until([&] { return !panel->loading() && panel->annotation_count() == 1; });
+  ASSERT_TRUE(listed) << "loading=" << panel->loading() << " count=" << panel->annotation_count()
+                      << " visible_to_window=" << panel->isVisibleTo(&window_)
+                      << " visible=" << panel->isVisible()
+                      << " current_tab=" << (window_.sidebar()->currentWidget() == panel);
+  EXPECT_TRUE(panel->tree()->isVisible());
 }
 
 // ---------------------------------------------------------------- 도형 (#39)
@@ -575,8 +797,8 @@ TEST_F(AnnotationTest, DefaultsApplyToNewShapesAndPenOnly) {
   EXPECT_FALSE(window_.edit_controller()->busy());
   EXPECT_DOUBLE_EQ(window_.shape_border_width(), 8.0);
   EXPECT_EQ(window_.shape_alpha(), 128);
-  EXPECT_EQ(window_.width_button()->text(), QStringLiteral("8pt"));
-  EXPECT_EQ(window_.opacity_button()->text(), QStringLiteral("50%"));
+  EXPECT_EQ(window_.tool_strip()->width_button()->text(), QStringLiteral("8pt"));
+  EXPECT_EQ(window_.tool_strip()->opacity_button()->text(), QStringLiteral("50%"));
   use_tool(AnnotationTool::kPen);
   drag(view()->page_point_to_viewport(0, {100, 400}),
        view()->page_point_to_viewport(0, {200, 420}));
@@ -603,8 +825,8 @@ TEST_F(AnnotationTest, BorderWidthAndOpacityOnSelection) {
   use_tool(AnnotationTool::kSelect);
   click(view()->page_point_to_viewport(0, {200, 480}));
   ASSERT_TRUE(view()->selected_annotation().has_value());
-  EXPECT_TRUE(window_.width_button()->isEnabled());
-  EXPECT_EQ(window_.width_button()->text(), QStringLiteral("2pt"));
+  EXPECT_TRUE(window_.tool_strip()->width_button()->isEnabled());
+  EXPECT_EQ(window_.tool_strip()->width_button()->text(), QStringLiteral("2pt"));
   EXPECT_TRUE(window_.statusBar()->currentMessage().contains(QStringLiteral("2pt")));
   const double default_width = window_.shape_border_width();
   window_.set_annotation_border_width(4.0);
@@ -615,7 +837,8 @@ TEST_F(AnnotationTest, BorderWidthAndOpacityOnSelection) {
     return idle() && view()->annotations(0) && (*view()->annotations(0))[0].border_width == 4.0f;
   }));
   EXPECT_TRUE(view()->selected_annotation().has_value()) << "편집 뒤에도 같은 NM 을 다시 고른다";
-  EXPECT_EQ(window_.width_button()->text(), QStringLiteral("4pt")) << "선택 주석의 값을 보여준다";
+  EXPECT_EQ(window_.tool_strip()->width_button()->text(), QStringLiteral("4pt"))
+      << "선택 주석의 값을 보여준다";
   ASSERT_TRUE(window_.edit_controller()->undo());
   ASSERT_TRUE(spin_until([&] {
     return idle() && view()->annotations(0) && (*view()->annotations(0))[0].border_width == 2.0f;
@@ -628,7 +851,7 @@ TEST_F(AnnotationTest, BorderWidthAndOpacityOnSelection) {
     return idle() && view()->annotations(0) &&
            std::abs((*view()->annotations(0))[0].opacity - 0.5f) < 0.01f;
   }));
-  EXPECT_EQ(window_.opacity_button()->text(), QStringLiteral("50%"));
+  EXPECT_EQ(window_.tool_strip()->opacity_button()->text(), QStringLiteral("50%"));
   ASSERT_TRUE(window_.edit_controller()->undo());
   ASSERT_TRUE(spin_until([&] {
     return idle() && view()->annotations(0) && (*view()->annotations(0))[0].opacity > 0.99f;
@@ -639,10 +862,60 @@ TEST_F(AnnotationTest, BorderWidthAndOpacityOnSelection) {
   click(view()->page_point_to_viewport(0, {400, 300}));
   ASSERT_TRUE(view()->selected_annotation().has_value());
   EXPECT_EQ(view()->selected_annotation()->kind, engine::AnnotationKind::kText);
-  EXPECT_FALSE(window_.width_button()->isEnabled());
-  EXPECT_TRUE(window_.opacity_button()->isEnabled());
+  EXPECT_FALSE(window_.tool_strip()->width_button()->isEnabled());
+  EXPECT_TRUE(window_.tool_strip()->opacity_button()->isEnabled());
   window_.set_annotation_border_width(4.0);
   EXPECT_FALSE(window_.edit_controller()->busy()) << "메모에는 두께 명령을 보내지 않는다";
+}
+
+// 서식 스포이트 (#319): 한 도형의 두께·불투명도를 복사해 다른 도형에 한 단계로 입힌다
+TEST_F(AnnotationTest, CopyAndPasteStyleBetweenShapes) {
+  open_copy("simple.pdf");
+  ASSERT_TRUE(wait_annotations(0, 0));
+  use_tool(AnnotationTool::kSquare);
+  drag(view()->page_point_to_viewport(0, {100, 440}),
+       view()->page_point_to_viewport(0, {300, 520}));
+  ASSERT_TRUE(wait_annotations(0, 1));
+  drag(view()->page_point_to_viewport(0, {100, 200}),
+       view()->page_point_to_viewport(0, {300, 280}));
+  ASSERT_TRUE(wait_annotations(0, 2));
+  use_tool(AnnotationTool::kSelect);
+  EXPECT_FALSE(window_.copy_style_action()->isEnabled()) << "선택이 없으면 꺼짐";
+  // 첫 도형: 두께 8, 불투명도 50%
+  click(view()->page_point_to_viewport(0, {200, 480}));
+  ASSERT_TRUE(view()->selected_annotation().has_value());
+  window_.set_annotation_border_width(8.0);
+  ASSERT_TRUE(wait_idle());
+  ASSERT_TRUE(spin_until([&] { return view()->selected_annotation().has_value(); }));
+  window_.set_annotation_opacity(128);
+  ASSERT_TRUE(wait_idle());
+  ASSERT_TRUE(spin_until([&] {
+    const auto s = view()->selected_annotation();
+    return idle() && s && s->border_width == 8.0f && std::abs(s->opacity - 0.5f) < 0.01f;
+  }));
+  EXPECT_FALSE(window_.paste_style_action()->isEnabled()) << "복사 전에는 꺼짐";
+  ASSERT_TRUE(window_.copy_annotation_style());
+  EXPECT_TRUE(window_.has_copied_style());
+  // 둘째 도형에 붙인다
+  click(view()->page_point_to_viewport(0, {200, 240}));
+  ASSERT_TRUE(spin_until([&] {
+    const auto s = view()->selected_annotation();
+    return s && s->border_width == 2.0f;
+  }));
+  ASSERT_TRUE(window_.paste_style_action()->isEnabled());
+  ASSERT_TRUE(window_.paste_annotation_style());
+  ASSERT_TRUE(wait_idle());
+  EXPECT_TRUE(window_.undo_action()->text().contains(QStringLiteral("서식 붙여넣기")));
+  ASSERT_TRUE(spin_until([&] {
+    const auto s = view()->selected_annotation();
+    return idle() && s && s->border_width == 8.0f && std::abs(s->opacity - 0.5f) < 0.01f;
+  }));
+  // 한 번의 취소로 둘 다 돌아온다
+  ASSERT_TRUE(window_.edit_controller()->undo());
+  ASSERT_TRUE(spin_until([&] {
+    const auto s = view()->selected_annotation();
+    return idle() && s && s->border_width == 2.0f && s->opacity > 0.99f;
+  }));
 }
 
 TEST_F(AnnotationTest, BsAnnotationWidthRecreates) {
@@ -653,9 +926,9 @@ TEST_F(AnnotationTest, BsAnnotationWidthRecreates) {
   ASSERT_TRUE(view()->selected_annotation().has_value());
   ASSERT_EQ(view()->selected_annotation()->kind, engine::AnnotationKind::kSquare);
   EXPECT_TRUE(view()->selected_annotation()->has_bs);
-  EXPECT_TRUE(window_.width_button()->isEnabled());
+  EXPECT_TRUE(window_.tool_strip()->width_button()->isEnabled());
   const std::string id = view()->selected_annotation()->id;
-  EXPECT_EQ(window_.width_button()->text(), QStringLiteral("두께"))
+  EXPECT_EQ(window_.tool_strip()->width_button()->text(), QStringLiteral("두께"))
       << "/BS /W 는 읽을 수 없어 값을 보이지 않는다";
   window_.set_annotation_border_width(4.0);
   ASSERT_TRUE(wait_idle());
@@ -685,8 +958,8 @@ TEST_F(AnnotationTest, PermissionDisablesAnnotationTools) {
   EXPECT_FALSE(window_.tool_action(AnnotationTool::kNote)->isEnabled());
   EXPECT_FALSE(window_.tool_action(AnnotationTool::kSquare)->isEnabled());
   EXPECT_FALSE(window_.tool_action(AnnotationTool::kCircle)->isEnabled());
-  EXPECT_FALSE(window_.width_button()->isEnabled());
-  EXPECT_FALSE(window_.opacity_button()->isEnabled());
+  EXPECT_FALSE(window_.tool_strip()->width_button()->isEnabled());
+  EXPECT_FALSE(window_.tool_strip()->opacity_button()->isEnabled());
   EXPECT_FALSE(window_.add_note(0, {100, 100}, QStringLiteral("x")));
   ASSERT_TRUE(open("simple.pdf"));
   EXPECT_TRUE(window_.tool_action(AnnotationTool::kHighlight)->isEnabled());
@@ -742,6 +1015,153 @@ TEST_F(AnnotationTest, PrintedOutputContainsHighlight) {
     }
   }
   EXPECT_GT(yellow, 50) << "하이라이트(Print 플래그)가 인쇄 출력에 있어야 한다";
+}
+
+TEST_F(AnnotationTest, SelectionToolbarFollowsTextAndAnnotationSelection) {
+  open_copy("simple.pdf");
+  ASSERT_TRUE(wait_text(0));
+  SelectionToolbar* bar = window_.selection_toolbar();
+  ASSERT_NE(bar, nullptr);
+  EXPECT_FALSE(bar->isVisible());
+  // 글자 선택 → 선택 바로 위에 마크업 버튼
+  drag_first_word();
+  ASSERT_TRUE(view()->has_selection());
+  ASSERT_TRUE(spin_until([&] { return bar->isVisible(); })) << "글자 선택 뒤 막대가 떠야 한다";
+  design::ShellButton* highlight = nullptr;
+  for (const SelectionButton& button : bar->buttons())
+    if (button.entry.item == SelectionItem::kHighlight) highlight = bar->button_for(button.action);
+  ASSERT_NE(highlight, nullptr);
+  EXPECT_TRUE(bar->geometry().intersects(view()->viewport()->rect()));
+  // 누른 뒤에도 문서 보기가 키를 받는다
+  for (auto* button : bar->findChildren<QAbstractButton*>())
+    EXPECT_EQ(button->focusPolicy(), Qt::NoFocus);
+  // 스크롤하면 숨었다가 멈추면 다시 뜬다
+  view()->verticalScrollBar()->setValue(view()->verticalScrollBar()->value() + 5);
+  EXPECT_FALSE(bar->isVisible());
+  ASSERT_TRUE(spin_until([&] { return bar->isVisible(); }));
+  highlight->click();
+  ASSERT_TRUE(wait_annotations(0, 1));
+  EXPECT_EQ((*view()->annotations(0))[0].kind, engine::AnnotationKind::kHighlight);
+  ASSERT_TRUE(spin_until([&] { return !bar->isVisible(); })) << "선택이 지워지면 숨는다";
+  // 주석 선택 → 색·삭제
+  ASSERT_TRUE(window_.add_note(0, {300, 300}, QStringLiteral("메모")));
+  ASSERT_TRUE(wait_annotations(0, 2));
+  use_tool(AnnotationTool::kSelect);
+  click(view()->page_point_to_viewport(0, {300, 300}));
+  ASSERT_TRUE(view()->selected_annotation().has_value());
+  ASSERT_TRUE(spin_until([&] { return bar->isVisible(); })) << "주석 선택 뒤 막대가 떠야 한다";
+  // 고른 것을 끄는 동안 숨었다가 놓으면 다시 뜬다
+  const QPointF at = view()->page_point_to_viewport(0, {300, 300});
+  send_mouse(QEvent::MouseMove, at, Qt::NoButton, Qt::LeftButton);
+  EXPECT_FALSE(bar->isVisible());
+  ASSERT_TRUE(spin_until([&] { return bar->isVisible(); }));
+  design::ShellButton* del = bar->button_for(window_.delete_annotation_action());
+  ASSERT_NE(del, nullptr);
+  for (const SelectionButton& button : bar->buttons())
+    EXPECT_NE(button.entry.item, SelectionItem::kWidth) << "메모에는 두께가 없다";
+  del->click();
+  ASSERT_TRUE(wait_annotations(0, 1));
+  ASSERT_TRUE(spin_until([&] { return !bar->isVisible(); }));
+}
+
+TEST_F(AnnotationTest, ViewMenuShowsSevenItemsAndMore) {
+  open_copy("simple.pdf");
+  ASSERT_TRUE(wait_text(0));
+  // 위에 보이는 항목 수 (구분선·"더 보기" 제외)와 "더 보기" 하위 메뉴
+  const auto top_items = [](QMenu& menu) {
+    int n = 0;
+    for (QAction* a : menu.actions())
+      if (!a->isSeparator() &&
+          (a->menu() == nullptr || a->menu()->objectName() != QStringLiteral("view_menu_more")))
+        ++n;
+    return n;
+  };
+  const auto more_menu = [](QMenu& menu) {
+    return menu.findChild<QMenu*>(QStringLiteral("view_menu_more"));
+  };
+  {  // 선택 없음: 보기·회전, 나머지는 더 보기
+    QMenu menu;
+    window_.populate_view_menu(&menu);
+    EXPECT_LE(top_items(menu), 7);
+    EXPECT_TRUE(menu.actions().contains(window_.rotate_cw_action()));
+    ASSERT_NE(more_menu(menu), nullptr);
+    EXPECT_FALSE(more_menu(menu)->actions().isEmpty());
+  }
+  {  // 글자 선택: 복사와 마크업
+    drag_first_word();
+    ASSERT_TRUE(view()->has_selection());
+    QMenu menu;
+    window_.populate_view_menu(&menu);
+    EXPECT_LE(top_items(menu), 7);
+    bool has_highlight = false;
+    for (QAction* a : menu.actions())
+      if (a->shortcut() == QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_H)) has_highlight = true;
+    EXPECT_TRUE(has_highlight);
+    EXPECT_FALSE(menu.actions().contains(window_.delete_annotation_action()));
+  }
+  // 메모를 오른쪽 클릭하면 그 메모를 고르고, 메뉴에 삭제가 있다
+  ASSERT_TRUE(window_.add_note(0, {300, 300}, QStringLiteral("메모")));
+  ASSERT_TRUE(wait_annotations(0, 1));
+  use_tool(AnnotationTool::kSelect);
+  view()->clear_selection();
+  const QPoint pos = view()->page_point_to_viewport(0, {300, 300}).toPoint();
+  bool menu_shown = false;
+  QTimer::singleShot(0, [&] {
+    if (QWidget* popup = QApplication::activePopupWidget()) {
+      menu_shown = popup->objectName() == QStringLiteral("view_menu");
+      popup->close();
+    }
+  });
+  QContextMenuEvent event(QContextMenuEvent::Mouse, pos, view()->viewport()->mapToGlobal(pos));
+  QApplication::sendEvent(view()->viewport(), &event);
+  EXPECT_TRUE(menu_shown);
+  ASSERT_TRUE(view()->selected_annotation().has_value());
+  QMenu menu;
+  window_.populate_view_menu(&menu);
+  EXPECT_LE(top_items(menu), 7);
+  EXPECT_TRUE(menu.actions().contains(window_.delete_annotation_action()));
+}
+
+TEST(PropertiesPanelText, FormatsPdfDates) {
+  EXPECT_EQ(format_pdf_date("D:20261213093000+09'00'"), QStringLiteral("2026-12-13 09:30"));
+  EXPECT_EQ(format_pdf_date("20261213093000Z"), QStringLiteral("2026-12-13 09:30"));
+  EXPECT_EQ(format_pdf_date("yesterday"), QStringLiteral("yesterday"));
+}
+
+TEST_F(AnnotationTest, PropertiesPanelShowsSelectedAnnotation) {
+  open_copy("simple.pdf");
+  ASSERT_TRUE(wait_annotations(0, 0));
+  PropertiesPanel* panel = window_.properties_panel();
+  ASSERT_NE(panel, nullptr);
+  EXPECT_FALSE(panel->isVisible()) << "보기 탭에는 오른쪽 자리가 없다 (#334)";
+  window_.set_work_tab(WorkTab::kEdit);
+  EXPECT_TRUE(panel->isVisible()) << "편집 탭은 기본 켬";
+  EXPECT_FALSE(panel->showing_annotation());
+  ASSERT_TRUE(window_.add_note(0, {300, 300}, QStringLiteral("검토 필요")));
+  ASSERT_TRUE(wait_annotations(0, 1));
+  use_tool(AnnotationTool::kSelect);
+  click(view()->page_point_to_viewport(0, {300, 300}));
+  ASSERT_TRUE(view()->selected_annotation().has_value());
+  ASSERT_TRUE(spin_until([&] { return panel->showing_annotation(); }));
+  auto* contents = panel->findChild<QLabel*>(QStringLiteral("properties_contents"));
+  ASSERT_NE(contents, nullptr);
+  EXPECT_EQ(contents->text(), QStringLiteral("검토 필요"));
+  auto* kind = panel->findChild<QLabel*>(QStringLiteral("properties_kind"));
+  ASSERT_NE(kind, nullptr);
+  EXPECT_FALSE(kind->text().isEmpty());
+  auto* edit = panel->findChild<QToolButton*>(QStringLiteral("edit_note_properties"));
+  ASSERT_NE(edit, nullptr);
+  EXPECT_TRUE(edit->isEnabled()) << "메모는 패널에서 고칠 수 있다";
+  QToolButton* del = nullptr;
+  for (auto* b : panel->findChildren<QToolButton*>())
+    if (b->defaultAction() == window_.delete_annotation_action()) del = b;
+  ASSERT_NE(del, nullptr);
+  del->click();
+  ASSERT_TRUE(wait_annotations(0, 0));
+  ASSERT_TRUE(spin_until([&] { return !panel->showing_annotation(); }));
+  EXPECT_EQ(panel->page(), PropertiesPanel::Page::kDocument) << "선택 없음 = 문서 정보";
+  window_.properties_action()->trigger();
+  EXPECT_FALSE(panel->isVisible());
 }
 
 }  // namespace

@@ -2,6 +2,7 @@
 
 #include "onpdf/core/view/tile.h"
 
+#include <cmath>
 #include <gtest/gtest.h>
 
 namespace onpdf::view {
@@ -92,5 +93,78 @@ TEST(PageLayout, FitScales) {
   EXPECT_DOUBLE_EQ(layout.page_rect(0).h, 421);  // ceil(841.89 * 0.5)
 }
 
+// 두 쪽 보기 (UX 계획 2단계): 0·1, 2·3 … 을 한 줄에, 줄 위쪽 맞춤, 가장 넓은 줄 기준 가운데
+TEST(PageLayout, TwoColumnsPlacePagesSideBySide) {
+  PageLayout layout(mixed(), {12, 16, 2});
+  layout.set_scale_q(64);  // 1 px/pt
+  EXPECT_EQ(layout.columns(), 2);
+  const Rect p0 = layout.page_rect(0);  // 596 × 842
+  const Rect p1 = layout.page_rect(1);  // 842 × 596
+  EXPECT_DOUBLE_EQ(p0.y, 16);
+  EXPECT_DOUBLE_EQ(p1.y, 16);  // 같은 줄, 위쪽 맞춤
+  EXPECT_DOUBLE_EQ(p1.x, p0.right() + 12);
+  // 가장 넓은 줄은 0·1 쪽 (596 + 12 + 842). 다른 줄은 그 폭 안에서 가운데
+  EXPECT_DOUBLE_EQ(layout.document_width(), 596 + 12 + 842 + 32);
+  EXPECT_DOUBLE_EQ(p0.x, 16);
+  // 2·3 쪽 줄: 612 + 12 + 420
+  EXPECT_DOUBLE_EQ(layout.page_rect(2).x, 16 + std::floor((1450 - 1044) / 2.0));
+  // 혼자인 6쪽(792)
+  EXPECT_DOUBLE_EQ(layout.page_rect(6).x, 16 + std::floor((1450 - 792) / 2.0));
+  // 둘째 줄은 첫 줄의 높은 쪽(842) 아래
+  EXPECT_DOUBLE_EQ(layout.page_rect(2).y, 16 + 842 + 12);
+  EXPECT_DOUBLE_EQ(layout.page_rect(3).y, layout.page_rect(2).y);
+  // 홀수 쪽 수: 마지막 줄(6쪽)은 혼자 가운데
+  PageLayout odd({{100, 200}, {100, 200}, {100, 200}}, {10, 20, 2});
+  odd.set_scale_q(64);
+  EXPECT_DOUBLE_EQ(odd.document_width(), 210 + 40);
+  EXPECT_DOUBLE_EQ(odd.page_rect(2).x, 20 + 55);
+  EXPECT_DOUBLE_EQ(odd.total_height(), 20 + 200 + 10 + 200 + 20);
+}
+
+TEST(PageLayout, TwoColumnsHitTestPicksLeftOrRightPage) {
+  PageLayout layout({{100, 200}, {100, 200}, {100, 200}, {100, 200}}, {10, 20, 2});
+  layout.set_scale_q(64);
+  // 첫 줄: 0쪽 x 20~120, 1쪽 x 130~230. 간격 가운데는 125
+  EXPECT_EQ(layout.page_at(50.0), 0);  // y 만 주면 줄의 첫 쪽
+  EXPECT_EQ(layout.page_at(Point{60, 50}), 0);
+  EXPECT_EQ(layout.page_at(Point{124, 50}), 0);
+  EXPECT_EQ(layout.page_at(Point{126, 50}), 1);
+  EXPECT_EQ(layout.page_at(Point{200, 300}), 3);
+  // 뷰포트가 둘째 줄의 오른쪽 쪽만 덮어도 그 쪽이 보인다
+  const auto visible = layout.pages_in({150, 260, 50, 50});
+  ASSERT_EQ(visible.size(), 1u);
+  EXPECT_EQ(visible[0], 3);
+  EXPECT_EQ(layout.pages_in({0, 0, 400, 1000}), (std::vector<int>{0, 1, 2, 3}));
+}
+
+TEST(PageLayout, TwoColumnsFitUsesTheWholeRow) {
+  PageLayout layout({{100, 200}, {100, 200}}, {10, 20, 2});
+  // 폭 맞춤: (뷰 - 여백 2개 - 간격 - 1) / 두 쪽 폭 합
+  EXPECT_EQ(layout.fit_width_scale_q(20 + 20 + 10 + 1 + 400), 2 * kScaleQuantum);
+  // 쪽 맞춤: 높이로 제한되면 높이 기준
+  EXPECT_EQ(layout.fit_page_scale_q(10000, 20 + 20 + 1 + 200, 1), kScaleQuantum);
+  PageLayout single({{100, 200}, {100, 200}}, {10, 20});
+  EXPECT_EQ(single.fit_width_scale_q(20 + 20 + 1 + 200), 2 * kScaleQuantum);
+}
+
 }  // namespace
+// 위에 떠 있는 도구 줄의 자리 (#330): 첫 줄만 내려가고 간격·폭은 그대로, 쪽 맞춤은 남은 높이로
+TEST(PageLayout, TopInsetShiftsRowsAndShrinksFitPage) {
+  PageLayout layout({{100, 200}, {100, 200}}, {10, 20});
+  const double height = layout.total_height();
+  const double gap = layout.page_rect(1).y - layout.page_rect(0).y;
+  layout.set_top_inset(50);
+  EXPECT_DOUBLE_EQ(layout.top_margin(), 70.0);
+  EXPECT_DOUBLE_EQ(layout.page_rect(0).y, 70.0);
+  EXPECT_DOUBLE_EQ(layout.page_rect(1).y - layout.page_rect(0).y, gap);
+  EXPECT_DOUBLE_EQ(layout.total_height(), height + 50);
+  EXPECT_EQ(layout.page_at(0.0), 0);
+  EXPECT_EQ(layout.fit_page_scale_q(10000, 50 + 20 + 20 + 1 + 200, 1), kScaleQuantum);
+  EXPECT_EQ(layout.fit_width_scale_q(20 + 20 + 1 + 100), kScaleQuantum);
+  layout.set_scale_q(2 * kScaleQuantum);
+  EXPECT_DOUBLE_EQ(layout.page_rect(0).y, 70.0) << "배율과 무관한 화면 여백";
+  layout.set_top_inset(0);
+  EXPECT_DOUBLE_EQ(layout.page_rect(0).y, 20.0);
+}
+
 }  // namespace onpdf::view

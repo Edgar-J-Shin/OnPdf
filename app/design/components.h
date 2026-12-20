@@ -42,7 +42,7 @@ void paint_handle(QPainter& painter, const QPointF& center, const Theme& theme =
 // ---- 컨트롤 ----
 [[nodiscard]] QIcon color_swatch_icon(engine::Color color, const Theme& theme = current());
 
-// 툴바·메뉴 아이콘 (#208). 앞의 11개는 주석 도구(AnnotationTool)와 같은 순서다.
+// 툴바·메뉴 아이콘 (#208). 도구와 잇는 표는 tool_glyph(tool_strip.h).
 // 24×24 격자의 선 그림(둥근 끝·이음)이라 어떤 크기·화면 배율에서도 또렷하다
 enum class Glyph {
   kSelect,
@@ -61,8 +61,15 @@ enum class Glyph {
   kOpacity,         // 불투명도
   kApplyRedaction,  // 리댁션 적용: 띠 + 확인 표시
   kAdd,             // 추가 (목차 책갈피 추가, #256): 더하기
+  kZoomOut,         // 보기 조절 막대 (UX 계획 2단계): 돋보기 + 빼기
+  kZoomIn,          // 돋보기 + 더하기
+  kFitWidth,        // 폭 맞춤: 쪽 + 좌우 화살표
+  kFitPage,         // 쪽 맞춤: 쪽 + 네 귀퉁이
+  kFullScreen,      // 전체 화면: 바깥으로 벌어진 네 귀퉁이
+  kMore,            // 메뉴 더 보기 (#323): 가로 점 세 개
+  kEraser,          // 지우개 (#330): 기울인 지우개 + 바닥 선
 };
-inline constexpr int kGlyphCount = static_cast<int>(Glyph::kAdd) + 1;
+inline constexpr int kGlyphCount = static_cast<int>(Glyph::kEraser) + 1;
 
 // rect 가운데 정사각형에 color 로 그린다 (스페시먼·테스트는 테마를 골라 직접 부른다)
 void paint_glyph(QPainter& painter, const QRectF& rect, Glyph glyph, const QColor& color);
@@ -70,6 +77,14 @@ void paint_glyph(QPainter& painter, const QRectF& rect, Glyph glyph, const QColo
 // 아이콘으로 쓸 때: 그릴 때마다 current() 의 glyph(비활성 = glyph_disabled, 메뉴 강조 = 강조
 // 글자색)로 칠하므로 라이트·다크가 바뀌어도 다시 만들 필요가 없다
 [[nodiscard]] QIcon glyph_icon(Glyph glyph);
+
+// ---- 셸 (#323) ----
+// 단축키 배지 ("Ctrl K"): surface 바탕 + line 테두리 + 둥근 모서리. 글꼴은 호출자가 정해 둔다
+void paint_key_badge(QPainter& painter, const QRectF& rect, const QString& text,
+                     const Theme& theme = current());
+// 키보드 포커스 테두리: 대상 바깥 1px 틈 + 2px brand
+void paint_focus_ring(QPainter& painter, const QRectF& target, double radius,
+                      const Theme& theme = current());
 
 enum class FieldState { kNormal, kError };
 void set_field_state(QLineEdit& edit, FieldState state);

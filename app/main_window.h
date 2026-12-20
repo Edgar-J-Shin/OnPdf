@@ -9,21 +9,31 @@
 #include "onpdf/edit/font_catalog.h"
 #include "onpdf/edit/font_face.h"
 #include "onpdf/edit/form_commands.h"
+#include "onpdf/edit/image_pages.h"
 #include "onpdf/edit/object_commands.h"
 #include "onpdf/edit/outline_commands.h"
 #include "onpdf/edit/page_decoration_command.h"
 #include "onpdf/edit/redaction_commands.h"
+#include "onpdf/edit/text_box_commands.h"
 
 #include "document_session.h"
 #include "document_view.h"
 #include "edit_controller.h"
 #include "font_catalog_loader.h"
+#include "image_batch_import.h"
+#include "inline_edit_model.h"
+#include "inline_text_editor.h"
+#include "new_document_dialog.h"
 #include "print_job.h"
+#include "properties_panel.h"
 #include "settings.h"
 #include "structure_job.h"
+#include "text_edit_target.h"
+#include "top_bar.h"
 #include <QColor>
 #include <QImage>
 #include <QMainWindow>
+#include <QMenu>
 #include <QPointer>
 #include <QString>
 #include <QStringList>
@@ -35,6 +45,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -46,19 +57,35 @@ class QPrinter;
 class QToolBar;
 class QActionGroup;
 class QComboBox;
-class QToolButton;
 class QProgressDialog;
 class QSpinBox;
 class QSplitter;
-class QTabWidget;
 class QTimer;
+class QVBoxLayout;
 
 namespace onpdf::app {
 
+class CommandPalette;
+class CompareDialog;
 class DocumentView;
+class FontPopup;
 class OutlinePanel;
-class SearchBar;
+class SearchPanel;
+class SidePanel;
+class StatusStrip;
+class StartPage;
 class ThumbnailPanel;
+class PageOrganizer;
+class PageToolbar;
+class AnnotationPanel;
+class SelectionToolbar;
+class PropertiesPanel;
+class RightPanel;
+class AnnotationCards;
+class AnnotationIndex;
+class UndoNotice;
+class ToolStrip;
+class ViewControlBar;
 
 class MainWindow : public QMainWindow {
   Q_OBJECT
@@ -70,19 +97,100 @@ class MainWindow : public QMainWindow {
   void open_file(const QString& path, const QString& password = {});
   // 검색 바를 연다 (편집 > 찾기). 선택이 한 줄·100자 이하면 검색어로
   void open_find();
+  // 명령 팔레트 (Ctrl+K / ⌘K): 메뉴·도구 막대 동작을 이름으로 찾아 실행. 띄운 창을 돌려준다
+  CommandPalette* open_command_palette();
   // 테스트용 접근자
   [[nodiscard]] DocumentView* document_view() const noexcept { return view_; }
-  [[nodiscard]] SearchBar* search_bar() const noexcept { return search_bar_; }
+  [[nodiscard]] SearchPanel* search_panel() const noexcept { return search_panel_; }
+  [[nodiscard]] QString save_state_text() const;
+  [[nodiscard]] QString font_notice_text() const;
   [[nodiscard]] const view::SearchSession* search_session() const noexcept { return search_.get(); }
-  [[nodiscard]] QTabWidget* sidebar() const noexcept { return sidebar_; }
+  [[nodiscard]] SidePanel* sidebar() const noexcept { return sidebar_; }
+  [[nodiscard]] StatusStrip* status_strip() const noexcept { return status_strip_; }
+  // 읽기 모드 (#326): 좌·우 패널과 도구를 숨긴 문서 전용 상태. 보기 탭으로 가고, 끄면 돌아온다
+  void set_reading_mode(bool on);
+  [[nodiscard]] bool reading_mode() const noexcept { return reading_mode_; }
+  [[nodiscard]] QAction* reading_mode_action() const noexcept { return reading_mode_action_; }
+  [[nodiscard]] QAction* one_page_action() const noexcept { return one_page_action_; }
+  [[nodiscard]] QAction* zoom_in_action() const noexcept { return zoom_in_action_; }
+  [[nodiscard]] QAction* zoom_out_action() const noexcept { return zoom_out_action_; }
   [[nodiscard]] OutlinePanel* outline_panel() const noexcept { return outline_panel_; }
   [[nodiscard]] ThumbnailPanel* thumbnail_panel() const noexcept { return thumbnail_panel_; }
+  [[nodiscard]] AnnotationPanel* annotation_panel() const noexcept { return annotation_panel_; }
+  [[nodiscard]] SelectionToolbar* selection_toolbar() const noexcept { return selection_toolbar_; }
+  [[nodiscard]] PropertiesPanel* properties_panel() const noexcept;  // 오른쪽 자리의 편집 탭 내용
+  [[nodiscard]] AnnotationCards* annotation_cards() const noexcept;  // 오른쪽 자리의 주석 탭 내용
+  [[nodiscard]] RightPanel* right_panel() const noexcept { return right_panel_; }
+  [[nodiscard]] AnnotationIndex* annotation_index() const noexcept { return annotation_index_; }
+  [[nodiscard]] std::optional<FontNotice> font_notice() const { return font_notice_; }
+  [[nodiscard]] UndoNotice* undo_notice() const noexcept { return undo_notice_; }
+  [[nodiscard]] QAction* properties_action() const noexcept { return properties_action_; }
+  // 쪽 정리 화면 (UX 계획 5단계)
+  [[nodiscard]] QAction* page_organizer_action() const noexcept { return page_organizer_action_; }
+  [[nodiscard]] PageOrganizer* page_organizer() const noexcept { return page_organizer_; }
+  [[nodiscard]] ThumbnailPanel* page_grid() const noexcept { return page_grid_; }
+  [[nodiscard]] PageToolbar* page_toolbar() const;
+  // 페이지 탭 (#336)
+  [[nodiscard]] QAction* duplicate_pages_action() const noexcept { return duplicate_pages_action_; }
+  [[nodiscard]] QAction* insert_blank_page_action() const noexcept {
+    return insert_blank_page_action_;
+  }
+  [[nodiscard]] QAction* page_thumb_smaller_action() const noexcept {
+    return thumb_smaller_action_;
+  }
+  [[nodiscard]] QAction* page_thumb_larger_action() const noexcept { return thumb_larger_action_; }
+  // 고른 쪽마다 사본을 바로 뒤에 (#336). 실행했으면 true
+  bool duplicate_pages(std::vector<int> pages);
+  // at 자리에 앞 쪽(없으면 뒤 쪽)과 같은 보이는 크기의 빈 쪽 하나 (#336)
+  bool insert_blank_page(int at);
+  void set_page_organizer(bool on);
+  [[nodiscard]] bool page_organizer_visible() const;
+  // 문서 보기의 오른쪽 클릭 메뉴를 채운다: 지금 선택에 맞는 7개 이하 + "더 보기" (UX 계획 4단계,
+  // 배치 표는 context_menus.h — #328). clicked = 누른 (쪽, 쪽 포인트), 없으면(메뉴 키·쪽 밖) 지점이
+  // 필요한 항목을 뺀다
+  void populate_view_menu(QMenu* menu,
+                          std::optional<std::pair<int, onpdf::Point>> clicked = std::nullopt);
+  // 썸네일·쪽 정리 격자의 오른쪽 클릭 메뉴 (고른 쪽들에 적용)
+  void populate_thumbnail_menu(QMenu* menu, const std::vector<int>& pages);
+  [[nodiscard]] QAction* cut_action() const noexcept { return cut_action_; }
   [[nodiscard]] QAction* sidebar_action() const noexcept { return sidebar_action_; }
+  [[nodiscard]] QAction* fit_width_action() const noexcept { return fit_width_action_; }
+  [[nodiscard]] QAction* fit_page_action() const noexcept { return fit_page_action_; }
+  [[nodiscard]] QAction* full_screen_action() const noexcept { return full_screen_action_; }
+  [[nodiscard]] QAction* two_page_action() const noexcept { return two_page_action_; }
+  [[nodiscard]] QAction* dark_paper_action() const noexcept { return dark_paper_action_; }
+  // 작업 탭 (#323): 상단 바의 보기·주석·편집·페이지. 화면 구성(도구 줄·쪽 정리)을 바꾼다.
+  // 페이지 탭은 문서가 있을 때만. 상단 바·보기 메뉴 동작·쪽 정리 동작이 모두 이 함수로 온다
+  void set_work_tab(WorkTab tab);
+  [[nodiscard]] WorkTab work_tab() const noexcept { return work_tab_; }
+  [[nodiscard]] QAction* work_tab_action(WorkTab tab) const noexcept {
+    return work_tab_actions_[static_cast<int>(tab)];
+  }
+  [[nodiscard]] TopBar* top_bar() const noexcept { return top_bar_; }
+  // 메뉴 막대를 숨기는 형태 (Windows): 메뉴는 상단 바 "⋯"·Alt 로 연다. 테스트는 어느
+  // 플랫폼에서든 켜 본다 (macOS 앱은 전역 메뉴 막대를 그대로 쓴다)
+  void set_compact_menu_for_testing(bool on) { set_compact_menu(on); }
+  [[nodiscard]] bool compact_menu() const noexcept { return compact_menu_; }
+  // "⋯"·Alt 가 띄우는 메뉴 (최상위 메뉴들을 하위 메뉴로). 떠 있는 동안만 유효
+  [[nodiscard]] QMenu* more_menu() const noexcept { return more_menu_; }
+  [[nodiscard]] ViewControlBar* view_control_bar() const noexcept { return view_bar_; }
+  [[nodiscard]] StartPage* start_page() const noexcept { return start_page_; }
   [[nodiscard]] QAction* print_action() const noexcept { return print_action_; }
   [[nodiscard]] PrintJob* print_job() const noexcept { return print_job_.get(); }
   [[nodiscard]] engine::TaskHandle outline_task() const { return outline_task_; }  // 테스트용
   [[nodiscard]] EditController* edit_controller() const noexcept { return edit_; }
   [[nodiscard]] QAction* save_action() const noexcept { return save_action_; }
+  [[nodiscard]] QAction* revert_action() const noexcept { return revert_action_; }
+  // 원본으로 되돌리기 (#315): 처음 덮어써 저장하기 전 백업을 파일 자리에 되돌리고 다시 연다.
+  // 묻지 않는다 (메뉴 동작이 먼저 확인한다). 백업이 없거나 저장 중이면 false
+  bool revert_to_original();
+  // 전후 비교 (#317): 원본(백업, 없으면 디스크 파일)과 지금 문서를 나란히 보여 주는 창을 연다.
+  // 지금 문서는 임시 파일로 저장해 연다. 이미 열려 있으면 새로 고친다
+  CompareDialog* compare_with_original();
+  // 비교 원본의 쪽 번호로 지금 쪽 id 를 옮긴다 (#344). 대응할 수 없으면 nullopt
+  [[nodiscard]] std::optional<std::vector<int>> compare_origin(
+      const std::vector<std::uint64_t>& current_ids, bool before_is_backup) const;
+  [[nodiscard]] QAction* compare_action() const noexcept { return compare_action_; }
   [[nodiscard]] QAction* undo_action() const noexcept { return undo_action_; }
   [[nodiscard]] QAction* redo_action() const noexcept { return redo_action_; }
   [[nodiscard]] QAction* rotate_cw_action() const noexcept { return rotate_cw_action_; }
@@ -102,11 +210,8 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] QAction* delete_annotation_action() const noexcept {
     return delete_annotation_action_;
   }
-  [[nodiscard]] QToolBar* annotation_toolbar() const noexcept { return annotation_toolbar_; }
+  [[nodiscard]] ToolStrip* tool_strip() const noexcept { return tool_strip_; }
   [[nodiscard]] engine::Color annotation_color() const noexcept { return annotation_color_; }
-  [[nodiscard]] QToolButton* color_button() const noexcept { return color_button_; }
-  [[nodiscard]] QToolButton* width_button() const noexcept { return width_button_; }
-  [[nodiscard]] QToolButton* opacity_button() const noexcept { return opacity_button_; }
   [[nodiscard]] double shape_border_width() const noexcept {
     return shape_border_width_;
   }  // 새 도형·펜 두께
@@ -127,6 +232,18 @@ class MainWindow : public QMainWindow {
   // path 의 PDF 전체를 at 자리에 삽입. 암호가 필요하면 묻고 다시 시도한다(입력한 암호는 SASLprep
   // 결과 → 원문 순, #204)
   bool insert_pages_from(const QString& path, int at, const QString& password = {});
+  // 이미지 파일마다 새 쪽 하나를 at 자리에 (#349). 디코딩은 전용 스레드에서 하고 끝나면 Command
+  // 하나로 넣는다 (전부 아니면 없음). 시작했으면 true
+  bool insert_image_pages(const QStringList& paths, int at);
+  [[nodiscard]] bool image_import_active() const noexcept { return image_import_->active(); }
+  // ---- 새 PDF (#351) ----
+  // 파일 > 새 PDF… / 시작 화면 [새 PDF]·이미지 드롭: 수정된 문서면 먼저 묻고 대화상자를 연다.
+  // images 가 있으면 이미지 종류로 그 목록을 채운다
+  void on_new_document(const QStringList& images = {});
+  // 대화상자 뒤 (테스트 진입점): 이미지면 디코딩 → PDFium 워커에서 path 에 안전 쓰기 → 연다.
+  // 열린 문서와 같은 파일이거나 이미 만드는 중이면 false
+  bool create_new_document(const NewDocumentRequest& request, const QString& path);
+  [[nodiscard]] bool new_document_active() const noexcept { return pending_new_.has_value(); }
   // 쪽 메뉴·단축키의 대상: 썸네일 목록에 포커스와 선택이 있으면 선택, 아니면 현재 쪽
   [[nodiscard]] std::vector<int> target_pages() const;
   // ---- 주석 (툴바·메뉴·뷰 신호와 같은 경로, 테스트용으로도 쓴다). 시작하면 true ----
@@ -138,11 +255,33 @@ class MainWindow : public QMainWindow {
   void set_annotation_opacity(std::uint8_t alpha);
   bool add_markup_from_selection(engine::AnnotationKind kind);
   bool delete_selected_annotation();
+  bool delete_annotation(int page, const std::string& id);  // 실행 취소 안내까지 (지우개와 공용)
+  // 서식 스포이트 (#319): 고른 주석의 색·불투명도·두께를 복사해 두었다가 다른 주석에 한 단계로
+  // 입힌다
+  bool copy_annotation_style();
+  // ---- 고른 텍스트·이미지 (#331, main_window_objects.cpp) ----
+  bool copy_style();   // 주석이면 주석 서식, 텍스트면 텍스트 스타일
+  bool paste_style();  // 글꼴·크기·색·정렬을 실행 취소 한 단계로
+  [[nodiscard]] bool has_copied_text_style() const noexcept {
+    return copied_text_style_.has_value();
+  }
+  bool change_selected_font(const QString& family);  // 빈 문자열 = 번들 글꼴
+  bool align_selected_text(engine::ParagraphAlign align);
+  bool rotate_selected_image();
+  bool reorder_selected_image(engine::ObjectOrder order);
+  bool replace_selected_image(QString path = {});        // 비면 파일을 묻는다
+  void export_selected_image(const QString& path = {});  // 비면 저장 위치를 묻는다
+  [[nodiscard]] FontPopup* font_popup() const noexcept { return font_popup_; }
+  bool paste_annotation_style();
+  [[nodiscard]] bool has_copied_style() const noexcept { return copied_style_.has_value(); }
+  [[nodiscard]] QAction* copy_style_action() const noexcept { return copy_style_action_; }
+  [[nodiscard]] QAction* paste_style_action() const noexcept { return paste_style_action_; }
   // 메모 생성: contents 가 주어지면 대화상자 없이 만든다 (테스트용)
   bool add_note(int page, onpdf::Point pt, const QString& contents);
   // ---- 텍스트 추가 (#45). 번들 폰트가 없으면 도구 비활성 ----
   // 텍스트 상자 생성: 대화상자 없이 (테스트용·on_text_requested 가 부른다). 시작하면 true
-  bool add_text(int page, onpdf::Point pt, const QString& utf8);
+  // width 는 줄을 바꿀 상자 폭 (pt), 0 이면 줄바꿈 없음
+  bool add_text(int page, onpdf::Point pt, const QString& utf8, double width = 0.0);
   bool set_text_font(const QString& path);  // 번들 폰트 교체 (테스트: 저장소 서브셋 폰트)
   bool delete_selected_text_box();  // 선택한 쪽 객체(텍스트 상자·이미지) 삭제 (Delete 키·툴바와
                                     // 같은 경로). 시작하면 true
@@ -151,12 +290,26 @@ class MainWindow : public QMainWindow {
   // 부른다). 시작하면 true
   bool add_image_file(const QString& path, int page, onpdf::Point origin, bool center);
   bool add_image(const QImage& image, int page, onpdf::Point origin, bool center);
-  // 클립보드의 이미지(또는 이미지 파일 URL)를 현재 쪽 가운데에 놓는다. 시작하면 true
-  bool paste_image();
+  // 클립보드의 이미지(또는 이미지 파일 URL), 없으면 글을 놓는다 (#328): at 이 있으면 그 자리,
+  // 없으면 현재 쪽 가운데. 시작하면 true
+  bool paste_clipboard(std::optional<std::pair<int, onpdf::Point>> at = std::nullopt);
+  // 고른 OnPdf 텍스트 상자를 지우고 그 글을 클립보드로. 지우기가 거절되면 클립보드 불변
+  bool cut_selected_text_box();
+  // 그 자리의 글을 고치는 입력 창 (#328): 고른 OnPdf 상자 → 문단 → 줄. 선택 도구에서도 된다
+  void edit_text_at(int page, onpdf::Point pt);
   // 폼 채우기 (#51). 선택지(콤보·목록)는 메뉴가 이 함수를 부른다 (테스트도)
   bool choose_form_option(int page, const engine::FieldRef& ref, std::vector<int> indices);
-  // 열린 오버레이 편집기를 확정하고 폼 편집이 끝날 때까지 기다린다 (저장·닫기·인쇄 전)
-  void settle_form_edits();
+  // 열린 오버레이 편집기(폼 칸·문서 위 텍스트 편집기)를 확정하고 그 편집이 끝날 때까지 기다린다
+  // (저장·닫기·인쇄 전). 텍스트 편집기가 글꼴에 없는 글자로 막혀 열린 채면 false — 호출자는 멈춘다
+  bool settle_form_edits();
+  // ---- 문서 위 텍스트 편집기 (#342) ----
+  enum class InlineSettle {
+    kNone,       // 편집기 없음, 또는 바꾼 것 없이 닫았다
+    kCommitted,  // 확정 명령을 시작했다 (끝나기 전)
+    kBlocked,    // 글꼴에 없는 글자·바쁨으로 열린 채
+  };
+  InlineSettle settle_inline_edit();
+  [[nodiscard]] InlineTextEditor* inline_editor() const;
   [[nodiscard]] QAction* paste_action() const noexcept { return paste_action_; }
   [[nodiscard]] bool has_text_font() const noexcept { return text_font_ != nullptr; }
   // 시스템 글꼴 카탈로그 (#73). 로더가 끝나면 자동으로 들어오고, 테스트는 가짜 카탈로그를 주입한다
@@ -176,6 +329,13 @@ class MainWindow : public QMainWindow {
   bool split_document(
       int every, const QString& directory,
       engine::OutputSecurity security = {});  // 현재 문서(디스크 파일)를 every 쪽마다
+  // 복구 저장 (#281): 현재 문서(디스크 파일)를 qpdf 복구 재작성으로 깨끗한 사본에. 원본·현재 문서
+  // 불변. kCopy 는 copy_from 을 비워 두면 현재 문서
+  bool repair_document(const QString& output, engine::OutputSecurity security = {});
+  // 쪽 추출 (#313): 현재 문서(디스크 파일)의 pages(0 기준)를 차례로 output 하나로. 원본 불변.
+  // 결과 보안은 원본 그대로 (평문이면 평문)
+  bool extract_pages(const std::vector<int>& pages, const QString& output);
+  [[nodiscard]] QAction* extract_pages_action() const noexcept { return extract_pages_action_; }
   void session_open_for_test(const QString& path, const QString& password) {
     session_.open(path, password);
   }  // 암호 대화상자 우회
@@ -222,9 +382,19 @@ class MainWindow : public QMainWindow {
   void closeEvent(QCloseEvent* event) override;
   void dragEnterEvent(QDragEnterEvent* event) override;
   void dropEvent(QDropEvent* event) override;
+  void changeEvent(QEvent* event) override;
+  bool eventFilter(QObject* watched, QEvent* event) override;
 
  private:
   void build_menus();
+  void show_page_organizer(bool on);
+  void step_page_thumb(int delta);  // 페이지 탭 썸네일 크기 (#336)  // 쪽 정리 격자 ↔ 문서 보기
+                                    // (set_work_tab 이 부른다)
+  void set_compact_menu(bool on);
+  void attach_menu_actions(QMenu* menu);  // 숨긴 메뉴 막대의 단축키가 듣도록 동작을 창에 붙인다
+  void show_more_menu(const QPoint& global_pos);
+  void set_full_screen(bool on);  // F11 / ⌃⌘F (QKeySequence::FullScreen)
+  void update_view_controls();    // 배율 표시·맞춤 체크·활성 상태
   void on_open_action();
   void on_opened(const QString& path, int page_count);
   void on_password_required(const QString& path);
@@ -240,6 +410,20 @@ class MainWindow : public QMainWindow {
   void on_find_previous();
   void on_search_closed();
   void update_search_status();
+  void refresh_search_results();  // 결과 목록을 세션에서 다시 읽는다 (스로틀 타이머·즉시)
+  void build_tool_strip();
+  void place_tool_strip();  // 탭별 도구 줄: 보일지·단계·자리 (#330)
+  void place_view_bar();    // 보기 플로팅 바: 보일지·단계·자리 (#326)
+  // 탭별 왼쪽 패널 기억 (#326)
+  struct PanelState {
+    bool visible = true;
+    int panel = 0;
+  };
+  void load_panel_states();
+  void store_panel_state();             // 지금 패널 상태를 현재 문서 탭의 기억으로 (+ 설정)
+  void apply_panel_state(WorkTab tab);  // 그 탭의 기억대로 패널을 놓는다
+  void show_sidebar(bool visible);      // 동작 체크 + 표시만 (기억하지 않는다)
+  void update_page_selection_status();  // 페이지 탭 상태 바 "N쪽 · M쪽 선택됨"
   void on_current_page_changed(int page);
   void load_outline(bool switch_tab);  // switch_tab: 목차가 있으면 목차 탭으로 (문서를 열 때만)
   // ---- 쪽 꾸밈 (#260) ----
@@ -274,9 +458,26 @@ class MainWindow : public QMainWindow {
   // ---- 편집·저장 ----
   void update_edit_actions();
   void update_title();
+  void update_tool_state(AnnotationTool tool);
+  void schedule_selection_toolbar();
+  void update_selection_toolbar();
+  void update_properties_panel();
+  // 오른쪽 자리 (#334): 지금 탭의 기억대로 보이기·숨기기 (읽기 모드·문서 없음이면 숨김)
+  void apply_right_panel();
+  void update_history();  // 실행 취소 이력 목록 (#347)
+  void update_history_gate();
+  void jump_history(int position);
+  void show_undo_history();  // 편집 탭 + 오른쪽 자리 + 이력 목록 포커스
+  void update_document_info();
+  void on_image_rect_edited(const onpdf::Rect& rect);
+  void find_similar_font();
+  void show_font_notice(const std::optional<FontNotice>& notice);  // 카드 + 상태 바 칩
+  void show_undo_notice(const QString& text, std::shared_ptr<const edit::Command> command);
+  void update_save_state();  // 상단 바 칩 "저장됨 / 저장 안 된 변경 n개" (update_title 이 부른다)
   void on_document_changed(const onpdf::engine::ChangeSet& change);
   void on_save();
   void on_save_as();
+  void on_revert_action();
   // 저장을 시작한다. 성공하면 then 을 부른다 (실패하면 안내만)
   bool start_save(const QString& path, std::function<void()> then);
   // 수정된 문서면 [저장][저장 안 함][취소] 를 묻는다. 계속해도 되면 then 을 (저장 성공 뒤에) 부른다
@@ -317,7 +518,8 @@ class MainWindow : public QMainWindow {
   bool run_line_replace(int page, const std::string& line_id, std::optional<QString> text,
                         std::optional<double> size, std::optional<engine::Color> color,
                         std::shared_ptr<const edit::FontFace> fallback_face,
-                        std::vector<std::shared_ptr<const edit::FontFace>> run_faces = {});
+                        std::vector<std::shared_ptr<const edit::FontFace>> run_faces = {},
+                        std::shared_ptr<const edit::FontFace> new_face = nullptr);  // (#331)
   // 서식 구간 보존 (#239): 구간마다 대체 글꼴 후보(구간 글꼴 이름·굵기·기울임으로). missing 은 이
   // 컴퓨터에서 찾지 못해 서식(굵기 등)을 잃을 구간 글꼴 이름 — 다른 구간과 이름이 다를 때만
   struct RunFonts {
@@ -332,16 +534,56 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] static bool preserves_runs(const engine::TextLineInfo& info) {
     return info.runs.size() > 1 && info.runs_consistent;
   }
+  // 고른 텍스트 하나 (줄·문단·OnPdf 상자). 고칠 수 없으면 nullopt
+  struct TextTarget {
+    int page = -1;
+    std::string key;  // 줄·문단·상자 id
+    bool existing_line = false;
+    bool paragraph = false;
+    bool single_line = false;  // 줄을 고친 상자 (재수정도 줄 경로)
+    bool mixed = false;        // 글꼴·크기·색이 섞였다
+    bool can_align = false;
+    engine::ParagraphAlign align = engine::ParagraphAlign::kLeft;
+    std::string font_name;
+    FontStyle style;
+    double size = 0.0;
+    engine::Color color;
+    QString text;
+    std::vector<engine::TextRunInfo> runs;
+    // 속성 패널 (#334): 글꼴 임베딩·서브셋, 줄 간격(크기 대비 비율, 0 = 한 줄이라 없음)
+    bool embedded = true;
+    bool subset = true;
+    double line_spacing = 0.0;
+  };
+  [[nodiscard]] std::optional<TextTarget> text_target() const;
+  [[nodiscard]] TextFieldValues text_field_values(const TextTarget& target) const;  // (#334)
+  [[nodiscard]] QString font_button_text(const TextTarget& target) const;
+  void build_object_menus(QMenu* edit);
+  void update_object_actions();
+  void refresh_font_popup();
+  void show_font_popup();
+  [[nodiscard]] bool is_bundled_font(const std::string& base_font_name) const;
+  bool fonts_ready(const std::string& base_font_name);  // 아직 찾는 중이면 알리고 false
+  [[nodiscard]] QString font_family_of(const std::string& base_font_name) const;
+  [[nodiscard]] std::shared_ptr<const edit::FontFace> face_in_family(const QString& family,
+                                                                     FontStyle style);
+  bool face_covers(const edit::FontFace& face, const QString& text);  // 없는 글자를 알리고 false
+  bool format_selected_text(edit::TextRestyle restyle, std::optional<double> size,
+                            std::optional<engine::Color> color);
+  [[nodiscard]] std::optional<std::pair<int, std::string>> editable_image() const;
+  bool run_replace_image(int page, const std::string& id, const QString& path, bool force_pixels);
+  void announce_object_edit();
+  bool object_edit_failed(onpdf::ErrorCode code, const QString& message);  // 알렸으면 true
+  void save_exported_image(const engine::ImageSource& image, QString path);
   void announce_line_edit();  // 줄 수정 Command 가 끝나면 새 상자를 고르고 대체 글꼴 안내
   // 문단 리플로우 (#248)
   void on_text_paragraph_edit_requested(int page, const engine::TextLineInfo& line);
   bool run_paragraph_replace(int page, const std::string& id, std::optional<QString> text,
                              std::optional<double> size, std::optional<engine::Color> color,
                              const std::vector<engine::TextRunInfo>& runs, const QString& probe,
-                             bool allow_overlap = false, bool push_below = false);
+                             bool allow_overlap = false, bool push_below = false,
+                             edit::TextRestyle restyle = {});
   [[nodiscard]] static QString push_refusal_text(std::string_view reason);
-  bool edit_paragraph_text(int page, const std::string& id, const QString& current,
-                           const std::vector<engine::TextRunInfo>& runs);
   struct PendingParagraph {  // 겹침으로 거절된 문단 수정을 확인 뒤 다시 실행 (#248)
     int page = -1;
     std::string id;
@@ -350,6 +592,7 @@ class MainWindow : public QMainWindow {
     std::optional<engine::Color> color;
     std::vector<engine::TextRunInfo> runs;
     QString probe;
+    edit::TextRestyle restyle;
   };
   std::optional<PendingParagraph> pending_paragraph_;
   QAction* select_paragraph_action_ = nullptr;
@@ -359,7 +602,49 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] QString line_reason_text(const engine::TextLineInfo& info) const;
   bool replace_selected_text(
       std::optional<QString> utf8, std::optional<double> size, std::optional<engine::Color> color,
-      std::shared_ptr<const edit::FontFace> face = nullptr);  // face 가 없으면 번들
+      std::shared_ptr<const edit::FontFace> face = nullptr,  // 없으면 지금 글꼴 (#73)
+      edit::TextRestyle restyle = {});
+  // replace_selected_text 의 몸통 — 고른 상자가 아니라 주어진 상자 (#342: 편집기 확정 때 선택이
+  // 이미 바뀌었을 수 있다)
+  bool replace_text_box(const DocumentView::SelectedObject& box, std::optional<QString> utf8,
+                        std::optional<double> size, std::optional<engine::Color> color,
+                        std::shared_ptr<const edit::FontFace> face = nullptr,
+                        edit::TextRestyle restyle = {});
+  // ---- 문서 위 텍스트 편집기 (#342, main_window_inline_edit.cpp) ----
+  struct TextCommit {
+    // kDeclined: 사용자가 확인 창(서식 바뀜·서명 경고·겹침)을 거절했다 — 편집기는 열어 둔다
+    enum class Status { kUnchanged, kStarted, kMissing, kBusy, kDeclined };
+    Status status = Status::kUnchanged;
+    std::u32string missing;  // kMissing: 글꼴에 없는 글자
+  };
+  struct InlineEditSession {
+    TextEditTarget target;
+    std::shared_ptr<InlineEditModel> model;
+    QPointer<InlineTextEditor> editor;
+    int serial = 0;
+    int document_generation = 0;
+    int edit_generation = 0;
+    QTimer* refresh = nullptr;  // 편집기가 소유
+  };
+  // 줄·문단·상자 수정의 입구: 회전 쪽은 모달 입력 창, 나머지는 문서 위 편집기
+  void begin_text_edit(TextEditTarget target);
+  // 확정 한 곳 (편집기·모달 공용): 정규화·대체 글꼴·없는 글자 판정·확인·Command 실행
+  TextCommit commit_text_edit(const TextEditTarget& target, const QString& raw);
+  // 확정과 같은 규칙의 글꼴에 없는 글자 (입력 중 밑줄)
+  [[nodiscard]] std::u32string missing_chars(const TextEditTarget& target, const QString& text);
+  void edit_text_modal(const TextEditTarget& target);
+  void apply_inline_commit();  // 편집기의 확정 요청
+  void end_inline_edit();
+  void refresh_inline_edit();  // 입력 뒤 100ms: 밑줄·구간 글꼴·새 글자 폭 요청
+  void request_glyph_tables(const std::map<int, std::u32string>& chars);
+  void request_inline_paragraph();  // 문단으로 고친 상자의 기하 (워커)
+  [[nodiscard]] std::vector<InlineTextEditor::Span> editor_spans(const TextEditTarget& target);
+  [[nodiscard]] QString editor_font_family(const std::shared_ptr<const edit::FontFace>& face);
+  void wait_for_edit(int timeout_ms);
+  std::optional<InlineEditSession> inline_edit_;
+  int inline_edit_serial_ = 0;
+  bool committing_inline_ = false;
+  std::optional<InlineSettle> inline_settle_result_;
   void load_bundled_text_font();
   // 대체 글꼴 (#73): 카탈로그에서 base_font_name 과 같은 이름 → 한글이면 기본 Sans → 번들. 후보마다
   // 글자가 다 있는지 본다. 서명 문서는 CFF 후보를 제외한다(증분 저장은 후처리를 못 한다)
@@ -374,6 +659,7 @@ class MainWindow : public QMainWindow {
   void on_shape_requested(int page, onpdf::engine::AnnotationKind kind, onpdf::Rect rect);
   void update_property_buttons();
   void on_annotation_selected(bool has, const onpdf::engine::AnnotationInfo& info);
+  void on_annotation_listed(int page, const QString& id, const onpdf::Rect& rect);
   void on_annotation_edit_requested(int page, const onpdf::engine::AnnotationInfo& info);
   [[nodiscard]] std::string annotation_author() const;
   void update_color_icon();
@@ -381,11 +667,22 @@ class MainWindow : public QMainWindow {
   void on_merge_action();
   void on_split_action();
   void prompt_split();
+  void on_extract_pages_action(std::vector<int> pages);
+  void prompt_extract(const std::vector<int>& pages);
+  // 복구 저장 (#281): maybe_save → 서명 경고 → 보안 선택 → 저장 위치 → repair_document
+  void on_repair_action();
+  void prompt_repair();
   void on_structure_finished(bool cancelled);
   void show_structure_progress(const QString& title);
   void move_selection(int delta);  // 위로(-1)·아래로(+1) 이동
   bool warn_signature_once();      // 서명 문서의 첫 구조 편집: 계속하면 true
   void on_thumbnail_context_menu(const QPoint& global_pos, const std::vector<int>& pages);
+  void on_view_context_menu(const QPoint& global_pos, int page, onpdf::Point pt);
+  // 메모를 놓을 자리: 글자 선택이 있으면 선택 끝 줄의 오른쪽 위, 없으면 누른 자리
+  [[nodiscard]] std::optional<std::pair<int, onpdf::Point>> note_anchor(
+      std::optional<std::pair<int, onpdf::Point>> clicked) const;
+  bool paste_text(const QString& clipboard_text, int page,
+                  std::optional<std::pair<int, onpdf::Point>> at);
   void on_print();
   // 인쇄 금지 문서의 권한(소유자) 암호 해제 (#23): 안내 → maybe_save → 암호 → 같은 파일을 다시 연다
   void offer_print_unlock();
@@ -441,14 +738,22 @@ class MainWindow : public QMainWindow {
   void on_page_refused(int page, const QString& reason);
   void on_tool_blocked(int page);
   void show_hazard_notice();  // 열 때 위험 쪽 목록 안내 (objectName render_hazards_notice)
+  // 열 때 qpdf 건강 상태가 kOk 가 아니면 복구 저장 안내 (#281, objectName repair_notice, 비모달)
+  void show_repair_notice();
   // 설정 (#129)
   void apply_settings();  // 편집 기본값·툴바·캐시·멈춤 초 (Settings::changed)
   // 문서를 열 때 시작 배율. set_document 가 zoom_changed 를 내 "마지막 값" 을 덮어쓰므로 값은 그
   // 전에 읽어 넘긴다
   void apply_start_zoom(StartZoom start, ZoomKind last_kind, double last_zoom);
-  void restore_window_state();       // 생성자 끝: 창 크기·분할·사이드바
-  void save_window_state();          // closeEvent 가 accept 하기 직전
-  void rebuild_recent_menu();        // 파일 > 최근 파일 (aboutToShow)
+  void restore_window_state();  // 생성자 끝: 창 크기·분할·사이드바
+  void save_window_state();     // closeEvent 가 accept 하기 직전
+  void rebuild_recent_menu();
+  // 시작 화면 최근 문서 (#338): 설정 + 썸네일 캐시로 다시 채운다
+  void refresh_start_page();
+  // 열기·저장 성공: 쪽 수·암호 여부 기록 + 첫 쪽 썸네일 (암호 문서는 남기지 않는다)
+  void record_recent(const QString& path, bool locked);
+  void open_dropped_path(
+      const QString& path);  // 다음 이벤트 턴에 연다 (#27)        // 파일 > 최근 파일 (aboutToShow)
   void sync_text_size_combo();       // text_size_ 를 콤보에 비춘다
   void show_text_size(double size);  // 목록에 없으면 입력칸에 정확한 값 (#141)
   [[nodiscard]] static std::optional<double> parse_text_size(QString text);
@@ -473,18 +778,75 @@ class MainWindow : public QMainWindow {
   QLabel* page_total_label_ = nullptr;
   QLabel* status_label_ = nullptr;
   QLabel* link_label_ = nullptr;
+  // 셸 (#323): 상단 바 + 도구 줄 + (사이드바 | 문서 | 속성 패널). 저장 상태는 상단 바 칩
+  QWidget* shell_root_ = nullptr;
+  QVBoxLayout* shell_column_ = nullptr;
+  TopBar* top_bar_ = nullptr;
+  WorkTab work_tab_ = WorkTab::kView;
+  WorkTab last_document_tab_ = WorkTab::kView;  // 페이지 탭을 나가면 돌아갈 탭
+  QAction* work_tab_actions_[kWorkTabCount] = {};
+  bool syncing_work_tab_ = false;
+  bool compact_menu_ = false;
+  bool alt_pending_ = false;  // Alt 만 눌렸다 (다른 키·마우스 없이 떼면 메뉴)
+  QPointer<QMenu> more_menu_;
+  RightPanel* right_panel_ = nullptr;  // 오른쪽 자리 (#334): 주석 카드 / 대상별 속성
+  // 탭별 오른쪽 자리 기억 — WorkTab 값으로 바로 꺼내므로 탭마다 한 칸 (보기·페이지는 늘 거짓)
+  bool right_visible_[4] = {false, true, true, false};
+  AnnotationIndex* annotation_index_ = nullptr;  // 주석 트리·카드 공용 데이터 (#334)
+  QAction* properties_action_ = nullptr;
+  QAction* page_organizer_action_ = nullptr;
+  PageOrganizer* page_organizer_ = nullptr;  // 페이지 탭 화면 (#336)
+  ThumbnailPanel* page_grid_ = nullptr;
+  QAction* duplicate_pages_action_ = nullptr;
+  QAction* insert_blank_page_action_ = nullptr;
+  QAction* thumb_smaller_action_ = nullptr;
+  QAction* thumb_larger_action_ = nullptr;
+  QAction* edit_note_action_ = nullptr;
+  UndoNotice* undo_notice_ = nullptr;  // 지운 뒤 5초 "실행 취소" 안내 (UX 5단계)
+  std::weak_ptr<const edit::Command> undo_notice_command_;  // 안내가 되돌릴 Command
+  SelectionToolbar* selection_toolbar_ = nullptr;           // 선택 옆 도구 막대 (UX 4단계)
+  QAction* selection_color_action_ = nullptr;               // 그 막대의 색 ▾ (주석 메뉴의 색 목록)
+  QAction* selection_size_action_ = nullptr;                // 그 막대의 글자 크기 ▾
+  bool context_menu_open_ = false;
+  QTimer* selection_toolbar_timer_ = nullptr;
+  QLabel* tool_label_ = nullptr;  // 선택 외 도구를 쓰는 중이면 그 이름 (UX 개선 계획 3단계)
+  QLabel* font_notice_label_ = nullptr;
   QAction* copy_action_ = nullptr;
   QAction* select_all_action_ = nullptr;
   QAction* find_next_action_ = nullptr;
   QAction* find_previous_action_ = nullptr;
-  SearchBar* search_bar_ = nullptr;
+  SearchPanel* search_panel_ = nullptr;
+  StatusStrip* status_strip_ = nullptr;
+  QTimer* search_results_timer_ = nullptr;
+  PanelState panel_state_[3];
+  // Ctrl/⌘+F 가 검색 탭으로 바꾸기 전 모습 — Esc 로 돌아간다 (기억에는 넣지 않는다)
+  std::optional<PanelState> search_restore_;
+  bool applying_panel_state_ = false;
+  bool reading_mode_ = false;
+  bool syncing_reading_ = false;
+  WorkTab reading_return_tab_ = WorkTab::kView;
+  QAction* reading_mode_action_ = nullptr;
+  QAction* one_page_action_ = nullptr;
   QSplitter* splitter_ = nullptr;
-  QTabWidget* sidebar_ = nullptr;
+  SidePanel* sidebar_ = nullptr;
   ThumbnailPanel* thumbnail_panel_ = nullptr;
+  AnnotationPanel* annotation_panel_ = nullptr;
   OutlinePanel* outline_panel_ = nullptr;
   QAction* sidebar_action_ = nullptr;
+  // 보기 조절 막대 (UX 계획 2단계): 메뉴와 상태 막대 버튼이 같은 동작을 쓴다
+  QAction* zoom_in_action_ = nullptr;
+  QAction* zoom_out_action_ = nullptr;
+  QAction* fit_width_action_ = nullptr;
+  QAction* fit_page_action_ = nullptr;
+  QAction* full_screen_action_ = nullptr;
+  QAction* two_page_action_ = nullptr;
+  QAction* dark_paper_action_ = nullptr;
+  ViewControlBar* view_bar_ = nullptr;
+  StartPage* start_page_ = nullptr;
+  bool maximized_before_full_screen_ = false;
   QMenu* recent_menu_ = nullptr;  // 최근 파일 (#129)
   QAction* preferences_action_ = nullptr;
+  QAction* command_palette_action_ = nullptr;
   bool settings_write_warned_ = false;  // "설정을 저장할 수 없습니다" 는 한 번만
   AppearanceChoice applied_appearance_ = AppearanceChoice::kSystem;  // 처음엔 Qt 기본(시스템)
   QString last_action_;                                              // (#131)
@@ -497,7 +859,54 @@ class MainWindow : public QMainWindow {
   QAction* print_action_ = nullptr;
   QAction* save_action_ = nullptr;
   QAction* save_as_action_ = nullptr;
+  QAction* revert_action_ = nullptr;
+  QAction* compare_action_ = nullptr;
+  QAction* copy_style_action_ = nullptr;
+  QAction* paste_style_action_ = nullptr;
+  struct CopiedStyle {
+    std::optional<engine::Color> color;  // /C 를 읽을 수 있었을 때만
+    std::uint8_t alpha = 255;
+    std::optional<double> border_width;  // 펜·사각형·원
+  };
+  std::optional<CopiedStyle> copied_style_;
+  struct CopiedTextStyle {  // (#331) 이 실행 동안만
+    std::string font_name;
+    FontStyle style;
+    double size = 0.0;
+    engine::Color color;
+    std::optional<engine::ParagraphAlign> align;
+  };
+  std::optional<CopiedTextStyle> copied_text_style_;
+  struct PendingReplace {  // JPEG 을 PDFium 이 거절하면 픽셀로 다시 넣는다
+    int page = -1;
+    std::string id;
+    QString path;
+    bool jpeg = false;
+  };
+  std::optional<PendingReplace> pending_replace_;
+  std::weak_ptr<edit::ReorderObjectCommand> pending_reorder_;
+  FontPopup* font_popup_ = nullptr;
+  QMenu* align_menu_ = nullptr;
+  QAction* text_font_action_ = nullptr;
+  QAction* selection_font_action_ = nullptr;
+  QAction* align_actions_[4] = {};  // 왼쪽·가운데·오른쪽·양쪽
+  QAction* replace_image_action_ = nullptr;
+  QAction* rotate_image_action_ = nullptr;
+  QAction* image_front_action_ = nullptr;
+  QAction* image_back_action_ = nullptr;
+  QAction* export_image_action_ = nullptr;
+  QPointer<CompareDialog> compare_dialog_;
+  QString backed_up_path_;  // 이번에 연 뒤 이미 원본을 백업한 경로 (#315) — 한 번만 백업한다
+  // 전후 비교의 쪽 대응 기준 (#344): 열 때 쪽 수(쪽 id 1..N = 그 순서), 이번 세션에 저장했으면
+  // 저장한 순간의 쪽 id 목록(그 안의 위치 = 디스크 파일의 쪽 번호)
+  int opened_page_count_ = 0;
+  std::optional<std::vector<std::uint64_t>> disk_ids_;
+  // 이번 세션 백업의 쪽 순서 (리뷰 W1): 백업할 때의 disk_ids_ — 없으면 연 순서. 다른 이름으로
+  // 저장한 파일에 다시 저장하면 백업은 그 파일이라 연 순서가 아니다
+  std::optional<std::vector<std::uint64_t>> backup_ids_;
   QAction* undo_action_ = nullptr;
+  QAction* undo_history_action_ = nullptr;  // (#347)
+  QString jump_message_;  // 상태 표시줄의 점프 진행 문구 (#347) — 편집이 끝나면 지운다
   QAction* redo_action_ = nullptr;
   QAction* rotate_cw_action_ = nullptr;
   QAction* rotate_ccw_action_ = nullptr;
@@ -507,29 +916,40 @@ class MainWindow : public QMainWindow {
   QAction* insert_pages_action_ = nullptr;
   QAction* merge_action_ = nullptr;
   QAction* split_action_ = nullptr;
+  QAction* extract_pages_action_ = nullptr;
+  QAction* repair_action_ = nullptr;    // 복구 저장 (#281)
+  QAction* new_document_action_ = nullptr;  // 새 PDF (#351)
   QAction* security_action_ = nullptr;  // (#181)
   StructureJob* structure_job_ = nullptr;
   QProgressDialog* structure_progress_ = nullptr;
   std::vector<std::filesystem::path>
       structure_outputs_;  // 진행 중 작업의 출력 (취소·실패 시 정리, 성공 시 열기)
-  enum class StructureKind { kNone, kMerge, kSplit } structure_kind_ = StructureKind::kNone;
+  enum class StructureKind {
+    kNone,
+    kMerge,
+    kSplit,
+    kRepair,
+    kExtract
+  } structure_kind_ = StructureKind::kNone;
   QString structure_folder_;
+  // 복구 저장 (#281): 작업 스레드가 채우는 경고 (finished 신호가 happens-before 를 보장) + 사본을
+  // 여는 암호
+  std::shared_ptr<std::vector<std::string>> repair_warnings_;
+  engine::OutputSecurity pending_repair_security_;
   std::vector<engine::StructureInput> pending_merge_inputs_;  // 암호를 물어 다시 시도할 병합
   QString pending_merge_output_;
   engine::OutputSecurity pending_merge_security_;  // (#195) 재시도도 같은 결과 보안
   int merge_password_attempts_ = 0;
   std::map<std::string, QStringList>
-      merge_password_alternates_;  // 입력 경로(UTF-8) → 암호가 틀리면 시도할 다음 후보 (#204)
-  QToolBar* annotation_toolbar_ = nullptr;
+      merge_password_alternates_;    // 입력 경로(UTF-8) → 암호가 틀리면 시도할 다음 후보 (#204)
+  ToolStrip* tool_strip_ = nullptr;  // 탭별 떠 있는 도구 줄 (#330)
   QActionGroup* tool_group_ = nullptr;
   QAction* tool_actions_[kAnnotationToolCount] = {};  // AnnotationTool 순서
-  QToolButton* color_button_ = nullptr;
-  QToolButton* width_button_ = nullptr;  // 두께 ▾ (도형·펜)
+  QMenu* color_menu_ = nullptr;
   QMenu* width_menu_ = nullptr;
   QMenu* opacity_menu_ = nullptr;
   bool selection_status_shown_ =
       false;  // 상태 표시줄이 선택 정보를 보이는 중 — 해제 때 그것만 지운다 (안내 문구는 남긴다)
-  QToolButton* opacity_button_ = nullptr;  // 불투명도 ▾
   double shape_border_width_ = 2.0;
   std::uint8_t shape_alpha_ = 255;
   std::shared_ptr<const edit::FontFace> text_font_;  // 새 텍스트 글꼴 (불변, Command 와 공유)
@@ -541,7 +961,13 @@ class MainWindow : public QMainWindow {
   std::vector<std::pair<std::string, std::shared_ptr<const edit::FontFace>>>
       fallback_cache_;                              // "경로#면" → 글꼴, 최근 8개
   std::weak_ptr<edit::Command> pending_line_edit_;  // 실행 중인 줄 수정 Command (#65)
-  QString pending_line_notice_;                     // 새 상자가 선택된 뒤 보여 줄 안내 (대체 글꼴)
+  // 글꼴 대체 알림 (#334): 줄 수정 뒤 새 상자가 선택되면 카드·상태 바 칩으로. 그 상자를 고르고
+  // 있는 동안만 보이고, [무시]한 상자(문서마다)는 다시 보이지 않는다
+  std::optional<FontNotice> pending_font_notice_;
+  std::optional<FontNotice> font_notice_;
+  std::set<std::string> font_notice_ignored_;
+  QString pending_original_family_;  // 실행 중인 줄·문단 수정의 원래 글꼴 이름
+  QString pending_line_notice_;      // 새 상자가 선택된 뒤 보여 줄 안내 (대체 글꼴)
   QString text_font_path_;
   QComboBox* text_size_combo_ = nullptr;
   double text_size_ = 24.0;
@@ -574,6 +1000,51 @@ class MainWindow : public QMainWindow {
   };
   std::optional<PendingImage> pending_image_;
   std::shared_ptr<edit::AddImageCommand> last_image_command_;
+  // 이미지 쪽 삽입 (#349): 디코딩 → Command. JPEG 을 PDFium 이 못 넣으면 JPEG 만 픽셀로 한 번 더
+  struct PendingImagePages {
+    QStringList paths;
+    int at = 0;
+    int document = 0;        // 시작 때의 document_generation_
+    bool retried = false;    // 픽셀 재시도를 했다
+    std::vector<bool> jpeg;  // 파일별: 원본 JPEG 바이트로 넣는다 (재시도 대상)
+    std::optional<std::vector<engine::ImageSource>> images;  // 디코딩이 끝났으면
+  };
+  ImageBatchImport* image_import_ = nullptr;
+  std::optional<PendingImagePages> pending_image_pages_;
+  std::shared_ptr<edit::InsertImagePagesCommand> last_image_pages_command_;
+  void start_image_import(PendingImagePages pending, std::vector<bool> force_pixels);
+  // 새 PDF (#351): 디코딩(이미지면) → 워커 create_document_safely → open. JPEG 을 PDFium 이 못
+  // 넣으면 JPEG 만 픽셀로 한 번 더 (#349 와 같다)
+  // 저장 질문에서 "저장 안 함" 을 고른 순간의 상태 (리뷰 W1): 열 때까지 그대로면 다시 묻지 않는다
+  struct DiscardedChanges {
+    int edits = 0;          // edit_generation_
+    bool security = false;  // security_pending_
+  };
+  struct PendingNewDocument {
+    NewDocumentRequest request;
+    QString path;
+    int generation = 0;  // new_doc_generation_ — 다른 문서를 열기 시작하면 버린다
+    std::optional<DiscardedChanges> discarded;  // 저장 질문에서 "저장 안 함" 을 골랐다
+    bool retried = false;                       // 픽셀 재시도를 했다
+    std::vector<bool> jpeg;                     // 이미지별: 원본 JPEG 바이트로 넣었다
+  };
+  ImageBatchImport* new_doc_import_ = nullptr;
+  std::optional<PendingNewDocument> pending_new_;
+  int new_doc_generation_ = 0;
+  void show_new_document_dialog(const QStringList& images,
+                                std::optional<DiscardedChanges> discarded);
+  bool start_new_document_job(const NewDocumentRequest& request, const QString& path,
+                              std::optional<DiscardedChanges> discarded);
+  void start_new_document(std::vector<bool> force_pixels);
+  void on_new_doc_import_finished();
+  void write_new_document(std::vector<engine::NewPageSpec> pages);
+  void on_new_document_written(int generation, const QString& path,
+                               onpdf::Result<engine::SaveResult> result);
+  void fail_new_document(const QString& reason);
+  void cancel_new_document();
+  void on_image_import_finished();
+  void run_image_pages();  // 디코딩이 끝났고 편집할 수 있을 때
+  void cancel_image_import();
   // 화살표 연타: 편집 중(busy)이면 모았다가 끝나면 한 번에 보낸다 (스택에서는 키보드 이동끼리
   // 합쳐진다)
   struct PendingNudge {
@@ -595,6 +1066,7 @@ class MainWindow : public QMainWindow {
   bool form_in_flight_ = false;  // 대기열에서 보낸 폼 Command 가 워커에서 도는 중 (settle 은 이것만
                                  // 기다린다)  // 권한(fill_forms)만. 바쁜 동안은 대기열에 쌓는다
   QAction* paste_action_ = nullptr;
+  QAction* cut_action_ = nullptr;  // (#328)
   engine::Color text_color_{0, 0, 0,
                             255};  // 새 텍스트 색 (기본 검정; 색 팔레트가 주석 색과 함께 바꾼다)
   bool updating_actions_ = false;  // update_edit_actions 재진입 차단
@@ -637,6 +1109,7 @@ class MainWindow : public QMainWindow {
   engine::TaskHandle outline_task_;  // 진행 중인 목차 로드 (문서 교체 시 취소)
   int outline_generation_ =
       0;  // 목차 로드마다 증가 (문서 열기·구조 편집 뒤 재로드). 늦게 온 목차를 버린다
+  int edit_generation_ = 0;  // 문서가 바뀔 때마다 증가 (편집·취소) — 줄 id 를 쓰는 비동기 요청용
   int document_generation_ = 0;  // 문서를 열 때마다 증가. 늦게 온 저장·위치 변환 결과를 버린다
   std::unique_ptr<view::SearchSession> search_;
   int search_scroll_anchor_ =

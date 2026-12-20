@@ -39,10 +39,13 @@
 #include <utility>
 #include <vector>
 
+class QContextMenuEvent;
+
 namespace onpdf::app {
 
 class DocumentTileSource;
 class FormFieldEditor;
+class InlineTextEditor;
 
 enum class ZoomMode { kFitWidth, kFitPage, kCustom };
 
@@ -58,10 +61,11 @@ enum class AnnotationTool {
   kCircle,
   kText,
   kImage,
-  kRedact  // 리댁션 표시 (#207): 사각형 드래그 또는 글자 드래그 → 줄별 사각형
+  kRedact,  // 리댁션 표시 (#207): 사각형 드래그 또는 글자 드래그 → 줄별 사각형
+  kEraser   // 지우개 (#330): 누른 주석 하나를 지운다
 };
-constexpr int kAnnotationToolCount = 11;
-static_assert(kAnnotationToolCount == static_cast<int>(AnnotationTool::kRedact) + 1,
+constexpr int kAnnotationToolCount = 12;
+static_assert(kAnnotationToolCount == static_cast<int>(AnnotationTool::kEraser) + 1,
               "도구를 추가하면 수를 맞춘다");
 // 마크업 요청: (쪽, 줄별 사각형(쪽 포인트))
 using MarkupItems = std::vector<std::pair<int, std::vector<onpdf::Rect>>>;
@@ -121,12 +125,19 @@ class DocumentView : public QAbstractScrollArea {
     bool paragraph = false;  // 텍스트: 문단으로 고친 상자 (#248) — 재수정도 문단 리플로우
     // 텍스트: 서식 구간을 지켜 고친 줄(마크 run)의 구간 (#239). 2개 이상이면 재수정도 구간 수정
     std::vector<engine::TextRunInfo> runs;
+    engine::ParagraphAlign align = engine::ParagraphAlign::kLeft;  // 텍스트 상자 정렬 (#331)
+    double width = 0.0;   // 텍스트 상자 폭 (0 = 줄바꿈 없음)
+    bool upright = true;  // 텍스트: 화면에서 가로 (#342 — 아니면 모달 입력 창)
+    // 구간 목록. 구간이 없으면 상자 전체가 한 구간
+    [[nodiscard]] std::vector<engine::TextRunInfo> style_runs() const;
   };
   using SelectedTextBox = SelectedObject;
   [[nodiscard]] const std::vector<engine::TextObjectInfo>* text_objects(
       int page) const;  // 캐시에 있을 때만
   [[nodiscard]] const std::vector<engine::PageObjectInfo>* page_objects(
       int page) const;  // 캐시에 있을 때만
+  // 그 지점의 OnPdf 텍스트 상자 또는 이미지 (위에 그려진 것 먼저, 받아 둔 쪽만)
+  [[nodiscard]] std::optional<SelectedTextBox> text_box_at(int page, onpdf::Point pt) const;
   // 텍스트 상자가 선택돼 있을 때만 (이미지 선택은 selected_object)
   [[nodiscard]] std::optional<SelectedObject> selected_text_box() const {
     if (selected_text_ && selected_text_->kind == engine::ObjectKind::kText) return selected_text_;
@@ -183,6 +194,22 @@ class DocumentView : public QAbstractScrollArea {
   void cancel_form_editor();
   [[nodiscard]] FormFieldEditor* form_editor() const;
   [[nodiscard]] QRectF page_rect_to_viewport(int page, const onpdf::Rect& r) const;
+  // 쪽 사각형 둘레(바깥 6px 고리)에 가장 많은 화면 색 — 편집기 바탕색. 잴 수 없으면 무효 색
+  [[nodiscard]] QColor background_around(int page, const onpdf::Rect& target);
+  // ---- 문서 위 텍스트 편집기 (#342) ----
+  // 편집기를 뷰포트 위에 띄운다 (뷰포트가 Qt 부모로 소유). 열려 있던 것은 버린다(호출자가 먼저
+  // 확정)
+  void open_inline_editor(InlineTextEditor* editor);
+  [[nodiscard]] InlineTextEditor* inline_editor() const;
+  // 닫기만 한다 (확정·취소는 MainWindow). 대상이 사라져 뷰가 닫으면 inline_editor_discarded
+  void close_inline_editor();
+  // 편집 탭: 선택 도구로 편집할 수 있는 기존 줄을 두 번 누르면 수정 (보기·주석 탭은 낱말 선택)
+  void set_double_click_edits(bool on) { double_click_edits_ = on; }
+  [[nodiscard]] bool double_click_edits() const noexcept { return double_click_edits_; }
+  // 마지막 수정 요청을 만든 두 번 클릭 자리 (쪽, 쪽 pt). 한 번 읽으면 비운다 — 커서 놓기
+  [[nodiscard]] std::optional<std::pair<int, onpdf::Point>> take_edit_click() {
+    return std::exchange(edit_click_, std::nullopt);
+  }
   // 내용 수정 권한·바쁨에 따라 상자 이동 드래그·커서를 막는다 (선택·정보 표시는 그대로). 썸네일
   // set_editable 과 같은 역할
   void set_text_editable(bool editable);
@@ -201,9 +228,26 @@ class DocumentView : public QAbstractScrollArea {
   // 논리 배율(px/pt). anchor 는 뷰포트 논리 좌표; 그 아래 문서 지점이 고정된다
   void set_zoom(double zoom, QPointF anchor_viewport);
   void set_zoom(double zoom);  // 뷰포트 중앙 앵커
-  void zoom_in();
-  void zoom_out();
+  void zoom_in();              // 5% 눈금의 다음 값 (#353)
+  void zoom_out();             // 5% 눈금의 앞 값
+  [[nodiscard]] static double next_zoom_step(double zoom, int direction);
   [[nodiscard]] double zoom() const noexcept { return zoom_; }
+  // 두 쪽 보기 (UX 계획 2단계): 한 줄에 쪽 두 개. 보던 쪽을 유지하고 맞춤 배율을 다시 계산한다
+  void set_two_page(bool on);
+  // 위쪽에 떠 있는 도구 줄이 가리는 높이 (#330, 논리 px). 문서 위 여백을 그만큼 늘리고 쪽 이동도 그
+  // 아래에 맞춘다. 스크롤 값은 그대로라 읽던 자리(reading_position)가 바뀌지 않는다
+  void set_top_inset(int inset);
+  [[nodiscard]] int top_inset() const noexcept { return top_inset_; }
+  // 지우개가 가리키는 주석 (쪽, id)
+  [[nodiscard]] const std::optional<std::pair<int, std::string>>& hovered_annotation()
+      const noexcept {
+    return hovered_annot_;
+  }
+  [[nodiscard]] bool two_page() const noexcept { return two_page_; }
+  // 어두운 종이 (UX 계획 2단계, 결정 2): 쪽 그림의 색을 뒤집어 보인다. 화면에서만 바뀌고 문서·
+  // 인쇄·내보내기는 그대로다. 선택·검색·주석 강조는 뒤집지 않는다
+  void set_dark_paper(bool on);
+  [[nodiscard]] bool dark_paper() const noexcept { return dark_paper_; }
 
   void go_to_page(int page);
   // 쪽 포인트 좌표(좌상단 원점)가 뷰포트 상단에 오도록 스크롤 (링크 /XYZ 이동)
@@ -219,6 +263,9 @@ class DocumentView : public QAbstractScrollArea {
   void clear_selection();
   [[nodiscard]] const view::PageTextIndex* text_index(int page) const;  // 캐시에 있을 때만
   [[nodiscard]] const view::TextSelection& selection() const noexcept { return selection_; }
+  // 그 지점이 글자 선택 안인가 / 글자(추출 글자 또는 줄) 위인가 — 받아 둔 쪽만 (오른쪽 클릭, #328)
+  [[nodiscard]] bool selection_contains(int page, onpdf::Point pt) const;
+  [[nodiscard]] bool has_text_at(int page, onpdf::Point pt) const;
 
   // ---- 검색 ----
   // 하이라이트할 검색 세션 (비소유). nullptr 이면 검색 하이라이트 없음
@@ -253,11 +300,17 @@ class DocumentView : public QAbstractScrollArea {
   void first_view_rendered();
   void tiles_changed();  // 타일이 캐시에 들어왔다 (통계 갱신용, 자주 온다)
   void page_refused(int page, const QString& reason);  // 쪽 렌더 거부 (#121, 쪽마다 처음 한 번)
+  void tool_changed(onpdf::app::AnnotationTool tool);
+  // 지울 선택·그리던 것이 없는데 Esc: 선택 도구로 돌아가자는 요청 (UX 개선 계획 3단계)
+  void select_tool_requested();
   void tool_blocked(int page);  // 거부된 쪽에 주석·텍스트·이미지를 넣으려 했다 (#121) — 안내용
   void selection_changed(bool has_selection);
   void text_index_ready(int page);
   void link_activated(const onpdf::view::Link& link);  // 안전 검사 전. 수신자가 is_safe_uri 로 판단
-  void link_hovered(const QString& target);            // 빈 문자열 = 호버 해제
+  // 오른쪽 클릭 (UX 계획 4단계, #328). 선택 도구면 누른 주석·텍스트 상자·이미지를 먼저 고르고(빈
+  // 곳이면 선택을 풀고) 보낸다. page = -1 은 쪽 밖이거나 키보드 메뉴 키 — pt 를 쓰지 않는다
+  void context_menu_requested(const QPoint& global_pos, int page, onpdf::Point pt);
+  void link_hovered(const QString& target);  // 빈 문자열 = 호버 해제
   // ---- 주석 (MainWindow 가 Command 로 바꾼다) ----
   void markup_requested(onpdf::engine::AnnotationKind kind, const onpdf::app::MarkupItems& items);
   void note_requested(int page, onpdf::Point pt);  // 쪽 포인트 (쪽 안으로 클램프됨)
@@ -270,6 +323,9 @@ class DocumentView : public QAbstractScrollArea {
   // 편집 뒤 같은 NM 을 다시 골랐다 (사용자 조작이 아니므로 상태 표시줄 안내를 덮지 않는다)
   void annotation_reselected(const onpdf::engine::AnnotationInfo& info);
   void annotation_delete_requested(int page, const QString& id);
+  // 지우개 (#330): 누른 주석 / 누른 자리에 지울 수 없는 것(링크·폼 칸 등)만 있다
+  void annotation_erase_requested(int page, const QString& id);
+  void erase_refused();
   // 펜·도형·메모 이동 (#217, 쪽 포인트 Δ): 끌기 / 화살표 키
   void annotation_move_requested(int page, const QString& id, onpdf::Point delta);
   void annotation_nudge_requested(int page, const QString& id, onpdf::Point delta);
@@ -300,6 +356,8 @@ class DocumentView : public QAbstractScrollArea {
       int page, const onpdf::engine::FormWidgetInfo& widget);  // 선택 도구로 칸 클릭 (#51)
   void form_text_committed(int page, const onpdf::engine::FormWidgetInfo& widget,
                            const QString& text);  // 오버레이 확정
+  // 문서 교체·쪽 재구성·그 쪽 편집으로 편집 대상이 사라져 편집기를 닫았다 (#342)
+  void inline_editor_discarded();
   // ---- 리댁션 (#207) ----
   void redaction_marks_changed(int count);  // 표시 추가·삭제·전부 지움 (문서 교체 포함)
 
@@ -310,6 +368,7 @@ class DocumentView : public QAbstractScrollArea {
   void wheelEvent(QWheelEvent* event) override;
   void keyPressEvent(QKeyEvent* event) override;
   void mousePressEvent(QMouseEvent* event) override;
+  void contextMenuEvent(QContextMenuEvent* event) override;
   void mouseMoveEvent(QMouseEvent* event) override;
   void mouseReleaseEvent(QMouseEvent* event) override;
   void mouseDoubleClickEvent(QMouseEvent* event) override;
@@ -352,14 +411,17 @@ class DocumentView : public QAbstractScrollArea {
                       bool cancelled);
   [[nodiscard]] const engine::AnnotationInfo* annotation_at(
       int page, onpdf::Point pt) const;  // 위에 그려진 것 먼저
-  void request_text_boxes();             // 주석과 같은 범위의 텍스트 상자 목록
+  // 지울 수 없는 주석(링크·팝업 등)이 그 자리에 있나 (#330)
+  [[nodiscard]] bool locked_annotation_at(int page, onpdf::Point pt) const;
+  void request_text_boxes();  // 주석과 같은 범위의 텍스트 상자 목록
   void on_text_boxes(int page, int generation,
                      std::shared_ptr<const std::vector<engine::PageObjectInfo>> list,
                      bool cancelled);
   [[nodiscard]] std::string text_box_id_at(
       int page, onpdf::Point pt) const;  // 뒤(위)에 있는 것 먼저. 없으면 빈 문자열
-  [[nodiscard]] std::optional<SelectedTextBox> text_box_at(int page, onpdf::Point pt) const;
-  void select_text_box_internal(int page, const SelectedTextBox& box);  // 선택 + 신호 (#141)
+  void select_text_box_internal(int page, const SelectedTextBox& box);         // 선택 + 신호 (#141)
+  void select_annotation_internal(int page, const engine::AnnotationInfo& a);  // 다른 선택은 해제
+  void select_for_context_menu(QPointF viewport_pos);  // 오른쪽 클릭 선택 규칙 (#328)
   [[nodiscard]] std::optional<SelectedTextBox> text_box_by_id(int page,
                                                               const std::string& box) const;
   void cancel_text_drag();
@@ -384,6 +446,9 @@ class DocumentView : public QAbstractScrollArea {
   std::unique_ptr<DocumentTileSource> source_;
   std::unique_ptr<view::TileScheduler> scheduler_;
   ZoomMode mode_ = ZoomMode::kFitWidth;
+  bool two_page_ = false;
+  bool dark_paper_ = false;
+  [[nodiscard]] std::unique_ptr<view::PageLayout> make_layout() const;
   double zoom_ = 1.0;
   int last_page_ = -1;
   // 이동 고정 쪽: go_to_page·scroll_to_page_point 직후 스크롤 값이 그대로인 동안 현재 쪽으로 쓴다.
@@ -452,7 +517,9 @@ class DocumentView : public QAbstractScrollArea {
   // 기존 텍스트 줄 (#65)
   std::unordered_map<int, std::shared_ptr<const std::vector<engine::TextLineInfo>>> line_cache_;
   std::unordered_map<int, engine::TaskHandle> line_requested_;
-  std::optional<std::pair<int, std::string>> hovered_line_;  // (쪽, 줄 id)
+  std::optional<std::pair<int, std::string>> hovered_line_;   // (쪽, 줄 id)
+  std::optional<std::pair<int, std::string>> hovered_annot_;  // 지우개 아래의 주석 (쪽, id)
+  int top_inset_ = 0;
   std::optional<SelectedLine> selected_line_;
   QTimer line_edit_timer_;  // 문단에 속한 줄의 두 번 클릭 수정은 세 번째 클릭을 기다린다 (#248)
   void request_text_lines();
@@ -495,6 +562,8 @@ class DocumentView : public QAbstractScrollArea {
   [[nodiscard]] const engine::FormWidgetInfo* widget_at(int page, onpdf::Point pt) const;
   void paint_form(QPainter& painter, int page, const QRectF& page_logical);
   void place_form_editor();
+  void place_inline_editor();
+  void discard_inline_editor();  // 대상이 사라졌다: 닫고 알린다
   void on_form_editor_done(bool commit, int advance);
   void go_to_adjacent_text_widget(int page, const engine::FieldRef& from, bool backward);
   void open_pending_form_editor();
@@ -502,6 +571,9 @@ class DocumentView : public QAbstractScrollArea {
   std::unordered_map<int, engine::TaskHandle> form_requested_;
   bool form_fillable_ = false;
   QPointer<FormFieldEditor> form_editor_;
+  QPointer<InlineTextEditor> inline_editor_;  // (#342)
+  bool double_click_edits_ = false;
+  std::optional<std::pair<int, onpdf::Point>> edit_click_;
   struct PendingFormOpen {
     int page = -1;
     bool backward = false;  // 그 쪽의 마지막(true)·첫(false) 텍스트 칸

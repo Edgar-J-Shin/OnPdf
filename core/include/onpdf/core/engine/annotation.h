@@ -54,6 +54,9 @@ struct AnnotationInfo {
   Color color;
   bool has_color = false;                  // AP 가 있는 주석은 색을 읽지 못한다
   std::string contents, author, modified;  // UTF-8
+  // 마크업(형광펜·밑줄·취소선·물결)이 덮은 쪽 글 (#334). 요청했을 때만 채운다(텍스트 쪽을 연다) —
+  // annotations(page, true). 200 코드 포인트에서 자르고 "…"
+  std::string marked_text;
   int flags = 0;
   bool editable = false;  // 마크업·Text·Ink·Square·Circle 만. 링크·위젯·팝업은 편집 대상이 아니다
   float border_width = 0.0f;  // /Border 폭 (AP 와 무관하게 읽힌다)

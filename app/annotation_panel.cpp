@@ -1,0 +1,190 @@
+#include "annotation_panel.h"
+
+#include "annotation_index.h"
+#include "design/components.h"
+#include "design/theme.h"
+#include "design/tokens.h"
+#include <QCoreApplication>
+#include <QHeaderView>
+#include <QLabel>
+#include <QShortcut>
+#include <QTreeWidget>
+#include <QVBoxLayout>
+#include <map>
+#include <set>
+#include <vector>
+
+namespace onpdf::app {
+
+namespace {
+
+constexpr int kPageRole = Qt::UserRole;
+constexpr int kIdRole = Qt::UserRole + 1;
+constexpr int kIndexRole = Qt::UserRole + 2;
+
+// 종류 이름은 주석 메뉴와 같은 번역을 쓴다
+QString kind_text(engine::AnnotationKind kind) {
+  const char* source = "Annotation";
+  switch (kind) {
+    case engine::AnnotationKind::kHighlight:
+      source = "Highlight";
+      break;
+    case engine::AnnotationKind::kUnderline:
+      source = "Underline";
+      break;
+    case engine::AnnotationKind::kStrikeOut:
+      source = "Strikeout";
+      break;
+    case engine::AnnotationKind::kSquiggly:
+      source = "Squiggly";
+      break;
+    case engine::AnnotationKind::kText:
+      source = "Note";
+      break;
+    case engine::AnnotationKind::kInk:
+      source = "Pen";
+      break;
+    case engine::AnnotationKind::kSquare:
+      source = "Rectangle";
+      break;
+    case engine::AnnotationKind::kCircle:
+      source = "Ellipse";
+      break;
+    case engine::AnnotationKind::kLink:
+    case engine::AnnotationKind::kOther:
+      break;
+  }
+  return QCoreApplication::translate("onpdf::app::MainWindow", source);
+}
+
+QString item_text(const engine::AnnotationInfo& a) {
+  QString text = kind_text(a.kind);
+  QString contents = QString::fromStdString(a.contents).simplified();
+  if (contents.size() > 60) contents = contents.left(59) + QChar(0x2026);
+  if (!contents.isEmpty()) text += QStringLiteral(" · ") + contents;
+  return text;
+}
+
+}  // namespace
+
+QString annotation_kind_text(engine::AnnotationKind kind) {
+  return kind_text(kind);
+}
+
+AnnotationPanel::AnnotationPanel(QWidget* parent) : QWidget(parent) {
+  setObjectName(QStringLiteral("annotation_panel"));
+  auto* layout = new QVBoxLayout(this);
+  layout->setContentsMargins(design::space::kS, design::space::kS, design::space::kS,
+                             design::space::kS);
+  layout->setSpacing(design::space::kS);
+  summary_ = new QLabel(this);
+  summary_->setObjectName(QStringLiteral("annotation_summary"));
+  summary_->setWordWrap(true);
+  layout->addWidget(summary_);
+  tree_ = new QTreeWidget(this);
+  tree_->setObjectName(QStringLiteral("annotation_tree"));
+  tree_->setHeaderHidden(true);
+  tree_->setRootIsDecorated(true);
+  tree_->setUniformRowHeights(true);
+  tree_->setAccessibleName(tr("Annotations"));
+  layout->addWidget(tree_, 1);
+  connect(tree_, &QTreeWidget::itemClicked, this, &AnnotationPanel::activate);
+  for (const QKeySequence& key : {QKeySequence(Qt::Key_Return), QKeySequence(Qt::Key_Enter)}) {
+    auto* enter = new QShortcut(key, tree_);
+    enter->setContext(Qt::WidgetShortcut);
+    connect(enter, &QShortcut::activated, this, [this] { activate(tree_->currentItem()); });
+  }
+  rebuild();
+}
+
+void AnnotationPanel::set_index(AnnotationIndex* index) {
+  index_ = index;
+  if (index_ != nullptr) {
+    index_->add_viewer(this);
+    connect(index_, &AnnotationIndex::changed, this, &AnnotationPanel::rebuild);
+  }
+  rebuild();
+}
+
+void AnnotationPanel::tab_shown() {
+  if (index_ != nullptr) index_->request();
+}
+
+int AnnotationPanel::annotation_count() const noexcept {
+  return index_ != nullptr ? index_->count() : 0;
+}
+
+bool AnnotationPanel::loading() const noexcept {
+  return index_ != nullptr && index_->loading();
+}
+
+void AnnotationPanel::showEvent(QShowEvent* event) {
+  QWidget::showEvent(event);
+  tab_shown();
+}
+
+void AnnotationPanel::rebuild() {
+  // 펼침·현재 항목을 (쪽, id) 로 되살린다
+  std::set<int> collapsed;
+  int current_page = -1;
+  QString current_id;
+  for (int i = 0; i < tree_->topLevelItemCount(); ++i) {
+    QTreeWidgetItem* top = tree_->topLevelItem(i);
+    if (!top->isExpanded()) collapsed.insert(top->data(0, kPageRole).toInt());
+  }
+  if (QTreeWidgetItem* cur = tree_->currentItem()) {
+    current_page = cur->data(0, kPageRole).toInt();
+    current_id = cur->data(0, kIdRole).toString();
+  }
+  tree_->clear();
+  QTreeWidgetItem* restore = nullptr;
+  static const std::map<int, std::vector<engine::AnnotationInfo>> kEmpty;
+  const auto& lists = index_ != nullptr ? index_->lists() : kEmpty;
+  for (const auto& [page, list] : lists) {
+    auto* top = new QTreeWidgetItem(tree_);
+    top->setText(0, tr("Page %1 (%2)").arg(page + 1).arg(list.size()));
+    top->setData(0, kPageRole, page);
+    top->setFont(0, design::font(design::TextRole::kBodyStrong, top->font(0)));
+    for (std::size_t i = 0; i < list.size(); ++i) {
+      const engine::AnnotationInfo& a = list[i];
+      auto* child = new QTreeWidgetItem(top);
+      child->setText(0, item_text(a));
+      QString tip = kind_text(a.kind);
+      if (!a.author.empty()) tip += QStringLiteral(" — ") + QString::fromStdString(a.author);
+      if (!a.contents.empty()) tip += QLatin1Char('\n') + QString::fromStdString(a.contents);
+      child->setToolTip(0, tip);
+      child->setData(0, kPageRole, page);
+      child->setData(0, kIdRole, QString::fromStdString(a.id));
+      child->setData(0, kIndexRole, static_cast<int>(i));
+      if (a.has_color) child->setIcon(0, design::color_swatch_icon(a.color));
+      if (page == current_page && QString::fromStdString(a.id) == current_id) restore = child;
+    }
+    top->setExpanded(!collapsed.contains(page));
+  }
+  if (restore != nullptr) tree_->setCurrentItem(restore);
+
+  const int count = annotation_count();
+  if (index_ == nullptr || !index_->has_document())
+    summary_->setText(tr("Open a document to see its annotations."));
+  else if (count == 0 && loading())
+    summary_->setText(tr("Reading annotations..."));
+  else if (count == 0)
+    summary_->setText(tr("This document has no annotations."));
+  else
+    summary_->setText(tr("%n annotation(s)", nullptr, count));
+  tree_->setVisible(count > 0);
+}
+
+void AnnotationPanel::activate(QTreeWidgetItem* item) {
+  if (item == nullptr || item->parent() == nullptr) return;  // 쪽 묶음 줄은 펼침만
+  const int page = item->data(0, kPageRole).toInt();
+  const int index = item->data(0, kIndexRole).toInt();
+  if (index_ == nullptr) return;
+  const auto it = index_->lists().find(page);
+  if (it == index_->lists().end() || index < 0 || index >= static_cast<int>(it->second.size()))
+    return;
+  const engine::AnnotationInfo& a = it->second[static_cast<std::size_t>(index)];
+  emit annotation_activated(page, QString::fromStdString(a.id), a.rect);
+}
+
+}  // namespace onpdf::app

@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 #include <memory>
+#include <optional>
 #include <string_view>
 
 namespace onpdf::edit {
@@ -39,6 +40,27 @@ TEST(UndoStack, UndoRedoOrder) {
   stack.did_redo();
   EXPECT_EQ(tag_of(stack.undo_target()), 2);
   EXPECT_FALSE(stack.is_clean());
+}
+
+// 최근 실행 (#334): 적용된 것만 최신순
+TEST(UndoStack, RecentListsAppliedCommandsNewestFirst) {
+  UndoStack stack(3);
+  EXPECT_TRUE(stack.recent(5).empty());
+  for (int i = 1; i <= 4; ++i) stack.push(cmd(i));  // 상한 3: 1 이 밀려난다
+  auto recent = stack.recent(5);
+  ASSERT_EQ(recent.size(), 3u);
+  EXPECT_EQ(tag_of(recent[0]), 4);
+  EXPECT_EQ(tag_of(recent[2]), 2);
+  EXPECT_EQ(stack.recent(2).size(), 2u);
+  stack.did_undo();
+  recent = stack.recent(5);
+  ASSERT_EQ(recent.size(), 2u) << "되돌린 것은 넣지 않는다";
+  EXPECT_EQ(tag_of(recent[0]), 3);
+  stack.push(cmd(5));  // 다시 실행 기록을 버리고 분기
+  recent = stack.recent(5);
+  ASSERT_EQ(recent.size(), 3u);
+  EXPECT_EQ(tag_of(recent[0]), 5);
+  EXPECT_EQ(tag_of(recent[1]), 3);
 }
 
 TEST(UndoStack, NewCommandDropsRedoHistory) {
@@ -129,6 +151,75 @@ TEST(UndoStack, InvalidateDropsHistoryAndStaysDirty) {
   EXPECT_FALSE(stack.is_clean());
   stack.set_clean();
   EXPECT_TRUE(stack.is_clean());
+}
+
+TEST(UndoStack, DistanceFromCleanCountsStepsBothWays) {
+  UndoStack stack;
+  EXPECT_EQ(stack.distance_from_clean(), 0u);
+  stack.push(cmd(1));
+  stack.push(cmd(2));
+  EXPECT_EQ(stack.distance_from_clean(), 2u);
+  stack.set_clean();
+  EXPECT_EQ(stack.distance_from_clean(), 0u);
+  stack.did_undo();
+  stack.did_undo();
+  EXPECT_EQ(stack.distance_from_clean(), 2u);  // 저장 뒤 되돌린 것도 저장 안 된 변경
+  stack.did_redo();
+  EXPECT_EQ(stack.distance_from_clean(), 1u);
+}
+
+TEST(UndoStack, DistanceFromCleanIsUnknownOnceSavePointIsLost) {
+  UndoStack stack;
+  stack.push(cmd(1));
+  stack.set_clean();
+  stack.did_undo();
+  stack.push(cmd(2));  // 저장 지점이 있던 다시 실행 기록이 버려졌다
+  EXPECT_EQ(stack.distance_from_clean(), std::nullopt);
+  stack.invalidate();
+  EXPECT_EQ(stack.distance_from_clean(), std::nullopt);
+  stack.clear();
+  EXPECT_EQ(stack.distance_from_clean(), 0u);
+}
+
+// 이력 (#347): 위치·저장 지점·항목 조회·잘림
+TEST(UndoStack, HistoryPositionAndCleanPoint) {
+  UndoStack stack;
+  EXPECT_EQ(stack.position(), 0u);
+  EXPECT_EQ(stack.clean_position(), std::optional<std::size_t>(0));
+  EXPECT_FALSE(stack.trimmed());
+  for (int i = 1; i <= 4; ++i) stack.push(cmd(i));
+  stack.set_clean();  // 4 에서 저장
+  stack.did_undo();
+  stack.did_undo();
+  stack.did_undo();  // 위치 1
+  EXPECT_EQ(stack.position(), 1u);
+  EXPECT_EQ(stack.clean_position(), std::optional<std::size_t>(4));
+  EXPECT_EQ(stack.distance_from_clean(), std::optional<std::size_t>(3));
+  EXPECT_EQ(tag_of(stack.command_at(0)), 1);
+  EXPECT_EQ(tag_of(stack.command_at(3)), 4);  // 다시 실행할 항목도 조회된다
+  EXPECT_EQ(stack.command_at(4), nullptr);
+  stack.did_redo();
+  stack.did_redo();
+  stack.did_redo();
+  EXPECT_TRUE(stack.is_clean());
+  EXPECT_EQ(stack.distance_from_clean(), std::optional<std::size_t>(0));
+}
+
+TEST(UndoStack, TrimmedAfterLimitOrInvalidateAndResetByClear) {
+  UndoStack stack(2);
+  stack.push(cmd(1));
+  stack.push(cmd(2));
+  EXPECT_FALSE(stack.trimmed());
+  stack.push(cmd(3));  // 1 이 밀려난다
+  EXPECT_TRUE(stack.trimmed());
+  EXPECT_EQ(tag_of(stack.command_at(0)), 2);
+  stack.clear();
+  EXPECT_FALSE(stack.trimmed());
+  stack.push(cmd(4));
+  stack.invalidate();
+  EXPECT_TRUE(stack.trimmed());
+  EXPECT_EQ(stack.position(), 0u);
+  EXPECT_EQ(stack.clean_position(), std::nullopt);
 }
 
 }  // namespace

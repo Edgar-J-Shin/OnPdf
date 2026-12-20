@@ -62,6 +62,7 @@
 | `text-lines-runs.pdf` | ok |  | 1 | gen | Apache-2.0 | 서식 구간 보존(#239): 임베딩 한글 CID 글꼴을 보통·굵게(이름·/FontWeight) 두 글꼴로 넣어 만든 굵기·크기·색 구간 줄 세 개 + 구간별 자간(Tc) 줄(#242) |
 | `text-paragraphs.pdf` | ok |  | 1 | gen | Apache-2.0 | 문단 리플로우(#248): 영문 왼쪽 맞춤(들여쓰기·굵은 낱말)·한글 양쪽 맞춤(공백 뒤 TJ)·한글 왼쪽 맞춤 + 아래 사각형·Helvetica 문단·가운데 정렬 줄(문단 아님)·두 단 |
 | `text-paragraphs-flow.pdf` | ok |  | 1 | gen | Apache-2.0 | 문단 리플로우 2차(#252): 왼쪽 문단 아래 같은 단의 글(배율 CTM 안 BT)·이미지·사각형·Form + 옆 단, 가운데·오른쪽 맞춤 문단, 아래 주석이 있는 문단, 쪽 끝 문단 + 쪽 끝 사각형, 숫자 열(문단 아님) |
+| `text-paragraphs-table.pdf` | ok |  | 1 | gen | Apache-2.0 | 표 열과 빈 줄 없는 문단(#353): 한 낱말 이름·짧은 값 두 열(행간 일정, 문단 아님) + 들여쓰기·빈 줄 없이 이어지는 두 문단(짧은 끝 줄에서 나뉜다) + 가운데 정렬 두 줄 제목(문단 아님) + 파란 띠 위 흰 글 |
 | `outline-edit.pdf` | ok |  | 4 | gen | Apache-2.0 | 목차 편집(#256): 한글·색·굵게 장, 이름 있는 목적지·GoTo 액션 절, 닫힌 장(사용자 키), URI 항목, 4쪽 |
 | `deco-pages.pdf` | ok |  | 4 | gen | Apache-2.0 | 쪽 꾸밈(#260): 세로 쪽, /Rotate 90 쪽, 가로 쪽, CropBox 가 안쪽으로 어긋난 쪽 |
 | `pattern-bomb.pdf` | ok |  | 4 | gen | Apache-2.0 | 렌더 위험(#121): 1쪽 정상(36pt 스텝 패턴), 2쪽 /XStep 0.001 타일링 패턴 폭탄, 3쪽 Form XObject 안 폭탄, 4쪽 Square 주석 AP 안 폭탄 — 2~4쪽 렌더는 kRenderRefused |
@@ -70,6 +71,7 @@
 | `redact-shared.pdf` | ok |  | 2 | gen | Apache-2.0 | 리댁션(#207) 공유 콘텐츠: 두 쪽의 /Contents 가 같은 스트림 — 수술이 다른 쪽도 바꾸므로 거절(shared-content) |
 | `redact-marked.pdf` | ok |  | 1 | gen | Apache-2.0 | 리댁션(#207 리뷰) 대체 문자열: 인라인·이름 자원·구조 트리의 /ActualText·/Alt 가 지운 글과 함께 사라지는지 + Tm 90° 회전 가로 글의 글리프 분할 |
 | `redact-quote.pdf` | ok |  | 1 | gen | Apache-2.0 | 리댁션(#207) 글리프 분할: 50 Tz·Tw·Tc 줄(아래 줄 전부에 걸림), 커닝 TJ, '·" 연산자, 같은 BT 의 두 Tj(tail_adjust), CID 한글, Type3 |
+| `image-order.pdf` | ok |  | 2 | gen | Apache-2.0 | 이미지 순서(#331): 닫히지 않은 cm(Chrome 형태, 스트림 2개) 쪽 + 흰 배경을 칠하는 쪽 |
 <!-- manifest:end -->
 
 ## 출처·라이선스

@@ -20,6 +20,7 @@
 #include <QInputDialog>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QPointer>
 #include <QSpinBox>
 #include <QStandardItemModel>
 #include <QStatusBar>
@@ -379,6 +380,56 @@ TEST_F(MergeSplitTest, SplitActionNeedsDocument) {
   EXPECT_TRUE(window_.merge_action()->isEnabled());
   ASSERT_TRUE(open_path(testdata("simple.pdf")));
   EXPECT_TRUE(window_.split_action()->isEnabled());
+}
+
+// 쪽 추출 (#313): 고른 쪽(떨어진 쪽 포함)만 새 파일 하나로. 원본·현재 문서는 그대로
+TEST_F(MergeSplitTest, ExtractPagesWritesSelectedPagesToNewFile) {
+  const auto source = open_copy("bookmarks.pdf");
+  ASSERT_TRUE(window_.extract_pages_action()->isEnabled());
+  const auto out = dir_ / "picked.pdf";
+  QString message;
+  bool answered = false;
+  answer_message_box("extract_done", QMessageBox::RejectRole, &answered, &message);
+  ASSERT_TRUE(window_.extract_pages({4, 0, 1, 1}, q(out)));
+  ASSERT_TRUE(spin_until([&] { return answered && !window_.structure_job()->active(); }));
+  EXPECT_TRUE(message.contains(QStringLiteral("picked.pdf"))) << message.toStdString();
+  auto count = engine::QpdfTools::page_count(out, "");
+  ASSERT_TRUE(count.has_value());
+  EXPECT_EQ(*count, 3);
+  EXPECT_EQ(window_.document_view()->page_count(), 10) << "현재 문서는 그대로";
+  EXPECT_FALSE(window_.isWindowModified());
+  // 원본에 덮어쓰기, 빈 선택, 범위 밖 쪽은 시작하지 않는다
+  EXPECT_FALSE(window_.extract_pages({0}, q(source)));
+  EXPECT_FALSE(window_.extract_pages({}, q(dir_ / "none.pdf")));
+  EXPECT_FALSE(window_.extract_pages({10}, q(dir_ / "none.pdf")));
+  EXPECT_FALSE(std::filesystem::exists(dir_ / "none.pdf"));
+  EXPECT_FALSE(window_.structure_job()->active());
+}
+
+// 원본 백업·되돌리기 (#315): 처음 덮어써 저장할 때 원래 파일을 백업하고, 되돌리면 그 파일이
+// 돌아온다
+TEST_F(MergeSplitTest, RevertToOriginalRestoresFileFromBeforeFirstSave) {
+  const auto copy = open_copy("bookmarks.pdf");
+  EXPECT_FALSE(window_.revert_action()->isEnabled()) << "백업이 없으면 꺼져 있다";
+  EXPECT_FALSE(window_.revert_to_original());
+  ASSERT_TRUE(window_.delete_pages({0}));
+  ASSERT_TRUE(spin_until([&] { return window_.document_view()->page_count() == 9; }));
+  ASSERT_TRUE(window_.save_to(q(copy)));
+  ASSERT_TRUE(spin_until([&] { return !window_.isWindowModified(); }));
+  EXPECT_EQ(engine::QpdfTools::page_count(copy, "").value_or(0), 9);
+  ASSERT_TRUE(spin_until([&] { return window_.revert_action()->isEnabled(); }));
+  // 두 번째 저장은 백업을 바꾸지 않는다 — 되돌리면 처음 원본(10쪽)이다
+  ASSERT_TRUE(window_.delete_pages({0}));
+  ASSERT_TRUE(spin_until([&] { return window_.document_view()->page_count() == 8; }));
+  ASSERT_TRUE(window_.save_to(q(copy)));
+  ASSERT_TRUE(spin_until([&] {
+    return !window_.isWindowModified() && engine::QpdfTools::page_count(copy, "").value_or(0) == 8;
+  }));
+  ASSERT_TRUE(spin_until([&] { return window_.revert_action()->isEnabled(); }));
+  ASSERT_TRUE(window_.revert_to_original());
+  EXPECT_EQ(engine::QpdfTools::page_count(copy, "").value_or(0), 10);
+  ASSERT_TRUE(spin_until([&] { return window_.document_view()->page_count() == 10; }));
+  EXPECT_FALSE(window_.isWindowModified());
 }
 
 }  // namespace

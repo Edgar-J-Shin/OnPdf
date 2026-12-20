@@ -12,22 +12,57 @@ add_library(onpdf_app_lib STATIC
   document_session.h document_session.cpp
   document_tile_source.h document_tile_source.cpp
   document_view.h document_view.cpp
-  search_bar.h search_bar.cpp
+  search_panel.h search_panel.cpp
+  command_match.h command_match.cpp
+  command_palette.h command_palette.cpp
+  recent_commands.h recent_commands.cpp
+  context_menus.h context_menus.cpp
+  floating_bar.h floating_bar.cpp
+  view_control_bar.h view_control_bar.cpp
+  tool_strip.h tool_strip.cpp
+  start_page.h start_page.cpp
+  new_document_dialog.h new_document_dialog.cpp
+  recent_documents.h recent_documents.cpp
+  recent_thumbs.h recent_thumbs.cpp
+  annotation_panel.h annotation_panel.cpp
+  annotation_index.h annotation_index.cpp
+  annotation_cards.h annotation_cards.cpp
+  selection_layout.h selection_layout.cpp
+  selection_toolbar.h selection_toolbar.cpp
+  font_popup.h font_popup.cpp
+  main_window_objects.cpp
+  main_window_inline_edit.cpp
+  properties_panel.h properties_panel.cpp
+  right_panel.h right_panel.cpp
+  undo_notice.h undo_notice.cpp
   outline_panel.h outline_panel.cpp
   thumbnail_panel.h thumbnail_panel.cpp
+  page_organizer.h page_organizer.cpp
+  page_toolbar.h page_toolbar.cpp
   print_job.h print_job.cpp
   print_preview_dialog.h print_preview_dialog.cpp
   edit_controller.h edit_controller.cpp
   annotation_dialog.h annotation_dialog.cpp
   image_import.h image_import.cpp
+  image_batch_import.h image_batch_import.cpp
   form_field_editor.h form_field_editor.cpp
+  inline_edit_model.h inline_edit_model.cpp inline_text_editor.h inline_text_editor.cpp
+  text_edit_target.h
   structure_job.h structure_job.cpp
+  backup_store.h backup_store.cpp
+  compare_dialog.h compare_dialog.cpp
+  compare_pane.h compare_pane.cpp
+  compare_scan.h compare_scan.cpp
   font_catalog_loader.h font_catalog_loader.cpp
   palette.h
   design/tokens.h
   design/theme.h design/theme.cpp
   design/platform.h design/platform.cpp
   design/components.h design/components.cpp
+  design/shell_widgets.h design/shell_widgets.cpp
+  top_bar.h top_bar.cpp
+  side_panel.h side_panel.cpp
+  status_strip.h status_strip.cpp
   crash_handler.h crash_handler.cpp
   crash_report.h crash_report.cpp
   settings.h settings.cpp

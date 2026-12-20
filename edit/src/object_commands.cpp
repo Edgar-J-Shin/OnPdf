@@ -148,4 +148,108 @@ void RemoveObjectsCommand::discard(engine::EditableDocument& doc) noexcept {
   detached_ = 0;
 }
 
+// ---------------------------------------------------------------- Rotate (#331)
+
+namespace {
+
+// 길이 size 인 것을 [0, limit] 안으로 옮길 거리. 들어가지 않으면 그대로 둔다
+double shift_inside(double start, double size, double limit) {
+  if (size > limit) return 0.0;
+  if (start < 0.0) return -start;
+  if (start + size > limit) return limit - (start + size);
+  return 0.0;
+}
+
+}  // namespace
+
+RotateObjectCommand::RotateObjectCommand(int page, std::string id, int turns)
+    : page_(page), object_id_(std::move(id)), turns_(turns) {}
+
+Result<engine::ChangeSet> RotateObjectCommand::execute(engine::EditableDocument& doc) {
+  if (!executed_) {
+    auto objects = doc.page_objects(page_);
+    if (!objects) return std::unexpected(objects.error());
+    auto size = doc.page_size(page_);
+    if (!size) return std::unexpected(size.error());
+    for (const auto& o : *objects) {
+      if (o.id != object_id_) continue;
+      const bool quarter = turns_ % 2 != 0;  // 폭과 높이가 바뀐다
+      const double w = quarter ? o.bbox.h : o.bbox.w, h = quarter ? o.bbox.w : o.bbox.h;
+      shift_ = {shift_inside(o.bbox.x + (o.bbox.w - w) / 2.0, w, size->width),
+                shift_inside(o.bbox.y + (o.bbox.h - h) / 2.0, h, size->height)};
+    }
+  }
+  if (auto turned = doc.rotate_object(page_, object_id_, turns_, shift_); !turned)
+    return std::unexpected(turned.error());
+  executed_ = true;
+  return page_change(page_);
+}
+
+Result<engine::ChangeSet> RotateObjectCommand::undo(engine::EditableDocument& doc) {
+  if (!executed_) return make_error(ErrorCode::kInvalidState, "undo before execute");
+  if (auto turned = doc.rotate_object(page_, object_id_, -turns_, {-shift_.x, -shift_.y}); !turned)
+    return std::unexpected(turned.error());
+  return page_change(page_);
+}
+
+bool RotateObjectCommand::merge_with(const Command& next) {
+  const auto* other = dynamic_cast<const RotateObjectCommand*>(&next);
+  if (other == nullptr || other->page_ != page_ || other->object_id_ != object_id_) return false;
+  turns_ += other->turns_;  // 가운데를 중심으로 돌므로 이동은 그대로 더해진다
+  shift_.x += other->shift_.x;
+  shift_.y += other->shift_.y;
+  return true;
+}
+
+// ---------------------------------------------------------------- Replace image (#331)
+
+ReplaceImageCommand::ReplaceImageCommand(int page, std::string id, engine::ImageSource source)
+    : page_(page), object_id_(std::move(id)), source_(std::move(source)) {}
+
+Result<engine::ChangeSet> ReplaceImageCommand::execute(engine::EditableDocument& doc) {
+  discard(doc);  // 다시 실행: 앞선 토큰은 더 쓰지 않는다
+  auto before = doc.replace_image_object(page_, object_id_, source_);
+  if (!before) return std::unexpected(before.error());
+  before_ = *before;
+  return page_change(page_);
+}
+
+Result<engine::ChangeSet> ReplaceImageCommand::undo(engine::EditableDocument& doc) {
+  if (before_ == 0) return make_error(ErrorCode::kInvalidState, "undo before execute");
+  if (auto restored = doc.restore_document_state(before_); !restored)
+    return std::unexpected(restored.error());
+  return page_change(page_);
+}
+
+void ReplaceImageCommand::discard(engine::EditableDocument& doc) noexcept {
+  if (before_ != 0) doc.drop_document_state(before_);
+  before_ = 0;
+}
+
+// ---------------------------------------------------------------- Reorder (#331)
+
+ReorderObjectCommand::ReorderObjectCommand(int page, std::string id, engine::ObjectOrder order)
+    : page_(page), object_id_(std::move(id)), order_(order) {}
+
+Result<engine::ChangeSet> ReorderObjectCommand::execute(engine::EditableDocument& doc) {
+  discard(doc);
+  auto result = doc.reorder_object(page_, object_id_, order_);
+  if (!result) return std::unexpected(result.error());
+  before_ = result->before;
+  hidden_ = result->hidden;
+  return page_change(page_);
+}
+
+Result<engine::ChangeSet> ReorderObjectCommand::undo(engine::EditableDocument& doc) {
+  if (before_ == 0) return make_error(ErrorCode::kInvalidState, "undo before execute");
+  if (auto restored = doc.restore_document_state(before_); !restored)
+    return std::unexpected(restored.error());
+  return page_change(page_);
+}
+
+void ReorderObjectCommand::discard(engine::EditableDocument& doc) noexcept {
+  if (before_ != 0) doc.drop_document_state(before_);
+  before_ = 0;
+}
+
 }  // namespace onpdf::edit

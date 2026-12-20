@@ -6,6 +6,7 @@
 #include <QCache>
 #include <QImage>
 #include <QString>
+#include <QStringList>
 #include <QWidget>
 #include <cstdint>
 #include <unordered_map>
@@ -15,9 +16,17 @@
 class QListView;
 class QModelIndex;
 class QPoint;
+class QRect;
 class QTimer;
 
 namespace onpdf::app {
+
+// 격자 끌기 배지 (#336): pages(오름차순)를 drop_row(0..rows, 행 기준 자리)에 놓으면 어디로 가는지.
+// 자리가 그대로인 이동이면 빈 글 (배지를 그리지 않는다). 예: "9쪽 → 6쪽 뒤로", "3쪽 → 1쪽 앞으로"
+[[nodiscard]] QString move_badge_text(const std::vector<int>& pages, int drop_row, int rows);
+// 바깥에서 이미지 파일 n 개를 끌어 올 때 배지 (#349): "이미지 n장 → k쪽 뒤로" / "이미지 n장 → 1쪽
+// 앞으로". n ≤ 0 이거나 자리가 행 밖이면 빈 글
+[[nodiscard]] QString insert_badge_text(int images, int drop_row, int rows);
 
 class UiDispatcher;
 class ThumbnailModel;
@@ -42,6 +51,27 @@ class ThumbnailPanel : public QWidget {
   // 편집 가능 상태(작업 중 아님·권한 있음)에서만 끌어 놓기·Delete·드롭을 받는다
   void set_editable(bool editable);
   [[nodiscard]] bool editable() const noexcept { return editable_; }
+  // 격자 보기 (쪽 정리 화면, UX 계획 5단계): 고정 크기 썸네일을 가로로 흘려 줄바꿈한다. 끌어 놓을
+  // 자리는 세로 강조선으로 보인다
+  void set_grid_mode(bool grid);
+  [[nodiscard]] bool grid_mode() const noexcept { return grid_; }
+  // 격자에서 pos(목록 viewport 좌표)에 놓으면 들어갈 자리 (0..rowCount)
+  [[nodiscard]] int grid_drop_row(const QPoint& pos) const;
+  // 그 자리의 놓기 표시 사각형 (viewport 좌표, 없으면 빈 사각형)
+  [[nodiscard]] QRect drop_indicator_rect(int row) const;
+  [[nodiscard]] int drop_indicator_row() const;  // 끄는 중 보이는 자리, 없으면 -1
+  // 격자에서 지금 끌고 있는 이 패널의 쪽 (오름차순, 없으면 빈 목록) — 원래 자리를 흐리게 그린다
+  [[nodiscard]] const std::vector<int>& dragging_pages() const noexcept { return dragging_; }
+  void set_dragging_pages(std::vector<int> pages);  // 내부용 (목록이 부른다)
+  // 바깥에서 끌어 오는 이미지 파일 수 (#349 배지, 이미지만일 때 > 0). 내부용 (목록이 부른다)
+  void set_incoming_images(int count);
+  [[nodiscard]] int incoming_images() const noexcept { return incoming_images_; }
+  // 격자 썸네일 폭 (#336): kGridThumbSteps 의 한 단계로 맞춘다. 바뀌면 다시 렌더
+  void set_grid_thumb_width(int width);
+  [[nodiscard]] int grid_thumb_width() const noexcept { return grid_thumb_; }
+  // width 에서 delta 단계 옮긴 폭 (끝이면 그대로)
+  [[nodiscard]] static int step_grid_thumb(int width, int delta);
+  [[nodiscard]] static int snap_grid_thumb(int width);
   [[nodiscard]] std::vector<int> selected_pages() const;  // 오름차순
   void select_pages(const std::vector<int>& pages);       // 선택을 이 쪽들로 바꾼다 (비면 그대로)
   [[nodiscard]] bool list_has_focus() const;
@@ -49,6 +79,8 @@ class ThumbnailPanel : public QWidget {
   // document_changed 뒤에 갱신한다
   void request_move(const std::vector<int>& pages, int drop_row);
   void request_insert_file(const QString& path, int drop_row);
+  void request_insert_images(const QStringList& paths, int drop_row);
+  void request_refuse_drop(const QString& reason);
   void request_delete(const std::vector<int>& pages);
   void request_context_menu(const QPoint& global_pos, int row);
   // 현재 쪽 강조 + 목록에서 보이게 스크롤 (page_activated 를 내보내지 않는다)
@@ -73,13 +105,18 @@ class ThumbnailPanel : public QWidget {
   static constexpr int kMaxConcurrent = 8;
   static constexpr int kPrefetchRows = 4;
   static constexpr int kCacheBytes = 64 * 1024 * 1024;
-  static constexpr int kWidthStep = 32;  // 이 이상 폭이 바뀌어야 다시 렌더
+  static constexpr int kWidthStep = 32;   // 이 이상 폭이 바뀌어야 다시 렌더
+  static constexpr int kGridThumb = 160;  // 격자 썸네일 기본 폭 (논리 픽셀)
+  static constexpr int kGridThumbSteps[] = {112, 136, 160, 200, 240};  // 상태 바 −/+ (#336)
 
  signals:
   void page_activated(int page);
   // drop_row: 현재 행 기준 삽입 자리 (0..rowCount). MainWindow 가 Command 의 dest/at 로 바꾼다
   void move_requested(const std::vector<int>& pages, int drop_row);
   void insert_file_requested(const QString& path, int drop_row);
+  // 이미지 파일만 놓았다 (#349): 놓은 순서대로 새 쪽으로 넣어 달라
+  void insert_images_requested(const QStringList& paths, int drop_row);
+  void drop_refused(const QString& reason);  // 받을 수 없는 드롭 (이미지 + 다른 파일 등)
   void delete_requested(const std::vector<int>& pages);
   void context_menu_requested(const QPoint& global_pos, const std::vector<int>& pages);
 
@@ -125,6 +162,10 @@ class ThumbnailPanel : public QWidget {
   int current_page_ = -1;
   bool syncing_ = false;  // set_current_page 중에는 사용자 이동으로 보지 않는다
   bool editable_ = false;
+  int incoming_images_ = 0;
+  bool grid_ = false;
+  int grid_thumb_ = kGridThumb;
+  std::vector<int> dragging_;
 };
 
 }  // namespace onpdf::app

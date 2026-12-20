@@ -13,8 +13,13 @@
 #include "file_open_filter.h"
 #include "main_window.h"
 #include "outline_panel.h"
+#include "page_toolbar.h"
+#include "side_panel.h"
+#include "start_page.h"
 #include "thumbnail_panel.h"
 #include "ui_dispatcher.h"
+#include "undo_notice.h"
+#include "view_control_bar.h"
 #include <QAbstractButton>
 #include <QAbstractItemModel>
 #include <QAction>
@@ -24,12 +29,16 @@
 #include <QInputDialog>
 #include <QItemSelectionModel>
 #include <QListView>
+#include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPrinter>
+#include <QPushButton>
 #include <QSpinBox>
 #include <QStatusBar>
 #include <QTimer>
+#include <QToolBar>
+#include <QToolButton>
 #include <filesystem>
 #include <fstream>
 #include <gtest/gtest.h>
@@ -92,7 +101,8 @@ class EditTest : public ::testing::Test {
 TEST_F(EditTest, RotateUndoRedoUpdatesViewAndModifiedState) {
   ASSERT_TRUE(open("simple.pdf"));
   auto* view = window_.document_view();
-  auto* thumbs = window_.findChild<ThumbnailPanel*>();
+  // 사이드바 썸네일 (쪽 정리 격자도 ThumbnailPanel 이라 findChild 로는 고를 수 없다)
+  auto* thumbs = window_.thumbnail_panel();
   ASSERT_NE(thumbs, nullptr);
   EXPECT_FALSE(window_.isWindowModified());
   EXPECT_FALSE(window_.undo_action()->isEnabled());
@@ -152,6 +162,61 @@ TEST_F(EditTest, SaveAsWritesRotationAndClearsModified) {
   window_.undo_action()->trigger();
   ASSERT_TRUE(spin_until([&] { return idle(); }));
   EXPECT_TRUE(window_.isWindowModified());
+}
+
+// 상태 막대 영구 칸: 저장 상태와 저장 뒤 바뀐 단계 수 (UX 계획 1단계)
+TEST_F(EditTest, StatusBarShowsSaveStateAndUnsavedSteps) {
+  EXPECT_TRUE(window_.save_state_text().isEmpty());  // 문서가 없다
+  EXPECT_TRUE(window_.font_notice_text().isEmpty());
+  ASSERT_TRUE(open("simple.pdf"));
+  EXPECT_EQ(window_.save_state_text(), QStringLiteral("저장됨"));
+  ASSERT_TRUE(rotate(1));
+  EXPECT_EQ(window_.save_state_text(), QStringLiteral("저장 안 된 변경 1개"));
+  ASSERT_TRUE(rotate(1));
+  EXPECT_EQ(window_.save_state_text(), QStringLiteral("저장 안 된 변경 2개"));
+  window_.undo_action()->trigger();
+  ASSERT_TRUE(spin_until([&] { return idle(); }));
+  window_.undo_action()->trigger();
+  ASSERT_TRUE(spin_until([&] { return idle(); }));
+  EXPECT_EQ(window_.save_state_text(), QStringLiteral("저장됨"));  // 저장 지점으로 돌아왔다
+  window_.redo_action()->trigger();
+  ASSERT_TRUE(spin_until([&] { return idle(); }));
+  const auto target = dir_ / "저장 상태.pdf";
+  ASSERT_TRUE(window_.save_to(QString::fromStdString(onpdf::path_to_utf8(target))));
+  ASSERT_TRUE(spin_until([&] { return !window_.saving(); }));
+  EXPECT_EQ(window_.save_state_text(), QStringLiteral("저장됨"));
+}
+
+// 보기 조절 막대 (UX 계획 2단계): 맞춤 체크와 배율 표시가 뷰를 따른다
+TEST_F(EditTest, ViewControlsFollowZoomMode) {
+  auto* bar = window_.view_control_bar();
+  ASSERT_NE(bar, nullptr);
+  EXPECT_FALSE(window_.fit_width_action()->isEnabled());  // 문서가 없다
+  ASSERT_TRUE(open("simple.pdf"));
+  EXPECT_TRUE(window_.fit_width_action()->isEnabled());
+  window_.fit_page_action()->trigger();
+  EXPECT_TRUE(window_.fit_page_action()->isChecked());
+  EXPECT_FALSE(window_.fit_width_action()->isChecked());
+  window_.fit_width_action()->trigger();
+  EXPECT_TRUE(window_.fit_width_action()->isChecked());
+  EXPECT_FALSE(window_.fit_page_action()->isChecked());
+  for (QAction* item : bar->zoom_menu()->actions()) {
+    if (item->text() == QStringLiteral("200%")) item->trigger();
+  }
+  EXPECT_EQ(bar->zoom_text(), QStringLiteral("200%"));
+  EXPECT_FALSE(window_.fit_width_action()->isChecked());  // 직접 배율
+  EXPECT_FALSE(window_.fit_page_action()->isChecked());
+  EXPECT_TRUE(window_.full_screen_action()->isCheckable());
+}
+
+TEST_F(EditTest, StartPageShowsOnlyWithoutDocument) {
+  auto* start = window_.start_page();
+  ASSERT_NE(start, nullptr);
+  EXPECT_TRUE(start->isVisible());  // 문서가 없으면 시작 화면
+  EXPECT_FALSE(window_.document_view()->isVisible());
+  ASSERT_TRUE(open("simple.pdf"));
+  EXPECT_FALSE(start->isVisible());
+  EXPECT_TRUE(window_.document_view()->isVisible());
 }
 
 TEST_F(EditTest, SaveFailureKeepsModifiedAndReports) {
@@ -402,6 +467,34 @@ TEST_F(PageOpsTest, DeleteSelectedPagesUpdatesViewThumbsAndSpin) {
   ASSERT_TRUE(wait_idle());
   EXPECT_EQ(window_.document_view()->page_count(), 8);
   EXPECT_EQ(rows(), 8);
+}
+
+TEST_F(PageOpsTest, DeleteShowsUndoNoticeThatRestoresPages) {
+  open_copy("bookmarks.pdf");
+  ASSERT_EQ(window_.document_view()->page_count(), 10);
+  UndoNotice* notice = window_.undo_notice();
+  ASSERT_NE(notice, nullptr);
+  EXPECT_FALSE(notice->isVisible());
+  ASSERT_TRUE(window_.delete_pages({5, 2}));
+  ASSERT_TRUE(wait_idle());
+  EXPECT_TRUE(notice->isVisible());
+  EXPECT_TRUE(notice->text().contains(QLatin1Char('2'))) << notice->text().toStdString();
+  auto* button = notice->findChild<QPushButton*>(QStringLiteral("undo_notice_button"));
+  ASSERT_NE(button, nullptr);
+  button->click();
+  ASSERT_TRUE(wait_idle());
+  EXPECT_FALSE(notice->isVisible());
+  EXPECT_EQ(window_.document_view()->page_count(), 10);
+  // 연달아 지우면 안내는 마지막 삭제를 되돌린다
+  ASSERT_TRUE(window_.delete_pages({0}));
+  ASSERT_TRUE(wait_idle());
+  ASSERT_TRUE(window_.delete_pages({0}));
+  ASSERT_TRUE(wait_idle());
+  ASSERT_EQ(window_.document_view()->page_count(), 8);
+  // 두 번째 삭제의 안내다: 누르면 그것만 되돌린다
+  button->click();
+  ASSERT_TRUE(wait_idle());
+  EXPECT_EQ(window_.document_view()->page_count(), 9);
 }
 
 TEST_F(PageOpsTest, DeletingTheLastPageClampsCurrentPage) {
@@ -678,6 +771,67 @@ TEST_F(EditTest, FileOpenEventOpensTheDocument) {
   EXPECT_TRUE(spin_until(
       [&] { return window_.windowTitle().contains(QStringLiteral("한글 파일명.pdf")); }));
   qApp->removeEventFilter(&filter);
+}
+
+// 쪽 정리 화면 (UX 계획 5단계): 격자가 문서 보기 자리를 차지하고, 쪽 도구는 격자에서 고른 쪽에
+// 적용되며, 놓을 자리는 썸네일의 왼쪽·오른쪽 절반으로 정한다
+TEST_F(PageOpsTest, PageOrganizerGridActsOnSelectedPages) {
+  ASSERT_TRUE(open("mixed-sizes.pdf"));
+  QAction* toggle = window_.page_organizer_action();
+  ASSERT_NE(toggle, nullptr);
+  ASSERT_TRUE(toggle->isEnabled());
+  toggle->trigger();
+  ASSERT_TRUE(window_.page_organizer_visible());
+  EXPECT_TRUE(toggle->isChecked());
+  EXPECT_FALSE(window_.document_view()->isVisible());
+  ThumbnailPanel* grid = window_.page_grid();
+  ASSERT_NE(grid, nullptr);
+  EXPECT_TRUE(grid->grid_mode());
+  EXPECT_TRUE(grid->list()->isWrapping());
+  EXPECT_EQ(grid->list()->flow(), QListView::LeftToRight);
+  ASSERT_EQ(grid->list()->model()->rowCount(), 7);
+  ASSERT_TRUE(spin_until(
+      [&] { return grid->list()->visualRect(grid->list()->model()->index(1, 0)).isValid(); }));
+
+  // 놓을 자리: 칸의 왼쪽 절반이면 그 칸 앞, 오른쪽 절반이면 그 뒤
+  const QRect cell = grid->list()->visualRect(grid->list()->model()->index(1, 0));
+  EXPECT_EQ(grid->grid_drop_row(QPoint(cell.left() + cell.width() / 4, cell.center().y())), 1);
+  EXPECT_EQ(grid->grid_drop_row(QPoint(cell.right() - cell.width() / 4, cell.center().y())), 2);
+  EXPECT_FALSE(grid->drop_indicator_rect(1).isEmpty());
+  EXPECT_FALSE(grid->drop_indicator_rect(7).isEmpty());  // 맨 끝 다음
+  EXPECT_TRUE(grid->drop_indicator_rect(8).isEmpty());
+  EXPECT_EQ(grid->drop_indicator_row(), -1);  // 끄는 중이 아니다
+
+  // 도구 모음의 회전은 포커스와 상관없이 격자에서 고른 쪽들에 적용된다
+  EXPECT_NE(window_.page_toolbar()->button_for(window_.rotate_cw_action()), nullptr);
+  EXPECT_NE(window_.page_toolbar()->button_for(window_.delete_pages_action()), nullptr);
+  grid->select_pages({1, 3});
+  EXPECT_EQ(window_.target_pages(), (std::vector<int>{1, 3}));
+  const bool page1_landscape = landscape(1);
+  const bool page2_landscape = landscape(2);
+  const bool page3_landscape = landscape(3);
+  window_.rotate_cw_action()->trigger();
+  ASSERT_TRUE(wait_idle());
+  EXPECT_NE(landscape(1), page1_landscape);
+  EXPECT_NE(landscape(3), page3_landscape);
+  EXPECT_EQ(landscape(2), page2_landscape);
+
+  // 격자에서 놓으면 사이드바와 같은 이동 명령이 된다
+  QAbstractItemModel* grid_model = grid->list()->model();
+  std::unique_ptr<QMimeData> data(grid_model->mimeData({grid_model->index(0, 0)}));
+  const int generation = grid->generation();
+  EXPECT_FALSE(grid_model->dropMimeData(data.get(), Qt::MoveAction, 3, 0, QModelIndex()));
+  ASSERT_TRUE(spin_until([&] { return grid->generation() != generation && idle(); }));
+  EXPECT_EQ(grid_model->rowCount(), 7);
+  EXPECT_EQ(rows(), 7);
+  EXPECT_TRUE(window_.undo_action()->text().contains(QStringLiteral("쪽 이동")));
+
+  // 격자에서 Esc 면 문서 보기로 돌아간다 (#336 — "완료" 버튼 대신, 탭이 오간다)
+  QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+  QApplication::sendEvent(grid->list(), &escape);
+  EXPECT_FALSE(window_.page_organizer_visible());
+  EXPECT_FALSE(toggle->isChecked());
+  EXPECT_TRUE(window_.document_view()->isVisible());
 }
 }  // namespace
 }  // namespace onpdf::app

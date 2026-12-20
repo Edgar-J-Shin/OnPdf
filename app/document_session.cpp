@@ -51,41 +51,41 @@ void DocumentSession::try_open(const QString& path, const QStringList& candidate
       [dispatcher, self, gen, path, password, candidates,
        index](onpdf::Result<engine::DocumentHandle> result) {
         auto shared = std::make_shared<onpdf::Result<engine::DocumentHandle>>(std::move(result));
-        dispatcher->post_to(self, [gen, path, password, candidates, index,
-                                   shared](DocumentSession* s) {
-          if (gen != s->open_generation_) return;  // 늦게 도착한 이전 요청
-          onpdf::Result<engine::DocumentHandle>& r = *shared;
-          if (r) {
-            // 이전 문서의 렌더가 실행 중이었다면 그 결과는 세대 불일치로 버려진다
-            s->pending_render_.cancel();
-            ++s->render_generation_;
-            s->handle_.close();
-            s->handle_ = std::move(*r);
-            s->path_ = path;
-            s->password_ = password;
-            if (s->render_process_) {  // 렌더는 자식 프로세스로 (#137)
-              s->handle_.attach_render_process(s->render_process_,
-                                               onpdf::path_from_utf8(path.toUtf8().toStdString()),
-                                               password.toStdString());
-            }
-            emit s->opened(path, s->handle_.info().page_count);
-            return;
-          }
-          switch (r.error().code) {
-            case onpdf::ErrorCode::kPasswordRequired:
-              if (index + 1 < candidates.size()) {  // 다음 후보(원문)로 한 번 더 (#204)
-                s->try_open(path, candidates, index + 1);
-                break;
+        dispatcher->post_to(
+            self, [gen, path, password, candidates, index, shared](DocumentSession* s) {
+              if (gen != s->open_generation_) return;  // 늦게 도착한 이전 요청
+              onpdf::Result<engine::DocumentHandle>& r = *shared;
+              if (r) {
+                // 이전 문서의 렌더가 실행 중이었다면 그 결과는 세대 불일치로 버려진다
+                s->pending_render_.cancel();
+                ++s->render_generation_;
+                s->handle_.close();
+                s->handle_ = std::move(*r);
+                s->path_ = path;
+                s->password_ = password;
+                if (s->render_process_) {  // 렌더는 자식 프로세스로 (#137)
+                  s->handle_.attach_render_process(
+                      s->render_process_, onpdf::path_from_utf8(path.toUtf8().toStdString()),
+                      password.toStdString());
+                }
+                emit s->opened(path, s->handle_.info().page_count);
+                return;
               }
-              emit s->password_required(path);
-              break;
-            case onpdf::ErrorCode::kCancelled:
-              break;
-            default:
-              emit s->open_failed(path, error_text(r.error()));
-              break;
-          }
-        });
+              switch (r.error().code) {
+                case onpdf::ErrorCode::kPasswordRequired:
+                  if (index + 1 < candidates.size()) {  // 다음 후보(원문)로 한 번 더 (#204)
+                    s->try_open(path, candidates, index + 1);
+                    break;
+                  }
+                  emit s->password_required(path);
+                  break;
+                case onpdf::ErrorCode::kCancelled:
+                  break;
+                default:
+                  emit s->open_failed(path, error_text(r.error()));
+                  break;
+              }
+            });
       });
 }
 

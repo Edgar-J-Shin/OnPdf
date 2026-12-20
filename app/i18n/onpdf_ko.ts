@@ -28,6 +28,63 @@
     </message>
 </context>
 <context>
+    <name>onpdf::app::AnnotationCards</name>
+    <message>
+        <source>%1 · p.%2</source>
+        <translation>%1 · %2쪽</translation>
+    </message>
+    <message>
+        <source>All</source>
+        <translation>전체</translation>
+    </message>
+    <message>
+        <source>Highlights</source>
+        <translation>형광펜</translation>
+    </message>
+    <message>
+        <source>Notes</source>
+        <translation>메모</translation>
+    </message>
+    <message>
+        <source>Mine</source>
+        <translation>내 주석</translation>
+    </message>
+    <message>
+        <source>Annotations</source>
+        <translation>주석</translation>
+    </message>
+    <message>
+        <source>Annotations by %1</source>
+        <translation>%1 님이 단 주석</translation>
+    </message>
+    <message>
+        <source>Set your author name in Settings &gt; Editing to use this</source>
+        <translation>설정 &gt; 편집에서 작성자 이름을 정하면 쓸 수 있습니다</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n annotation(s)</source>
+        <translation>
+            <numerusform>주석 %n개</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Open a document to see its annotations.</source>
+        <translation>문서를 열면 주석이 보입니다.</translation>
+    </message>
+    <message>
+        <source>Reading annotations...</source>
+        <translation>주석을 읽는 중...</translation>
+    </message>
+    <message>
+        <source>This document has no annotations.</source>
+        <translation>이 문서에는 주석이 없습니다.</translation>
+    </message>
+    <message>
+        <source>No annotations match this filter.</source>
+        <translation>이 필터에 맞는 주석이 없습니다.</translation>
+    </message>
+</context>
+<context>
     <name>onpdf::app::AnnotationDialog</name>
     <message>
         <source>Note</source>
@@ -40,6 +97,279 @@
     <message>
         <source>Cancel</source>
         <translation>취소</translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::AnnotationPanel</name>
+    <message>
+        <source>Annotations</source>
+        <translation>주석</translation>
+    </message>
+    <message>
+        <source>Page %1 (%2)</source>
+        <translation>%1쪽 (%2)</translation>
+    </message>
+    <message>
+        <source>Open a document to see its annotations.</source>
+        <translation>문서를 열면 주석 목록이 보입니다.</translation>
+    </message>
+    <message>
+        <source>Reading annotations...</source>
+        <translation>주석을 읽는 중...</translation>
+    </message>
+    <message>
+        <source>This document has no annotations.</source>
+        <translation>이 문서에는 주석이 없습니다.</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n annotation(s)</source>
+        <translation>
+            <numerusform>주석 %n개</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::CommandPalette</name>
+    <message>
+        <source>Commands</source>
+        <translation>명령</translation>
+    </message>
+    <message>
+        <source>Type a command</source>
+        <translation>명령 이름 입력 (초성도 됩니다)</translation>
+    </message>
+    <message>
+        <source>Initial consonants</source>
+        <translation>초성 검색</translation>
+    </message>
+    <message>
+        <source>Searching by the first consonant of each Korean syllable</source>
+        <translation>한글 음절의 첫 자음으로 찾는 중입니다</translation>
+    </message>
+    <message>
+        <source>No matching commands</source>
+        <translation>맞는 명령이 없습니다</translation>
+    </message>
+    <message>
+        <source>↑↓ Move    Enter Run    Esc Close</source>
+        <translation>↑↓ 이동    Enter 실행    Esc 닫기</translation>
+    </message>
+    <message>
+        <source>Recently used</source>
+        <translation>최근 사용</translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::CompareDialog</name>
+    <message>
+        <source>Compare with Original</source>
+        <translation>원본과 비교</translation>
+    </message>
+    <message>
+        <source>%1 removed</source>
+        <translation>%1 지움</translation>
+    </message>
+    <message>
+        <source>%1 changed</source>
+        <translation>%1 바뀜</translation>
+    </message>
+    <message>
+        <source>Text edit</source>
+        <translation>글자 수정</translation>
+    </message>
+    <message>
+        <source>Image</source>
+        <translation>이미지</translation>
+    </message>
+    <message>
+        <source>Other change</source>
+        <translation>그 밖의 변경</translation>
+    </message>
+    <message>
+        <source>Original</source>
+        <translation>원본</translation>
+    </message>
+    <message>
+        <source>Current</source>
+        <translation>지금 문서</translation>
+    </message>
+    <message>
+        <source>Side by Side</source>
+        <translation>나란히</translation>
+    </message>
+    <message>
+        <source>Overlay</source>
+        <translation>겹쳐 보기</translation>
+    </message>
+    <message>
+        <source>Changes Only</source>
+        <translation>변경만</translation>
+    </message>
+    <message>
+        <source>Opacity of the current version</source>
+        <translation>현재 판의 불투명도</translation>
+    </message>
+    <message>
+        <source>Fit Width</source>
+        <translation>폭 맞춤</translation>
+    </message>
+    <message>
+        <source>Zoom Out</source>
+        <translation>축소</translation>
+    </message>
+    <message>
+        <source>Zoom In</source>
+        <translation>확대</translation>
+    </message>
+    <message>
+        <source>To go back to the original, use File &gt; Revert to Original.</source>
+        <translation>원본으로 돌아가려면 파일 &gt; 원본으로 되돌리기를 쓰세요.</translation>
+    </message>
+    <message>
+        <source>The page order can&apos;t be compared, so pages with the same number are shown together.</source>
+        <translation>쪽 순서를 비교할 수 없어 같은 번호의 쪽끼리 보여 줍니다.</translation>
+    </message>
+    <message>
+        <source>The document has changed since this comparison.</source>
+        <translation>비교한 뒤 문서가 바뀌었습니다.</translation>
+    </message>
+    <message>
+        <source>Refresh</source>
+        <translation>새로 고침</translation>
+    </message>
+    <message>
+        <source>Previous Page</source>
+        <translation>이전 쪽</translation>
+    </message>
+    <message>
+        <source>Next Page</source>
+        <translation>다음 쪽</translation>
+    </message>
+    <message>
+        <source>Previous Change</source>
+        <translation>이전 변경</translation>
+    </message>
+    <message>
+        <source>Next Change</source>
+        <translation>다음 변경</translation>
+    </message>
+    <message>
+        <source>Previous Page (Page Up)</source>
+        <translation>이전 쪽 (Page Up)</translation>
+    </message>
+    <message>
+        <source>Next Page (Page Down)</source>
+        <translation>다음 쪽 (Page Down)</translation>
+    </message>
+    <message>
+        <source>Previous Change (P)</source>
+        <translation>이전 변경 (P)</translation>
+    </message>
+    <message>
+        <source>Next Change (N)</source>
+        <translation>다음 변경 (N)</translation>
+    </message>
+    <message>
+        <source>Close</source>
+        <translation>닫기</translation>
+    </message>
+    <message>
+        <source>Could not open this version.</source>
+        <translation>이 버전을 열 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>Could not show this page.</source>
+        <translation>이 쪽을 보여 줄 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>Looking for changes %1/%2</source>
+        <translation>바뀐 곳 찾는 중 %1/%2</translation>
+    </message>
+    <message>
+        <source>No changed pages</source>
+        <translation>바뀐 쪽 없음</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n page(s) changed</source>
+        <translation>
+            <numerusform>바뀐 쪽 %n개</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Rendering…</source>
+        <translation>그리는 중…</translation>
+    </message>
+    <message>
+        <source>This page is not in the original.</source>
+        <translation>원본에는 이 쪽이 없습니다.</translation>
+    </message>
+    <message>
+        <source>This page is not in the current document.</source>
+        <translation>지금 문서에는 이 쪽이 없습니다.</translation>
+    </message>
+    <message>
+        <source>New page — not in the original</source>
+        <translation>새 쪽 — 원본에 없음</translation>
+    </message>
+    <message>
+        <source>Original page %1 — removed</source>
+        <translation>원본 %1쪽 — 지움</translation>
+    </message>
+    <message>
+        <source>Original page %1 → current page %2</source>
+        <translation>원본 %1쪽 → 현재 %2쪽</translation>
+    </message>
+    <message>
+        <source>Page size or rotation changed</source>
+        <translation>쪽 크기나 회전이 바뀜</translation>
+    </message>
+    <message>
+        <source>Looking for changes on this page…</source>
+        <translation>이 쪽에서 바뀐 곳을 찾는 중…</translation>
+    </message>
+    <message>
+        <source>This page can&apos;t be shown, so it was not compared.</source>
+        <translation>이 쪽은 표시할 수 없어 비교하지 않았습니다.</translation>
+    </message>
+    <message>
+        <source>Could not compare this page.</source>
+        <translation>이 쪽을 비교하지 못했습니다.</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n change(s) on this page: %1</source>
+        <translation>
+            <numerusform>이 쪽에서 바뀐 곳 %n개: %1</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>No changes on this page.</source>
+        <translation>이 쪽에는 바뀐 곳이 없습니다.</translation>
+    </message>
+    <message>
+        <source>%1 / %2</source>
+        <translation>%1 / %2</translation>
+    </message>
+    <message>
+        <source>No changes</source>
+        <translation>바뀐 곳 없음</translation>
+    </message>
+    <message>
+        <source>Change %1 of %2</source>
+        <translation>변경 %2곳 중 %1</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n change(s)</source>
+        <translation>
+            <numerusform>변경 %n곳</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>%1. %2</source>
+        <translation>%1. %2</translation>
+    </message>
+    <message>
+        <source>Could not prepare the current document: %1</source>
+        <translation>지금 문서를 준비하지 못했습니다: %1</translation>
     </message>
 </context>
 <context>
@@ -165,6 +495,36 @@
     </message>
 </context>
 <context>
+    <name>onpdf::app::FloatingBar</name>
+    <message>
+        <source>More</source>
+        <translation>더 보기</translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::FontPopup</name>
+    <message>
+        <source>Search fonts</source>
+        <translation>글꼴 검색</translation>
+    </message>
+    <message>
+        <source>Fonts</source>
+        <translation>글꼴</translation>
+    </message>
+    <message>
+        <source>%1 (default)</source>
+        <translation>%1 (기본)</translation>
+    </message>
+    <message>
+        <source>Finding fonts on this computer…</source>
+        <translation>이 컴퓨터의 글꼴을 찾는 중…</translation>
+    </message>
+    <message>
+        <source>No matching fonts</source>
+        <translation>맞는 글꼴이 없습니다</translation>
+    </message>
+</context>
+<context>
     <name>onpdf::app::MainWindow</name>
     <message>
         <source>Open a file or drop it here (%1)</source>
@@ -255,14 +615,6 @@
         <translation>다시 실행(&amp;R)</translation>
     </message>
     <message>
-        <source>Paste &amp;Image</source>
-        <translation>이미지 붙여넣기(&amp;V)</translation>
-    </message>
-    <message>
-        <source>Place the clipboard image at the center of the current page</source>
-        <translation>클립보드의 이미지를 현재 쪽 가운데에 놓는다</translation>
-    </message>
-    <message>
         <source>&amp;Copy</source>
         <translation>복사(&amp;C)</translation>
     </message>
@@ -285,6 +637,14 @@
     <message>
         <source>&amp;Preferences...</source>
         <translation>설정(&amp;P)...</translation>
+    </message>
+    <message>
+        <source>Co&amp;mmand Palette...</source>
+        <translation>명령 팔레트(&amp;M)...</translation>
+    </message>
+    <message>
+        <source>Find and run any menu or toolbar command by name</source>
+        <translation>메뉴와 도구 막대의 명령을 이름으로 찾아 실행합니다</translation>
     </message>
     <message>
         <source>&amp;Page</source>
@@ -471,6 +831,22 @@
         <translation>텍스트 삭제</translation>
     </message>
     <message>
+        <source>To delete the text, select it and press Delete</source>
+        <translation>글을 지우려면 선택한 뒤 Delete 키를 누르세요</translation>
+    </message>
+    <message>
+        <source>Applying edits. Try again in a moment</source>
+        <translation>편집을 적용하는 중입니다. 잠시 뒤 다시 시도하세요</translation>
+    </message>
+    <message>
+        <source>Esc to cancel · %1 to apply</source>
+        <translation>Esc 취소 · %1 적용</translation>
+    </message>
+    <message>
+        <source>Some characters are not in the font: %1</source>
+        <translation>글꼴에 없는 글자가 있습니다: %1</translation>
+    </message>
+    <message>
         <source>Edit Text</source>
         <translation>텍스트 수정</translation>
     </message>
@@ -557,8 +933,286 @@ Continue?</source>
         <translation>계속</translation>
     </message>
     <message>
+        <source>Te&amp;xt</source>
+        <translation>텍스트(&amp;X)</translation>
+    </message>
+    <message>
+        <source>&amp;Font...</source>
+        <translation>글꼴(&amp;F)...</translation>
+    </message>
+    <message>
+        <source>Change the font of selected text</source>
+        <translation>고른 텍스트의 글꼴을 바꿉니다</translation>
+    </message>
+    <message>
+        <source>&amp;Align</source>
+        <translation>정렬(&amp;A)</translation>
+    </message>
+    <message>
+        <source>Align &amp;Left</source>
+        <translation>왼쪽 맞춤(&amp;L)</translation>
+    </message>
+    <message>
+        <source>Align &amp;Center</source>
+        <translation>가운데 맞춤(&amp;C)</translation>
+    </message>
+    <message>
+        <source>Align &amp;Right</source>
+        <translation>오른쪽 맞춤(&amp;R)</translation>
+    </message>
+    <message>
+        <source>&amp;Justify</source>
+        <translation>양쪽 맞춤(&amp;J)</translation>
+    </message>
+    <message>
+        <source>Align the selected text</source>
+        <translation>고른 텍스트를 정렬합니다</translation>
+    </message>
+    <message>
+        <source>&amp;Image</source>
+        <translation>이미지(&amp;I)</translation>
+    </message>
+    <message>
+        <source>Re&amp;place Image...</source>
+        <translation>이미지 교체(&amp;P)...</translation>
+    </message>
+    <message>
+        <source>Put another picture in the same place</source>
+        <translation>같은 자리에 다른 그림을 넣습니다</translation>
+    </message>
+    <message>
+        <source>Rotate Image &amp;Right</source>
+        <translation>이미지를 오른쪽으로 회전(&amp;R)</translation>
+    </message>
+    <message>
+        <source>Turn the selected image 90° clockwise</source>
+        <translation>고른 이미지를 시계 방향으로 90° 돌립니다</translation>
+    </message>
+    <message>
+        <source>Bring to &amp;Front</source>
+        <translation>맨 앞으로 가져오기(&amp;F)</translation>
+    </message>
+    <message>
+        <source>Place the image above everything else on the page</source>
+        <translation>이미지를 쪽의 모든 내용 위에 놓습니다</translation>
+    </message>
+    <message>
+        <source>Send to &amp;Back</source>
+        <translation>맨 뒤로 보내기(&amp;B)</translation>
+    </message>
+    <message>
+        <source>Place the image behind everything else on the page</source>
+        <translation>이미지를 쪽의 모든 내용 뒤에 놓습니다</translation>
+    </message>
+    <message>
+        <source>&amp;Save Image As...</source>
+        <translation>이미지로 저장(&amp;S)...</translation>
+    </message>
+    <message>
+        <source>Save the selected image as a separate file</source>
+        <translation>고른 이미지를 따로 파일로 저장합니다</translation>
+    </message>
+    <message>
+        <source>Font</source>
+        <translation>글꼴</translation>
+    </message>
+    <message>
+        <source>A single line has no width to align to. Select a paragraph (triple-click with the text tool)</source>
+        <translation>한 줄은 맞출 폭이 없습니다. 문단을 고르세요(텍스트 도구로 세 번 클릭)</translation>
+    </message>
+    <message>
+        <source>Only paragraphs of the document can be justified</source>
+        <translation>양쪽 맞춤은 문서의 문단에만 쓸 수 있습니다</translation>
+    </message>
+    <message>
+        <source>Not available in a signed document</source>
+        <translation>서명된 문서에서는 할 수 없습니다</translation>
+    </message>
+    <message>
+        <source>This document does not allow copying its content</source>
+        <translation>이 문서는 내용 복사를 허용하지 않습니다</translation>
+    </message>
+    <message>
+        <source>Still finding fonts on this computer. Try again in a moment</source>
+        <translation>이 컴퓨터의 글꼴을 찾는 중입니다. 잠시 후 다시 시도하세요</translation>
+    </message>
+    <message>
+        <source>Mixed fonts</source>
+        <translation>여러 글꼴</translation>
+    </message>
+    <message>
+        <source>%1 does not have these characters: %2
+The font was not changed.</source>
+        <translation>%1 글꼴에 없는 글자가 있습니다: %2
+글꼴을 바꾸지 않았습니다.</translation>
+    </message>
+    <message>
+        <source>This font cannot be opened: %1</source>
+        <translation>이 글꼴을 열 수 없습니다: %1</translation>
+    </message>
+    <message>
+        <source>Copied the text style. Select other text and paste it</source>
+        <translation>텍스트 서식을 복사했습니다. 다른 텍스트를 골라 붙여 넣으세요</translation>
+    </message>
+    <message>
+        <source>The font was left unchanged because %1 cannot be used for this text</source>
+        <translation>%1 글꼴은 이 텍스트에 쓸 수 없어 글꼴은 그대로 두었습니다</translation>
+    </message>
+    <message>
+        <source>The text already has this style</source>
+        <translation>이미 같은 서식입니다</translation>
+    </message>
+    <message>
+        <source>Replace Image</source>
+        <translation>이미지 교체</translation>
+    </message>
+    <message>
+        <source>The image is now completely hidden behind other content</source>
+        <translation>이미지가 다른 내용에 완전히 가려졌습니다</translation>
+    </message>
+    <message>
+        <source>The image could not be replaced</source>
+        <translation>이미지를 교체할 수 없습니다</translation>
+    </message>
+    <message>
+        <source>The image is already at the back</source>
+        <translation>이미지가 이미 맨 뒤에 있습니다</translation>
+    </message>
+    <message>
+        <source>The image is already at the front</source>
+        <translation>이미지가 이미 맨 앞에 있습니다</translation>
+    </message>
+    <message>
+        <source>The order cannot be changed on this page</source>
+        <translation>이 쪽에서는 순서를 바꿀 수 없습니다</translation>
+    </message>
+    <message>
+        <source>This image cannot be saved as a file</source>
+        <translation>이 이미지는 파일로 저장할 수 없습니다</translation>
+    </message>
+    <message>
+        <source>Save Image As</source>
+        <translation>이미지로 저장</translation>
+    </message>
+    <message>
+        <source>JPEG images (*.jpg *.jpeg)</source>
+        <translation>JPEG 이미지 (*.jpg *.jpeg)</translation>
+    </message>
+    <message>
+        <source>PNG images (*.png)</source>
+        <translation>PNG 이미지 (*.png)</translation>
+    </message>
+    <message>
+        <source>%1 already exists. Do you want to replace it?</source>
+        <translation>%1 파일이 이미 있습니다. 바꾸시겠습니까?</translation>
+    </message>
+    <message>
+        <source>Replace</source>
+        <translation>교체</translation>
+    </message>
+    <message>
         <source>Cancel</source>
         <translation>취소</translation>
+    </message>
+    <message>
+        <source>Cannot save the image: %1</source>
+        <translation>이미지를 저장할 수 없습니다: %1</translation>
+    </message>
+    <message>
+        <source>Saved the image: %1</source>
+        <translation>이미지를 저장했습니다: %1</translation>
+    </message>
+    <message>
+        <source>Show annotations or the selection&apos;s properties on the right</source>
+        <translation>오른쪽에 주석 목록이나 고른 대상의 속성을 보입니다</translation>
+    </message>
+    <message>
+        <source>The View and Pages tabs have no right panel</source>
+        <translation>보기·페이지 탭에는 오른쪽 패널이 없습니다</translation>
+    </message>
+    <message>
+        <source>%1 · p.%2</source>
+        <translation>%1 · %2쪽</translation>
+    </message>
+    <message>
+        <source>Start of history</source>
+        <translation>기록의 시작</translation>
+    </message>
+    <message>
+        <source>Opened document</source>
+        <translation>연 상태</translation>
+    </message>
+    <message>
+        <source>No document is open</source>
+        <translation>열린 문서가 없습니다</translation>
+    </message>
+    <message>
+        <source>Wait until the current edit finishes</source>
+        <translation>지금 편집이 끝날 때까지 기다리세요</translation>
+    </message>
+    <message>
+        <source>Wait until saving finishes</source>
+        <translation>저장이 끝날 때까지 기다리세요</translation>
+    </message>
+    <message>
+        <source>Wait until printing finishes</source>
+        <translation>인쇄가 끝날 때까지 기다리세요</translation>
+    </message>
+    <message>
+        <source>Password protected</source>
+        <translation>암호 보호</translation>
+    </message>
+    <message>
+        <source>Encrypted</source>
+        <translation>암호화됨</translation>
+    </message>
+    <message>
+        <source>printing not allowed</source>
+        <translation>인쇄 금지</translation>
+    </message>
+    <message>
+        <source>copying not allowed</source>
+        <translation>복사 금지</translation>
+    </message>
+    <message>
+        <source>editing restricted</source>
+        <translation>편집 제한</translation>
+    </message>
+    <message>
+        <source>not embedded</source>
+        <translation>임베딩 안 됨</translation>
+    </message>
+    <message>
+        <source>embedded, subset</source>
+        <translation>임베디드, 서브셋</translation>
+    </message>
+    <message>
+        <source>embedded</source>
+        <translation>임베디드</translation>
+    </message>
+    <message>
+        <source>Mixed colors</source>
+        <translation>여러 색</translation>
+    </message>
+    <message>
+        <source>Left aligned</source>
+        <translation>왼쪽 정렬</translation>
+    </message>
+    <message>
+        <source>Centered</source>
+        <translation>가운데 정렬</translation>
+    </message>
+    <message>
+        <source>Right aligned</source>
+        <translation>오른쪽 정렬</translation>
+    </message>
+    <message>
+        <source>Justified</source>
+        <translation>양쪽 정렬</translation>
+    </message>
+    <message>
+        <source>%1 · Reflow on</source>
+        <translation>%1 · 줄바꿈 재배치 켜짐</translation>
     </message>
     <message>
         <source>A document must have at least one page</source>
@@ -911,10 +1565,6 @@ Please use other characters.</source>
         <translation>직접 입력…</translation>
     </message>
     <message>
-        <source>There is no image on the clipboard</source>
-        <translation>클립보드에 이미지가 없습니다</translation>
-    </message>
-    <message>
         <source>This line shares an object with another line and cannot be edited separately</source>
         <translation>이 줄은 다른 줄과 한 객체라 따로 고칠 수 없습니다</translation>
     </message>
@@ -1053,8 +1703,20 @@ Editing it applies the style of its first part (%1, %2 pt) to the whole line.</s
         <translation>문단 수정</translation>
     </message>
     <message>
+        <source>Save a Repaired Cop&amp;y...</source>
+        <translation>손상 문서 복구 사본 저장(&amp;Y)...</translation>
+    </message>
+    <message>
+        <source>Rewrite a damaged document into a clean copy (the original file is not changed)</source>
+        <translation>손상된 문서를 깨끗한 사본으로 다시 씁니다 (원본 파일은 변경되지 않습니다)</translation>
+    </message>
+    <message>
         <source>Add &amp;Bookmark</source>
         <translation>책갈피 추가(&amp;B)</translation>
+    </message>
+    <message>
+        <source>Add the pages of another PDF, or images as new pages, after the current page</source>
+        <translation>다른 PDF 의 쪽이나 이미지를 새 쪽으로 현재 쪽 뒤에 넣습니다</translation>
     </message>
     <message>
         <source>Page Numbers, Headers &amp;&amp; &amp;Watermark...</source>
@@ -1187,6 +1849,32 @@ Those parts will use a substitute font and may lose their style (such as bold).<
         <translation>분할 중…</translation>
     </message>
     <message>
+        <source>Save a Repaired Copy</source>
+        <translation>복구 사본 저장</translation>
+    </message>
+    <message>
+        <source>This document is digitally signed. The repaired copy is fully rewritten, so its signatures will no longer validate.
+The original file is not changed.</source>
+        <translation>이 문서에는 디지털 서명이 있습니다. 복구 사본은 완전히 다시 쓰므로 사본의 서명은 더 이상 검증되지 않습니다.
+원본 파일은 변경되지 않습니다.</translation>
+    </message>
+    <message>
+        <source>-repaired.pdf</source>
+        <translation>-repaired.pdf</translation>
+    </message>
+    <message>
+        <source>Save Repaired Copy</source>
+        <translation>복구 사본 저장</translation>
+    </message>
+    <message>
+        <source>The repaired copy must be a different file from the original</source>
+        <translation>복구 사본은 원본과 다른 파일이어야 합니다</translation>
+    </message>
+    <message>
+        <source>Repairing…</source>
+        <translation>복구 중…</translation>
+    </message>
+    <message>
         <source>The job finished before it could be cancelled, so the files were created</source>
         <translation>취소하기 전에 작업이 끝나 파일이 만들어졌습니다</translation>
     </message>
@@ -1203,8 +1891,20 @@ Those parts will use a substitute font and may lose their style (such as bold).<
         <translation>병합하지 못했습니다</translation>
     </message>
     <message>
+        <source>Could not repair</source>
+        <translation>복구하지 못했습니다</translation>
+    </message>
+    <message>
         <source>Could not split</source>
         <translation>분할하지 못했습니다</translation>
+    </message>
+    <message>
+        <source>%1
+
+The original file was not changed and no copy was created.</source>
+        <translation>%1
+
+원본 파일은 변경되지 않았고 사본도 만들어지지 않았습니다.</translation>
     </message>
     <message>
         <source>%1
@@ -1217,6 +1917,32 @@ No files were created.</source>
     <message>
         <source>Merged</source>
         <translation>병합했습니다</translation>
+    </message>
+    <message>
+        <source>Repaired</source>
+        <translation>복구 완료</translation>
+    </message>
+    <message numerus="yes">
+        <source>Saved a clean copy. %n issue(s) in the original were repaired.</source>
+        <translation>
+            <numerusform>깨끗한 사본을 저장했습니다. 원본의 문제 %n개를 복구했습니다.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Saved a clean copy.</source>
+        <translation>깨끗한 사본을 저장했습니다.</translation>
+    </message>
+    <message>
+        <source>Open the repaired copy?</source>
+        <translation>복구 사본을 여시겠습니까?</translation>
+    </message>
+    <message>
+        <source>Open Copy</source>
+        <translation>사본 열기</translation>
+    </message>
+    <message>
+        <source>Keep Current Document</source>
+        <translation>현재 문서 유지</translation>
     </message>
     <message numerus="yes">
         <source>Saved %n file(s).</source>
@@ -1233,6 +1959,352 @@ No files were created.</source>
         <translation>확인</translation>
     </message>
     <message>
+        <source>Drop a PDF to open it, or image files to make a new PDF</source>
+        <translation>PDF 는 놓으면 열리고, 이미지 파일은 놓으면 새 PDF 로 만듭니다</translation>
+    </message>
+    <message>
+        <source>Could not show the file</source>
+        <translation>파일을 보여 줄 수 없습니다</translation>
+    </message>
+    <message>
+        <source>Search</source>
+        <translation>검색</translation>
+    </message>
+    <message>
+        <source>Applied the text you were editing. Try again</source>
+        <translation>편집 중이던 글을 적용했습니다. 다시 시도하세요</translation>
+    </message>
+    <message>
+        <source>Links and form fields cannot be erased</source>
+        <translation>링크와 폼 칸은 지울 수 없습니다</translation>
+    </message>
+    <message>
+        <source>Undoing… %1/%2</source>
+        <translation>실행 취소 중… %1/%2</translation>
+    </message>
+    <message>
+        <source>Redoing… %1/%2</source>
+        <translation>다시 실행 중… %1/%2</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n step(s) undone</source>
+        <translation>
+            <numerusform>%n단계 실행 취소함</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n step(s) redone</source>
+        <translation>
+            <numerusform>%n단계 다시 실행함</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>&amp;New PDF...</source>
+        <translation>새 PDF(&amp;N)...</translation>
+    </message>
+    <message>
+        <source>Create a PDF with blank pages or from image files</source>
+        <translation>빈 쪽이나 이미지 파일로 PDF 를 만듭니다</translation>
+    </message>
+    <message>
+        <source>Undo &amp;History…</source>
+        <translation>실행 취소 이력(&amp;H)…</translation>
+    </message>
+    <message>
+        <source>Go back to any point in the list of edits</source>
+        <translation>편집 목록의 원하는 시점으로 돌아갑니다</translation>
+    </message>
+    <message>
+        <source>Cu&amp;t</source>
+        <translation>잘라내기(&amp;T)</translation>
+    </message>
+    <message>
+        <source>Copy the selected text box and remove it from the page</source>
+        <translation>고른 텍스트 상자를 복사하고 쪽에서 지웁니다</translation>
+    </message>
+    <message>
+        <source>&amp;Paste</source>
+        <translation>붙여넣기(&amp;P)</translation>
+    </message>
+    <message>
+        <source>Place the clipboard image or text at the center of the current page</source>
+        <translation>클립보드의 이미지나 글을 현재 쪽 가운데에 놓습니다</translation>
+    </message>
+    <message>
+        <source>Turn the current page 90° to the right</source>
+        <translation>현재 쪽을 오른쪽으로 90° 돌립니다</translation>
+    </message>
+    <message>
+        <source>Turn the current page 90° to the left</source>
+        <translation>현재 쪽을 왼쪽으로 90° 돌립니다</translation>
+    </message>
+    <message>
+        <source>Delete the selected pages (undo brings them back)</source>
+        <translation>고른 쪽을 지웁니다 (실행 취소로 되돌릴 수 있습니다)</translation>
+    </message>
+    <message>
+        <source>D&amp;uplicate Pages</source>
+        <translation>쪽 복제(&amp;U)</translation>
+    </message>
+    <message>
+        <source>Copy the selected pages and put each copy after its page</source>
+        <translation>고른 쪽을 복사해 각 쪽 바로 뒤에 넣습니다</translation>
+    </message>
+    <message>
+        <source>Insert &amp;Blank Page</source>
+        <translation>빈 쪽 삽입(&amp;B)</translation>
+    </message>
+    <message>
+        <source>Add an empty page the size of the page before it, after the selected pages</source>
+        <translation>고른 쪽 뒤에 앞 쪽과 같은 크기의 빈 쪽을 넣습니다</translation>
+    </message>
+    <message>
+        <source>Put page numbers, headers, footers and a text or image watermark on many pages</source>
+        <translation>여러 쪽에 쪽 번호·머리말·꼬리말과 글·이미지 워터마크를 한 번에 넣습니다</translation>
+    </message>
+    <message>
+        <source>&amp;One-Page View</source>
+        <translation>한 쪽 보기(&amp;O)</translation>
+    </message>
+    <message>
+        <source>R&amp;eading Mode</source>
+        <translation>읽기 모드(&amp;E)</translation>
+    </message>
+    <message>
+        <source>Hide the panels and tools and show only the document</source>
+        <translation>패널과 도구를 숨기고 문서만 보여 줍니다</translation>
+    </message>
+    <message>
+        <source>Smaller Thumbnails</source>
+        <translation>썸네일 작게</translation>
+    </message>
+    <message>
+        <source>Larger Thumbnails</source>
+        <translation>썸네일 크게</translation>
+    </message>
+    <message>
+        <source>Show smaller page thumbnails in the Pages tab</source>
+        <translation>페이지 탭의 쪽 썸네일을 작게 봅니다</translation>
+    </message>
+    <message>
+        <source>Show larger page thumbnails in the Pages tab</source>
+        <translation>페이지 탭의 쪽 썸네일을 크게 봅니다</translation>
+    </message>
+    <message>
+        <source>&amp;Work Tab</source>
+        <translation>작업 탭(&amp;W)</translation>
+    </message>
+    <message>
+        <source>&amp;Annotate</source>
+        <translation>주석(&amp;A)</translation>
+    </message>
+    <message>
+        <source>&amp;Pages</source>
+        <translation>페이지(&amp;P)</translation>
+    </message>
+    <message>
+        <source>Hide the tools to read</source>
+        <translation>읽을 때 도구를 숨깁니다</translation>
+    </message>
+    <message>
+        <source>Duplicate Pages</source>
+        <translation>쪽 복제</translation>
+    </message>
+    <message>
+        <source>Insert Images as Pages</source>
+        <translation>이미지를 쪽으로 삽입</translation>
+    </message>
+    <message>
+        <source>Insert Blank Page</source>
+        <translation>빈 쪽 삽입</translation>
+    </message>
+    <message>
+        <source>Rotate Image</source>
+        <translation>이미지 회전</translation>
+    </message>
+    <message>
+        <source>Change Image Order</source>
+        <translation>이미지 순서 변경</translation>
+    </message>
+    <message numerus="yes">
+        <source>Font substituted: %n character(s)</source>
+        <translation>
+            <numerusform>글꼴 대체 %n글자</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Show details on the right</source>
+        <translation>오른쪽에서 자세히 보기</translation>
+    </message>
+    <message numerus="yes">
+        <source>Duplicated %n page(s)</source>
+        <translation>
+            <numerusform>%n쪽을 복제했습니다</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Inserted a blank page</source>
+        <translation>빈 쪽을 넣었습니다</translation>
+    </message>
+    <message>
+        <source>PDF or Images to Insert Pages From</source>
+        <translation>쪽으로 넣을 PDF 또는 이미지</translation>
+    </message>
+    <message>
+        <source>PDF documents and images (*.pdf %1)</source>
+        <translation>PDF 문서와 이미지 (*.pdf %1)</translation>
+    </message>
+    <message>
+        <source>Choose one PDF at a time</source>
+        <translation>PDF 는 한 번에 하나만 고르세요</translation>
+    </message>
+    <message>
+        <source>Insert PDF files and images separately</source>
+        <translation>PDF 와 이미지는 따로 넣으세요</translation>
+    </message>
+    <message>
+        <source>Still inserting the previous images</source>
+        <translation>앞서 넣은 이미지를 아직 처리하고 있습니다</translation>
+    </message>
+    <message numerus="yes">
+        <source>Drop at most %n image(s) at a time</source>
+        <translation>
+            <numerusform>이미지는 한 번에 %n장까지 넣을 수 있습니다</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Cannot read %1: %2</source>
+        <translation>%1 을(를) 읽을 수 없습니다: %2</translation>
+    </message>
+    <message numerus="yes">
+        <source>Inserted %n image(s) as pages</source>
+        <translation>
+            <numerusform>이미지 %n장을 쪽으로 넣었습니다</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Still creating the previous new PDF</source>
+        <translation>앞의 새 PDF 를 아직 만드는 중입니다</translation>
+    </message>
+    <message>
+        <source>Untitled.pdf</source>
+        <translation>제목 없음.pdf</translation>
+    </message>
+    <message>
+        <source>New PDF</source>
+        <translation>새 PDF</translation>
+    </message>
+    <message numerus="yes">
+        <source>A new PDF can have 1 to %n page(s)</source>
+        <translation>
+            <numerusform>새 PDF 는 1~%n쪽까지 만들 수 있습니다</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>The new PDF must be a different file from the open document</source>
+        <translation>새 PDF 는 열린 문서와 다른 파일이어야 합니다</translation>
+    </message>
+    <message>
+        <source>Creating %1…</source>
+        <translation>%1 만드는 중…</translation>
+    </message>
+    <message>
+        <source>Creating pages… %1/%2</source>
+        <translation>쪽 만드는 중… %1/%2</translation>
+    </message>
+    <message>
+        <source>Created %1 (not opened)</source>
+        <translation>%1 을(를) 만들었습니다 (열지 않음)</translation>
+    </message>
+    <message>
+        <source>Could not create %1</source>
+        <translation>%1 을(를) 만들지 못했습니다</translation>
+    </message>
+    <message>
+        <source>Could not create %1.</source>
+        <translation>%1 을(를) 만들지 못했습니다.</translation>
+    </message>
+    <message>
+        <source>%1
+
+No file was created or changed.</source>
+        <translation>%1
+
+파일을 만들거나 바꾸지 않았습니다.</translation>
+    </message>
+    <message>
+        <source>Could not insert the images: %1</source>
+        <translation>이미지를 넣지 못했습니다: %1</translation>
+    </message>
+    <message>
+        <source>Er&amp;aser</source>
+        <translation>지우개(&amp;A)</translation>
+    </message>
+    <message>
+        <source>Delete the annotation you click</source>
+        <translation>누른 주석을 지웁니다</translation>
+    </message>
+    <message>
+        <source>Copy the style of the selected annotation or text</source>
+        <translation>고른 주석이나 텍스트의 서식을 복사합니다</translation>
+    </message>
+    <message>
+        <source>Apply the copied style to the selected annotation or text</source>
+        <translation>복사한 서식을 고른 주석이나 텍스트에 입힙니다</translation>
+    </message>
+    <message>
+        <source>Another edit was made since then, so nothing was undone</source>
+        <translation>그 뒤에 다른 편집이 있어 되돌리지 않았습니다</translation>
+    </message>
+    <message>
+        <source>Copy</source>
+        <translation>복사</translation>
+    </message>
+    <message>
+        <source>Align</source>
+        <translation>정렬</translation>
+    </message>
+    <message>
+        <source>Copy Style</source>
+        <translation>서식 복사</translation>
+    </message>
+    <message>
+        <source>Rotate</source>
+        <translation>회전</translation>
+    </message>
+    <message>
+        <source>Send to Back</source>
+        <translation>맨 뒤로</translation>
+    </message>
+    <message>
+        <source>Export</source>
+        <translation>내보내기</translation>
+    </message>
+    <message>
+        <source>Before/After</source>
+        <translation>전후 비교</translation>
+    </message>
+    <message>
+        <source>There is no text or image on the clipboard to paste</source>
+        <translation>클립보드에 붙여넣을 글이나 이미지가 없습니다</translation>
+    </message>
+    <message>
+        <source>The text on the clipboard is too long to paste into a page</source>
+        <translation>클립보드의 글이 한 쪽에 붙여넣기에는 너무 깁니다</translation>
+    </message>
+    <message>
+        <source>Paste</source>
+        <translation>붙여넣기</translation>
+    </message>
+    <message>
+        <source>There is no text here that can be edited</source>
+        <translation>이 자리에는 고칠 수 있는 글이 없습니다</translation>
+    </message>
+    <message>
+        <source>Changed the font to %1</source>
+        <translation>글꼴을 %1(으)로 바꿨습니다</translation>
+    </message>
+    <message>
         <source>Rotate Right</source>
         <translation>오른쪽으로 회전</translation>
     </message>
@@ -1247,6 +2319,22 @@ No files were created.</source>
     <message>
         <source>Insert Pages from File (After)...</source>
         <translation>파일에서 쪽 삽입 (뒤에)...</translation>
+    </message>
+    <message>
+        <source>Insert Blank Page (After)</source>
+        <translation>빈 쪽 삽입 (뒤에)</translation>
+    </message>
+    <message>
+        <source>Edit Text...</source>
+        <translation>텍스트 편집...</translation>
+    </message>
+    <message>
+        <source>Add Note...</source>
+        <translation>메모 달기...</translation>
+    </message>
+    <message>
+        <source>This image cannot be changed</source>
+        <translation>이 이미지는 바꿀 수 없습니다</translation>
     </message>
     <message numerus="yes">
         <source>Added page decorations to %n page(s)</source>
@@ -1355,6 +2443,26 @@ The original file was not changed.</source>
     <message>
         <source>Saved</source>
         <translation>저장했습니다</translation>
+    </message>
+    <message>
+        <source>Original · %1 · backup from %2</source>
+        <translation>원본 · %1 · 백업 %2</translation>
+    </message>
+    <message>
+        <source>Original · %1 · saved %2</source>
+        <translation>원본 · %1 · 저장 %2</translation>
+    </message>
+    <message>
+        <source>Current · %1</source>
+        <translation>현재 · %1</translation>
+    </message>
+    <message>
+        <source>A font was substituted on this page: %1</source>
+        <translation>이 쪽에서 글꼴을 대신했습니다: %1</translation>
+    </message>
+    <message>
+        <source>A font was substituted on this page: %1 → %2</source>
+        <translation>이 쪽에서 글꼴을 대신했습니다: %1 → %2</translation>
     </message>
     <message>
         <source>Unsaved Changes</source>
@@ -1627,6 +2735,10 @@ If you force quit, unsaved changes are lost.</source>
         <translation>문서를 인쇄한다</translation>
     </message>
     <message>
+        <source>Reading images… %1/%2</source>
+        <translation>이미지 읽는 중… %1/%2</translation>
+    </message>
+    <message>
         <source>Open &amp;Report Folder</source>
         <translation>보고 폴더 열기(&amp;R)</translation>
     </message>
@@ -1831,6 +2943,34 @@ Other pages, search, editing and saving work as usual.</source>
         </translation>
     </message>
     <message>
+        <source>This document has structural damage — File &gt; Save a Repaired Copy…</source>
+        <translation>이 문서에는 구조 손상이 있습니다 — 파일 &gt; 손상 문서 복구 사본 저장…</translation>
+    </message>
+    <message>
+        <source>This document is damaged in a way that may not be repairable. You can still try File &gt; Save a Repaired Copy… — the original file is never changed.</source>
+        <translation>이 문서는 복구할 수 없을 수도 있는 방식으로 손상되어 있습니다. 그래도 파일 &gt; 손상 문서 복구 사본 저장… 을 시도할 수 있습니다 — 원본 파일은 절대 변경되지 않습니다.</translation>
+    </message>
+    <message numerus="yes">
+        <source>This document has structural damage that was repaired while opening (%n issue(s)). Other programs may fail to open it.
+Save a repaired copy? The original file is not changed.</source>
+        <translation>
+            <numerusform>이 문서에는 여는 동안 복구한 구조 손상이 있습니다 (문제 %n개). 다른 프로그램에서는 열리지 않을 수 있습니다.
+복구 사본을 저장할까요? 원본 파일은 변경되지 않습니다.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Damaged document</source>
+        <translation>손상된 문서</translation>
+    </message>
+    <message>
+        <source>Save a Repaired Copy…</source>
+        <translation>복구 사본 저장…</translation>
+    </message>
+    <message>
+        <source>Close</source>
+        <translation>닫기</translation>
+    </message>
+    <message>
         <source>%1 · %2% · cache %3 MB · tile %4 ms</source>
         <translation>%1 · %2% · 캐시 %3 MB · 타일 %4 ms</translation>
     </message>
@@ -1849,6 +2989,315 @@ Other pages, search, editing and saving work as usual.</source>
     <message>
         <source>being force-quit while rendering</source>
         <translation>렌더링 중 강제 종료되어</translation>
+    </message>
+    <message>
+        <source>All changes saved</source>
+        <translation>저장됨</translation>
+    </message>
+    <message>
+        <source>Unsaved changes</source>
+        <translation>저장 안 된 변경</translation>
+    </message>
+    <message>
+        <source>Font substituted: %1</source>
+        <translation>글꼴 대체됨: %1</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n unsaved change(s)</source>
+        <translation>
+            <numerusform>저장 안 된 변경 %n개</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>&amp;Full Screen</source>
+        <translation>전체 화면(&amp;F)</translation>
+    </message>
+    <message>
+        <source>&amp;Two-Page View</source>
+        <translation>두 쪽 보기(&amp;T)</translation>
+    </message>
+    <message>
+        <source>Show two pages side by side</source>
+        <translation>쪽 두 개를 나란히 보입니다</translation>
+    </message>
+    <message>
+        <source>&amp;Dark Paper</source>
+        <translation>어두운 종이(&amp;D)</translation>
+    </message>
+    <message>
+        <source>Show pages with inverted colors on screen only (printing and saving are unchanged)</source>
+        <translation>화면에서만 쪽 색을 뒤집어 보입니다 (인쇄·저장은 그대로)</translation>
+    </message>
+    <message>
+        <source>Annotations</source>
+        <translation>주석</translation>
+    </message>
+    <message>
+        <source>Tool: %1 · Esc returns to Select</source>
+        <translation>도구: %1 · Esc 누르면 선택 도구로</translation>
+    </message>
+    <message>
+        <source>Show highlight, note, pen and shape tools</source>
+        <translation>형광펜·메모·펜·도형 도구를 보입니다</translation>
+    </message>
+    <message>
+        <source>Show text, image and redaction tools</source>
+        <translation>텍스트·이미지·리댁션 도구를 보입니다</translation>
+    </message>
+    <message>
+        <source>More</source>
+        <translation>더 보기</translation>
+    </message>
+    <message>
+        <source>P&amp;roperties Panel</source>
+        <translation>속성 패널(&amp;R)</translation>
+    </message>
+    <message>
+        <source>Edit Note...</source>
+        <translation>메모 수정...</translation>
+    </message>
+    <message numerus="yes">
+        <source>Deleted %n page(s)</source>
+        <translation>
+            <numerusform>%n쪽을 지웠습니다</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Deleted the annotation</source>
+        <translation>주석을 지웠습니다</translation>
+    </message>
+    <message>
+        <source>&amp;Organize Pages</source>
+        <translation>쪽 정리(&amp;O)</translation>
+    </message>
+    <message>
+        <source>Show all pages as a grid to reorder, rotate, delete and insert them</source>
+        <translation>모든 쪽을 격자로 펼쳐 순서를 바꾸고 회전·삭제·삽입합니다</translation>
+    </message>
+    <message>
+        <source>E&amp;xtract Pages...</source>
+        <translation>쪽 추출(&amp;X)...</translation>
+    </message>
+    <message>
+        <source>Save the selected pages as a new PDF</source>
+        <translation>고른 쪽을 새 PDF로 저장합니다</translation>
+    </message>
+    <message>
+        <source>%1 (pages).pdf</source>
+        <translation>%1 (쪽).pdf</translation>
+    </message>
+    <message>
+        <source>Extract Pages</source>
+        <translation>쪽 추출</translation>
+    </message>
+    <message>
+        <source>The extracted pages must be saved to a different file from the original</source>
+        <translation>추출한 쪽은 원본과 다른 파일로 저장해야 합니다</translation>
+    </message>
+    <message>
+        <source>Extracting pages…</source>
+        <translation>쪽을 추출하는 중…</translation>
+    </message>
+    <message>
+        <source>Could not extract pages</source>
+        <translation>쪽을 추출하지 못했습니다</translation>
+    </message>
+    <message numerus="yes">
+        <source>Saved %n page(s) to %1.</source>
+        <translation>
+            <numerusform>%1에 %n쪽을 저장했습니다.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Open File</source>
+        <translation>파일 열기</translation>
+    </message>
+    <message>
+        <source>Extract Pages...</source>
+        <translation>쪽 추출...</translation>
+    </message>
+    <message>
+        <source>Re&amp;vert to Original...</source>
+        <translation>원본으로 되돌리기(&amp;V)...</translation>
+    </message>
+    <message>
+        <source>Put back the file as it was before you first saved over it, from the backup copy</source>
+        <translation>처음 덮어써 저장하기 전의 파일을 백업에서 되돌립니다</translation>
+    </message>
+    <message>
+        <source>Revert to Original</source>
+        <translation>원본으로 되돌리기</translation>
+    </message>
+    <message>
+        <source>Replace %1 with the version from before you first saved over it (%2)?
+
+Changes saved since then and any unsaved changes will be lost.</source>
+        <translation>%1을(를) 처음 덮어써 저장하기 전의 파일(%2)로 바꿀까요?
+
+그 뒤에 저장한 변경과 저장하지 않은 변경은 사라집니다.</translation>
+    </message>
+    <message>
+        <source>Revert</source>
+        <translation>되돌리기</translation>
+    </message>
+    <message>
+        <source>Could Not Revert</source>
+        <translation>되돌리지 못함</translation>
+    </message>
+    <message>
+        <source>Cannot write the file. It is read-only or in use by another program.
+
+The current file was not changed.</source>
+        <translation>파일에 쓸 수 없습니다. 읽기 전용이거나 다른 프로그램이 쓰고 있습니다.
+
+지금 파일은 바뀌지 않았습니다.</translation>
+    </message>
+    <message>
+        <source>Reverted to the original</source>
+        <translation>원본으로 되돌렸습니다</translation>
+    </message>
+    <message>
+        <source>&amp;Compare with Original</source>
+        <translation>원본과 비교(&amp;C)</translation>
+    </message>
+    <message>
+        <source>Show the original file and the current document side by side, page by page</source>
+        <translation>원본 파일과 지금 문서를 쪽마다 나란히 보여 줍니다</translation>
+    </message>
+    <message>
+        <source>Copy S&amp;tyle</source>
+        <translation>서식 복사(&amp;T)</translation>
+    </message>
+    <message>
+        <source>Paste Styl&amp;e</source>
+        <translation>서식 붙여넣기(&amp;E)</translation>
+    </message>
+    <message>
+        <source>Paste Style</source>
+        <translation>서식 붙여넣기</translation>
+    </message>
+    <message>
+        <source>Copied the style. Select another annotation and paste it</source>
+        <translation>서식을 복사했습니다. 다른 주석을 골라 붙여 넣으세요</translation>
+    </message>
+    <message>
+        <source>Copied the opacity and line width (this annotation&apos;s color cannot be read). Select another annotation and paste it</source>
+        <translation>불투명도와 선 두께를 복사했습니다 (이 주석의 색은 읽을 수 없습니다). 다른 주석을 골라 붙여 넣으세요</translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::NewDocumentDialog</name>
+    <message>
+        <source>A4 (210 × 297 mm)</source>
+        <translation>A4 (210 × 297 mm)</translation>
+    </message>
+    <message>
+        <source>Letter (8.5 × 11 in)</source>
+        <translation>Letter (8.5 × 11 in)</translation>
+    </message>
+    <message>
+        <source>Legal (8.5 × 14 in)</source>
+        <translation>Legal (8.5 × 14 in)</translation>
+    </message>
+    <message>
+        <source>A5 (148 × 210 mm)</source>
+        <translation>A5 (148 × 210 mm)</translation>
+    </message>
+    <message>
+        <source>A3 (297 × 420 mm)</source>
+        <translation>A3 (297 × 420 mm)</translation>
+    </message>
+    <message>
+        <source>New PDF</source>
+        <translation>새 PDF</translation>
+    </message>
+    <message>
+        <source>&amp;Blank pages</source>
+        <translation>빈 쪽(&amp;B)</translation>
+    </message>
+    <message>
+        <source>From &amp;images</source>
+        <translation>이미지로(&amp;I)</translation>
+    </message>
+    <message>
+        <source>Paper &amp;size:</source>
+        <translation>용지 크기(&amp;S):</translation>
+    </message>
+    <message>
+        <source>Portrait</source>
+        <translation>세로</translation>
+    </message>
+    <message>
+        <source>Landscape</source>
+        <translation>가로</translation>
+    </message>
+    <message>
+        <source>&amp;Orientation:</source>
+        <translation>방향(&amp;O):</translation>
+    </message>
+    <message>
+        <source>&amp;Pages:</source>
+        <translation>쪽 수(&amp;P):</translation>
+    </message>
+    <message>
+        <source>&amp;Add Images…</source>
+        <translation>이미지 추가(&amp;A)…</translation>
+    </message>
+    <message>
+        <source>&amp;Remove</source>
+        <translation>빼기(&amp;R)</translation>
+    </message>
+    <message>
+        <source>Move &amp;Up</source>
+        <translation>위로(&amp;U)</translation>
+    </message>
+    <message>
+        <source>Move &amp;Down</source>
+        <translation>아래로(&amp;D)</translation>
+    </message>
+    <message>
+        <source>Fit to paper (turn the page to match each image)</source>
+        <translation>용지에 맞춤 (이미지 방향에 맞춰 쪽을 돌림)</translation>
+    </message>
+    <message>
+        <source>Image size (96 dpi)</source>
+        <translation>이미지 크기 그대로 (96 dpi)</translation>
+    </message>
+    <message>
+        <source>Page si&amp;ze:</source>
+        <translation>쪽 크기(&amp;Z):</translation>
+    </message>
+    <message>
+        <source>You can also drop image files here.</source>
+        <translation>이미지 파일을 여기에 끌어 놓아도 됩니다.</translation>
+    </message>
+    <message>
+        <source>&amp;Create…</source>
+        <translation>만들기(&amp;C)…</translation>
+    </message>
+    <message>
+        <source>%1 — %2 × %3 px</source>
+        <translation>%1 — %2 × %3 px</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s) are not images and were left out.</source>
+        <translation>
+            <numerusform>이미지가 아닌 파일 %n개는 뺐습니다.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Add at least one image.</source>
+        <translation>이미지를 하나 이상 추가하세요.</translation>
+    </message>
+    <message numerus="yes">
+        <source>Use at most %n image(s).</source>
+        <translation>
+            <numerusform>이미지는 %n장까지 쓸 수 있습니다.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Add Images</source>
+        <translation>이미지 추가</translation>
     </message>
 </context>
 <context>
@@ -2148,6 +3597,66 @@ Other pages, search, editing and saving work as usual.</source>
     </message>
 </context>
 <context>
+    <name>onpdf::app::PageOrganizer</name>
+    <message>
+        <source>Organize Pages</source>
+        <translation>쪽 정리</translation>
+    </message>
+    <message>
+        <source>Drag to reorder</source>
+        <translation>끌어서 순서 바꾸기</translation>
+    </message>
+    <message>
+        <source>%1·Shift+click to select several</source>
+        <translation>%1·Shift+클릭으로 여러 쪽 고르기</translation>
+    </message>
+    <message>
+        <source>Del deletes the selected pages</source>
+        <translation>Del 선택한 쪽 삭제</translation>
+    </message>
+    <message>
+        <source>Right-click for more</source>
+        <translation>오른쪽 클릭으로 더 많은 작업</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n page(s) selected. Drag to reorder or use the tools above to process them at once.</source>
+        <translation>
+            <numerusform>%n쪽을 골랐어요. 끌어서 순서를 바꾸거나 위 도구로 한 번에 처리하세요.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Click pages to select them. Drag to reorder.</source>
+        <translation>쪽을 눌러 고르세요. 끌어서 순서를 바꿀 수 있어요.</translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::PageToolbar</name>
+    <message>
+        <source>Rotate Left</source>
+        <translation>왼쪽으로 회전</translation>
+    </message>
+    <message>
+        <source>Rotate Right</source>
+        <translation>오른쪽으로 회전</translation>
+    </message>
+    <message>
+        <source>Duplicate</source>
+        <translation>복제</translation>
+    </message>
+    <message>
+        <source>Extract to New File</source>
+        <translation>새 파일로 추출</translation>
+    </message>
+    <message>
+        <source>Insert Blank Page</source>
+        <translation>빈 쪽 삽입</translation>
+    </message>
+    <message>
+        <source>Delete</source>
+        <translation>삭제</translation>
+    </message>
+</context>
+<context>
     <name>onpdf::app::PrintPreviewDialog</name>
     <message>
         <source>Print Preview</source>
@@ -2197,6 +3706,251 @@ Other pages, search, editing and saving work as usual.</source>
     <message>
         <source>This page cannot be displayed</source>
         <translation>이 쪽은 표시할 수 없습니다</translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::PropertiesPanel</name>
+    <message>
+        <source>Bitmap</source>
+        <translation>비트맵</translation>
+    </message>
+    <message>
+        <source>Just now</source>
+        <translation>방금</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n min ago</source>
+        <translation>
+            <numerusform>%n분 전</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n hour(s) ago</source>
+        <translation>
+            <numerusform>%n시간 전</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Yesterday</source>
+        <translation>어제</translation>
+    </message>
+    <message>
+        <source>Font</source>
+        <translation>글꼴</translation>
+    </message>
+    <message>
+        <source>Size</source>
+        <translation>크기</translation>
+    </message>
+    <message>
+        <source>Color</source>
+        <translation>색</translation>
+    </message>
+    <message>
+        <source>Paragraph</source>
+        <translation>문단</translation>
+    </message>
+    <message>
+        <source>Keep aspect ratio</source>
+        <translation>비율 유지</translation>
+    </message>
+    <message>
+        <source>This image was in the original document, so it can&apos;t be moved or resized.</source>
+        <translation>원래 문서에 있던 이미지라 옮기거나 크기를 바꿀 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>Position</source>
+        <translation>위치</translation>
+    </message>
+    <message>
+        <source>Resolution</source>
+        <translation>해상도</translation>
+    </message>
+    <message>
+        <source>Format</source>
+        <translation>형식</translation>
+    </message>
+    <message>
+        <source>Author</source>
+        <translation>작성자</translation>
+    </message>
+    <message>
+        <source>Modified</source>
+        <translation>수정 시각</translation>
+    </message>
+    <message>
+        <source>Contents</source>
+        <translation>내용</translation>
+    </message>
+    <message>
+        <source>Open a document to see its details.</source>
+        <translation>문서를 열면 정보가 보입니다.</translation>
+    </message>
+    <message>
+        <source>Find Similar Font</source>
+        <translation>비슷한 글꼴 찾기</translation>
+    </message>
+    <message>
+        <source>Ignore</source>
+        <translation>무시</translation>
+    </message>
+    <message>
+        <source>Recent Edits</source>
+        <translation>최근 실행</translation>
+    </message>
+    <message>
+        <source>Go Back to This Point</source>
+        <translation>이 시점으로 되돌리기</translation>
+    </message>
+    <message>
+        <source>Text Properties</source>
+        <translation>텍스트 속성</translation>
+    </message>
+    <message>
+        <source>Image Properties</source>
+        <translation>이미지 속성</translation>
+    </message>
+    <message>
+        <source>Annotation Properties</source>
+        <translation>주석 속성</translation>
+    </message>
+    <message>
+        <source>Document Info</source>
+        <translation>문서 정보</translation>
+    </message>
+    <message>
+        <source>Page %1</source>
+        <translation>%1쪽</translation>
+    </message>
+    <message>
+        <source>File</source>
+        <translation>파일</translation>
+    </message>
+    <message>
+        <source>Pages</source>
+        <translation>쪽 수</translation>
+    </message>
+    <message>
+        <source>Page size</source>
+        <translation>쪽 크기</translation>
+    </message>
+    <message>
+        <source>%1 × %2 mm · %3</source>
+        <translation>%1 × %2 mm · %3</translation>
+    </message>
+    <message>
+        <source>landscape</source>
+        <translation>가로</translation>
+    </message>
+    <message>
+        <source>portrait</source>
+        <translation>세로</translation>
+    </message>
+    <message>
+        <source>PDF version</source>
+        <translation>PDF 버전</translation>
+    </message>
+    <message>
+        <source>Title</source>
+        <translation>제목</translation>
+    </message>
+    <message>
+        <source>Subject</source>
+        <translation>주제</translation>
+    </message>
+    <message>
+        <source>Created with</source>
+        <translation>만든 프로그램</translation>
+    </message>
+    <message>
+        <source>PDF producer</source>
+        <translation>PDF 생성기</translation>
+    </message>
+    <message>
+        <source>Security</source>
+        <translation>보안</translation>
+    </message>
+    <message>
+        <source>Signatures</source>
+        <translation>서명</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n signature(s)</source>
+        <translation>
+            <numerusform>서명 %n개</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Some characters are not in the font embedded in the document, so %1 was used instead. They may look slightly different.</source>
+        <translation>일부 글자가 문서에 포함된 글꼴에 없어 %1(으)로 대체됐습니다. 모양이 조금 달라 보일 수 있어요.</translation>
+    </message>
+    <message numerus="yes">
+        <source>%1: %n character(s) not in the font embedded in the document, so %2 was used instead. They may look slightly different.</source>
+        <translation>
+            <numerusform>%1 %n글자는 문서에 포함된 글꼴에 없어 %2(으)로 대체됐습니다. 모양이 조금 달라 보일 수 있어요.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Font substituted</source>
+        <translation>⚠ 글꼴 대체 알림</translation>
+    </message>
+    <message>
+        <source>No edits yet</source>
+        <translation>아직 편집하지 않았습니다</translation>
+    </message>
+    <message>
+        <source> · now</source>
+        <translation> · 지금</translation>
+    </message>
+    <message>
+        <source> · can redo</source>
+        <translation> · 다시 실행 가능</translation>
+    </message>
+    <message>
+        <source> · saved</source>
+        <translation> · 저장됨</translation>
+    </message>
+    <message>
+        <source>Go to page %1</source>
+        <translation>%1쪽으로 이동</translation>
+    </message>
+    <message>
+        <source>Redo to This Point</source>
+        <translation>이 시점까지 다시 실행</translation>
+    </message>
+    <message>
+        <source>Choose a point in the list</source>
+        <translation>목록에서 시점을 고르세요</translation>
+    </message>
+    <message>
+        <source>The document is already at this point</source>
+        <translation>문서가 이미 이 시점입니다</translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::RecentModel</name>
+    <message>
+        <source>Just now</source>
+        <translation>방금</translation>
+    </message>
+    <message>
+        <source>Today %1</source>
+        <translation>오늘 %1</translation>
+    </message>
+    <message>
+        <source>Yesterday</source>
+        <translation>어제</translation>
+    </message>
+    <message>
+        <source>MMMM d</source>
+        <comment>date format of this year&apos;s dates</comment>
+        <translation>MMMM d일</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n page(s)</source>
+        <translation>
+            <numerusform>%n쪽</numerusform>
+        </translation>
     </message>
 </context>
 <context>
@@ -2339,7 +4093,15 @@ Other pages, search, editing and saving work as usual.</source>
     </message>
 </context>
 <context>
-    <name>onpdf::app::SearchBar</name>
+    <name>onpdf::app::SearchPanel</name>
+    <message>
+        <source>Page %1: %2</source>
+        <translation>%1쪽: %2</translation>
+    </message>
+    <message>
+        <source>Page %1</source>
+        <translation>%1쪽</translation>
+    </message>
     <message>
         <source>Find in document</source>
         <translation>문서에서 찾기</translation>
@@ -2369,8 +4131,8 @@ Other pages, search, editing and saving work as usual.</source>
         <translation>닫기 (Esc)</translation>
     </message>
     <message>
-        <source>Find</source>
-        <translation>찾기</translation>
+        <source>Search results</source>
+        <translation>검색 결과</translation>
     </message>
     <message>
         <source>No text</source>
@@ -2391,6 +4153,13 @@ Other pages, search, editing and saving work as usual.</source>
     <message>
         <source>+ (too many)</source>
         <translation>+ (너무 많음)</translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::SelectionToolbar</name>
+    <message>
+        <source>Selection tools</source>
+        <translation>선택 도구 막대</translation>
     </message>
 </context>
 <context>
@@ -2520,6 +4289,10 @@ Other pages, search, editing and saving work as usual.</source>
         <translation>안전하게 표시할 수 없는 쪽이 있는 문서를 열면 안내 창을 띄웁니다</translation>
     </message>
     <message>
+        <source>Offer to save a repaired copy when a damaged document opens</source>
+        <translation>손상된 문서를 열면 복구 사본 저장을 안내</translation>
+    </message>
+    <message>
         <source> s</source>
         <translation>초</translation>
     </message>
@@ -2553,6 +4326,127 @@ Other pages, search, editing and saving work as usual.</source>
     </message>
 </context>
 <context>
+    <name>onpdf::app::SidePanel</name>
+    <message>
+        <source>Panel tabs</source>
+        <translation>패널 탭</translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::StartPage</name>
+    <message>
+        <source>Drop PDF files here</source>
+        <translation>PDF 파일을 여기에 끌어다 놓으세요</translation>
+    </message>
+    <message>
+        <source>Drop image files to make a new PDF from them. No sign-in needed.</source>
+        <translation>이미지 파일을 놓으면 새 PDF 로 만듭니다. 로그인은 필요 없습니다.</translation>
+    </message>
+    <message>
+        <source>Open File</source>
+        <translation>파일 열기</translation>
+    </message>
+    <message>
+        <source>New PDF</source>
+        <translation>새 PDF</translation>
+    </message>
+    <message>
+        <source>Merge PDFs</source>
+        <translation>여러 PDF 합치기</translation>
+    </message>
+    <message>
+        <source>Recent documents</source>
+        <translation>최근 문서</translation>
+    </message>
+    <message>
+        <source>No recent documents</source>
+        <translation>최근 문서 없음</translation>
+    </message>
+    <message>
+        <source>Show as cards</source>
+        <translation>카드로 보기</translation>
+    </message>
+    <message>
+        <source>Show as list</source>
+        <translation>목록으로 보기</translation>
+    </message>
+    <message>
+        <source>Show in Finder</source>
+        <translation>Finder 에서 보기</translation>
+    </message>
+    <message>
+        <source>Show in Explorer</source>
+        <translation>탐색기에서 보기</translation>
+    </message>
+    <message>
+        <source>Show in Folder</source>
+        <translation>폴더에서 보기</translation>
+    </message>
+    <message>
+        <source>Unpin</source>
+        <translation>고정 해제</translation>
+    </message>
+    <message>
+        <source>Pin</source>
+        <translation>고정</translation>
+    </message>
+    <message>
+        <source>Remove from List</source>
+        <translation>목록에서 지우기</translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::StatusStrip</name>
+    <message>
+        <source>Page</source>
+        <translation>페이지</translation>
+    </message>
+    <message>
+        <source>Open panel</source>
+        <translation>패널 열기</translation>
+    </message>
+    <message>
+        <source>Full screen</source>
+        <translation>전체 화면</translation>
+    </message>
+    <message>
+        <source>Before/after</source>
+        <translation>전후 비교</translation>
+    </message>
+    <message>
+        <source>Original backed up</source>
+        <translation>원본 백업됨</translation>
+    </message>
+    <message>
+        <source>Thumbnail size</source>
+        <translation>썸네일 크기</translation>
+    </message>
+    <message>
+        <source>Close panel</source>
+        <translation>패널 닫기</translation>
+    </message>
+    <message>
+        <source>Two-page view</source>
+        <translation>두 쪽 보기</translation>
+    </message>
+    <message>
+        <source>Continuous scroll</source>
+        <translation>연속 스크롤</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n page(s)</source>
+        <translation>
+            <numerusform>%n쪽</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n selected</source>
+        <translation>
+            <numerusform>%n쪽 선택됨</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
     <name>onpdf::app::StructureOptionsDialog</name>
     <message>
         <source>Split</source>
@@ -2561,6 +4455,10 @@ Other pages, search, editing and saving work as usual.</source>
     <message>
         <source>Merge</source>
         <translation>병합</translation>
+    </message>
+    <message>
+        <source>Save a Repaired Copy</source>
+        <translation>복구 사본 저장</translation>
     </message>
     <message>
         <source>Split every how many pages? (%1 pages in total)</source>
@@ -2598,8 +4496,132 @@ Other pages, search, editing and saving work as usual.</source>
 <context>
     <name>onpdf::app::ThumbnailPanel</name>
     <message>
+        <source>Drop PDF files and images separately</source>
+        <translation>PDF 와 이미지는 따로 끌어 놓으세요</translation>
+    </message>
+    <message>
+        <source>p.%1 → before p.1</source>
+        <translation>%1쪽 → 1쪽 앞으로</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n page(s) → before p.1</source>
+        <translation>
+            <numerusform>%n개 쪽 → 1쪽 앞으로</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>p.%1 → after p.%2</source>
+        <translation>%1쪽 → %2쪽 뒤로</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n page(s) → after p.%1</source>
+        <translation>
+            <numerusform>%n개 쪽 → %1쪽 뒤로</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n image(s) → before p.1</source>
+        <translation>
+            <numerusform>이미지 %n장 → 1쪽 앞으로</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n image(s) → after p.%1</source>
+        <translation>
+            <numerusform>이미지 %n장 → %1쪽 뒤로</numerusform>
+        </translation>
+    </message>
+    <message>
         <source>Cannot display</source>
         <translation>표시 불가</translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::ToolStrip</name>
+    <message>
+        <source>Tools</source>
+        <translation>도구</translation>
+    </message>
+    <message>
+        <source>Shapes</source>
+        <translation>도형</translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::TopBar</name>
+    <message>
+        <source>Work tabs</source>
+        <translation>작업 탭</translation>
+    </message>
+    <message>
+        <source>View</source>
+        <translation>보기</translation>
+    </message>
+    <message>
+        <source>Annotate</source>
+        <translation>주석</translation>
+    </message>
+    <message>
+        <source>Edit</source>
+        <translation>편집</translation>
+    </message>
+    <message>
+        <source>Pages</source>
+        <translation>페이지</translation>
+    </message>
+    <message>
+        <source>What do you want to do? Search features</source>
+        <translation>무엇을 할까요? 기능 검색</translation>
+    </message>
+    <message>
+        <source>Save</source>
+        <translation>저장</translation>
+    </message>
+    <message>
+        <source>More menus</source>
+        <translation>메뉴 더 보기</translation>
+    </message>
+    <message>
+        <source>Settings</source>
+        <translation>설정</translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::UndoNotice</name>
+    <message>
+        <source>Undo</source>
+        <translation>실행 취소</translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::ViewControlBar</name>
+    <message>
+        <source>View controls</source>
+        <translation>보기 조절</translation>
+    </message>
+    <message>
+        <source>Zoom level</source>
+        <translation>배율</translation>
+    </message>
+    <message>
+        <source>Fit width</source>
+        <translation>너비 맞춤</translation>
+    </message>
+    <message>
+        <source>One page</source>
+        <translation>한 쪽</translation>
+    </message>
+    <message>
+        <source>Two pages</source>
+        <translation>두 쪽</translation>
+    </message>
+    <message>
+        <source>Reading mode</source>
+        <translation>읽기 모드</translation>
+    </message>
+    <message>
+        <source>Dark paper</source>
+        <translation>어두운 종이</translation>
     </message>
 </context>
 </TS>

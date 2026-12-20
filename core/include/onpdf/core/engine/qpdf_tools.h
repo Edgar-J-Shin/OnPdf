@@ -7,6 +7,7 @@
 #include "onpdf/core/engine/document_security.h"
 #include "onpdf/core/engine/form_appearance.h"
 #include "onpdf/core/engine/outline_edit.h"
+#include "onpdf/core/engine/qpdf_health.h"
 #include "onpdf/core/engine/render_hazard.h"
 #include "onpdf/core/error.h"
 #include "onpdf/core/page_ranges.h"
@@ -91,6 +92,9 @@ struct RewriteOptions {
   // /Next /Prev /Count)만 바꾸고 나머지(대상·액션·색·굵게·알 수 없는 키)는 그대로. 새 항목은 /Title
   // /Dest [쪽 /XYZ left top null]. 계획이 비면 /Outlines 를 지운다
   std::optional<OutlinePlan> outline;
+  // 복구 저장 (#281): 다른 옵션이 모두 비어도 객체 모델 경로로 간다 — 비ASCII 암호의 PDFDoc
+  // 재시도(#264)와 경고 수집이 그 경로에만 있다. security 가 없으면 입력의 암호화를 유지한다
+  bool repair = false;
 };
 
 // 글꼴 통계 (테스트·검증용)
@@ -131,6 +135,10 @@ struct DocumentScan {
   // 목차 원본 제목 (#256, outline_titles 와 같은 순회). 쪽 트리·목차를 읽지 못하면 nullopt — 열기
   // 때 한 파싱으로 목차 편집 가능 여부(unwritable)까지 정한다 (리뷰 W1: 따로 열면 파싱이 두 번)
   std::optional<std::vector<std::string>> outline_titles;
+  // 열 때 스냅샷 (#281): 스캔이 돌았으면 kOk/kWarned 중 하나로 반드시 채워진다. 기본 kUnreadable
+  // 은 "스캔 자체가 실패한 경로" 와 안전하게 맞는 값 (그때는 scan_document 가 오류를 돌려준다)
+  QpdfHealth qpdf_health = QpdfHealth::kUnreadable;
+  std::vector<std::string> qpdf_warnings;  // kWarned 일 때 qpdf 경고 원문
 };
 
 using ProgressFn = std::function<void(int percent)>;  // 작업 스레드에서 호출된다
@@ -231,6 +239,16 @@ struct RedactionReport {
   int shared_forms = 0;
 };
 
+// 쪽 콘텐츠 순서 바꾸기 (#331): OnPdf 가 넣은 이미지 하나의 마크 블록(BDC … EMC)을 잘라 /Contents
+// 의 맨 앞(모든 내용 뒤에 깔림) 또는 맨 뒤(위에 얹힘)의 자기 스트림으로 옮긴다. 다른 연산자의
+// 바이트는 바꾸지 않는다
+struct ReorderReport {
+  std::vector<std::uint8_t> bytes;
+  // 비면 성공. "not-found" | "mixed"(블록이 다른 것도 그린다) | "unbalanced" | "clip" | "singular"
+  // | "dangling" | "already"(이미 그 자리)
+  std::string refusal;
+};
+
 class QpdfTools {
  public:
   // inputs[0] 이 주 입력: 그 문서의 목차·메타데이터·폼을 보존하고 나머지 입력의 쪽을 순서대로
@@ -243,6 +261,12 @@ class QpdfTools {
                                                const OutputSecurity& security = {});
   // input 의 range 쪽만 output 으로 (분할의 한 조각)
   [[nodiscard]] static Result<JobReport> extract(const StructureInput& input, PageRange range,
+                                                 const std::filesystem::path& output,
+                                                 const ProgressFn& progress = {},
+                                                 const OutputSecurity& security = {});
+  // input 의 여러 범위를 차례로 output 하나로 (쪽 추출). 범위가 비거나 잘못되면 kInvalidArgument
+  [[nodiscard]] static Result<JobReport> extract(const StructureInput& input,
+                                                 const std::vector<PageRange>& ranges,
                                                  const std::filesystem::path& output,
                                                  const ProgressFn& progress = {},
                                                  const OutputSecurity& security = {});
@@ -269,6 +293,11 @@ class QpdfTools {
   [[nodiscard]] static Result<RedactionReport> redact_content(
       const std::vector<std::uint8_t>& in, std::string_view password,
       const std::vector<RedactionSurgery>& pages, bool dry_run);
+  // mark_id = 마크 "OnPdf" 의 id. 옮긴 자리의 좌표 변환이 원래 자리와 다르면(닫히지 않은 cm 이 남은
+  // 콘텐츠 — Chrome 이 만든 PDF) 새 스트림 머리에 보정 cm 을 넣는다. 거절은 report.refusal
+  [[nodiscard]] static Result<ReorderReport> reorder_content_stream(
+      const std::vector<std::uint8_t>& in, std::string_view password, int page_index,
+      std::string_view mark_id, bool to_front);
   // 쪽 콘텐츠(배열이면 이어 붙여, 필터 해제)를 돌려준다 — 진단·테스트용 (Form 안은 포함하지 않는다)
   [[nodiscard]] static Result<std::string> page_content(const std::vector<std::uint8_t>& in,
                                                         std::string_view password, int page_index);

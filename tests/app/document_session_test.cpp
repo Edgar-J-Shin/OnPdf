@@ -144,8 +144,7 @@ TEST_F(DocumentSessionTest, NewRenderCancelsPrevious) {
 // 틀려야 password_required
 TEST_F(DocumentSessionTest, OpenTriesSaslprepThenRawPassword) {
   const auto wait = [&] {
-    return spin_until(
-        [&] { return !opened_.empty() || !password_.empty() || !failed_.empty(); });
+    return spin_until([&] { return !opened_.empty() || !password_.empty() || !failed_.empty(); });
   };
   session_.open(testdata_q("encrypted-aes256.pdf"), QStringLiteral("ｕｓｅｒ"));
   ASSERT_TRUE(wait());

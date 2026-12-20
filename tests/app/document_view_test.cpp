@@ -442,6 +442,27 @@ TEST_F(DocumentViewTest, SelectionChangeRepaintsOnlySelectionArea) {
   EXPECT_LT(spy.bounds.width(), view_.viewport()->width());
 }
 
+// −/+ 는 지금 배율에 곱하지 않고 5% 눈금으로 (#353)
+TEST_F(DocumentViewTest, ZoomButtonsStepInFivePercent) {
+  EXPECT_DOUBLE_EQ(DocumentView::next_zoom_step(1.0, +1), 1.05);
+  EXPECT_DOUBLE_EQ(DocumentView::next_zoom_step(1.0, -1), 0.95);
+  EXPECT_NEAR(DocumentView::next_zoom_step(1.03, +1), 1.05, 1e-9) << "맞춤 배율은 다음 눈금으로";
+  EXPECT_NEAR(DocumentView::next_zoom_step(1.03, -1), 1.00, 1e-9);
+  EXPECT_NEAR(DocumentView::next_zoom_step(1.1, +1), 1.15, 1e-9) << "부동소수 1.1 = 22 눈금";
+  EXPECT_NEAR(DocumentView::next_zoom_step(1.15, -1), 1.10, 1e-9);
+  EXPECT_DOUBLE_EQ(DocumentView::next_zoom_step(DocumentView::kMaxZoom, +1),
+                   DocumentView::kMaxZoom);
+  EXPECT_DOUBLE_EQ(DocumentView::next_zoom_step(DocumentView::kMinZoom, -1),
+                   DocumentView::kMinZoom);
+  ASSERT_TRUE(open("simple.pdf"));
+  view_.set_zoom(1.0);
+  view_.zoom_in();
+  view_.zoom_in();
+  EXPECT_NEAR(view_.zoom(), 1.10, 1e-9);
+  view_.zoom_out();
+  EXPECT_NEAR(view_.zoom(), 1.05, 1e-9);
+}
+
 // 트랙패드 핀치(NativeGesture) 는 viewport 로 와서 그 지점을 앵커로 확대한다
 TEST_F(DocumentViewTest, PinchGestureZoomsAroundPoint) {
   ASSERT_TRUE(open("simple.pdf"));
@@ -457,6 +478,41 @@ TEST_F(DocumentViewTest, PinchGestureZoomsAroundPoint) {
   ASSERT_TRUE(anchor_after);
   EXPECT_EQ(anchor_after->first, anchor_before->first);
   EXPECT_NEAR(anchor_after->second.y, anchor_before->second.y, 2.0);  // 손가락 아래 지점이 고정
+}
+
+// 두 쪽 보기 (UX 계획 2단계): 0·1 쪽이 한 줄에, 끄면 다시 세로로
+TEST_F(DocumentViewTest, TwoPageViewPlacesPagesSideBySide) {
+  ASSERT_TRUE(open("simple.pdf"));
+  const QPointF single1 = view_.page_point_to_viewport(1, {0, 0});
+  view_.set_two_page(true);
+  EXPECT_TRUE(view_.two_page());
+  const QPointF p0 = view_.page_point_to_viewport(0, {0, 0});
+  const QPointF p1 = view_.page_point_to_viewport(1, {0, 0});
+  EXPECT_NEAR(p1.y(), p0.y(), 1.0);  // 같은 줄
+  EXPECT_GT(p1.x(), p0.x() + 50.0);  // 오른쪽
+  EXPECT_EQ(view_.zoom_mode(), ZoomMode::kFitWidth);  // 맞춤 방식은 그대로, 줄 폭 기준
+  view_.set_two_page(false);
+  const QPointF back1 = view_.page_point_to_viewport(1, {0, 0});
+  EXPECT_GT(back1.y(), view_.page_point_to_viewport(0, {0, 0}).y() + 50.0);
+  EXPECT_NEAR(back1.x(), single1.x(), 1.0);
+}
+
+// 어두운 종이: 쪽 바탕이 어둡게 보인다 (타일이 오기 전 흰 바탕도 뒤집힌다)
+TEST_F(DocumentViewTest, DarkPaperInvertsThePageOnScreen) {
+  ASSERT_TRUE(open("simple.pdf"));
+  ASSERT_TRUE(wait_first_view());
+  // 1쪽 왼쪽 위 여백 (글자가 없는 곳)
+  const QPoint spot = (view_.page_point_to_viewport(0, {10, 10})).toPoint();
+  const auto lightness = [&] {
+    view_.viewport()->repaint();
+    return view_.viewport()->grab().toImage().pixelColor(spot).lightness();
+  };
+  EXPECT_GT(lightness(), 200);
+  view_.set_dark_paper(true);
+  EXPECT_TRUE(view_.dark_paper());
+  EXPECT_LT(lightness(), 60);
+  view_.set_dark_paper(false);
+  EXPECT_GT(lightness(), 200);
 }
 
 }  // namespace

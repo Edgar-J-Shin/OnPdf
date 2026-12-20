@@ -1,5 +1,6 @@
 #include "settings.h"
 
+#include "recent_thumbs.h"
 #include <QColor>
 #include <QDateTime>
 #include <QDir>
@@ -33,6 +34,7 @@ constexpr const char* kKeyRedactionColor = "edit/redaction_color";
 constexpr const char* kKeyRedactionRemoveImages = "edit/redaction_remove_images";
 constexpr const char* kKeyCacheMb = "advanced/cache_mb";
 constexpr const char* kKeyHazardNotice = "advanced/hazard_notice";
+constexpr const char* kKeyRepairNotice = "advanced/repair_notice";
 constexpr const char* kKeyStallSeconds = "advanced/stall_seconds";
 constexpr const char* kKeyCrashNotice = "advanced/crash_notice";
 constexpr const char* kKeyRenderProcess = "advanced/render_process";
@@ -44,8 +46,43 @@ constexpr const char* kKeySessionAction = "session/last_action";
 constexpr const char* kKeySessionVersion = "session/version";
 constexpr const char* kKeyGeometry = "window/geometry";
 constexpr const char* kKeySplitter = "window/splitter";
-constexpr const char* kKeySidebarVisible = "window/sidebar_visible";
+constexpr const char* kKeyTwoPage = "view/two_page";
+constexpr const char* kKeyWorkspace = "view/workspace";  // 옛 키 (#301) — work_tab 으로 옮긴다
+constexpr const char* kKeyWorkTab = "general/work_tab";
+constexpr const char* kKeyDarkPaper = "view/dark_paper";
+constexpr const char* kKeyPropertiesPanel = "view/properties_panel";  // 옛 키 — shell/right_* 로
 constexpr const char* kKeyRecent = "files/recent";
+constexpr const char* kKeyRecentMeta = "files/recent_meta";  // 경로 → "<ISO 시각>|<쪽 수>" (#338)
+constexpr const char* kKeyPinned = "files/pinned";
+constexpr const char* kKeyStartView = "shell/start_view";
+constexpr const char* kKeyCompareView = "shell/compare_view";
+constexpr const char* kKeyNewDocument = "files/new_document";
+
+struct RecentMeta {
+  QDateTime opened;
+  int pages = -1;
+  bool locked = false;
+};
+
+RecentMeta parse_recent_meta(const QVariant& value) {
+  RecentMeta out;
+  const QStringList parts = value.toString().split(QLatin1Char('|'));
+  if (parts.size() != 2 && parts.size() != 3) return out;
+  const QDateTime when = QDateTime::fromString(parts[0], Qt::ISODate);
+  if (when.isValid()) out.opened = when;
+  bool ok = false;
+  const int pages = parts[1].toInt(&ok);
+  if (ok && pages >= 0) out.pages = pages;
+  out.locked = parts.size() == 3 && parts[2] == QLatin1String("1");
+  return out;
+}
+
+QString format_recent_meta(const QDateTime& opened, int pages, bool locked) {
+  return QStringLiteral("%1|%2|%3")
+      .arg(opened.isValid() ? opened.toString(Qt::ISODate) : QString(), QString::number(pages),
+           locked ? QStringLiteral("1") : QStringLiteral("0"));
+}
+constexpr const char* kKeyRecentCommands = "shell/recent_commands";
 
 QString& default_path_storage() {
   static QString path;
@@ -78,6 +115,10 @@ const char* dir_key(DirKind kind) {
       return "files/last_dir/merge";
     case DirKind::kSplit:
       return "files/last_dir/split";
+    case DirKind::kRepair:
+      return "files/last_dir/repair";
+    case DirKind::kNew:
+      return "files/last_dir/new";
   }
   return "files/last_dir/open";
 }
@@ -90,6 +131,24 @@ Settings::Settings(QObject* parent) : QObject(parent) {
                           : std::make_unique<QSettings>(path, QSettings::IniFormat);
   if (!store_->contains(QLatin1String(kKeySchema))) {
     store_->setValue(QLatin1String(kKeySchema), kSchemaVersion);
+  }
+  // 작업 공간 → 작업 탭 (#323): 옛 키가 있으면 한 번 옮기고 지운다. 값이 이상하면 기본(view)
+  if (store_->contains(QLatin1String(kKeyWorkspace))) {
+    if (!store_->contains(QLatin1String(kKeyWorkTab))) {
+      const QString old = read_string(kKeyWorkspace, QString()).toLower();
+      const char* tab = old == QLatin1String("review")                                ? "annotate"
+                        : old == QLatin1String("edit") || old == QLatin1String("all") ? "edit"
+                                                                                      : "view";
+      store_->setValue(QLatin1String(kKeyWorkTab), QString::fromLatin1(tab));
+    }
+    store_->remove(QLatin1String(kKeyWorkspace));
+  }
+  // 속성 패널 하나 → 탭별 오른쪽 자리 (#334): 옛 값을 주석·편집 탭에 옮기고 지운다
+  if (store_->contains(QLatin1String(kKeyPropertiesPanel))) {
+    const bool on = read_bool(kKeyPropertiesPanel, true);
+    for (const char* key : {"shell/right_annotate", "shell/right_edit"})
+      if (!store_->contains(QLatin1String(key))) store_->setValue(QLatin1String(key), on);
+    store_->remove(QLatin1String(kKeyPropertiesPanel));
   }
 }
 
@@ -174,11 +233,12 @@ void Settings::set_appearance(AppearanceChoice choice) {
 }
 
 StartZoom Settings::start_zoom() const {
-  const QString s = read_string(kKeyStartZoom, QStringLiteral("fit_width")).toLower();
+  // 기본은 실제 크기 100% (#353 — 예전 기본은 폭 맞춤; 저장된 값은 그대로)
+  const QString s = read_string(kKeyStartZoom, QStringLiteral("actual")).toLower();
+  if (s == QLatin1String("fit_width")) return StartZoom::kFitWidth;
   if (s == QLatin1String("fit_page")) return StartZoom::kFitPage;
-  if (s == QLatin1String("actual")) return StartZoom::kActualSize;
   if (s == QLatin1String("last")) return StartZoom::kLast;
-  return StartZoom::kFitWidth;
+  return StartZoom::kActualSize;
 }
 
 void Settings::set_start_zoom(StartZoom zoom) {
@@ -222,12 +282,59 @@ void Settings::set_sidebar_start(SidebarStart start) {
   write(kKeySidebarStart, QString::fromLatin1(s));
 }
 
-bool Settings::sidebar_visible() const {
-  return read_bool(kKeySidebarVisible, true);
+QString Settings::work_tab() const {
+  const QString s = read_string(kKeyWorkTab, QStringLiteral("view")).toLower();
+  for (const char* id : {"view", "annotate", "edit", "pages"})
+    if (s == QLatin1String(id)) return s;
+  return QStringLiteral("view");
 }
 
-void Settings::set_sidebar_visible(bool visible) {
-  write(kKeySidebarVisible, visible);
+void Settings::set_work_tab(const QString& id) {
+  write(kKeyWorkTab, id);
+}
+
+QString Settings::panel_state(const QString& tab_id) const {
+  const QByteArray key = QByteArrayLiteral("shell/panel_") + tab_id.toLatin1();
+  return read_string(key.constData(), QString());
+}
+
+void Settings::set_panel_state(const QString& tab_id, const QString& state) {
+  const QByteArray key = QByteArrayLiteral("shell/panel_") + tab_id.toLatin1();
+  write(key.constData(), state);
+}
+
+bool Settings::two_page() const {
+  return read_bool(kKeyTwoPage, false);
+}
+
+void Settings::set_two_page(bool on) {
+  write(kKeyTwoPage, on);
+}
+
+bool Settings::dark_paper() const {
+  return read_bool(kKeyDarkPaper, false);
+}
+
+void Settings::set_dark_paper(bool on) {
+  write(kKeyDarkPaper, on);
+}
+
+bool Settings::right_panel(const QString& tab_id) const {
+  const QByteArray key = QByteArrayLiteral("shell/right_") + tab_id.toLatin1();
+  return read_bool(key.constData(), true);
+}
+
+void Settings::set_right_panel(const QString& tab_id, bool on) {
+  const QByteArray key = QByteArrayLiteral("shell/right_") + tab_id.toLatin1();
+  write(key.constData(), on);
+}
+
+int Settings::page_thumb_width() const {
+  return std::clamp(read_int("shell/page_thumb", 160), 112, 240);
+}
+
+void Settings::set_page_thumb_width(int width) {
+  write("shell/page_thumb", std::clamp(width, 112, 240));
 }
 
 // ---------------------------------------------------------------- 편집 기본값
@@ -302,6 +409,14 @@ bool Settings::hazard_notice() const {
 
 void Settings::set_hazard_notice(bool on) {
   write(kKeyHazardNotice, on);
+}
+
+bool Settings::repair_notice() const {
+  return read_bool(kKeyRepairNotice, true);
+}
+
+void Settings::set_repair_notice(bool on) {
+  write(kKeyRepairNotice, on);
 }
 
 int Settings::stall_seconds() const {
@@ -444,12 +559,175 @@ void Settings::add_recent(const QString& path) {
   QStringList list = store_->value(QLatin1String(kKeyRecent)).toStringList();
   list.removeAll(absolute);
   list.prepend(absolute);
-  while (list.size() > kMaxRecent) list.removeLast();
+  const QStringList pinned = store_->value(QLatin1String(kKeyPinned)).toStringList();
+  while (list.size() > kMaxRecent) {
+    const QString dropped = list.takeLast();
+    if (!pinned.contains(dropped)) forget_recent_meta(dropped);  // 고정은 메타·썸네일 유지
+  }
   write(kKeyRecent, list);
+  // 열어 본 시각 (#338). 쪽 수·암호는 그대로 둔다 (set_recent_info 가 채운다)
+  QVariantMap meta = store_->value(QLatin1String(kKeyRecentMeta)).toMap();
+  const RecentMeta old = parse_recent_meta(meta.value(absolute));
+  meta.insert(absolute, format_recent_meta(QDateTime::currentDateTime(), old.pages, old.locked));
+  write(kKeyRecentMeta, meta);
 }
 
 void Settings::clear_recent() {
+  const QStringList pinned = store_->value(QLatin1String(kKeyPinned)).toStringList();
+  for (const QString& path : store_->value(QLatin1String(kKeyRecent)).toStringList()) {
+    if (!pinned.contains(path)) forget_recent_meta(path);
+  }
   write(kKeyRecent, QStringList{});
+}
+
+std::vector<RecentEntry> Settings::recent_documents() {
+  const QStringList pinned_stored = store_->value(QLatin1String(kKeyPinned)).toStringList();
+  QStringList pinned;
+  for (const QString& path : pinned_stored) {
+    if (!path.isEmpty() && QFileInfo::exists(path) && !pinned.contains(path)) {
+      pinned << path;
+    } else if (!path.isEmpty() && !QFileInfo::exists(path)) {
+      forget_recent_meta(path);
+    }
+  }
+  if (pinned != pinned_stored) write(kKeyPinned, pinned);
+  const QStringList recent = recent_files();
+  const QVariantMap meta = store_->value(QLatin1String(kKeyRecentMeta)).toMap();
+  std::vector<RecentEntry> out;
+  auto add = [&](const QString& path, bool is_pinned) {
+    const RecentMeta m = parse_recent_meta(meta.value(path));
+    out.push_back(RecentEntry{path, m.opened, m.pages, is_pinned, m.locked});
+  };
+  for (const QString& path : pinned) add(path, true);
+  for (const QString& path : recent) {
+    if (!pinned.contains(path)) add(path, false);
+  }
+  // 목록에 없는 경로의 메타는 버린다 (사라진 파일 — recent_files 가 목록에서만 뺀다)
+  QVariantMap kept_meta;
+  for (const RecentEntry& entry : out) {
+    if (meta.contains(entry.path)) kept_meta.insert(entry.path, meta.value(entry.path));
+  }
+  if (kept_meta.size() != meta.size()) write(kKeyRecentMeta, kept_meta);
+  return out;
+}
+
+void Settings::set_recent_info(const QString& path, int pages, bool locked) {
+  if (path.isEmpty()) return;
+  const QString absolute = QFileInfo(path).absoluteFilePath();
+  QVariantMap meta = store_->value(QLatin1String(kKeyRecentMeta)).toMap();
+  const RecentMeta old = parse_recent_meta(meta.value(absolute));
+  meta.insert(absolute,
+              format_recent_meta(old.opened.isValid() ? old.opened : QDateTime::currentDateTime(),
+                                 pages < 0 ? old.pages : pages, locked));
+  write(kKeyRecentMeta, meta);
+}
+
+void Settings::remove_recent(const QString& path) {
+  if (path.isEmpty()) return;
+  const QString absolute = QFileInfo(path).absoluteFilePath();
+  QStringList recent = store_->value(QLatin1String(kKeyRecent)).toStringList();
+  recent.removeAll(absolute);
+  write(kKeyRecent, recent);
+  QStringList pinned = store_->value(QLatin1String(kKeyPinned)).toStringList();
+  pinned.removeAll(absolute);
+  write(kKeyPinned, pinned);
+  forget_recent_meta(absolute);
+}
+
+void Settings::set_recent_pinned(const QString& path, bool on) {
+  if (path.isEmpty()) return;
+  const QString absolute = QFileInfo(path).absoluteFilePath();
+  QStringList pinned = store_->value(QLatin1String(kKeyPinned)).toStringList();
+  if (on == pinned.contains(absolute)) return;
+  if (on) {
+    if (pinned.size() >= kMaxRecent) return;  // 고정 상한
+    pinned << absolute;
+  } else {
+    pinned.removeAll(absolute);
+    // 최근 목록에도 없으면 (오래전에 밀려난 고정) 메타·썸네일도 정리
+    if (!store_->value(QLatin1String(kKeyRecent)).toStringList().contains(absolute))
+      forget_recent_meta(absolute);
+  }
+  write(kKeyPinned, pinned);
+}
+
+StartView Settings::start_view() const {
+  return read_string(kKeyStartView, QStringLiteral("cards")).toLower() == QLatin1String("list")
+             ? StartView::kList
+             : StartView::kCards;
+}
+
+void Settings::set_start_view(StartView view) {
+  write(kKeyStartView, QString::fromLatin1(view == StartView::kList ? "list" : "cards"));
+}
+
+CompareView Settings::compare_view() const {
+  const QString value = read_string(kKeyCompareView, QStringLiteral("side")).toLower();
+  if (value == QLatin1String("overlay")) return CompareView::kOverlay;
+  if (value == QLatin1String("changes")) return CompareView::kChanges;
+  return CompareView::kSide;
+}
+
+void Settings::set_compare_view(CompareView view) {
+  const char* value = view == CompareView::kOverlay   ? "overlay"
+                      : view == CompareView::kChanges ? "changes"
+                                                      : "side";
+  write(kKeyCompareView, QString::fromLatin1(value));
+}
+
+namespace {
+constexpr std::pair<edit::Paper, const char*> kPaperNames[] = {{edit::Paper::kA4, "a4"},
+                                                               {edit::Paper::kLetter, "letter"},
+                                                               {edit::Paper::kLegal, "legal"},
+                                                               {edit::Paper::kA5, "a5"},
+                                                               {edit::Paper::kA3, "a3"}};
+}  // namespace
+
+NewDocumentDefaults Settings::new_document_defaults() const {
+  NewDocumentDefaults out;
+  for (const QString& part : read_string(kKeyNewDocument, QString()).split(QLatin1Char(';'))) {
+    const QString key = part.section(QLatin1Char('='), 0, 0).trimmed();
+    const QString value = part.section(QLatin1Char('='), 1).trimmed().toLower();
+    if (key == QLatin1String("images")) {
+      out.images = value == QLatin1String("1");
+    } else if (key == QLatin1String("landscape")) {
+      out.landscape = value == QLatin1String("1");
+    } else if (key == QLatin1String("fit")) {
+      out.fit =
+          value == QLatin1String("natural") ? edit::ImageFit::kNatural : edit::ImageFit::kPaper;
+    } else if (key == QLatin1String("paper")) {
+      for (const auto& [paper, name] : kPaperNames)
+        if (value == QLatin1String(name)) out.paper = paper;
+    }
+  }
+  return out;
+}
+
+void Settings::set_new_document_defaults(const NewDocumentDefaults& defaults) {
+  const char* paper = "a4";
+  for (const auto& [p, name] : kPaperNames)
+    if (p == defaults.paper) paper = name;
+  write(kKeyNewDocument,
+        QStringLiteral("images=%1;paper=%2;landscape=%3;fit=%4")
+            .arg(defaults.images ? 1 : 0)
+            .arg(QLatin1String(paper))
+            .arg(defaults.landscape ? 1 : 0)
+            .arg(defaults.fit == edit::ImageFit::kNatural ? QStringLiteral("natural")
+                                                          : QStringLiteral("paper")));
+}
+
+void Settings::forget_recent_meta(const QString& path) {
+  QVariantMap meta = store_->value(QLatin1String(kKeyRecentMeta)).toMap();
+  if (meta.remove(path) > 0) write(kKeyRecentMeta, meta);
+  recent_thumbs::remove(path);
+}
+
+QStringList Settings::recent_commands() const {
+  return store_->value(QLatin1String(kKeyRecentCommands)).toStringList();
+}
+
+void Settings::set_recent_commands(const QStringList& ids) {
+  write(kKeyRecentCommands, ids);
 }
 
 // ---------------------------------------------------------------- 초기화·동기화

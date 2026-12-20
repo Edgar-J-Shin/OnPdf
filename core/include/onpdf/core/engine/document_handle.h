@@ -14,9 +14,11 @@
 //    render_page 는 각각 kCancelled / kInvalidState 로 끝난다.
 
 #include "onpdf/core/bitmap.h"
+#include "onpdf/core/engine/document_metadata.h"
 #include "onpdf/core/engine/editable_document.h"
 #include "onpdf/core/engine/form.h"
 #include "onpdf/core/engine/pdfium_worker.h"
+#include "onpdf/core/engine/qpdf_health.h"
 #include "onpdf/core/engine/render_hazard.h"
 #include "onpdf/core/engine/render_types.h"
 #include "onpdf/core/engine/save.h"
@@ -49,6 +51,11 @@ struct DocumentInfo {
   FormType form_type = FormType::kNone;  // AcroForm·XFA (#51)
   std::vector<RenderHazard> hazards;  // 열 때 찾은 렌더 위험 쪽 (#121). 구조 편집 뒤에는 갱신 안 함
   SecurityInfo security;              // 열 때의 보안 (#181). 저장으로 바뀐 디스크 보안은 반영 안 함
+  // 열 때의 qpdf 건강 상태 (#281): kWarned 면 손상을 복구하며 열었다(경고 원문은 qpdf_warnings) —
+  // 앱이 복구 저장을 안내한다. kUnreadable 은 qpdf 가 못 연 입력(복구 저장도 실패할 수 있다)
+  QpdfHealth qpdf_health = QpdfHealth::kOk;
+  std::vector<std::string> qpdf_warnings;
+  DocumentMetadata metadata;  // (#334) 속성 패널의 문서 정보. 읽지 못한 값은 빈 문자열
 };
 
 class RenderProcess;
@@ -94,12 +101,13 @@ class DocumentHandle {
       int page_index, const RenderOptions& options, const Rect& region_px,
       Priority priority = Priority::kNormal) const;
 
-  // 쪽의 주석 목록 (뷰 hit-test·선택용 스냅샷). 계약은 render_page 와 같다
-  TaskHandle load_annotations(
-      int page_index, Priority priority,
-      std::function<void(Result<std::vector<AnnotationInfo>>)> on_done) const;
+  // 쪽의 주석 목록 (뷰 hit-test·선택용 스냅샷). 계약은 render_page 와 같다. with_text 면 마크업이
+  // 덮은 글도 읽는다 (#334 주석 카드 — 텍스트 쪽을 여는 비용이 있어 뷰는 쓰지 않는다)
+  TaskHandle load_annotations(int page_index, Priority priority,
+                              std::function<void(Result<std::vector<AnnotationInfo>>)> on_done,
+                              bool with_text = false) const;
   [[nodiscard]] std::future<Result<std::vector<AnnotationInfo>>> load_annotations(
-      int page_index, Priority priority = Priority::kLow) const;
+      int page_index, Priority priority = Priority::kLow, bool with_text = false) const;
   // OnPdf 텍스트 객체 목록 (뷰 선택·이동용 스냅샷, #47). 계약은 load_annotations 와 같다
   TaskHandle load_text_objects(
       int page_index, Priority priority,
@@ -118,6 +126,18 @@ class DocumentHandle {
                              std::function<void(Result<std::vector<TextLineInfo>>)> on_done) const;
   [[nodiscard]] std::future<Result<std::vector<TextLineInfo>>> load_text_lines(
       int page_index, Priority priority = Priority::kLow) const;
+  // 제자리 편집기 (#342): 구간마다 글자별 원본 글꼴 폭(없으면 nullopt — run_glyph_table) 을 작업
+  // 하나로. run_chars[i] 는 구간 i 의 글자들(UTF-8), 결과도 같은 순서
+  using GlyphTables = std::vector<std::vector<std::optional<double>>>;
+  TaskHandle load_glyph_tables(int page_index, std::string id, std::vector<std::string> run_chars,
+                               Priority priority,
+                               std::function<void(Result<GlyphTables>)> on_done) const;
+  // 문단 id 또는 문단으로 고친 OnPdf 상자 id 의 문단 기하 (#342 — EditableDocument::text_paragraph)
+  TaskHandle load_text_paragraph(int page_index, std::string id, Priority priority,
+                                 std::function<void(Result<TextParagraphInfo>)> on_done) const;
+  // 모든 쪽의 id (#344 — PdfiumDocument::page_ids)
+  TaskHandle load_page_ids(Priority priority,
+                           std::function<void(Result<std::vector<std::uint64_t>>)> on_done) const;
   // 쪽 객체(텍스트·이미지) 목록 (뷰 선택·이동·크기용 스냅샷, #49). 계약은 load_annotations 와 같다
   TaskHandle load_page_objects(
       int page_index, Priority priority,
@@ -157,6 +177,12 @@ class DocumentHandle {
   [[nodiscard]] std::future<Result<RedactionPreview>> preview_redaction(
       std::vector<RedactionMark> marks, RedactionOptions options,
       Priority priority = Priority::kHigh) const;
+
+  // 이미지의 원래 그림 (#331, 내보내기). 문서를 바꾸지 않는다
+  TaskHandle extract_image(int page_index, std::string id, Priority priority,
+                           std::function<void(Result<ImageSource>)> on_done) const;
+  [[nodiscard]] std::future<Result<ImageSource>> extract_image(
+      int page_index, std::string id, Priority priority = Priority::kHigh) const;
 
   // ---- 편집·저장 ----
   // 문서를 바꾼다 (edit::Command 실행 전용 — 다른 경로로 문서를 바꾸지 않는다). edit 는 워커

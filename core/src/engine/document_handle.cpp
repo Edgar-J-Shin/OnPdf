@@ -77,8 +77,11 @@ struct DocumentHandleAccess {
     info.permissions = doc->edit_permissions();
     info.signature_count = doc->signature_count();
     info.form_type = doc->form_type();
-    info.hazards = doc->render_hazards();  // 열 때 한 번 검사 (#121)
-    info.security = doc->security_info();  // (#181) 문서 보안 대화상자·권한 암호 안내
+    info.hazards = doc->render_hazards();   // 열 때 한 번 검사 (#121)
+    info.security = doc->security_info();   // (#181) 문서 보안 대화상자·권한 암호 안내
+    info.qpdf_health = doc->qpdf_health();  // (#281) 서명 판정의 같은 파싱 — 복구 저장 안내
+    info.qpdf_warnings = doc->qpdf_warnings();
+    info.metadata = doc->metadata();  // (#334) 부가 정보: 실패한 값은 비어 있다
 
     std::shared_ptr<State> state(new State(), [](State* s) {
       s->request_close();
@@ -278,18 +281,20 @@ std::future<Result<Bitmap>> DocumentHandle::render_region(int page_index,
 
 TaskHandle DocumentHandle::load_annotations(
     int page_index, Priority priority,
-    std::function<void(Result<std::vector<AnnotationInfo>>)> on_done) const {
+    std::function<void(Result<std::vector<AnnotationInfo>>)> on_done, bool with_text) const {
   return DocumentHandleAccess::post_document_task<std::vector<AnnotationInfo>>(
       *this, priority, TaskKind::kQuery, -1,
-      [page_index](PdfiumDocument& doc) { return doc.annotations(page_index); },
+      [page_index, with_text](PdfiumDocument& doc) {
+        return doc.annotations(page_index, with_text);
+      },
       std::move(on_done));
 }
 
 std::future<Result<std::vector<AnnotationInfo>>> DocumentHandle::load_annotations(
-    int page_index, Priority priority) const {
+    int page_index, Priority priority, bool with_text) const {
   return DocumentHandleAccess::to_future<std::vector<AnnotationInfo>>(
       [=, this](std::function<void(Result<std::vector<AnnotationInfo>>)> cb) {
-        return load_annotations(page_index, priority, std::move(cb));
+        return load_annotations(page_index, priority, std::move(cb), with_text);
       });
 }
 
@@ -370,6 +375,37 @@ std::future<Result<std::vector<TextLineInfo>>> DocumentHandle::load_text_lines(
       [=, this](std::function<void(Result<std::vector<TextLineInfo>>)> cb) {
         return load_text_lines(page_index, priority, std::move(cb));
       });
+}
+
+TaskHandle DocumentHandle::load_glyph_tables(
+    int page_index, std::string id, std::vector<std::string> run_chars, Priority priority,
+    std::function<void(Result<GlyphTables>)> on_done) const {
+  return DocumentHandleAccess::post_document_task<GlyphTables>(
+      *this, priority, TaskKind::kQuery, page_index,
+      [page_index, id = std::move(id),
+       run_chars = std::move(run_chars)](PdfiumDocument& doc) -> Result<GlyphTables> {
+        return doc.run_glyph_tables(page_index, id, run_chars);  // 쪽 분석 한 번
+      },
+      std::move(on_done));
+}
+
+TaskHandle DocumentHandle::load_text_paragraph(
+    int page_index, std::string id, Priority priority,
+    std::function<void(Result<TextParagraphInfo>)> on_done) const {
+  return DocumentHandleAccess::post_document_task<TextParagraphInfo>(
+      *this, priority, TaskKind::kQuery, page_index,
+      [page_index, id = std::move(id)](PdfiumDocument& doc) {
+        return doc.text_paragraph(page_index, id);
+      },
+      std::move(on_done));
+}
+
+TaskHandle DocumentHandle::load_page_ids(
+    Priority priority, std::function<void(Result<std::vector<std::uint64_t>>)> on_done) const {
+  return DocumentHandleAccess::post_document_task<std::vector<std::uint64_t>>(
+      *this, priority, TaskKind::kQuery, -1,
+      [](PdfiumDocument& doc) -> Result<std::vector<std::uint64_t>> { return doc.page_ids(); },
+      std::move(on_done));
 }
 
 TaskHandle DocumentHandle::load_page_objects(
@@ -475,6 +511,25 @@ std::future<Result<RedactionPreview>> DocumentHandle::preview_redaction(
       [marks = std::move(marks), options, priority,
        this](std::function<void(Result<RedactionPreview>)> cb) {
         return preview_redaction(marks, options, priority, std::move(cb));
+      });
+}
+
+TaskHandle DocumentHandle::extract_image(int page_index, std::string id, Priority priority,
+                                         std::function<void(Result<ImageSource>)> on_done) const {
+  return DocumentHandleAccess::post_document_task<ImageSource>(
+      *this, priority, TaskKind::kQuery, page_index,
+      [page_index, id = std::move(id)](PdfiumDocument& doc) {
+        return doc.extract_image(page_index, id);
+      },
+      std::move(on_done));
+}
+
+std::future<Result<ImageSource>> DocumentHandle::extract_image(int page_index, std::string id,
+                                                               Priority priority) const {
+  return DocumentHandleAccess::to_future<ImageSource>(
+      [page_index, id = std::move(id), priority,
+       this](std::function<void(Result<ImageSource>)> cb) {
+        return extract_image(page_index, id, priority, std::move(cb));
       });
 }
 

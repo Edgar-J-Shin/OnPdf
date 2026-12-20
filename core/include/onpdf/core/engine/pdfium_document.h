@@ -1,10 +1,12 @@
 #pragma once
 
 #include "onpdf/core/bitmap.h"
+#include "onpdf/core/engine/document_metadata.h"
 #include "onpdf/core/engine/document_security.h"
 #include "onpdf/core/engine/editable_document.h"
 #include "onpdf/core/engine/form.h"
 #include "onpdf/core/engine/pdfium_handles.h"
+#include "onpdf/core/engine/qpdf_health.h"
 #include "onpdf/core/engine/render_hazard.h"
 #include "onpdf/core/engine/render_types.h"
 #include "onpdf/core/error.h"
@@ -43,6 +45,9 @@ class PdfiumDocument final : public EditableDocument {
                                      std::string_view password = {});
   static Result<PdfiumDocument> open_from_memory(std::vector<std::uint8_t> data,
                                                  std::string_view password = {});
+  // 새 문서 (#351): first 크기의 빈 쪽 하나. 각 변 1~14400pt. 열기 경로(open_from_memory)를
+  // 그대로 지나므로 쪽 id·스캔 상태가 연 문서와 같다
+  static Result<PdfiumDocument> create_blank(PageSize first);
 
   PdfiumDocument(PdfiumDocument&&) noexcept;
   // 폼 환경 → 문서 → 원본 바이트 순으로 정리한다 (기본 대입은 옛 문서를 폼 환경보다 먼저 닫는다)
@@ -75,8 +80,13 @@ class PdfiumDocument final : public EditableDocument {
   [[nodiscard]] Result<void> insert_from_snapshot(SnapshotId id, const std::vector<int>& src_pages,
                                                   int at) override;
   void drop_snapshot(SnapshotId id) noexcept override;
+  [[nodiscard]] Result<void> insert_blank_pages(int at, PageSize size, int count) override;
   // ---- 주석 (EditableDocument) ----
   [[nodiscard]] Result<std::vector<AnnotationInfo>> annotations(int page_index) const override;
+  // with_text 면 마크업 주석이 덮은 글도 (#334 주석 카드). 마크업이 없는 쪽은 텍스트 쪽을 열지
+  // 않는다
+  [[nodiscard]] Result<std::vector<AnnotationInfo>> annotations(int page_index,
+                                                                bool with_text) const;
   [[nodiscard]] Result<std::string> add_annotation(int page_index,
                                                    const AnnotationSpec& spec) override;
   [[nodiscard]] Result<AnnotationSnapshot> snapshot_annotation(int page_index,
@@ -105,6 +115,15 @@ class PdfiumDocument final : public EditableDocument {
   [[nodiscard]] Result<std::string> mark_object(int page_index, std::string_view id) override;
   [[nodiscard]] Result<void> set_object_rect(int page_index, std::string_view id,
                                              Rect rect_pt) override;
+  [[nodiscard]] Result<void> rotate_object(int page_index, std::string_view id, int quarter_turns,
+                                           Point delta_pt) override;
+  [[nodiscard]] Result<DocumentStateId> replace_image_object(int page_index, std::string_view id,
+                                                             const ImageSource& source) override;
+  [[nodiscard]] Result<ReorderResult> reorder_object(int page_index, std::string_view id,
+                                                     ObjectOrder order) override;
+  // 이미지의 원래 그림 (#331, 내보내기): 불투명한 JPEG 이면 원본 바이트, 아니면 원래 픽셀 크기의
+  // BGRA. 쪽에서 돌린 각도·크기는 반영하지 않는다. 문서를 바꾸지 않는다
+  [[nodiscard]] Result<ImageSource> extract_image(int page_index, std::string_view id) const;
   [[nodiscard]] Result<DetachedId> detach_objects(int page_index,
                                                   const std::vector<std::string>& ids) override;
   [[nodiscard]] Result<void> reattach_objects(DetachedId id) override;
@@ -152,6 +171,12 @@ class PdfiumDocument final : public EditableDocument {
                                                          std::string_view id) const override;
   [[nodiscard]] Result<std::vector<double>> measure_run_glyphs(
       int page_index, std::string_view id, int run, std::string_view utf8) const override;
+  [[nodiscard]] Result<std::vector<std::optional<double>>> run_glyph_table(
+      int page_index, std::string_view id, int run, std::string_view utf8) const override;
+  // 여러 구간을 한 번에 (#342): 쪽 줄 분석(구간 원천 찾기)을 한 번만 한다 — 구간마다
+  // run_glyph_table 을 부르면 구간 수만큼 분석한다. run_chars[i] 가 비면 결과 [i] 도 빈 표
+  [[nodiscard]] Result<std::vector<std::vector<std::optional<double>>>> run_glyph_tables(
+      int page_index, std::string_view id, const std::vector<std::string>& run_chars) const;
   [[nodiscard]] Result<LineEditResult> replace_paragraph(
       int page_index, std::string_view id, const ParagraphReplacement& replacement) override;
   [[nodiscard]] Result<std::vector<TextRunInfo>> line_runs(int page_index,
@@ -212,6 +237,8 @@ class PdfiumDocument final : public EditableDocument {
   // 현재 보안 (#181): 암호화·R·소유자 권한으로 열었는지·문서의 사용자 권한·열기 암호 필요 여부
   // (암호화된 문서면 빈 암호로 한 번 더 열어 본다)
   [[nodiscard]] SecurityInfo security_info() const;
+  // 문서 정보 사전과 PDF 판 (#334). 읽지 못한 값은 비워 둔다
+  [[nodiscard]] DocumentMetadata metadata() const;
   // 열 때 쓴 암호 (저장 검증에서 같은 암호로 다시 열기 위해)
   [[nodiscard]] const std::string& password() const noexcept { return password_; }
   // 열 때 읽은 원본 바이트 (증분 저장 검증: 새 파일 앞부분과 같아야 한다)
@@ -220,6 +247,15 @@ class PdfiumDocument final : public EditableDocument {
   // 편집) 때 qpdf 로 한 번 검사해 쪽별로 캐시한다. 그 쪽의 render_page/render_region 은 PDFium 을
   // 부르지 않고 kRenderRefused. 쪽 번호 순
   [[nodiscard]] std::vector<RenderHazard> render_hazards() const;
+  // 열 때의 qpdf 건강 스냅샷 (#281): 서명 판정(signature_count)의 scan_document 같은 파싱이
+  // 채운다(추가 비용 0). kWarned 면 qpdf 가 손상을 복구하며 열었고(경고 원문은 qpdf_warnings),
+  // kUnreadable 이면 qpdf 가 못 열었다. 아직 스캔 전이면 kOk(열기는 늘 서명 판정을 지난다)
+  [[nodiscard]] QpdfHealth qpdf_health() const noexcept {
+    return qpdf_health_ ? *qpdf_health_ : QpdfHealth::kOk;
+  }
+  [[nodiscard]] const std::vector<std::string>& qpdf_warnings() const noexcept {
+    return qpdf_warnings_;
+  }
   [[nodiscard]] Result<Bitmap> render_page(int page_index, const RenderOptions& options) const;
   // 쪽을 options.scale 로 렌더한 픽셀 평면에서 region_px 사각형만 그린다 (타일 렌더).
   // options.rotation 은 무시한다 — 쪽 크기(page_size)가 이미 /Rotate 를 반영하므로 회전 0 기준.
@@ -259,6 +295,8 @@ class PdfiumDocument final : public EditableDocument {
   [[nodiscard]] std::optional<OutlinePlan> outline_plan() const;
   // 쪽 id (#256): 쪽 구조 편집과 그 취소를 따라가는 쪽 정체성 (테스트·진단용)
   [[nodiscard]] std::uint64_t page_id(int page_index) const;
+  // 모든 쪽의 id, 쪽 순서 (#344 — 전후 비교가 원본 쪽과 맞춘다. 연 직후 1..N)
+  [[nodiscard]] std::vector<std::uint64_t> page_ids() const;
   // 인쇄 권한(FPDF_GetDocPermissions)과 문서가 정한 인쇄 기본값(/ViewerPreferences)
   [[nodiscard]] Result<view::PrintPreferences> print_preferences() const;
   // 쪽의 사용자 좌표 → 쪽 포인트(좌상단 원점, 회전 반영)
@@ -308,8 +346,12 @@ class PdfiumDocument final : public EditableDocument {
   // 쪽 구조 편집(삭제·이동·삽입) 뒤 떼어 둔 객체·버린 마크의 쪽 번호를 새 번호로 옮긴다 (#66).
   // 지워진 쪽의 것은 lost
   void remap_detached_pages(const std::vector<int>& new_index_of_old);
+  [[nodiscard]] bool image_hidden(int page_index, std::string_view id, const Rect& bbox) const;
   // 상태 토큰 저장 (상한을 넘으면 오래된 것부터 폐기). 리댁션 영역도 함께 (복원 때 되돌린다)
   DocumentStateId store_state(std::vector<std::uint8_t> bytes);
+  // 지금 상태(떼어 둔 객체 포함)를 토큰으로 (#331). 서명 문서는 kUnsupported — 복원이 문서를 다시
+  // 쓰므로 증분 저장을 할 수 없게 된다
+  [[nodiscard]] Result<DocumentStateId> capture_state();
   // 리댁션 미리보기·적용 공용 (#207). dry_run 이면 문서를 바꾸지 않고 preview 만 채운다
   [[nodiscard]] Result<void> redact_impl(const std::vector<RedactionMark>& marks,
                                          const RedactionOptions& options, bool dry_run,
@@ -359,6 +401,10 @@ class PdfiumDocument final : public EditableDocument {
   // qpdf 소유자(권한) 암호 판정 캐시 (#185) — 열 때 서명 판정과 같은 파싱으로 채운다. 같은
   // 암호·같은 보안이라 줄 수술의 replace_bytes 뒤에도 유효
   mutable std::optional<bool> owner_matched_;
+  // 열 때의 qpdf 건강 스냅샷 (#281). nullopt = 스캔 전. 한 번 채우면 덮어쓰지 않는다 — 수술
+  // (replace_bytes) 뒤의 재스캔이 열 때의 안내 근거를 바꾸지 않게
+  mutable std::optional<QpdfHealth> qpdf_health_;
+  mutable std::vector<std::string> qpdf_warnings_;
   // 저장 전 AP 확인(#53)이 볼 쪽 (#223): AP 를 지우거나 AP 없이 주석을 만든 쪽. nullopt = 모름 —
   // 다음 확인이 모든 쪽을 훑는다 (연 직후·쪽 구조 편집·바이트 교체). 다 본 뒤에는 빈 집합
   mutable std::optional<std::set<int>> ap_pending_;
@@ -388,6 +434,8 @@ class PdfiumDocument final : public EditableDocument {
   // 떼어 낸 쪽 객체 (삭제·추가 취소, #49). doc_ 보다 뒤에 선언 → 문서보다 먼저 Destroy 된다
   struct Detached {
     int page = 0;
+    // 원본 콘텐츠 뒤에 깔린 이미지를 지웠다 (#331): 객체를 들고 있지 않고 토큰 복원으로 되돌린다
+    DocumentStateId state = 0;
     std::vector<std::pair<int, ScopedFPDFPageObject>>
         objects;  // (원래 쪽 객체 index, 객체) — index 오름차순
     bool foreign =

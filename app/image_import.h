@@ -32,8 +32,15 @@ struct ImportedImage {
 [[nodiscard]] Rect place_image(engine::PageSize page, Point origin, int pixel_width,
                                int pixel_height, bool center);
 
+// 내보내기 (#331): JPEG 은 받은 바이트 그대로, 픽셀은 PNG (투명도 유지). QSaveFile 이라 실패하면
+// 있던 파일이 그대로다
+[[nodiscard]] QString image_source_suffix(const engine::ImageSource& image);  // "jpg" | "png"
+[[nodiscard]] Result<void> write_image_file(const engine::ImageSource& image, const QString& path);
+
 // QFileDialog 필터 ("이미지 (*.png *.jpg …)")
 [[nodiscard]] QString image_file_filter();
+// 위 필터의 패턴만 ("*.png *.jpg …") — 다른 형식과 묶은 필터용 (#349)
+[[nodiscard]] QString image_file_patterns();
 // 확장자·MIME 로 이미지 파일인지 (드롭 분기)
 [[nodiscard]] bool looks_like_image_file(const QString& path);
 

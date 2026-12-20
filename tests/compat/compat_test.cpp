@@ -654,6 +654,71 @@ TEST_P(CompatTest, AddedImages) {
   expect_same_rendering(saved, "images");
 }
 
+// 이미지 교체·회전·맨 뒤로 (#331). 쪽 0 은 닫히지 않은 cm, 쪽 1 은 흰 배경(뒤로 보내면 가려진다)
+TEST_P(CompatTest, RearrangedImages) {
+  auto doc = PdfiumDocument::open(testdata("image-order.pdf"));
+  ASSERT_TRUE(doc);
+  ImagePixels red;
+  red.width = 40;
+  red.height = 20;
+  for (int k = 0; k < 40 * 20; ++k)
+    red.bgra.insert(red.bgra.end(),
+                    {0, 0, static_cast<std::uint8_t>(k % 40 < 20 ? 255 : 120), 255});
+  for (int page : {0, 1}) {
+    ImageSpec spec;
+    spec.source = red;
+    spec.rect = {60, 60, 160, 80};
+    edit::AddImageCommand add(page, spec);
+    ASSERT_TRUE(add.execute(*doc));
+    const std::string id = add.object_id();
+    ImagePixels blue = red;
+    for (std::size_t k = 0; k < blue.bgra.size(); k += 4) std::swap(blue.bgra[k], blue.bgra[k + 2]);
+    edit::ReplaceImageCommand replace(page, id, blue);
+    auto replaced = replace.execute(*doc);
+    ASSERT_TRUE(replaced) << replaced.error().message;
+    edit::RotateObjectCommand rotate(page, id);
+    ASSERT_TRUE(rotate.execute(*doc));
+    edit::ReorderObjectCommand back(page, id, engine::ObjectOrder::kToBack);
+    auto moved = back.execute(*doc);
+    ASSERT_TRUE(moved) << moved.error().message;
+    EXPECT_EQ(back.hidden(), page == 1);
+  }
+  const auto saved = out("image-order.pdf");
+  ASSERT_TRUE(save_document_safely(*doc, saved, {}));
+  auto checked = QpdfTools::check(saved);
+  ASSERT_TRUE(checked) << checked.error().message;
+  EXPECT_TRUE(checked->warnings.empty());
+  expect_no_new_syntax_problems(testdata("image-order.pdf"), saved);
+  expect_same_rendering(saved, "image-order");
+}
+
+// 새 글꼴·가운데·오른쪽 정렬 상자 (#331)
+TEST_P(CompatTest, RestyledTextBoxes) {
+  auto doc = PdfiumDocument::open(testdata("simple.pdf"));
+  ASSERT_TRUE(doc);
+  edit::TextBoxSpec spec;
+  spec.page = 0;
+  spec.origin = {60, 120};
+  spec.size = 18;
+  spec.utf8 = "한글 텍스트 추가 검증\nOnPdf 2026";
+  spec.face = korean_font();
+  edit::AddTextCommand add(spec);
+  ASSERT_TRUE(add.execute(*doc));
+  const std::string box = doc->text_objects(0)->front().box;
+  for (auto align : {engine::ParagraphAlign::kRight, engine::ParagraphAlign::kCenter}) {
+    edit::ReplaceTextBoxCommand cmd(0, box, korean_font(), std::nullopt, std::nullopt, std::nullopt,
+                                    std::nullopt, std::nullopt, {korean_font(), align});
+    auto done = cmd.execute(*doc);
+    ASSERT_TRUE(done) << done.error().message;
+  }
+  const auto saved = out("restyled.pdf");
+  ASSERT_TRUE(save_document_safely(*doc, saved, {}));
+  EXPECT_TRUE(contains(text_of(saved, 1), "한글 텍스트 추가 검증"));
+  expect_no_new_syntax_problems(testdata("simple.pdf"), saved);
+  expect_same_rendering(saved, "restyled");
+  expect_inserted_text_drawn(saved, "restyled");
+}
+
 // ---------------------------------------------------------------- 암호 저장본 (#191)
 
 // 한글 텍스트 상자를 넣은 simple.pdf 를 security 로 저장한다

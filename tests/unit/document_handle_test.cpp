@@ -76,6 +76,23 @@ TEST_F(DocumentHandleTest, OpenReturnsInfo) {
   EXPECT_DOUBLE_EQ(doc.info().page_sizes[0].width, 612.0);
   EXPECT_DOUBLE_EQ(doc.info().page_sizes[1].width, 792.0);
   EXPECT_TRUE(is_registered(doc.id()));
+  EXPECT_EQ(doc.info().metadata.producer, "onpdf pdfgen") << "생성기 /Info (#334)";
+  EXPECT_GE(doc.info().metadata.pdf_version, 14);
+}
+
+// 문서 정보 (#334): UTF-16BE 한글 제목·작성자, /Info 에 없는 값은 빈 문자열
+TEST_F(DocumentHandleTest, MetadataReadsInfoDictionary) {
+  auto opened_future = DocumentHandle::open(worker_, testdata("unicode-metadata.pdf"));
+  auto opened = get_or_fail(opened_future);
+  ASSERT_TRUE(opened) << opened.error().message;
+  const DocumentMetadata& meta = opened->info().metadata;
+  EXPECT_FALSE(meta.title.empty());
+  EXPECT_NE(meta.title.find("\xEC"), std::string::npos) << "한글(UTF-8): " << meta.title;
+  EXPECT_FALSE(meta.author.empty());
+  EXPECT_FALSE(meta.subject.empty());
+  EXPECT_EQ(meta.producer, "onpdf pdfgen");
+  EXPECT_TRUE(meta.creator.empty()) << "/Info 에 없는 값은 빈 문자열";
+  EXPECT_GT(meta.pdf_version, 0);
 }
 
 // 편집은 워커에서 EditableDocument 로 실행되고, 메인 스레드가 apply_change 로 문서 정보를 고친다.

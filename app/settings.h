@@ -8,13 +8,16 @@
 //  - 창 상태·최근 파일·마지막 폴더는 "설정" 이 아니라 상태라 reset_preferences() 가 지우지 않는다
 
 #include "onpdf/core/engine/annotation.h"
+#include "onpdf/edit/new_document.h"
 
 #include "crash_report.h"
 #include <QByteArray>
+#include <QDateTime>
 #include <QObject>
 #include <QString>
 #include <QStringList>
 #include <memory>
+#include <vector>
 
 class QSettings;
 
@@ -25,7 +28,27 @@ enum class AppearanceChoice { kSystem, kLight, kDark };  // 색 모양 (디자�
 enum class StartZoom { kFitWidth, kFitPage, kActualSize, kLast };
 enum class ZoomKind { kFitWidth, kFitPage, kCustom };  // DocumentView::ZoomMode 와 1:1 (Qt 무관)
 enum class SidebarStart { kVisible, kHidden, kLast };
-enum class DirKind { kOpen, kSave, kInsert, kImage, kMerge, kSplit };
+enum class StartView { kCards, kList };  // 시작 화면 최근 문서 (#338)
+enum class CompareView { kSide, kOverlay, kChanges };  // 전후 비교 보기 (#344)
+enum class DirKind { kOpen, kSave, kInsert, kImage, kMerge, kSplit, kRepair, kNew };
+
+// 새 PDF 대화상자의 마지막 선택 (#351)
+struct NewDocumentDefaults {
+  bool images = false;  // 종류: 빈 쪽 / 이미지
+  edit::Paper paper = edit::Paper::kA4;
+  bool landscape = false;  // 빈 쪽
+  edit::ImageFit fit = edit::ImageFit::kPaper;
+  bool operator==(const NewDocumentDefaults&) const = default;
+};
+
+// 시작 화면의 최근 문서 한 줄 (#338). 시각·쪽 수는 그 문서를 열거나 저장했을 때 기록한 값
+struct RecentEntry {
+  QString path;      // 절대 경로
+  QDateTime opened;  // 마지막으로 열거나 저장한 시각 (모르면 invalid)
+  int pages = -1;    // 쪽 수 (모르면 -1)
+  bool pinned = false;
+  bool locked = false;  // 열기 암호가 있는 문서 — 썸네일을 남기지 않고 자물쇠로 그린다
+};
 
 class Settings : public QObject {
   Q_OBJECT
@@ -50,8 +73,25 @@ class Settings : public QObject {
   void set_last_zoom(ZoomKind kind, double zoom);
   [[nodiscard]] SidebarStart sidebar_start() const;
   void set_sidebar_start(SidebarStart start);
-  [[nodiscard]] bool sidebar_visible() const;  // 마지막 상태
-  void set_sidebar_visible(bool visible);
+  // 보기 설정 (UX 계획 2단계): 두 쪽 보기·어두운 종이. 마지막 상태, 기본은 둘 다 꺼짐
+  // 작업 탭 (#323): "view"·"annotate"·"edit"·"pages" (모르는 값은 "view"). 옛 작업 공간 키
+  // (view/workspace: all·read·review·edit)는 처음 읽을 때 한 번 옮기고 지운다
+  [[nodiscard]] QString work_tab() const;
+  void set_work_tab(const QString& id);
+  // 작업 탭별 왼쪽 패널 (#326): "<0|1>:<thumbnails|contents|annotations|search>". 없으면 빈 값
+  [[nodiscard]] QString panel_state(const QString& tab_id) const;
+  void set_panel_state(const QString& tab_id, const QString& state);
+  [[nodiscard]] bool two_page() const;
+  void set_two_page(bool on);
+  [[nodiscard]] bool dark_paper() const;
+  void set_dark_paper(bool on);
+  // 작업 탭별 오른쪽 자리 (#334): "annotate"·"edit" (기본 켬). 옛 view/properties_panel 은 처음
+  // 읽을 때 두 탭에 옮기고 지운다
+  [[nodiscard]] bool right_panel(const QString& tab_id) const;
+  void set_right_panel(const QString& tab_id, bool on);
+  // 페이지 탭 격자 썸네일 폭 (#336, 112~240, 기본 160 — 단계 맞춤은 ThumbnailPanel)
+  [[nodiscard]] int page_thumb_width() const;
+  void set_page_thumb_width(int width);
 
   // ---- 편집 기본값 ----
   [[nodiscard]] double border_width() const;  // {1,2,4,8}
@@ -77,6 +117,8 @@ class Settings : public QObject {
   void set_cache_mb(int mb);
   [[nodiscard]] bool hazard_notice() const;
   void set_hazard_notice(bool on);
+  [[nodiscard]] bool repair_notice() const;  // 손상 문서 열기 때 복구 저장 안내 (#281)
+  void set_repair_notice(bool on);
   [[nodiscard]] int stall_seconds() const;  // 10~600
   void set_stall_seconds(int seconds);
   [[nodiscard]] bool crash_notice() const;  // 비정상 종료 안내 (#131)
@@ -106,6 +148,23 @@ class Settings : public QObject {
   void add_recent(const QString& path);      // 절대 경로로 정규화, 중복 제거, 최대 10
   void clear_recent();
   static constexpr int kMaxRecent = 10;
+  // 시작 화면 (#338): 고정 먼저(고정한 순서), 그다음 최근 순. 없는 파일은 걸러 내고(고정 포함)
+  // 저장본·썸네일도 정리한다. 고정은 kMaxRecent 제한에서 밀려나지 않는다 (고정 최대 kMaxRecent)
+  [[nodiscard]] std::vector<RecentEntry> recent_documents();
+  void set_recent_info(const QString& path, int pages, bool locked);
+  void remove_recent(const QString& path);  // 최근·고정·메타·썸네일 모두에서
+  void set_recent_pinned(const QString& path, bool pinned);
+  [[nodiscard]] StartView start_view() const;  // shell/start_view, 기본 카드
+  void set_start_view(StartView view);
+  [[nodiscard]] CompareView compare_view() const;  // shell/compare_view, 기본 나란히
+  void set_compare_view(CompareView view);
+  // files/new_document (#351): "images=0;paper=a4;landscape=0;fit=paper". 깨진 값은 기본
+  [[nodiscard]] NewDocumentDefaults new_document_defaults() const;
+  void set_new_document_defaults(const NewDocumentDefaults& defaults);
+  // 명령 팔레트의 최근 사용 (#328): 동작 objectName, 최근이 앞. 상태라 "기본값으로" 가 지우지
+  // 않는다
+  [[nodiscard]] QStringList recent_commands() const;
+  void set_recent_commands(const QStringList& ids);
 
   void reset_preferences();  // 일반·편집·고급 → 기본값 ("기본값으로")
   void reset_all();          // 전부 (테스트)
@@ -139,6 +198,7 @@ class Settings : public QObject {
   void changed();
 
  private:
+  void forget_recent_meta(const QString& path);  // 메타·썸네일 (#338)
   [[nodiscard]] QString read_string(const char* key, const QString& fallback) const;
   [[nodiscard]] int read_int(const char* key, int fallback) const;
   [[nodiscard]] double read_double(const char* key, double fallback) const;

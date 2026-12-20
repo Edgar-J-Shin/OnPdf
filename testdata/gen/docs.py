@@ -1338,6 +1338,75 @@ def make_text_paragraphs_flow() -> bytes:
     return w.write(root=root, info=info, file_id=g.file_id_for("text-paragraphs-flow.pdf"))
 
 
+def make_text_paragraphs_table() -> bytes:
+    """표 열과 빈 줄 없는 문단(#353). 임베딩 NotoSansKR 서브셋(/F0) 11pt. 1) 이름·값 표 — 왼쪽 열은 한 낱말
+    이름(Company·CEO·Founded·Employees·Address·Homepage), 오른쪽 열은 짧은 값, 행간 24(2.2em — 칸 여백)로
+    일정해 왼쪽 정렬 문단처럼 보이지만 줄이 꽉 차지 않거나 같은 기준선에 옆 열이 있다(문단 아님) 2) 들여쓰기·빈 줄 없이 이어지는 두 문단 — 폭 300 에서
+    탐욕 줄바꿈, 문단 끝 줄은 짧다(그 줄에서 나뉜다) 3) 가운데 정렬 두 줄 제목 36pt(문단 아님) 4) 파란 띠 위 흰 글."""
+    meta = _load_font_meta()
+    size = 11
+
+    def width(text: str) -> float:
+        return sum(meta["glyphs"][ch]["width"] for ch in text) * size / 1000.0
+
+    used: set[int] = set()
+    ops: list[str] = []
+
+    def show(x: float, y: float, text: str) -> None:
+        hexs, gids = _cid_text(meta, text)
+        used.update(gids)
+        ops.append(f"BT /F0 {size} Tf {x:.3f} {y} Td {hexs} Tj ET")
+
+    rows = [("Company", "OnPdf Labs Inc."), ("CEO", "Kim Minchul"), ("Founded", "March 1999"),
+            ("Employees", "158"), ("Address", "Seoul, Korea"), ("Homepage", "http://example.com")]
+    for i, (label, value) in enumerate(rows):
+        show(72, 740 - 24 * i, label)
+        show(180, 740 - 24 * i, value)
+
+    def wrap(text: str, room: float) -> list[str]:
+        lines: list[str] = []
+        line = ""
+        for word in text.split(" "):
+            trial = f"{line} {word}" if line else word
+            if line and width(trial) > room:
+                lines.append(line)
+                line = word
+            else:
+                line = trial
+        lines.append(line)
+        return lines
+
+    first = wrap("The quick brown fox jumps over the lazy dog while the paragraph wraps to the width "
+                 "of its column and keeps going for a few more lines until it ends.", 300)
+    second = wrap("Another paragraph starts right below without a blank line or an indent and it also "
+                  "wraps to the same width so only the short last line tells them apart.", 300)
+    for i, text in enumerate(first + second):
+        show(72, 560 - 15 * i, text)
+    # 3) 가운데 정렬 두 줄 제목 (36pt) — 짧은 첫 줄, 긴 둘째 줄. 다음 첫 낱말이 앞 줄에 안 들어가지만
+    #    줄바꿈이 아니다
+    big = 36
+    for i, text in enumerate(["ONPDF LABS", "COMPANY PROFILE"]):
+        hexs, gids = _cid_text(meta, text)
+        used.update(gids)
+        x = 306 - width(text) * big / size / 2
+        ops.append(f"BT /F0 {big} Tf {x:.3f} {300 - 45 * i} Td {hexs} Tj ET")
+    # 4) 파란 띠 위 흰 글 — 문서 위 편집기의 바탕이 흰 종이면 글이 보이지 않았다
+    hexs, gids = _cid_text(meta, "Vision")
+    used.update(gids)
+    ops.append("0.3 0.55 0.85 rg 60 120 200 40 re f")
+    ops.append(f"1 1 1 rg BT /F0 {size} Tf 120 136 Td {hexs} Tj ET 0 0 0 rg")
+
+    w = PdfWriter()
+    pages = w.reserve()
+    regular = _embed_cid_font(w, meta, used, "STUVWX", meta["family"])
+    c = w.stream(b"", content(*ops))
+    p = g.page(w, pages, g.LETTER, c, b"<< /Font << /F0 %d 0 R >> >>" % regular)
+    g.pages_tree(w, pages, [p])
+    root = g.catalog(w, pages)
+    info = g.info_dict(w, "Table columns and back-to-back paragraphs")
+    return w.write(root=root, info=info, file_id=g.file_id_for("text-paragraphs-table.pdf"))
+
+
 def make_text_lines_split() -> bytes:
     """줄 폭·수술(#81): /Contents 배열이 피연산자와 연산자 사이에서 나뉜다 (Word·LiveCycle 식). 1쪽 3 스트림:
     A 는 `(Split operands line)` 로 끝나고 B 가 `Tj ET` 로 시작, B 는 `[(Arr) -200 (ay split)]` 로 끝나고 C 가 `TJ ET` 로 시작."""
@@ -1460,6 +1529,27 @@ def make_redact_image() -> bytes:
     root = g.catalog(w, pages)
     info = g.info_dict(w, "Redaction: images, inline image, shared XObject")
     return w.write(root=root, info=info, file_id=g.file_id_for("redact-image.pdf"))
+
+
+def make_image_order() -> bytes:
+    """이미지 순서 바꾸기(#331): 쪽 0 은 닫히지 않은 `.5 0 0 -.5 0 792 cm`(Chrome 이 만든 PDF 형태)으로 끝나는
+    두 스트림, 쪽 1 은 쪽 전체를 흰색으로 칠하는 배경(맨 뒤로 보낸 이미지가 가려진다)."""
+    w = PdfWriter()
+    pages = w.reserve()
+    helv = g.simple_font(w)
+    res = b"<< /Font << /F1 %d 0 R >> >>" % helv
+    a = w.stream(b"", content(".5 0 0 -.5 0 792 cm", "0.8 0.2 0.2 rg 200 400 300 200 re f"), compress=False)
+    b = w.stream(b"", content("0 g BT /F1 28 Tf 1 0 0 -1 144 200 Tm (Unclosed matrix page) Tj ET"), compress=False)
+    p0 = g.page(w, pages, g.LETTER, a, res)
+    w.set(p0, b"<< /Type /Page /Parent %d 0 R /MediaBox [0 0 612 792] /Contents [%d 0 R %d 0 R] /Resources %s >>"
+          % (pages, a, b, res))
+    c = w.stream(b"", content("1 g 0 0 612 792 re f",
+                              "0 g BT /F1 14 Tf 72 700 Td (White background page) Tj ET"), compress=False)
+    p1 = g.page(w, pages, g.LETTER, c, res)
+    g.pages_tree(w, pages, [p0, p1])
+    root = g.catalog(w, pages)
+    info = g.info_dict(w, "Image order: unclosed matrix and white background")
+    return w.write(root=root, info=info, file_id=g.file_id_for("image-order.pdf"))
 
 
 def make_redact_marked() -> bytes:

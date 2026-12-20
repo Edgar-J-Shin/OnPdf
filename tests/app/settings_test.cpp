@@ -11,7 +11,10 @@
 #include "document_view.h"
 #include "i18n.h"
 #include "main_window.h"
+#include "outline_panel.h"
 #include "settings_dialog.h"
+#include "side_panel.h"
+#include "tool_strip.h"
 #include "ui_dispatcher.h"
 #include <QAction>
 #include <QApplication>
@@ -25,10 +28,9 @@
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPushButton>
+#include <QSettings>
 #include <QSpinBox>
-#include <QTabWidget>
 #include <QTimer>
-#include <QToolButton>
 #include <chrono>
 #include <filesystem>
 #include <gtest/gtest.h>
@@ -189,6 +191,34 @@ TEST_F(SettingsTest, RoundTripAndClamp) {
   Settings::set_default_path(saved);
 }
 
+// 새 PDF 대화상자 기본값 (#351 리뷰 W3): 왕복, 깨진 값은 기본값
+TEST_F(SettingsTest, NewDocumentDefaultsRoundTripAndFallback) {
+  {
+    Settings s;
+    EXPECT_EQ(s.new_document_defaults(), NewDocumentDefaults{}) << "처음엔 빈 쪽·A4·세로·용지 맞춤";
+  }
+  for (edit::Paper paper : edit::kPapers) {
+    NewDocumentDefaults want;
+    want.images = true;
+    want.paper = paper;
+    want.landscape = true;
+    want.fit = edit::ImageFit::kNatural;
+    {
+      Settings s;
+      s.set_new_document_defaults(want);
+      s.sync();
+    }
+    EXPECT_EQ(Settings().new_document_defaults(), want);
+  }
+  {
+    QSettings raw(Settings::default_path(), QSettings::IniFormat);
+    raw.setValue(QStringLiteral("files/new_document"),
+                 QStringLiteral("images=yes;paper=b5;landscape=2;fit=huge;junk"));
+    raw.sync();
+  }
+  EXPECT_EQ(Settings().new_document_defaults(), NewDocumentDefaults{});
+}
+
 TEST_F(SettingsTest, EditDefaultsApplyToWindowAndNewShapes) {
   {
     Settings s;
@@ -202,7 +232,7 @@ TEST_F(SettingsTest, EditDefaultsApplyToWindowAndNewShapes) {
   EXPECT_EQ(w.shape_alpha(), 128);
   EXPECT_EQ(w.annotation_color(), (engine::Color{255, 0, 0, 255}));
   EXPECT_EQ(w.text_size_combo()->currentData().toInt(), 48);
-  EXPECT_TRUE(w.width_button()->text().contains(QStringLiteral("4")));
+  EXPECT_TRUE(w.tool_strip()->width_button()->text().contains(QStringLiteral("4")));
 
   ASSERT_TRUE(open("simple.pdf"));
   w.tool_action(AnnotationTool::kSquare)->trigger();
@@ -220,12 +250,12 @@ TEST_F(SettingsTest, EditDefaultsApplyToWindowAndNewShapes) {
 
 TEST_F(SettingsTest, ToolbarChangesPersist) {
   MainWindow& w = make_window();
-  QAction* eight = action_with_data(w.width_button()->menu(), 8.0);
+  QAction* eight = action_with_data(w.tool_strip()->width_button()->menu(), 8.0);
   ASSERT_NE(eight, nullptr);
   eight->trigger();
   EXPECT_EQ(w.shape_border_width(), 8.0);
   EXPECT_EQ(Settings().border_width(), 8.0);
-  QAction* quarter = action_with_data(w.opacity_button()->menu(), 25);
+  QAction* quarter = action_with_data(w.tool_strip()->opacity_button()->menu(), 25);
   ASSERT_NE(quarter, nullptr);
   quarter->trigger();
   EXPECT_EQ(Settings().opacity_percent(), 25);
@@ -235,23 +265,63 @@ TEST_F(SettingsTest, ToolbarChangesPersist) {
   EXPECT_EQ(Settings().text_size(), 12);
 }
 
+// 보기 설정 (UX 계획 2단계): 두 쪽 보기·어두운 종이는 기본 꺼짐, 바꾸면 다음 창에도 남는다
+TEST_F(SettingsTest, ViewOptionsPersist) {
+  {
+    MainWindow& w = make_window();
+    EXPECT_FALSE(w.two_page_action()->isChecked());
+    EXPECT_FALSE(w.dark_paper_action()->isChecked());
+    w.two_page_action()->trigger();
+    w.dark_paper_action()->trigger();
+    w.set_work_tab(WorkTab::kAnnotate);
+    EXPECT_TRUE(w.document_view()->two_page());
+    EXPECT_TRUE(w.document_view()->dark_paper());
+    window_.reset();
+  }
+  EXPECT_TRUE(Settings().two_page());
+  EXPECT_TRUE(Settings().dark_paper());
+  MainWindow& again = make_window();
+  EXPECT_TRUE(again.two_page_action()->isChecked());
+  EXPECT_TRUE(again.dark_paper_action()->isChecked());
+  EXPECT_TRUE(again.document_view()->two_page());
+  EXPECT_TRUE(again.document_view()->dark_paper());
+  EXPECT_EQ(again.work_tab(), WorkTab::kAnnotate);  // 작업 탭도 남는다
+  EXPECT_TRUE(again.work_tab_action(WorkTab::kAnnotate)->isChecked());
+  EXPECT_EQ(again.top_bar()->current_tab(), WorkTab::kAnnotate);
+  window_.reset();
+}
+
 TEST_F(SettingsTest, WindowStateRestored) {
+  // 왼쪽 패널은 작업 탭마다 기억한다 (#326). "기억" 이면 보기 탭은 접혀 시작한다
+  Settings().set_sidebar_start(SidebarStart::kLast);
   {
     MainWindow& w = make_window();
     w.resize(640, 480);
-    ASSERT_TRUE(w.sidebar_action()->isChecked());
-    w.sidebar_action()->trigger();  // 숨김
-    EXPECT_FALSE(w.sidebar()->isVisible());
+    ASSERT_FALSE(w.sidebar_action()->isChecked());
+    w.sidebar_action()->trigger();  // 보임
+    EXPECT_TRUE(w.sidebar()->isVisible());
+    w.sidebar()->setCurrentWidget(w.outline_panel());
     w.close();
     QApplication::processEvents();
     window_.reset();
   }
-  EXPECT_FALSE(Settings().sidebar_visible());
-  MainWindow& again = make_window();
-  EXPECT_EQ(again.size(), QSize(640, 480));
-  EXPECT_FALSE(again.sidebar_action()->isChecked());
-  EXPECT_FALSE(again.sidebar()->isVisible());
-  window_.reset();
+  EXPECT_EQ(Settings().panel_state(QStringLiteral("view")), QStringLiteral("1:contents"));
+  {
+    MainWindow& again = make_window();
+    EXPECT_EQ(again.size(), QSize(640, 480));
+    EXPECT_TRUE(again.sidebar_action()->isChecked());
+    EXPECT_TRUE(again.sidebar()->isVisible());
+    EXPECT_EQ(again.sidebar()->currentWidget(), again.outline_panel());
+    window_.reset();
+  }
+  // "항상 숨김" 은 마지막 상태를 덮는다
+  Settings().set_sidebar_start(SidebarStart::kHidden);
+  {
+    MainWindow& hidden = make_window();
+    EXPECT_FALSE(hidden.sidebar_action()->isChecked());
+    EXPECT_FALSE(hidden.sidebar()->isVisible());
+    window_.reset();
+  }
 
   // "항상 보임" 이면 마지막 상태와 무관하게 보인다. 저장된 창 상태가 없으면 기본 크기
   Settings().reset_all();
@@ -369,8 +439,12 @@ TEST_F(SettingsTest, DialogApplyCancelDefaultsAndLanguageNotice) {
 }
 
 TEST_F(SettingsTest, StartZoomApplied) {
-  Settings().set_start_zoom(StartZoom::kFitPage);
+  EXPECT_EQ(Settings().start_zoom(), StartZoom::kActualSize) << "기본은 100% (#353)";
   make_window();
+  ASSERT_TRUE(open("korean-embedded.pdf"));
+  EXPECT_EQ(view()->zoom_mode(), ZoomMode::kCustom);
+  EXPECT_DOUBLE_EQ(view()->zoom(), 1.0);
+  Settings().set_start_zoom(StartZoom::kFitPage);
   ASSERT_TRUE(open("simple.pdf"));
   EXPECT_EQ(view()->zoom_mode(), ZoomMode::kFitPage);
   // 마지막 값: 2.0 배로 두고 닫은 상태

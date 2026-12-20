@@ -313,6 +313,14 @@ TEST(TextPageSearch, KoreanEmbedded) {
   ASSERT_EQ(r.result.rects.size(), 1u);
   EXPECT_EQ(r.result.rects[0].size(), 1u);
   EXPECT_GT(r.result.char_count, 100);  // PDFium 원본 글자 수 (줄바꿈 포함)
+  // 결과 목록의 문맥 (#326): 결과마다 하나, 일치 부분이 검색어
+  ASSERT_EQ(r.result.contexts.size(), 1u);
+  const view::HitContext& context = r.result.contexts[0];
+  EXPECT_EQ(context.text.substr(static_cast<std::size_t>(context.match_start),
+                                static_cast<std::size_t>(context.match_size)),
+            "한글");
+  EXPECT_GT(context.text.size(), static_cast<std::size_t>(context.match_size));
+  EXPECT_EQ(context.text.find('\n'), std::string::npos);
 }
 
 TEST(TextPageSearch, CaseAndWholeWord) {

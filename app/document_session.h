@@ -59,7 +59,8 @@ class DocumentSession : public QObject {
   void render_process_unavailable(const QString& reason);  // (#137) 띄울 수 없음 → 워커 폴백
 
  private:
-  // candidates[index] 로 연다. 암호가 틀리고 다음 후보가 있으면 그것으로 다시, 없으면 password_required
+  // candidates[index] 로 연다. 암호가 틀리고 다음 후보가 있으면 그것으로 다시, 없으면
+  // password_required
   void try_open(const QString& path, const QStringList& candidates, int index);
 
   engine::PdfiumWorker& worker_;

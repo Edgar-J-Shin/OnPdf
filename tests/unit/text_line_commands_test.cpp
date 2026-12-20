@@ -84,6 +84,28 @@ TEST(TextLineCommands, FallbackFontWhenOriginalCannotDraw) {
   ASSERT_EQ(doc.lines_on(0).size(), 1u);
 }
 
+// 글꼴 대체 카드 (#334): 원래 (임베딩) 글꼴에 없는 글자만, 중복 없이
+TEST(TextLineCommands, FallbackReportsMissingCharacters) {
+  auto doc = engine::PdfiumDocument::open(testdata("text-lines-type3.pdf"));
+  ASSERT_TRUE(doc);
+  const std::string id = line_id_containing(*doc, 0, "한글 텍스트 줄");
+  ASSERT_FALSE(id.empty());
+  ReplaceTextLineCommand same(0, id, std::string("줄 텍스트 한글"), std::nullopt, std::nullopt,
+                              test_font());
+  ASSERT_TRUE(same.execute(*doc));
+  EXPECT_TRUE(same.missing_text().empty()) << "원래 글꼴로 그렸다";
+  ASSERT_TRUE(same.undo(*doc));
+  same.discard(*doc);
+  ReplaceTextLineCommand cmd(0, id, std::string("한글 ABA 텍스트"), std::nullopt, std::nullopt,
+                             test_font());
+  auto done = cmd.execute(*doc);
+  ASSERT_TRUE(done) << done.error().message;
+  ASSERT_TRUE(cmd.used_fallback());
+  EXPECT_EQ(cmd.missing_text(), "AB");
+  ASSERT_TRUE(cmd.undo(*doc));
+  cmd.discard(*doc);
+}
+
 TEST(TextLineCommands, RemoveExecuteUndoRedoOnFakeAndFailureLeavesNoToken) {
   FakeDocument doc({{612, 792}});
   doc.add_line(0, "p/2/abc", "gone");
@@ -290,5 +312,63 @@ TEST(TextLineCommands, FormatRepeatsMergeIntoOneUndo) {
   EXPECT_FALSE(first->merge_with(*text));
   first->discard(*pdf);
 }
+
+// 글꼴 바꾸기 (#331): 원본 글꼴이 그릴 수 있어도 새 글꼴로, 기준선·크기·색은 그대로
+TEST(TextLineCommands, NewFontReplacesCoveredLine) {
+  auto pdf = engine::PdfiumDocument::open(testdata("text-lines-type3.pdf"));
+  ASSERT_TRUE(pdf);
+  const std::string id = line_id_containing(*pdf, 0, "한글 텍스트 줄");
+  ASSERT_FALSE(id.empty());
+  auto lines = pdf->text_lines(0);
+  ASSERT_TRUE(lines);
+  const auto line =
+      std::find_if(lines->begin(), lines->end(), [&](const auto& l) { return l.id == id; });
+  ASSERT_TRUE(*pdf->line_font_covers(0, id, line->text)) << "원본 글꼴로도 그릴 수 있는 줄";
+  const auto before = pdf->render_page(0, {})->pixels;
+  auto face = FontFace::load(testdata("fonts") / "NotoSansCJKkr-subset.otf");
+  ASSERT_TRUE(face);
+  ReplaceTextLineCommand command(0, id, std::nullopt, std::nullopt, std::nullopt, test_font());
+  EXPECT_FALSE(command.execute(*pdf)) << "바꿀 것이 없다";
+  command.set_new_face(*face);
+  auto done = command.execute(*pdf);
+  ASSERT_TRUE(done) << done.error().message;
+  EXPECT_TRUE(command.used_fallback());
+  auto objects = pdf->text_objects(0);
+  ASSERT_EQ(objects->size(), 1u);
+  EXPECT_FALSE((*objects)[0].original_font);
+  EXPECT_NE((*objects)[0].font_name, line->font_name);
+  EXPECT_NEAR((*objects)[0].font_size, line->font_size, 0.05);
+  EXPECT_NEAR((*objects)[0].baseline_origin.y, line->runs.front().baseline_origin.y, 0.05);
+  EXPECT_NEAR((*objects)[0].baseline_origin.x, line->runs.front().baseline_origin.x, 0.05);
+  EXPECT_EQ((*objects)[0].text, line->text);
+  ASSERT_TRUE(command.undo(*pdf));
+  EXPECT_EQ(pdf->render_page(0, {})->pixels, before);
+  ASSERT_TRUE(command.execute(*pdf));
+  command.discard(*pdf);
+}
+
+// 서식 구간이 있는 줄은 크기·색을 지키고 글꼴만 하나로
+TEST(TextLineCommands, NewFontKeepsRunColorsOnFake) {
+  FakeDocument doc({{612, 792}});
+  engine::TextRunInfo a, b;
+  a.text = "한글";
+  a.font_size = 12;
+  a.gap_is_space = true;
+  b.text = "텍스트";
+  b.font_size = 12;
+  b.color = {200, 0, 0, 255};
+  doc.add_run_line(0, "p/0/1", {a, b}, {true, true});
+  ReplaceTextLineCommand command(0, "p/0/1", std::nullopt, std::nullopt, std::nullopt, nullptr,
+                                 {nullptr, nullptr});
+  command.set_new_face(test_font());
+  auto done = command.execute(doc);
+  ASSERT_TRUE(done) << done.error().message;
+  EXPECT_EQ(command.run_count(), 2);
+  ASSERT_EQ(doc.text_objects_on(0).size(), 2u);
+  for (const auto& t : doc.text_objects_on(0)) EXPECT_NE(t.font_key, "original");
+  ASSERT_TRUE(command.undo(doc));
+  EXPECT_TRUE(doc.text_objects_on(0).empty());
+}
+
 }  // namespace
 }  // namespace onpdf::edit

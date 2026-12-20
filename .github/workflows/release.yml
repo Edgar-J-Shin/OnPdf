@@ -522,6 +522,7 @@ jobs:
             identity=$(security find-identity -v -p codesigning "$keychain" | awk -F'"' '/Developer ID Application/{print $2; exit}')
             codesign --force --deep --options runtime --timestamp -s "$identity" "$APP"
             echo "NOTARIZE=1" >> "$GITHUB_ENV"
+            echo "SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"  # DMG 서명 (#355)
           fi
           codesign --verify --deep --strict "$APP"
           # x64 는 Rosetta 로 실행한다 (arm64 러너). 없으면 설치
@@ -551,8 +552,17 @@ jobs:
           dmg="OnPdf-$VERSION-macos-${{ matrix.arch }}.dmg"
           hdiutil create -volname "OnPdf $VERSION" -srcfolder "$root" -format UDZO -ov "$dmg"
           if [[ "$NOTARIZE" == "1" ]]; then
+            # DMG 자체도 같은 Developer ID 로 서명한다 — 앱만 서명하면 DMG 는 Gatekeeper 에서
+            # "no usable signature" 다 (#355). 서명 → 공증 → 스테이플 순서
+            codesign --force --timestamp -s "$SIGN_IDENTITY" "$dmg"
+            codesign --verify --strict "$dmg"
             xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
             xcrun stapler staple "$dmg"
+            xcrun stapler validate "$dmg"
+            spctl --assess --type open --context context:primary-signature -vv "$dmg"
+            mnt=$(hdiutil attach -nobrowse -readonly "$dmg" | awk -F'\t' '/\/Volumes\//{print $NF}')
+            spctl --assess --type execute -vv "$mnt/OnPdf.app"
+            hdiutil detach -quiet "$mnt"
           fi
           ls -l "$dmg"
       - uses: actions/upload-artifact@v4

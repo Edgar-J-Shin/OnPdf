@@ -89,7 +89,7 @@ std::vector<std::vector<ShapedGlyph>> wrap_glyphs(const std::vector<ShapedGlyph>
 }  // namespace
 
 TextLayout layout_text(const FontFace& face, std::string_view utf8, double size_pt, Point origin_pt,
-                       double line_spacing, double max_width) {
+                       double line_spacing, double max_width, engine::ParagraphAlign align) {
   TextLayout out;
   const std::vector<std::string> lines = split_lines(utf8);
   const double line_height = line_spacing * size_pt;
@@ -114,12 +114,81 @@ TextLayout layout_text(const FontFace& face, std::string_view utf8, double size_
       ++row;
     }
   }
+  const double box_width = max_width > 0.0 ? max_width : widest;
+  if (align == engine::ParagraphAlign::kCenter || align == engine::ParagraphAlign::kRight) {
+    for (LaidOutLine& line : out.lines) {
+      const double slack = std::max(0.0, box_width - line.width);
+      line.baseline_origin.x += align == engine::ParagraphAlign::kCenter ? slack / 2.0 : slack;
+    }
+  }
   const double height =
       out.lines.empty()
           ? 0.0
           : out.ascent + out.descent + static_cast<double>(out.lines.size() - 1) * line_height;
-  out.bbox = {origin_pt.x, origin_pt.y, max_width > 0.0 ? max_width : widest, height};
+  out.bbox = {origin_pt.x, origin_pt.y, box_width, height};
   return out;
+}
+
+namespace detail {
+
+std::vector<int> align_line_starts(std::u32string_view text,
+                                   const std::vector<std::pair<int, std::u32string>>& pieces) {
+  auto blank = [](char32_t c) { return c == U' ' || c == U'\t' || c == U'\n' || c == 0xA0; };
+  const std::size_t n = text.size();
+  std::vector<int> starts;
+  std::size_t pos = 0;
+  int line = -1;
+  for (const auto& [piece_line, piece] : pieces) {
+    if (piece_line != line) {
+      // 다음 '\n' 하나 뒤로 (그 앞의 공백도)
+      const auto past_newline = [&] {
+        while (pos < n && text[pos] != U'\n' && blank(text[pos])) ++pos;
+        if (pos < n && text[pos] == U'\n') ++pos;
+      };
+      if (line >= 0) {
+        for (int skipped = line + 1; skipped < piece_line; ++skipped) {  // 조각 없는 빈 줄
+          past_newline();
+          starts.push_back(static_cast<int>(pos));
+        }
+        if (piece.empty()) {
+          past_newline();
+        } else {
+          std::size_t k = 0;
+          while (k < piece.size() && blank(piece[k])) ++k;
+          while (pos < n && blank(text[pos]) && (k == piece.size() || text[pos] != piece[k])) ++pos;
+        }
+      }
+      starts.push_back(line < 0 ? 0 : static_cast<int>(pos));
+      line = piece_line;
+    }
+    for (const char32_t c : piece) {
+      for (;;) {
+        if (pos < n && text[pos] == c) {
+          ++pos;
+          break;
+        }
+        if (blank(c)) break;                // 끼운 간격 공백: text 에 없다
+        if (pos < n && blank(text[pos])) {  // 줄 경계 공백: 조각에 없다
+          ++pos;
+          continue;
+        }
+        return {};
+      }
+    }
+  }
+  if (starts.empty()) starts.push_back(0);
+  return starts;
+}
+
+}  // namespace detail
+
+std::vector<int> text_line_starts(std::u32string_view text,
+                                  const std::vector<std::string>& line_texts) {
+  std::vector<std::pair<int, std::u32string>> pieces;
+  pieces.reserve(line_texts.size());
+  for (std::size_t i = 0; i < line_texts.size(); ++i)
+    pieces.emplace_back(static_cast<int>(i), decode_utf8(line_texts[i]));
+  return detail::align_line_starts(text, pieces);
 }
 
 }  // namespace onpdf::edit

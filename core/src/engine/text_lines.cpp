@@ -756,6 +756,132 @@ std::vector<int> reading_order(const PageAnalysis& analysis) {
   return order;
 }
 
+// 공백 없이 줄을 바꾸는 글자 (한자·가나). 한글은 낱말 사이에 공백을 쓴다
+bool breaks_without_space(char32_t c) {
+  return (c >= 0x3040 && c <= 0x30FF) || (c >= 0x3400 && c <= 0x4DBF) ||
+         (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0xF900 && c <= 0xFAFF);
+}
+
+// 줄바꿈으로 이어진 줄인가 (산문 확인의 한 줄 — #252, #353): 줄바꿈 자리(공백, 또는 한자·가나)가
+// 있고 "꽉 찬" 줄이다 — 다음 줄 첫 낱말이 그 줄 끝에 들어갈 수 없을 만큼. room 은 그 줄이 쓸 수
+// 있는 폭 (왼쪽 정렬은 줄 시작 ~ 문단 오른쪽 끝, 오른쪽·가운데는 문단 폭)
+bool wraps_into_next(const AnalyzedLine& line, const AnalyzedLine& next, double room) {
+  if (std::none_of(line.text.begin(), line.text.end(),
+                   [](char32_t c) { return c == U' ' || breaks_without_space(c); }))
+    return false;
+  std::size_t word = std::min(next.text.find(U' '), next.text.size());
+  if (!next.text.empty() && breaks_without_space(next.text.front())) word = 1;
+  const double next_width = next.ink_right - next.ink_left;
+  const double first_word = next.text.empty() ? 0.0
+                                              : next_width * static_cast<double>(word) /
+                                                    static_cast<double>(next.text.size());
+  const double em = std::max(line.size, 1.0);
+  const double width = line.ink_right - line.ink_left;
+  // 줄바꿈으로 생긴 줄은 쓸 수 있는 폭을 대부분 채우거나, 덜 찼다면 다음 첫 낱말이 그 빈자리보다 길
+  // 뿐 폭에 비해 짧다(폭의 절반 이하 — 좁은 단의 긴 낱말: 72% + 다음 낱말 23%, 한글 72% + 47%).
+  // 다음 첫 낱말이 폭의 큰 몫인데 줄이 덜 찼으면 줄바꿈이 아니라 따로 놓은 줄이다 — 가운데 정렬
+  // 제목 "SELVAS AI"(폭의 66%) / "COMPANY PROFILE"(첫 낱말이 폭의 63%) (#353)
+  constexpr double kFullFill = 0.75, kShortWord = 0.5;
+  if (width < kFullFill * room && first_word > kShortWord * room) return false;
+  return width + 0.25 * em + first_word >= room - 0.5 * em;
+}
+
+// 모든 줄이 숫자로 끝나면 목차·쪽 번호 열이다 (#264)
+bool all_end_with_number(const std::vector<AnalyzedLine>& lines, const std::vector<int>& members) {
+  return std::all_of(members.begin(), members.end(), [&](int i) {
+    return ends_with_number(lines[static_cast<std::size_t>(i)].text);
+  });
+}
+
+// 2차 통과의 산문 확인: 마지막 줄을 뺀 모든 줄이 다음 줄로 이어져야 한다
+bool aligned_paragraph_is_prose(const std::vector<AnalyzedLine>& lines,
+                                const AnalyzedParagraph& para) {
+  if (all_end_with_number(lines, para.lines)) return false;
+  const double width = para.right - para.left;
+  for (std::size_t k = 0; k + 1 < para.lines.size(); ++k) {
+    // 가운데·오른쪽 맞춤은 들여쓰기가 없어 줄바꿈 줄은 폭을 거의 채운다 — 짧은 첫 줄 + 긴 둘째 줄은
+    // 가운데 정렬 제목이다 ("SELVAS AI" 50% / "COMPANY PROFILE", #353)
+    const auto& line = lines[static_cast<std::size_t>(para.lines[k])];
+    if (line.ink_right - line.ink_left < 0.75 * width) return false;
+    if (!wraps_into_next(lines[static_cast<std::size_t>(para.lines[k])],
+                         lines[static_cast<std::size_t>(para.lines[k + 1])],
+                         para.right - para.left))
+      return false;
+  }
+  return true;
+}
+
+// 1차 통과의 산문 확인 (#353): 왼쪽이 맞고 행간이 일정한 묶음을 다음 줄로 이어지지 않는 줄(문단 끝)
+// 에서 끊는다. 표의 라벨·값 열은 줄마다 끊겨 한 줄짜리만 남아 문단이 아니다. 문단 사이에 빈 줄도
+// 들여쓰기도 없는 글은 문단마다 나뉜다 (예전에는 한 문단으로 묶여 리플로우가 문단을 이었다)
+// 표 칸 (#353): 줄이 셋 이하이고 행간이 넓으며(1.75em 이상 — 표 행은 칸 여백이 있다, 본문은
+// 1.2~1.5em) 모든 줄의 같은 기준선에 문단 가로 범위 밖의 다른 줄(옆 열의 칸)이 있으면 표의 한
+// 열이다. 두 줄짜리는 첫 줄이 곧 가장 긴 줄이라 꽉 찬 줄 검사로 거를 수 없다 — 이름 열 "Company
+// Name/CEO"
+bool looks_like_table_cells(const std::vector<AnalyzedLine>& lines, const AnalyzedParagraph& para) {
+  if (para.lines.size() < 2 || para.lines.size() > 3) return false;
+  const double em = std::max(lines[static_cast<std::size_t>(para.lines.front())].size, 1.0);
+  if (para.leading < 1.75 * em) return false;
+  for (const int i : para.lines) {
+    const auto& l = lines[static_cast<std::size_t>(i)];
+    bool neighbour = false;
+    for (std::size_t j = 0; j < lines.size() && !neighbour; ++j) {
+      const auto& o = lines[j];
+      if (std::find(para.lines.begin(), para.lines.end(), static_cast<int>(j)) != para.lines.end())
+        continue;
+      if (o.ink_chars == 0 || std::abs(o.dir_y) > 1e-3 || o.dir_x <= 0) continue;
+      neighbour = std::abs(o.baseline - l.baseline) <= 0.25 * em &&
+                  (o.ink_right <= para.left || o.ink_left >= para.right);
+    }
+    if (!neighbour) return false;
+  }
+  return true;
+}
+
+std::vector<AnalyzedParagraph> split_left_paragraph(const std::vector<AnalyzedLine>& lines,
+                                                    const AnalyzedParagraph& group) {
+  std::vector<AnalyzedParagraph> out;
+  const auto emit = [&](std::size_t from, std::size_t to) {  // [from, to)
+    if (to - from < 2) return;
+    AnalyzedParagraph para;
+    para.align = AnalyzedAlign::kLeft;
+    para.lines.assign(group.lines.begin() + static_cast<std::ptrdiff_t>(from),
+                      group.lines.begin() + static_cast<std::ptrdiff_t>(to));
+    if (all_end_with_number(lines, para.lines)) return;
+    const auto& first = lines[static_cast<std::size_t>(para.lines.front())];
+    const auto& last = lines[static_cast<std::size_t>(para.lines.back())];
+    para.first_left = para.left = first.ink_left;
+    para.right = first.ink_right;
+    for (const int i : para.lines) {
+      const auto& l = lines[static_cast<std::size_t>(i)];
+      para.left = std::min(para.left, l.ink_left);
+      para.right = std::max(para.right, l.ink_right);
+    }
+    para.leading = (first.baseline - last.baseline) / static_cast<double>(para.lines.size() - 1);
+    if (looks_like_table_cells(lines, para)) return;
+    // 가운데 정렬 두 줄 제목: 첫 줄이 들여쓰기만큼 오른쪽에서도 떨어져 있으면(좌우 대칭) 들여쓴
+    // 문단의 첫 줄이 아니다 — 줄바꿈된 첫 줄의 오른쪽 여백은 다음 낱말 폭에 따라 제멋대로다
+    if (para.lines.size() == 2) {
+      const double em = std::max(first.size, 1.0);
+      const double indent = first.ink_left - para.left;
+      const double right_gap = para.right - first.ink_right;
+      if (indent > 0.5 * em && std::abs(indent - right_gap) <= 0.25 * em) return;
+    }
+    out.push_back(std::move(para));
+  };
+  std::size_t start = 0;
+  for (std::size_t k = 0; k + 1 < group.lines.size(); ++k) {
+    const auto& line = lines[static_cast<std::size_t>(group.lines[k])];
+    if (!wraps_into_next(line, lines[static_cast<std::size_t>(group.lines[k + 1])],
+                         group.right - line.ink_left)) {
+      emit(start, k + 1);
+      start = k + 1;
+    }
+  }
+  emit(start, group.lines.size());
+  return out;
+}
+
 struct OpenParagraph {
   AnalyzedParagraph para;
   int container = -1;
@@ -766,7 +892,7 @@ struct OpenParagraph {
   bool closed = false;
 };
 
-// 1차 통과 (#248): 왼쪽 정렬선
+// 1차 통과 (#248): 왼쪽 정렬선. 닫을 때 문단 끝 줄에서 나눈다 (#353)
 std::vector<AnalyzedParagraph> find_left_paragraphs(const PageAnalysis& analysis,
                                                     const std::vector<bool>& eligible) {
   const auto& lines = analysis.lines;
@@ -775,7 +901,8 @@ std::vector<AnalyzedParagraph> find_left_paragraphs(const PageAnalysis& analysis
   const auto close = [&](OpenParagraph& p) {
     if (p.closed) return;
     p.closed = true;
-    if (p.para.lines.size() >= 2) out.push_back(p.para);
+    if (p.para.lines.size() < 2) return;
+    for (auto& para : split_left_paragraph(lines, p.para)) out.push_back(std::move(para));
   };
   for (const int i : reading_order(analysis)) {
     const auto& l = lines[static_cast<std::size_t>(i)];
@@ -844,41 +971,20 @@ std::vector<AnalyzedParagraph> find_left_paragraphs(const PageAnalysis& analysis
 
 // 2차 통과 (#252): 왼쪽 문단에 들지 않은 줄을 오른쪽 끝선(우선) 또는 가운데선으로. 정렬은 둘째
 // 줄에서 정하고 이후 줄은 첫 줄의 그 선 ±0.5em. 왼쪽 문단 줄은 끼어든 "다른 줄" 로만 쓰인다.
-// 산문 확인: 마지막 줄을 뺀 모든 줄에 공백이 있어야 하고(숫자 열·표 칸), 그 줄들은 "꽉 찬" 줄이어야
-// 한다 — 다음 줄 첫 낱말이 그 줄 끝에 들어갈 수 없을 만큼 (줄바꿈으로 생긴 문단의 성질. 제목 + 다음
-// 줄, 표 머리 같은 우연한 가운데 정렬을 거른다)
+// 산문 확인(aligned_paragraph_is_prose)으로 제목 + 다음 줄, 표 머리 같은 우연한 가운데 정렬을
+// 거른다
 std::vector<AnalyzedParagraph> find_aligned_paragraphs(const PageAnalysis& analysis,
                                                        const std::vector<bool>& eligible,
                                                        const std::vector<bool>& in_left) {
   const auto& lines = analysis.lines;
   std::vector<OpenParagraph> open;
   std::vector<AnalyzedParagraph> out;
-  const auto prose = [&](const AnalyzedParagraph& para) {
-    // 목차·쪽 번호 열 (#264): 모든 줄이 숫자로 끝나면 줄바꿈으로 생긴 문단이 아니다
-    if (std::all_of(para.lines.begin(), para.lines.end(), [&](int i) {
-          return ends_with_number(lines[static_cast<std::size_t>(i)].text);
-        }))
-      return false;
-    const double width = para.right - para.left;
-    for (std::size_t k = 0; k + 1 < para.lines.size(); ++k) {
-      const auto& line = lines[static_cast<std::size_t>(para.lines[k])];
-      if (line.text.find(U' ') == std::u32string::npos) return false;
-      const auto& next = lines[static_cast<std::size_t>(para.lines[k + 1])];
-      const std::size_t word = std::min(next.text.find(U' '), next.text.size());
-      const double next_width = next.ink_right - next.ink_left;
-      const double first_word = next.text.empty() ? 0.0
-                                                  : next_width * static_cast<double>(word) /
-                                                        static_cast<double>(next.text.size());
-      const double em = std::max(line.size, 1.0);
-      if ((line.ink_right - line.ink_left) + 0.25 * em + first_word < width - 0.5 * em)
-        return false;
-    }
-    return true;
-  };
   const auto close = [&](OpenParagraph& p) {
     if (p.closed) return;
     p.closed = true;
-    if (p.para.lines.size() >= 2 && prose(p.para)) out.push_back(p.para);
+    if (p.para.lines.size() >= 2 && aligned_paragraph_is_prose(lines, p.para) &&
+        !looks_like_table_cells(lines, p.para))
+      out.push_back(p.para);
   };
   const auto at = [](const std::vector<bool>& v, int i) {
     return i < static_cast<int>(v.size()) && v[static_cast<std::size_t>(i)];

@@ -98,6 +98,9 @@ class EditableDocument {
                                                           int at) = 0;
   // 스냅샷을 해제한다 (없는 id 는 무시)
   virtual void drop_snapshot(SnapshotId id) noexcept = 0;
+  // at(0 ≤ at ≤ count) 자리에 size(쪽 포인트, 각 변 1~14400)의 빈 쪽 count(1~100)개를 넣는다
+  // (#336). 인자가 틀리면 kInvalidArgument 이고 문서는 그대로다. 성공하면 쪽 수는 이전 + count
+  [[nodiscard]] virtual Result<void> insert_blank_pages(int at, PageSize size, int count) = 0;
 
   // ---- 주석 (id = /NM. NM 이 없는 기존 주석은 "#<index>" 로 가리키고, 편집하면 NM 이 부여된다)
   // ----
@@ -159,6 +162,18 @@ class EditableDocument {
   // 이미지를 쪽 포인트 사각형에 맞춘다 (행렬 교체, 회전 쪽 기저 반영)
   [[nodiscard]] virtual Result<void> set_object_rect(int page_index, std::string_view id,
                                                      Rect rect_pt) = 0;
+  // OnPdf 이미지를 가운데 기준 시계 방향으로 90° × quarter_turns 돌리고 delta_pt 만큼 옮긴다 (#331)
+  [[nodiscard]] virtual Result<void> rotate_object(int page_index, std::string_view id,
+                                                   int quarter_turns, Point delta_pt) = 0;
+  // OnPdf 이미지의 그림을 바꾼다 (#331): 옛 틀 안에 비율을 지켜 가운데로, 회전·순서·id 유지.
+  // 돌려주는 값 = 바꾸기 전 상태 토큰 (호출자가 drop). 서명 문서는 kUnsupported
+  [[nodiscard]] virtual Result<DocumentStateId> replace_image_object(int page_index,
+                                                                     std::string_view id,
+                                                                     const ImageSource& source) = 0;
+  // OnPdf 이미지를 쪽의 모든 내용 뒤로/위로 (#331, qpdf 수술 → 다시 열기 → 검증). 이미 그 자리면
+  // kUnsupported kOrderUnchanged
+  [[nodiscard]] virtual Result<ReorderResult> reorder_object(int page_index, std::string_view id,
+                                                             ObjectOrder order) = 0;
   // 객체들을 쪽에서 떼어 문서가 보관한다 (삭제·추가 취소). 전부 찾은 뒤에만 뗀다
   [[nodiscard]] virtual Result<DetachedId> detach_objects(int page_index,
                                                           const std::vector<std::string>& ids) = 0;
@@ -187,6 +202,35 @@ class EditableDocument {
   // 결과는 utf8 의 코드 포인트 순서 — 줄바꿈 계산이 글자별 표를 한 번에 받는다
   [[nodiscard]] virtual Result<std::vector<double>> measure_run_glyphs(
       int page_index, std::string_view id, int run, std::string_view utf8) const = 0;
+  // 글자마다 그 구간 원본 글꼴의 전진 폭(measure_run_glyphs 와 같은 단위) 또는 원본 글꼴이 그릴 수
+  // 없으면 nullopt (#342 — 제자리 편집기가 확정과 같은 줄바꿈을 미리 보인다). 결과는 utf8 의 코드
+  // 포인트 순서. 기본 구현은 글자마다 run_font_covers + measure_run_glyphs (느리지만 정확)
+  [[nodiscard]] virtual Result<std::vector<std::optional<double>>> run_glyph_table(
+      int page_index, std::string_view id, int run, std::string_view utf8) const {
+    std::vector<std::optional<double>> out;
+    std::size_t i = 0;
+    while (i < utf8.size()) {  // UTF-8 한 글자씩 (잘못된 바이트는 한 바이트를 한 글자로)
+      const auto lead = static_cast<unsigned char>(utf8[i]);
+      std::size_t n = lead < 0x80           ? 1
+                      : (lead >> 5) == 0x6  ? 2
+                      : (lead >> 4) == 0xE  ? 3
+                      : (lead >> 3) == 0x1E ? 4
+                                            : 1;
+      if (i + n > utf8.size()) n = 1;
+      const std::string_view one = utf8.substr(i, n);
+      i += n;
+      auto covers = run_font_covers(page_index, id, run, one);
+      if (!covers) return std::unexpected(covers.error());
+      if (!*covers) {
+        out.emplace_back(std::nullopt);
+        continue;
+      }
+      auto width = measure_run_glyphs(page_index, id, run, one);
+      if (!width) return std::unexpected(width.error());
+      out.emplace_back(width->empty() ? std::nullopt : std::optional<double>(width->front()));
+    }
+    return out;
+  }
   // 문단 교체: 문단의 모든 줄을 수술로 지우고 조각을 넣는다. 결과 before 는 상태 토큰
   [[nodiscard]] virtual Result<LineEditResult> replace_paragraph(
       int page_index, std::string_view id, const ParagraphReplacement& replacement) = 0;

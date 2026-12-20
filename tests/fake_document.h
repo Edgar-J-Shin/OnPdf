@@ -66,8 +66,10 @@ class FakeDocument final : public engine::EditableDocument {
   struct FakeTextObject {
     std::string id;
     std::string box;
-    std::string box_text;  // 첫 줄에만
-    double width = 0.0;    // 첫 줄에만
+    std::string box_text;                                          // 첫 줄에만
+    double width = 0.0;                                            // 첫 줄에만
+    engine::ParagraphAlign align = engine::ParagraphAlign::kLeft;  // 첫 줄에만 (#331)
+    double first_offset = 0.0;
     engine::TextLineSpec line;
     std::string font_key;
     std::string deco, role, config;  // 쪽 꾸밈 (#260)
@@ -104,6 +106,8 @@ class FakeDocument final : public engine::EditableDocument {
       t.line = spec.lines[i];
       if (spec.write_box && i == 0) t.box_text = spec.box_text;
       if (spec.write_box && i == 0) t.width = spec.width;
+      if (spec.write_box && i == 0) t.align = spec.align;
+      if (spec.write_box && i == 0) t.first_offset = spec.first_offset;
       if (!spec.write_box) t.line.text.clear();
       t.font_key = font.key;
       if (spec.decoration) {  // 쪽 꾸밈 (#260)
@@ -149,8 +153,11 @@ class FakeDocument final : public engine::EditableDocument {
     onpdf::Rect rect;
     int pixel_width = 0, pixel_height = 0;
     std::string filter;
+    int turns = 0;  // 시계 방향 90° 횟수 (#331)
   };
   int fail_add_image = 0;
+  int fail_add_image_after = -1;  // n 번 성공한 뒤 한 번 실패 (#349 보상 시험), -1 = 끔
+  int fail_next_reattach = 0;  // 다음 n 번의 reattach_objects 가 실패 (취소 보상 테스트)
   [[nodiscard]] const std::vector<FakeImage>& images_on(int page) const {
     static const std::vector<FakeImage> kEmpty;
     const auto it = images_.find(page);
@@ -175,6 +182,11 @@ class FakeDocument final : public engine::EditableDocument {
       --fail_add_image;
       return make_error(ErrorCode::kInvalidState, "injected image failure");
     }
+    if (fail_add_image_after == 0) {
+      fail_add_image_after = -1;
+      return make_error(ErrorCode::kInvalidState, "injected image failure");
+    }
+    if (fail_add_image_after > 0) --fail_add_image_after;
     if (!(spec.rect.w > 0) || !(spec.rect.h > 0))
       return make_error(ErrorCode::kInvalidArgument, "rect");
     FakeImage image;
@@ -245,6 +257,56 @@ class FakeDocument final : public engine::EditableDocument {
     }
     return make_error(ErrorCode::kInvalidArgument, "image not found");
   }
+  // 이미지 회전·교체·순서 (#331). turns 는 FakeImage 에 센다, 순서는 목록의 앞·뒤
+  bool reorder_hides = false;  // reorder_object 가 hidden 을 돌려준다
+  [[nodiscard]] Result<void> rotate_object(int page, std::string_view id, int quarter_turns,
+                                           onpdf::Point delta) override {
+    for (auto& i : images_[page]) {
+      if (i.id != id) continue;
+      i.turns = ((i.turns + quarter_turns) % 4 + 4) % 4;
+      if (quarter_turns % 2 != 0)
+        i.rect = {i.rect.x + (i.rect.w - i.rect.h) / 2, i.rect.y + (i.rect.h - i.rect.w) / 2,
+                  i.rect.h, i.rect.w};
+      i.rect.x += delta.x;
+      i.rect.y += delta.y;
+      return {};
+    }
+    return make_error(ErrorCode::kInvalidArgument, "image not found");
+  }
+  [[nodiscard]] Result<engine::DocumentStateId> replace_image_object(
+      int page, std::string_view id, const engine::ImageSource& source) override {
+    for (auto& i : images_[page]) {
+      if (i.id != id) continue;
+      const engine::DocumentStateId before = next_state_++;
+      states_[before] = FakeState{texts_, lines_, images_, redactions_};
+      const auto* jpeg = std::get_if<engine::JpegBytes>(&source);
+      i.filter = jpeg != nullptr ? "DCTDecode" : "FlateDecode";
+      i.pixel_width = jpeg != nullptr ? jpeg->width : std::get<engine::ImagePixels>(source).width;
+      i.pixel_height =
+          jpeg != nullptr ? jpeg->height : std::get<engine::ImagePixels>(source).height;
+      return before;
+    }
+    return make_error(ErrorCode::kInvalidArgument, "image not found");
+  }
+  [[nodiscard]] Result<engine::ReorderResult> reorder_object(int page, std::string_view id,
+                                                             engine::ObjectOrder order) override {
+    auto& images = images_[page];
+    const auto it =
+        std::find_if(images.begin(), images.end(), [&](const FakeImage& i) { return i.id == id; });
+    if (it == images.end()) return make_error(ErrorCode::kInvalidArgument, "image not found");
+    const bool front = order == engine::ObjectOrder::kToFront;
+    if (it == (front ? images.end() - 1 : images.begin()))
+      return make_error(ErrorCode::kUnsupported, std::string(engine::kOrderUnchanged));
+    engine::ReorderResult result;
+    result.before = next_state_++;
+    result.hidden = !front && reorder_hides;
+    states_[result.before] = FakeState{texts_, lines_, images_, redactions_};
+    if (front)
+      std::rotate(it, it + 1, images.end());
+    else
+      std::rotate(images.begin(), it, it + 1);
+    return result;
+  }
   [[nodiscard]] Result<engine::DetachedId> detach_objects(
       int page, const std::vector<std::string>& ids) override {
     FakeDetached d;
@@ -279,6 +341,10 @@ class FakeDocument final : public engine::EditableDocument {
     return token;
   }
   [[nodiscard]] Result<void> reattach_objects(engine::DetachedId id) override {
+    if (fail_next_reattach > 0) {
+      --fail_next_reattach;
+      return make_error(ErrorCode::kInvalidState, "injected reattach failure");
+    }
     auto it = detached_.find(id);
     if (it == detached_.end()) return make_error(ErrorCode::kInvalidArgument, "unknown detached");
     auto& texts = texts_[it->second.page];
@@ -319,6 +385,8 @@ class FakeDocument final : public engine::EditableDocument {
       info.text = t.line.text;
       info.box_text = t.box_text;
       info.width = t.width;
+      info.align = t.align;
+      info.first_offset = t.first_offset;
       info.font_size = t.line.font_size;
       info.color = t.line.color;
       info.baseline_origin = t.line.origin;
@@ -736,6 +804,15 @@ class FakeDocument final : public engine::EditableDocument {
     return {};
   }
   void drop_snapshot(engine::SnapshotId id) noexcept override { snapshots_.erase(id); }
+  // 빈 쪽은 label −1 (#336)
+  [[nodiscard]] Result<void> insert_blank_pages(int at, engine::PageSize size, int count) override {
+    if (at < 0 || at > page_count()) return make_error(ErrorCode::kInvalidArgument, "at");
+    if (count < 1 || count > 100) return make_error(ErrorCode::kInvalidArgument, "count");
+    if (!(size.width >= 1 && size.width <= 14400 && size.height >= 1 && size.height <= 14400))
+      return make_error(ErrorCode::kInvalidArgument, "size");
+    pages_.insert(pages_.begin() + at, static_cast<std::size_t>(count), FakePage{size, 0, -1});
+    return {};
+  }
 
   [[nodiscard]] Result<std::vector<engine::AnnotationInfo>> annotations(int page) const override {
     if (!valid(page)) return make_error(ErrorCode::kPageNotFound, "page");
@@ -1185,7 +1262,7 @@ class FakeDocument final : public engine::EditableDocument {
       t.line.font_size = r->size.value_or(12.0);
       if (r->color) t.line.color = *r->color;
       t.box_text = r->utf8;
-      if (*covers) {
+      if (*covers && !r->force_fallback) {
         t.font_key = "original";
       } else {
         t.font_key = r->fallback ? r->fallback->font.key : "";
