@@ -6,6 +6,8 @@
 - Mach-O 파일(매직 바이트로 판별)은 `lipo -create` 로 합친다
 - 그 밖의 파일은 바이트가 같아야 하고, 심볼릭 링크는 대상이 같아야 한다
 - 한쪽에만 있는 항목이 있으면 실패한다 (조용히 한 아키텍처만 남기지 않는다)
+- 코드 서명 산출물(`_CodeSignature/`, `CodeResources`)은 버린다 — 아키텍처마다 다르고, 합친 번들은
+  어차피 다시 서명한다(lipo 결과의 옛 서명도 무효)
 표준 라이브러리 + lipo 만 쓴다.
 """
 
@@ -30,11 +32,17 @@ def is_macho(path: Path) -> bool:
         return f.read(4) in MACHO_MAGICS
 
 
+SIGNATURE_PARTS = {"_CodeSignature", "CodeResources"}
+
+
 def entries(root: Path) -> dict[str, Path]:
     out: dict[str, Path] = {}
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames[:] = [d for d in dirnames if d not in SIGNATURE_PARTS]
         base = Path(dirpath)
         for name in dirnames + filenames:
+            if name in SIGNATURE_PARTS:
+                continue
             p = base / name
             out[str(p.relative_to(root))] = p
     return out
