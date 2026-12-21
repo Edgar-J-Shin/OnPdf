@@ -1,0 +1,42 @@
+OnPdf — End-User License Agreement (Mac App Store)
+
+This agreement is between you (the "End-User") and the developer of OnPdf, {DEVELOPER_NAME} (the "Developer"). It applies to the copy of OnPdf you obtain from the Mac App Store (the "Licensed Application").
+
+1. OPEN SOURCE SOFTWARE
+OnPdf is open source software licensed under the Apache License, Version 2.0. Its complete source code is available at https://github.com/Edgar-J-Shin/OnPdf. The Licensed Application includes third-party components under their own licenses, including Qt (GNU Lesser General Public License v3), PDFium (BSD-style license), qpdf (Apache License 2.0), HarfBuzz (MIT-style license) and Noto Sans KR (SIL Open Font License 1.1). Their notices are in THIRD_PARTY_NOTICES.md in the source repository and inside the application bundle.
+Nothing in this agreement limits the rights the End-User has under those licenses. Where this agreement conflicts with the license of a component, that license governs that component. In particular, the End-User may obtain the source code, modify the Qt libraries or any other LGPL component, and rebuild and run the application with the modified libraries, following the build instructions in the source repository.
+
+2. ACKNOWLEDGEMENT
+This agreement is concluded between the End-User and the Developer only, and not with Apple Inc. ("Apple"). The Developer, not Apple, is solely responsible for the Licensed Application and its content.
+
+3. SCOPE OF LICENSE
+For the copy obtained from the Mac App Store, the Developer grants the End-User a non-transferable license to use the Licensed Application on any Mac products that the End-User owns or controls, as permitted by the Usage Rules in the Mac App Store Terms of Service. This section describes the Mac App Store copy only; it does not restrict the rights described in section 1.
+
+4. MAINTENANCE AND SUPPORT
+The Developer is solely responsible for any maintenance and support of the Licensed Application, as described in this agreement or as required by applicable law. Apple has no obligation to furnish any maintenance or support services for the Licensed Application.
+
+5. WARRANTY
+The Licensed Application is provided "as is", without warranty of any kind, to the extent permitted by applicable law (see also sections 7 and 8 of the Apache License 2.0). To the extent any warranty is not effectively disclaimed, the Developer is solely responsible for it. If the Licensed Application fails to conform to any applicable warranty, the End-User may notify Apple, and Apple will refund the purchase price (if any) of the Licensed Application. To the maximum extent permitted by applicable law, Apple has no other warranty obligation with respect to the Licensed Application, and any other claims, losses, liabilities, damages, costs or expenses attributable to any failure to conform to any warranty are the Developer's sole responsibility.
+
+6. PRODUCT CLAIMS
+The Developer, not Apple, is responsible for addressing any claims of the End-User or any third party relating to the Licensed Application or the End-User's possession and/or use of it, including (i) product liability claims; (ii) any claim that the Licensed Application fails to conform to any applicable legal or regulatory requirement; and (iii) claims arising under consumer protection, privacy or similar legislation. This agreement does not limit the Developer's liability to the End-User beyond what is permitted by applicable law.
+
+7. INTELLECTUAL PROPERTY RIGHTS
+In the event of any third-party claim that the Licensed Application or the End-User's possession and use of it infringes that third party's intellectual property rights, the Developer, not Apple, is solely responsible for the investigation, defense, settlement and discharge of any such claim.
+
+8. LEGAL COMPLIANCE
+The End-User represents and warrants that (i) the End-User is not located in a country that is subject to a U.S. Government embargo, or that has been designated by the U.S. Government as a "terrorist supporting" country; and (ii) the End-User is not listed on any U.S. Government list of prohibited or restricted parties.
+
+9. DEVELOPER NAME AND ADDRESS
+Questions, complaints or claims about the Licensed Application may be directed to:
+{DEVELOPER_NAME}
+{POSTAL_ADDRESS}
+Telephone: {PHONE}
+E-mail: {EMAIL}
+Issues: https://github.com/Edgar-J-Shin/OnPdf/issues
+
+10. THIRD-PARTY TERMS
+The End-User must comply with applicable third-party terms of agreement when using the Licensed Application.
+
+11. THIRD-PARTY BENEFICIARY
+The End-User and the Developer acknowledge and agree that Apple and Apple's subsidiaries are third-party beneficiaries of this agreement, and that, upon the End-User's acceptance of this agreement, Apple will have the right (and will be deemed to have accepted the right) to enforce this agreement against the End-User as a third-party beneficiary.

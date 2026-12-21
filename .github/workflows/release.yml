@@ -702,7 +702,9 @@ jobs:
           [[ -n "$ASC_KEY_ID" && -n "$ASC_ISSUER_ID" && -n "$ASC_KEY_P8" ]] || { echo "::error::App Store Connect API 키 비밀이 없다"; exit 1; }
           mkdir -p "$HOME/.appstoreconnect/private_keys"
           echo "$ASC_KEY_P8" > "$HOME/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8"
-          xcrun altool --upload-package "$PKG" --type macos --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
+          # altool 은 ~/.appstoreconnect/private_keys/AuthKey_<ID>.p8 을 찾는다. 올리기 전에 검증만 먼저
+          xcrun altool --validate-app "$PKG" -t macos --api-key "$ASC_KEY_ID" --api-issuer "$ASC_ISSUER_ID"
+          xcrun altool --upload-package "$PKG" -t macos --api-key "$ASC_KEY_ID" --api-issuer "$ASC_ISSUER_ID"
 
   publish:
     name: publish
