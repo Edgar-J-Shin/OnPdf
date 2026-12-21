@@ -4,8 +4,9 @@
     python3 packaging/windows/make_icon.py app/onpdf.ico [--icns app/onpdf.icns] [--png out-dir]
 
 디자인: 둥근 파란 사각형 위 흰 문서(접힌 모서리), 회색 글줄 3개 + 빨간 글줄 1개(줄 수정을 상징).
-1536px 로 그린 뒤 박스 평균으로 16~512 를 만들고(안티앨리어싱), ICO 에는 16~256 을 PNG 항목으로 담는다
-(Windows Vista+). --icns 는 macOS 번들 아이콘(PNG 항목 icp4~ic09 + 레티나 ic11~ic14, 16~512)을 쓴다.
+3072px 로 그린 뒤 박스 평균으로 16~1024 를 만들고(안티앨리어싱), ICO 에는 16~256 을 PNG 항목으로 담는다
+(Windows Vista+). --icns 는 macOS 번들 아이콘(PNG 항목 icp4~ic09 + 레티나 ic11~ic14·ic10, 16~1024 —
+App Store 검증은 512pt@2x 인 ic10(1024px)을 요구한다, #368)을 쓴다.
 --png 를 주면 크기별 PNG 도 쓴다.
 """
 
@@ -16,12 +17,12 @@ import sys
 import zlib
 from pathlib import Path
 
-BASE = 1536  # 모든 크기의 정수 배수
-SIZES = (16, 24, 32, 48, 64, 128, 256, 512)
+BASE = 3072  # 모든 크기의 정수 배수 (24 와 1024 의 최소공배수)
+SIZES = (16, 24, 32, 48, 64, 128, 256, 512, 1024)
 ICO_SIZES = (16, 24, 32, 48, 64, 128, 256)
 # macOS .icns: 타입 → 픽셀 크기 (PNG 항목, macOS 10.7+). ic11~ic14 는 @2x 변형이라 같은 PNG 를 쓴다
 ICNS_TYPES = ((b"icp4", 16), (b"icp5", 32), (b"icp6", 64), (b"ic07", 128), (b"ic08", 256), (b"ic09", 512),
-              (b"ic11", 32), (b"ic12", 64), (b"ic13", 256), (b"ic14", 512))
+              (b"ic11", 32), (b"ic12", 64), (b"ic13", 256), (b"ic14", 512), (b"ic10", 1024))
 
 BLUE = (30, 91, 184)
 WHITE = (255, 255, 255)
