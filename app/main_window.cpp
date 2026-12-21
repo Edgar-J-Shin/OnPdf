@@ -1,5 +1,7 @@
 #include "main_window.h"
 
+#include "onpdf/core/platform/file_access.h"
+
 #include "onpdf/core/engine/qpdf_tools.h"
 #include "onpdf/core/engine/render_process.h"
 #include "onpdf/core/engine/save.h"
@@ -130,6 +132,7 @@ namespace onpdf::app {
 MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, QWidget* parent)
     : QMainWindow(parent),
       settings_(std::make_unique<Settings>()),
+      file_access_(std::make_unique<FileAccessService>(*settings_)),
       dispatcher_(dispatcher),
       worker_(worker),
       session_(worker, dispatcher, this),
@@ -169,7 +172,7 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
     QTimer::singleShot(0, this, [this, paths] { on_new_document(paths); });
   });
   connect(start_page_, &StartPage::recent_requested, this,
-          [this](const QString& path) { open_file(path); });
+          [this](const QString& path) { open_remembered(path); });
   // 시작 화면 (#338): 드롭·폴더에서 보기·고정·목록에서 지우기·보기 방식
   start_page_->set_view_mode(settings_->start_view());
   connect(start_page_, &StartPage::pdf_dropped, this, &MainWindow::open_dropped_path);
@@ -937,11 +940,13 @@ void MainWindow::build_menus() {
                                            &MainWindow::open_report_folder);  // (#131)
   report_folder->setObjectName(QStringLiteral("open_report_folder"));
   QAction* about = help->addAction(tr("&About OnPdf"), this, [this] {
-    QMessageBox::about(this, tr("About OnPdf"),
-                       tr("OnPdf %1 — PDF viewer and editor based on PDFium\nApache License 2.0\n\n"
-                          "PDFium %2 · Qt %3")
-                           .arg(QApplication::applicationVersion(), pdfium_version(),
-                                QString::fromLatin1(qVersion())));
+    QString text = tr("OnPdf %1 — PDF viewer and editor based on PDFium\nApache License 2.0\n\n"
+                      "PDFium %2 · Qt %3")
+                       .arg(QApplication::applicationVersion(), pdfium_version(),
+                            QString::fromLatin1(qVersion()));
+    if (platform::distribution() == platform::Distribution::kAppStore)  // (#360)
+      text += QLatin1Char('\n') + tr("Mac App Store edition — updates come from the App Store");
+    QMessageBox::about(this, tr("About OnPdf"), text);
   });
   name_action(about, "about");
 }
@@ -985,6 +990,8 @@ void MainWindow::continue_open(const QString& path, const QString& password) {
   marker.last_action = QStringLiteral("open");
   marker.version = app_version();
   settings_->set_session_marker(marker);
+  // 권한이 있는 지금 북마크를 만든다 — 여는 중에 죽어도 다음 실행이 다시 열 수 있게 (#360)
+  file_access_->remember(marker.path);
   last_action_ = marker.last_action;
   crash::set_last_action("open");
   ensure_render_process();  // (#137)
@@ -1048,6 +1055,7 @@ void MainWindow::on_opened(const QString& path, int page_count) {
   view_->set_document(session_.handle(), dispatcher_);
   apply_start_zoom(start_zoom, last_kind, last_zoom);
   view_->setFocus();
+  document_access_ = std::move(pending_access_);  // (#360) 이전 문서의 접근 권한은 놓는다
   settings_->add_recent(path);
   remember_dir(DirKind::kOpen, path);
   settings_->set_session_stage(QStringLiteral("viewing"));  // (#131)
@@ -6297,6 +6305,7 @@ void MainWindow::on_password_required(const QString& path) {
 
 void MainWindow::on_open_failed(const QString& path, const QString& message) {
   settings_->clear_session_marker();  // (#131)
+  pending_access_.reset();            // (#360)
   print_unlock_.reset();
   if (!screenshot_path_.isEmpty()) {
     fail_screenshot(message);
@@ -6711,7 +6720,7 @@ void MainWindow::rebuild_recent_menu() {
     QAction* action = recent_menu_->addAction(QFileInfo(path).fileName());
     action->setToolTip(path);
     action->setData(path);
-    connect(action, &QAction::triggered, this, [this, path] { open_file(path); });
+    connect(action, &QAction::triggered, this, [this, path] { open_remembered(path); });
   }
   if (files.isEmpty()) {
     QAction* none = recent_menu_->addAction(tr("(none)"));
@@ -6805,7 +6814,8 @@ bool MainWindow::maybe_show_crash_notice(const QString& cli_file) {
              tr("OnPdf %1 · PDFium %2 · Qt %3")
                  .arg(app_version(), pdfium_version(), QString::fromLatin1(qVersion()));
 
-  const bool can_reopen = !marker.path.isEmpty() && QFileInfo::exists(marker.path);
+  const bool can_reopen = !marker.path.isEmpty() && (QFileInfo::exists(marker.path) ||
+                                                     settings_->has_bookmark(marker.path));
   bool open_again = false;
   bool dont_show = false;
   for (;;) {  // ActionRole 버튼은 상자를 닫으므로 폴더·URL 을 연 뒤 다시 띄운다
@@ -6852,7 +6862,7 @@ bool MainWindow::maybe_show_crash_notice(const QString& cli_file) {
   if (dont_show) settings_->set_crash_notice(false);
   if (open_again) {
     const QString path = marker.path;
-    QTimer::singleShot(0, this, [this, path] { open_file(path); });
+    QTimer::singleShot(0, this, [this, path] { open_remembered(path); });
   }
   return !same_as_cli;  // 같은 파일: "다시 열기" 면 이미 예약했고, "열지 않기" 면 열지 않는다
 }
@@ -7111,8 +7121,38 @@ void MainWindow::refresh_start_page() {
   start_page_->set_documents(std::move(docs));
 }
 
+void MainWindow::open_remembered(const QString& path) {
+  BookmarkProvider::Failure failure = BookmarkProvider::Failure::kMissing;
+  auto reopened = file_access_->reopen(path, &failure);
+  if (reopened) {
+    pending_access_ = std::move(reopened->lease);
+    rebuild_recent_menu();  // 옮긴 파일이면 경로가 바뀌었다
+    open_file(reopened->path);
+    return;
+  }
+  QMessageBox box(QMessageBox::Information, tr("Cannot Open the File"),
+                  failure == BookmarkProvider::Failure::kDenied
+                      ? tr("OnPdf no longer has permission to open '%1'.")
+                            .arg(QFileInfo(path).fileName())
+                      : tr("'%1' could not be found. It may have been moved, renamed or deleted.")
+                            .arg(QFileInfo(path).fileName()),
+                  QMessageBox::NoButton, this);
+  box.setObjectName(QStringLiteral("remembered_unavailable"));
+  box.setInformativeText(tr("Open it again with File > Open."));
+  QPushButton* remove = box.addButton(tr("Remove from List"), QMessageBox::DestructiveRole);
+  remove->setObjectName(QStringLiteral("remembered_remove"));
+  QPushButton* close = box.addButton(QMessageBox::Close);
+  box.setDefaultButton(close);
+  box.exec();
+  if (box.clickedButton() == remove) {
+    settings_->remove_recent(path);
+    rebuild_recent_menu();
+  }
+}
+
 void MainWindow::record_recent(const QString& path, bool locked) {
   if (!session_.has_document() || path.isEmpty()) return;
+  file_access_->remember(path);  // 다른 이름으로 저장한 새 파일도 (#360)
   const engine::DocumentInfo& info = session_.handle().info();
   settings_->set_recent_info(path, info.page_count, locked);
   // 열기 암호가 있는 문서는 첫 쪽 그림을 디스크에 남기지 않는다

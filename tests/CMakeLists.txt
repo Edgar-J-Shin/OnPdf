@@ -75,6 +75,7 @@ onpdf_add_test(onpdf_unit_tests
   unit/outline_edit_test.cpp
   unit/page_decorations_test.cpp
   unit/fs_sync_test.cpp
+  unit/file_access_test.cpp
 )
 target_compile_definitions(onpdf_unit_tests PRIVATE ONPDF_TEST_GLOBAL_PDFIUM=1)
 target_link_libraries(onpdf_unit_tests PRIVATE onpdf::edit)
@@ -171,6 +172,7 @@ if(ONPDF_BUILD_APP)
     app/inline_editor_test.cpp
   app/page_tab_test.cpp
   app/recent_documents_test.cpp
+    app/file_access_test.cpp
     app/form_tool_test.cpp
     app/stall_test.cpp
     app/settings_test.cpp
@@ -288,4 +290,19 @@ if(ONPDF_BUILD_SPIKES)
     onpdf_set_warnings(onpdf_spike_inplace_editor)
     onpdf_set_runtime_rpath(onpdf_spike_inplace_editor)
   endif()
+endif()
+
+# 샌드박스 통합 점검 (#360): 샌드박스 권한으로 서명해 tests/sandbox/run_sandbox_check.sh 로 돌린다
+# (ctest 미등록 — 서명·Launch Services 가 필요하다). CI 는 release.yml 의 macos-appstore 잡
+option(ONPDF_BUILD_SANDBOX_CHECK "Build the macOS App Sandbox integration check (#360)" OFF)
+if(APPLE AND ONPDF_BUILD_SANDBOX_CHECK)
+  enable_language(OBJCXX)
+  add_executable(onpdf_sandbox_check MACOSX_BUNDLE sandbox/sandbox_check.mm)
+  set_target_properties(onpdf_sandbox_check PROPERTIES
+    MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/sandbox/Info.plist.in"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "io.github.edgar-j-shin.onpdf.sandbox-check"
+    MACOSX_BUNDLE_BUNDLE_NAME "OnPdfSandboxCheck")
+  set_source_files_properties(sandbox/sandbox_check.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  target_link_libraries(onpdf_sandbox_check PRIVATE onpdf::core "-framework Cocoa")
+  onpdf_set_runtime_rpath(onpdf_sandbox_check)
 endif()

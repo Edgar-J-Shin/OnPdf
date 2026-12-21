@@ -11,6 +11,7 @@ namespace onpdf::platform {
 struct FontDir {
   std::filesystem::path path;
   bool recursive = false;  // Linux 글꼴 폴더는 하위 폴더에 나뉘어 있다
+  bool file = false;  // path 가 폴더가 아니라 글꼴 파일 하나다 (macOS 샌드박스의 사용자 글꼴, #360)
 };
 
 [[nodiscard]] std::vector<FontDir> system_font_dirs();

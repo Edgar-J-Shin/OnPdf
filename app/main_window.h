@@ -1,5 +1,6 @@
 #pragma once
 
+#include "file_access_service.h"
 #include "onpdf/core/engine/document_security.h"
 #include "onpdf/core/engine/form_appearance.h"
 #include "onpdf/core/engine/pdfium_worker.h"
@@ -752,6 +753,8 @@ class MainWindow : public QMainWindow {
   void refresh_start_page();
   // 열기·저장 성공: 쪽 수·암호 여부 기록 + 첫 쪽 썸네일 (암호 문서는 남기지 않는다)
   void record_recent(const QString& path, bool locked);
+  // 최근 문서·고정·충돌 다시 열기 (#360): 북마크로 접근을 얻어 연다. 못 열면 안내
+  void open_remembered(const QString& path);
   void open_dropped_path(
       const QString& path);  // 다음 이벤트 턴에 연다 (#27)        // 파일 > 최근 파일 (aboutToShow)
   void sync_text_size_combo();       // text_size_ 를 콤보에 비춘다
@@ -770,6 +773,11 @@ class MainWindow : public QMainWindow {
   void fail_screenshot(const QString& reason);    // --screenshot 모드에서 실패 시 종료
 
   std::unique_ptr<Settings> settings_;  // 가장 먼저 — 다른 멤버 초기값이 읽는다 (#129)
+  // 기억한 파일 다시 열기 (#360 샌드박스 북마크). 접근 권한(lease)은 session_ 보다 먼저 선언해
+  // 문서가 닫힌 뒤에 놓는다
+  std::unique_ptr<FileAccessService> file_access_;
+  std::shared_ptr<void> document_access_;  // 열린 문서의 접근 권한 (저장·백업이 같은 파일에 쓴다)
+  std::shared_ptr<void> pending_access_;   // 여는 중인 문서의 접근 권한 (성공하면 위로 옮긴다)
   UiDispatcher& dispatcher_;
   engine::PdfiumWorker& worker_;  // 멈춤 감시용 (#121). main.cpp 의 스택 객체 — 창보다 오래 산다
   DocumentSession session_;

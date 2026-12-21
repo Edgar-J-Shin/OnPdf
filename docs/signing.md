@@ -48,7 +48,42 @@ gh secret set APPLE_APP_PASSWORD    # 앱 암호 (xxxx-xxxx-xxxx-xxxx)
 ### 운영
 - 인증서 만료(5년)·앱 암호 폐기·Apple ID 비밀번호 변경 때 비밀 값을 갱신한다. 리허설(publish 끔)로 먼저 확인한다.
 - 워크플로우는 러너마다 임시 키체인을 만들고 끝나면 러너가 버려지므로 개인 키가 남지 않는다. .p12 는 저장소에 넣지 않는다.
-- Developer ID Installer 인증서는 필요 없다(pkg 를 만들지 않는다).
+- Developer ID Installer 인증서는 필요 없다(DMG 경로는 pkg 를 만들지 않는다 — App Store pkg 는 아래 Mac Installer Distribution).
+
+## Mac App Store (#360)
+
+DMG(Developer ID) 와 **별도의** 배포 경로다. `release.yml` 의 `macos-appstore` 잡이 두 `macos` 잡의 서명 전 번들(아티팩트 `bundle-macos-<arch>`, 1일 보관)을 받아 만든다. **`publish` 는 이 잡을 기다리지 않는다** — App Store 빌드가 실패해도 GitHub Release 는 나간다.
+
+1. `packaging/macos_universal.py` 로 arm64·x64 번들을 universal 하나로 합친다(Mach-O 는 `lipo -create`, 그 밖 파일은 같아야 하고 한쪽에만 있으면 실패).
+2. Info.plist: `OnPdfAppGroup = <Team ID>.op`(렌더 자식 공유 메모리 이름의 접두 — 샌드박스는 앱 그룹 접두 31자 안 이름만 허용), `OnPdfDistribution = appstore`(정보 창·충돌 보고 표시), `ITSAppUsesNonExemptEncryption`(수동 실행 입력 `appstore_encryption_exempt`, 기본 면제 = NO — **문서 암호화(qpdf AES-256)의 수출 신고 답은 사용자가 정한다**), `CFBundleVersion = <run 번호>`(정수 세 개까지 — 버전 네 자리는 거절된다). `Resources/container-migration.plist` 가 DMG 판의 설정(`~/Library/Preferences/…plist`)과 `Application Support/OnPdf`(백업·최근 썸네일)를 첫 실행 때 컨테이너로 옮긴다.
+3. **샌드박스 self-test**: ad-hoc 사본에 `packaging/macos/onpdf-sandbox-check.entitlements`(App Store 와 같은 권한)를 걸고, 첫 실행으로 컨테이너를 만든 뒤 컨테이너 안 한글 경로에서 `--self-test`(arm64 + Rosetta x64). 명령줄 경로는 샌드박스 권한이 없어서 컨테이너 안에 둔다.
+4. 비밀 값이 전부 있으면 `packaging/macos_mas_sign.sh` 가 프로비저닝 프로파일을 넣고 안쪽부터(dylib → framework → 앱) Apple Distribution 으로 서명(`packaging/macos/onpdf-mas.entitlements`, 하드닝 런타임), `productbuild --sign "3rd Party Mac Developer Installer…"` 로 pkg 를 만들어 아티팩트 `appstore-pkg`(30일)로 올린다. 하나도 없으면 3 까지만, 일부만 있으면 실패.
+5. **업로드는 기본 꺼짐**: 수동 실행(`workflow_dispatch`)에서 태그 ref + `appstore_upload` 를 켰을 때만 `xcrun altool --validate-app` → `--upload-package`(`-t macos --api-key --api-issuer`, App Store Connect API 키). **Qt LGPL 과 App Store 약관 판단을 사용자가 내리기 전에는 켜지 않는다** — Qt 는 동적 링크로 들어가 있지만 App Store 배포 조건(사용자가 Qt 를 바꿔 끼울 수 있어야 함)과의 관계는 사용자가 판단할 문제다.
+
+### 준비 (사용자)
+1. App Store Connect → 앱 → `+` 새 앱(macOS, 번들 ID `io.github.edgar-j-shin.onpdf`, SKU 임의). developer.apple.com → Identifiers 에서 같은 App ID 를 만들고 **App Groups** 능력을 켜 그룹 `<Team ID>.op` 를 등록한다(macOS 앱 그룹은 Team ID 접두라 포털 등록 없이도 서명되지만 프로파일에 넣어 두면 안전).
+2. 인증서: *Apple Distribution*(앱 서명)과 *Mac Installer Distribution*(pkg 서명) — Developer ID 와 같은 CSR 절차. 둘을 같은 암호로 각각 .p12 내보내기.
+3. 프로비저닝 프로파일: Profiles → `+` → *Mac App Store Connect* → 위 App ID·Apple Distribution 인증서 → `.provisionprofile` 내려받기.
+4. 업로드용 API 키(업로드를 켤 때만): App Store Connect → 사용자 및 액세스 → 통합 → App Store Connect API → 키 생성(역할 App Manager) → `AuthKey_<ID>.p8`, Issuer ID.
+
+### 사용권 계약 (EULA)
+표준 EULA 대신 자체 EULA 를 App Store Connect(앱 정보 › 사용권 계약, 또는 API `endUserLicenseAgreements`)에 모든 국가·지역으로 등록한다(2026-12-21). 원문 템플릿은 `packaging/macos/appstore-eula.txt` — Apple 최소 조항 10개([Mac minterms](https://www.apple.com/legal/macapps/minterms/)) + 1조 오픈소스 우선 조항(포함된 Qt 등 LGPL 구성 요소의 권리를 제한하지 않고, 충돌하면 그 라이선스가 우선, 소스로 Qt 를 바꿔 다시 빌드 가능). 연락처(`{…}`)는 저장소에 두지 않고 등록본에만 채운다. 구성 요소·라이선스가 바뀌면(`THIRD_PARTY_NOTICES.md`) 템플릿과 등록본을 함께 고친다.
+
+### 비밀 값 등록
+```bash
+gh secret set MAS_APP_CERT_P12 < <(base64 -i AppleDistribution.p12)
+gh secret set MAS_INSTALLER_CERT_P12 < <(base64 -i MacInstallerDistribution.p12)
+gh secret set MAS_CERT_PASSWORD        # 두 .p12 의 같은 암호
+gh secret set MAS_PROVISION_PROFILE < <(base64 -i OnPdf_Mac_App_Store.provisionprofile)
+# APPLE_TEAM_ID 는 DMG 공증과 공유한다
+# 업로드를 켤 때만:
+gh secret set ASC_KEY_ID; gh secret set ASC_ISSUER_ID; gh secret set ASC_KEY_P8 < AuthKey_XXXX.p8
+```
+
+### 검증
+1. Actions → Release → Run workflow(ref `develop`, publish·appstore_upload 끔) → `macos-appstore` 로그에 universal 아키텍처 확인, 샌드박스 self-test 4회 `self-test ok`, `pkgutil --check-signature` 의 *3rd Party Mac Developer Installer* 또는 *Mac Installer Distribution*.
+2. 아티팩트 pkg 로 로컬 확인: `pkgutil --expand` 뒤 앱을 `codesign -d --entitlements - <앱>` 으로 권한(app-sandbox·user-selected.read-write·bookmarks.app-scope·application-groups·print) 확인. 설치 시험은 App Store 판은 TestFlight 로 한다(pkg 를 직접 설치하면 영수증이 없어 App Store 판으로 돌지 않는다).
+3. 샌드박스 동작 점검을 로컬에서: `cmake --preset dev-app -DONPDF_BUILD_SANDBOX_CHECK=ON && cmake --build --preset dev-app --target onpdf_sandbox_check && tests/sandbox/run_sandbox_check.sh build/dev-app/bin/onpdf_sandbox_check.app "/tmp/sandbox check" - <Team ID>.op` — 같은 폴더 아닌 임시 위치로 제자리 저장, 북마크 재열기, 렌더 자식 공유 메모리, 사용자 글꼴을 본다(CI macOS 잡도 매 PR 에 돈다).
 
 ## Windows — 코드 서명
 

@@ -13,6 +13,8 @@ name: Release
 #            점검용 = WINDOWS_CERT_PFX(base64), WINDOWS_CERT_PASSWORD (자체 서명으로 파이프라인만 확인 — 공개 신뢰 인증서는
 #            2023-06 부터 HSM 보관이라 .pfx 로 내보낼 수 없다). 두 제공자를 동시에 설정하면 실패
 #   macOS    MACOS_CERT_P12(base64), MACOS_CERT_PASSWORD, APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD
+#   App Store(#360) MAS_APP_CERT_P12, MAS_INSTALLER_CERT_P12(base64), MAS_CERT_PASSWORD, MAS_PROVISION_PROFILE(base64)
+#            + APPLE_TEAM_ID. 업로드는 ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8 (수동 실행 입력 appstore_upload)
 # 한 플랫폼의 비밀이 전부 없으면 서명 없이(macOS 는 ad-hoc — arm64 는 서명 없는 바이너리를 실행하지 못한다),
 # 일부만 있으면 실패한다(조용히 서명 없는 배포물을 내지 않는다).
 
@@ -40,6 +42,14 @@ on:
         description: 태그면 GitHub Release 에 올린다
         type: boolean
         default: false
+      appstore_upload:
+        description: 태그면 App Store pkg 를 App Store Connect 에 올린다 (Qt LGPL 판단 전에는 켜지 않는다 — docs/signing.md)
+        type: boolean
+        default: false
+      appstore_encryption_exempt:
+        description: ITSAppUsesNonExemptEncryption 을 NO 로 (문서 암호화 수출 신고 면제 — 사용자 결정)
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -495,6 +505,15 @@ jobs:
           plist=$(plutil -extract LSMinimumSystemVersion raw "$APP/Contents/Info.plist")
           [[ "$plist" == "$MACOS_MIN" ]] || { echo "::error::LSMinimumSystemVersion is $plist"; exit 1; }
           du -sh "$APP"
+      # App Store 잡(#360)이 두 아키텍처를 universal 로 합친다 — 서명 전 번들을 넘긴다
+      - name: Keep the unsigned bundle for the App Store build
+        run: ditto -c -k --keepParent "$APP" "OnPdf-unsigned-${{ matrix.arch }}.app.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundle-macos-${{ matrix.arch }}
+          path: OnPdf-unsigned-${{ matrix.arch }}.app.zip
+          retention-days: 1
+          if-no-files-found: error
       - name: Sign (optional) and self-test
         env:
           CERT: ${{ secrets.MACOS_CERT_P12 }}
@@ -571,6 +590,122 @@ jobs:
           path: OnPdf-*-macos-${{ matrix.arch }}.dmg
           if-no-files-found: error
 
+  # Mac App Store (#360, docs/signing.md "Mac App Store"): 두 아키텍처 번들 → universal → 샌드박스 self-test
+  # (ad-hoc 사본) → Apple Distribution 서명 + 프로파일 → productbuild pkg. 비밀이 하나도 없으면 self-test 까지만,
+  # 일부만 있으면 실패. 업로드는 수동 실행 입력 appstore_upload 로만 — Qt LGPL 판단 전에는 켜지 않는다.
+  # publish 는 이 잡을 기다리지 않는다 (DMG·Windows 배포가 App Store 빌드에 막히지 않게)
+  macos-appstore:
+    name: macos-appstore
+    needs: [version, macos]
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BUILD_REF }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bundle-macos-*
+          path: bundles
+          merge-multiple: true
+      - name: Merge into a universal bundle
+        run: |
+          for a in arm64 x64; do mkdir -p "bundles/$a" && ditto -x -k "bundles/OnPdf-unsigned-$a.app.zip" "bundles/$a"; done
+          python3 packaging/macos_universal.py bundles/arm64/OnPdf.app bundles/x64/OnPdf.app "$RUNNER_TEMP/OnPdf.app"
+          APP="$RUNNER_TEMP/OnPdf.app"
+          echo "APP=$APP" >> "$GITHUB_ENV"
+          for f in MacOS/onpdf_app Frameworks/libpdfium.dylib Frameworks/QtCore.framework/QtCore; do
+            a=$(lipo -archs "$APP/Contents/$f")
+            [[ "$a" == "x86_64 arm64" || "$a" == "arm64 x86_64" ]] || { echo "::error::$f archs: $a"; exit 1; }
+          done
+      - name: App Store Info.plist and container migration
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # 푸시(태그) 실행은 입력이 없으므로 기본(면제). `inputs.x || 'true'` 는 false 를 덮어쓴다
+          ENCRYPTION_EXEMPT: ${{ github.event_name != 'workflow_dispatch' || inputs.appstore_encryption_exempt }}
+        run: |
+          team="${APPLE_TEAM_ID:-0000000000}"
+          echo "TEAM=$team" >> "$GITHUB_ENV"
+          plist="$APP/Contents/Info.plist"
+          plutil -replace OnPdfAppGroup -string "$team.op" "$plist"
+          plutil -replace OnPdfDistribution -string appstore "$plist"
+          # 문서 암호화(qpdf AES-256)의 수출 신고 답 — 사용자 결정 (docs/signing.md)
+          plutil -replace ITSAppUsesNonExemptEncryption -bool "$([[ "$ENCRYPTION_EXEMPT" == "true" ]] && echo NO || echo YES)" "$plist"
+          # App Store 는 업로드마다 빌드 번호가 커야 하고 정수 세 개까지다 ("0.20.0.12" 는 거절) — 실행 번호 하나
+          plutil -replace CFBundleVersion -string "${{ github.run_number }}" "$plist"
+          cp packaging/macos/container-migration.plist "$APP/Contents/Resources/"
+      - name: Sandboxed self-test (ad-hoc copy, both architectures)
+        run: |
+          copy="$RUNNER_TEMP/selftest/OnPdf.app"; mkdir -p "$(dirname "$copy")"; cp -R "$APP" "$copy"
+          sed "s/@APP_GROUP@/$TEAM.op/" packaging/macos/onpdf-sandbox-check.entitlements > "$RUNNER_TEMP/sandbox.entitlements"
+          codesign --force --deep -s - "$copy"
+          codesign --force -s - --entitlements "$RUNNER_TEMP/sandbox.entitlements" "$copy"
+          exe="$copy/Contents/MacOS/onpdf_app"
+          # 명령줄 경로에는 샌드박스 권한이 없다 — 컨테이너 안에 문서를 둔다 (첫 실행이 컨테이너를 만든다)
+          "$exe" --self-test >/dev/null 2>&1 || true
+          data="$HOME/Library/Containers/io.github.edgar-j-shin.onpdf/Data"
+          [[ -d "$data" ]] || { echo "::error::no sandbox container at $data"; exit 1; }
+          mkdir -p "$data/tmp/한글 경로"
+          cp testdata/simple.pdf "testdata/한글 파일명.pdf" "$data/tmp/한글 경로/"
+          if ! arch -x86_64 /usr/bin/true 2>/dev/null; then sudo softwareupdate --install-rosetta --agree-to-license; fi
+          for run in "" "arch -x86_64"; do
+            for f in simple.pdf "한글 파일명.pdf"; do
+              $run "$exe" --self-test "$data/tmp/한글 경로/$f"
+            done
+          done
+      - name: Sign and build the pkg
+        env:
+          APP_CERT: ${{ secrets.MAS_APP_CERT_P12 }}
+          INSTALLER_CERT: ${{ secrets.MAS_INSTALLER_CERT_P12 }}
+          CERT_PASSWORD: ${{ secrets.MAS_CERT_PASSWORD }}
+          PROFILE: ${{ secrets.MAS_PROVISION_PROFILE }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          present=0; for v in "$APP_CERT" "$INSTALLER_CERT" "$CERT_PASSWORD" "$PROFILE" "$APPLE_TEAM_ID"; do [[ -n "$v" ]] && present=$((present+1)); done
+          if [[ $present -eq 0 ]]; then
+            echo "::warning::Mac App Store 비밀이 없어 서명·pkg 를 건너뛴다 (universal·샌드박스 self-test 까지만)"
+            exit 0
+          elif [[ $present -ne 5 ]]; then
+            echo "::error::Mac App Store 비밀이 일부만 있다"; exit 1
+          fi
+          keychain="$RUNNER_TEMP/mas.keychain"
+          security create-keychain -p temp "$keychain"
+          security set-keychain-settings "$keychain"
+          security unlock-keychain -p temp "$keychain"
+          echo "$APP_CERT" | base64 --decode > "$RUNNER_TEMP/app.p12"
+          echo "$INSTALLER_CERT" | base64 --decode > "$RUNNER_TEMP/installer.p12"
+          security import "$RUNNER_TEMP/app.p12" -k "$keychain" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security import "$RUNNER_TEMP/installer.p12" -k "$keychain" -P "$CERT_PASSWORD" -T /usr/bin/productbuild
+          security set-key-partition-list -S apple-tool:,apple: -s -k temp "$keychain"
+          security list-keychains -d user -s "$keychain"
+          app_id=$(security find-identity -v -p codesigning "$keychain" | awk -F'"' '/Apple Distribution|3rd Party Mac Developer Application/{print $2; exit}')
+          installer_id=$(security find-identity -v "$keychain" | awk -F'"' '/Mac Installer Distribution|3rd Party Mac Developer Installer/{print $2; exit}')
+          [[ -n "$app_id" && -n "$installer_id" ]] || { echo "::error::signing identities not found"; exit 1; }
+          echo "$PROFILE" | base64 --decode > "$RUNNER_TEMP/onpdf.provisionprofile"
+          packaging/macos_mas_sign.sh "$APP" "$app_id" "$installer_id" "$APPLE_TEAM_ID" "$RUNNER_TEMP/onpdf.provisionprofile" "OnPdf-$VERSION-appstore.pkg"
+          echo "PKG=OnPdf-$VERSION-appstore.pkg" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        if: env.PKG != ''
+        with:
+          name: appstore-pkg
+          path: ${{ env.PKG }}
+          retention-days: 30
+      # 업로드 (#360 R7): 수동 실행에서 appstore_upload 를 켰고 태그일 때만. Qt LGPL 판단 전에는 켜지 않는다
+      - name: Upload to App Store Connect
+        if: env.PKG != '' && inputs.appstore_upload && needs.version.outputs.is_tag == 'true'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          [[ -n "$ASC_KEY_ID" && -n "$ASC_ISSUER_ID" && -n "$ASC_KEY_P8" ]] || { echo "::error::App Store Connect API 키 비밀이 없다"; exit 1; }
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          echo "$ASC_KEY_P8" > "$HOME/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8"
+          # altool 은 ~/.appstoreconnect/private_keys/AuthKey_<ID>.p8 을 찾는다. 올리기 전에 검증만 먼저
+          xcrun altool --validate-app "$PKG" -t macos --api-key "$ASC_KEY_ID" --api-issuer "$ASC_ISSUER_ID"
+          xcrun altool --upload-package "$PKG" -t macos --api-key "$ASC_KEY_ID" --api-issuer "$ASC_ISSUER_ID"
+
   publish:
     name: publish
     needs: [version, windows-x64, macos]
@@ -591,6 +726,8 @@ jobs:
           merge-multiple: true
       - name: Release notes and checksums
         run: |
+          # App Store 잡의 중간물(서명 전 번들·pkg)은 Release 에 올리지 않는다 (#360)
+          rm -f dist/OnPdf-unsigned-*.app.zip dist/*.pkg
           python3 scripts/changelog_section.py "$VERSION" > notes.md
           (cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
       - name: Create or update the release
