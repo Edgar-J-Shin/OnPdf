@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-21
+
+Mac App Store 판. App Sandbox 안에서 저장·최근 문서 다시 열기·렌더 자식·사용자 글꼴이 동작하고, 릴리스가 universal 번들을 샌드박스에서 점검한 뒤 App Store 용 서명 pkg 를 만든다(업로드는 수동 실행으로만). DMG·Windows 판의 동작은 그대로다.
+
 ### 추가
 - **Mac App Store 판 빌드**(#360, 스파이크 #359): App Sandbox 에서 돌도록 — 저장 임시 파일을 같은 폴더 대신 같은 볼륨의 시스템 교체 폴더에 만들고(샌드박스 앱은 고른 파일 옆에 새 파일을 만들 수 없다, DMG·Windows 판은 그대로 같은 폴더), 최근 문서·고정·충돌 뒤 다시 열기는 보안 범위 북마크로 연다(파일을 옮기거나 이름을 바꿔도 따라가고, 찾을 수 없으면 [목록에서 지우기] 안내). 렌더 자식 공유 메모리는 앱 그룹 접두 이름, 사용자 글꼴은 CoreText 로 찾는다. 릴리스 워크플로우의 `macos-appstore` 잡이 universal 번들 → 샌드박스 self-test → (인증서가 있으면) Apple Distribution 서명 pkg 를 만든다. **App Store 업로드는 기본 꺼짐** — Qt LGPL·약관 판단 뒤 켠다. 정보 창·충돌 보고에 배포 경로(App Store/직접) 표시, "Finder 에서 보기" 는 NSWorkspace 로
 
