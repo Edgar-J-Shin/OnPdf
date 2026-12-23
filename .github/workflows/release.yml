@@ -594,8 +594,11 @@ jobs:
   # (ad-hoc 사본) → Apple Distribution 서명 + 프로파일 → productbuild pkg. 비밀이 하나도 없으면 self-test 까지만,
   # 일부만 있으면 실패. 업로드는 수동 실행 입력 appstore_upload 로만 — Qt LGPL 판단 전에는 켜지 않는다.
   # publish 는 이 잡을 기다리지 않는다 (DMG·Windows 배포가 App Store 빌드에 막히지 않게)
+  # PR 에서는 건너뛴다(#372): 업로드는 태그에서만 돌고, macOS 러너 배정 실패로 PR 체크만 붉어졌다.
+  # 샌드박스 동작은 ci.yml 의 sandbox check 가 PR 마다 본다. 점검은 수동 실행으로
   macos-appstore:
     name: macos-appstore
+    if: github.event_name != 'pull_request'
     needs: [version, macos]
     runs-on: macos-latest
     env:
