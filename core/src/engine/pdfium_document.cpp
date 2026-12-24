@@ -78,8 +78,21 @@ Result<std::vector<std::uint8_t>> read_file(const std::filesystem::path& path) {
   if (!in) {
     return make_error(ErrorCode::kIoError, "cannot open: " + path_to_utf8(path));
   }
-  std::vector<std::uint8_t> data((std::istreambuf_iterator<char>(in)),
-                                 std::istreambuf_iterator<char>());
+  // 블록 단위로 읽는다 (#377). 크기는 버퍼를 미리 잡는 데만 쓰고 끝은 실제로 읽은 만큼으로 정한다 —
+  // 읽는 동안 파일이 늘거나 줄어도 된다
+  constexpr std::size_t kBlock = std::size_t{1} << 20;
+  const std::uintmax_t size = std::filesystem::file_size(path, ec);
+  std::vector<std::uint8_t> data;
+  if (!ec) data.reserve(static_cast<std::size_t>(size) + 1);
+  std::size_t used = 0;
+  while (in) {
+    const std::size_t room = data.capacity() - used;
+    const std::size_t want = room > 0 ? std::min(room, kBlock) : kBlock;
+    data.resize(used + want);
+    in.read(reinterpret_cast<char*>(data.data() + used), static_cast<std::streamsize>(want));
+    used += static_cast<std::size_t>(in.gcount());
+  }
+  data.resize(used);
   if (in.bad()) {
     return make_error(ErrorCode::kIoError, "read failed: " + path_to_utf8(path));
   }
@@ -140,6 +153,7 @@ PdfiumDocument::PdfiumDocument(PdfiumDocument&&) noexcept = default;
 
 PdfiumDocument& PdfiumDocument::operator=(PdfiumDocument&& other) noexcept {
   if (this == &other) return *this;
+  render_pages_.clear();
   // 정리 순서: 폼 환경 → 문서에 딸린 객체 → 문서 → 바이트 (문서가 data_ 를 참조한다)
   form_.reset();
   detached_.clear();
@@ -180,6 +194,8 @@ PdfiumDocument& PdfiumDocument::operator=(PdfiumDocument&& other) noexcept {
   outline_scanned_ = other.outline_scanned_;
   page_ids_ = std::move(other.page_ids_);
   next_page_id_ = other.next_page_id_;
+  render_pages_ = std::move(other.render_pages_);
+  render_page_capacity_ = other.render_page_capacity_;
   return *this;
 }
 
@@ -2526,6 +2542,46 @@ Result<ScopedPage> PdfiumDocument::load_page(int page_index) const {
   return page;
 }
 
+namespace {
+constexpr std::int64_t kMaxRenderPageObjects = 600'000;  // 보관한 쪽의 객체 수 합 (#375)
+}
+
+void PdfiumDocument::set_render_page_cache(int capacity) {
+  PdfiumLibrary::assert_current_thread();
+  render_page_capacity_ = static_cast<std::size_t>(std::max(0, capacity));
+  if (render_pages_.size() > render_page_capacity_) render_pages_.resize(render_page_capacity_);
+}
+
+Result<FPDF_PAGE> PdfiumDocument::page_for_render(int page_index, ScopedPage& owned) const {
+  const auto it = std::find_if(render_pages_.begin(), render_pages_.end(),
+                               [&](const RenderPage& p) { return p.index == page_index; });
+  if (it != render_pages_.end()) {
+    std::rotate(render_pages_.begin(), it, it + 1);  // 방금 쓴 쪽을 맨 앞으로
+    return render_pages_.front().page.get();
+  }
+  auto page = load_page(page_index);
+  if (!page) return std::unexpected(page.error());
+  if (render_page_capacity_ == 0) {
+    owned = std::move(*page);
+    return owned.get();
+  }
+  if (render_pages_.size() >= render_page_capacity_)
+    render_pages_.resize(render_page_capacity_ - 1);  // 가장 오래 안 쓴 쪽을 닫는다
+  const int objects = std::max(0, FPDFPage_CountObjects(page->get()));
+  render_pages_.insert(render_pages_.begin(), RenderPage{page_index, objects, std::move(*page)});
+  // 해석한 쪽은 객체 수만큼 메모리를 쓴다 (6만 개에 약 15MB). 무거운 쪽이 이어지면 덜 보관한다 —
+  // 방금 연 쪽은 늘 남긴다
+  std::int64_t total = 0;
+  for (std::size_t i = 0; i < render_pages_.size(); ++i) {
+    total += render_pages_[i].objects;
+    if (i > 0 && total > kMaxRenderPageObjects) {
+      render_pages_.resize(i);
+      break;
+    }
+  }
+  return render_pages_.front().page.get();
+}
+
 Result<PageSize> PdfiumDocument::page_size(int page_index) const {
   PdfiumLibrary::assert_current_thread();
   FS_SIZEF size{};
@@ -2564,13 +2620,12 @@ Result<Bitmap> PdfiumDocument::render_page(int page_index, const RenderOptions& 
       return make_error(ErrorCode::kInvalidArgument, "rotation must be 0/90/180/270");
   }
 
-  auto page = load_page(page_index);
-  if (!page) {
-    return std::unexpected(page.error());
-  }
+  ScopedPage owned;  // 핸들 보관을 껐을 때만 쓴다 (#375)
+  auto page = page_for_render(page_index, owned);
+  if (!page) return std::unexpected(page.error());
 
-  double page_w = FPDF_GetPageWidthF(page->get());
-  double page_h = FPDF_GetPageHeightF(page->get());
+  double page_w = FPDF_GetPageWidthF(*page);
+  double page_h = FPDF_GetPageHeightF(*page);
   if (rotate % 2 == 1) {
     std::swap(page_w, page_h);
   }
@@ -2588,9 +2643,9 @@ Result<Bitmap> PdfiumDocument::render_page(int page_index, const RenderOptions& 
   if (options.lcd_text) flags |= FPDF_LCD_TEXT;
   if (options.printing) flags |= FPDF_PRINTING;
   if (options.grayscale) flags |= FPDF_GRAYSCALE;
-  FPDF_RenderPageBitmap(bitmap.get(), page->get(), 0, 0, width, height, rotate, flags);
+  FPDF_RenderPageBitmap(bitmap.get(), *page, 0, 0, width, height, rotate, flags);
   if (options.render_annotations)
-    draw_form(bitmap.get(), page->get(), 0, 0, width, height, rotate, flags);  // 위젯 (#51)
+    draw_form(bitmap.get(), *page, 0, 0, width, height, rotate, flags);  // 위젯 (#51)
 
   const int stride = FPDFBitmap_GetStride(bitmap.get());
   const auto* buffer = static_cast<const std::uint8_t*>(FPDFBitmap_GetBuffer(bitmap.get()));
@@ -2627,7 +2682,8 @@ Result<Bitmap> PdfiumDocument::render_region(int page_index, const RenderOptions
     if (const RenderHazard* h = hazard_for(page_index))
       return make_error(ErrorCode::kRenderRefused, h->detail);  // (#121)
   }
-  auto page = load_page(page_index);
+  ScopedPage owned;  // 핸들 보관을 껐을 때만 쓴다 (#375)
+  auto page = page_for_render(page_index, owned);
   if (!page) return std::unexpected(page.error());
 
   ScopedBitmap bitmap(FPDFBitmap_CreateEx(width, height, FPDFBitmap_BGRA, nullptr, 0));
@@ -2648,13 +2704,13 @@ Result<Bitmap> PdfiumDocument::render_region(int page_index, const RenderOptions
   if (options.lcd_text) flags |= FPDF_LCD_TEXT;
   if (options.printing) flags |= FPDF_PRINTING;
   if (options.grayscale) flags |= FPDF_GRAYSCALE;
-  FPDF_RenderPageBitmapWithMatrix(bitmap.get(), page->get(), &matrix, &clip, flags);
+  FPDF_RenderPageBitmapWithMatrix(bitmap.get(), *page, &matrix, &clip, flags);
   if (options.render_annotations) {
     // 위젯은 행렬을 받지 않는다: 쪽 전체를 그린 장치 평면에서 영역 원점만큼 음수로 시작 (#51
     // 프로브: 전체 렌더와 일치)
-    const double page_w = FPDF_GetPageWidthF(page->get()) * options.scale;
-    const double page_h = FPDF_GetPageHeightF(page->get()) * options.scale;
-    draw_form(bitmap.get(), page->get(), static_cast<int>(std::lround(-region_px.x)),
+    const double page_w = FPDF_GetPageWidthF(*page) * options.scale;
+    const double page_h = FPDF_GetPageHeightF(*page) * options.scale;
+    draw_form(bitmap.get(), *page, static_cast<int>(std::lround(-region_px.x)),
               static_cast<int>(std::lround(-region_px.y)),
               std::max(1, static_cast<int>(std::lround(page_w))),
               std::max(1, static_cast<int>(std::lround(page_h))), 0, flags);

@@ -23,6 +23,7 @@ onpdf_app (부모)                                  onpdf_app --render-child <in
 
 1. **열기**: `DocumentSession` 이 워커로 문서를 연 뒤 `DocumentHandle::attach_render_process` 로 자식을 붙인다 → 큐 맨 앞에 `Open`. 자식은 같은 파일을 열고(암호 포함) 렌더 위험을 qpdf 로 검사한다(부모와 같은 판정).
 2. **렌더**: `DocumentHandle::render_page/render_region` 이 자식이 붙어 있으면 `RenderProcess` 로 간다. 호출자(`DocumentTileSource`·`ThumbnailPanel`·`PrintJob`·`PrintPreviewView`)는 바뀌지 않았다 — 콜백은 클라이언트 스레드에서 오고 각자 `UiDispatcher::post_to` 로 메인에 넘긴다.
+   자식은 최근 쪽 핸들을 4개까지 보관해(`PdfiumDocument::set_render_page_cache`, 객체 수 합 60만 상한 — 방금 연 쪽은 늘 남긴다) 타일마다 `FPDF_LoadPage` 로 쪽을 다시 해석하지 않는다(#375). 자식의 문서는 편집하지 않고 `Open`·`Replace` 가 문서째 바꾸므로 보관한 핸들이 낡지 않는다. 워커의 문서에는 켜지 않는다.
 3. **편집 뒤**(`apply_change`): `begin_resync()` 로 세대를 올려 이후 렌더 요청을 보류시키고, 워커가 `render_snapshot` 으로 현재 바이트를 만들면(#221 — 저장 전처리 없는 직렬화. `save_to_memory` 는 AP 없는 주석을 찾으려고 모든 쪽을 열어 352쪽 문서에서 115ms 중 75ms 가 그것이었다; 지금은 약 20ms) `replace(세대, 바이트)` → 자식이 메모리에서 다시 연다 → 보류된 요청 처리. 옛 바이트로 그린 타일은 뷰에 가지 않는다(`invalidate_pages` 가 스케줄러를 재생성해 늦은 결과를 버린다). 7.9MB 문서의 메모리 저장은 약 65ms.
 4. **닫기**: 핸들 소멸 → `Close`. 앱 종료 → 파이프 EOF → 자식 종료(1초 안에 안 끝나면 kill). 부모가 크래시·강제 종료로 사라지면 Windows 는 Job 객체가, POSIX 는 자식의 `platform::exit_when_parent_dies()` 감시 스레드(`getppid()` 변화, 250ms)가 멈춘 렌더 중이라도 자식을 끝낸다(#145 — 고아가 파이프를 쥐면 ctest 가 EOF 를 못 받는다).
 

@@ -11,16 +11,22 @@
 #include "onpdf/core/image/png_io.h"
 #include "onpdf/core/page_ranges.h"
 #include "onpdf/core/platform/path.h"
+#include "onpdf/core/view/page_layout.h"
 #include "onpdf/core/view/tile.h"
+#include "onpdf/core/view/tile_cache.h"
+#include "onpdf/core/view/tile_scheduler.h"
 #include "onpdf/core/view/tile_source.h"
 #include "onpdf/edit/new_document.h"
 
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <memory>
+#include <random>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -60,6 +66,8 @@ int usage() {
       "기준; "
       "글리프·이미지를\n"
       "                   파일에서 지우고 덮개를 그린다 #207)\n"
+      "  onpdf_cli bench  <in.pdf> [--page N] [--scale S] [--viewport WxH] [--no-page-cache]\n"
+      "                   [--no-save] [--password PW]   (열기·첫 화면·스크롤·저장 시간 ms #374)\n"
       "  merge·split·repair 결과 보안 (#195): --keep-security (첫/원본 파일의 암호화 그대로) "
       "또는\n"
       "                   protect 와 같은 --user/--owner/--print/--no-* (없으면 평문)\n"
@@ -107,6 +115,11 @@ struct Args {
   // redact (#207)
   std::vector<onpdf::engine::RedactionMark> rects;
   onpdf::engine::RedactionOptions redaction;
+  // bench (#374)
+  int viewport_w = 1600;
+  int viewport_h = 900;
+  bool page_cache = true;
+  bool bench_save = true;
 };
 
 // "PAGE:X,Y,W,H" (쪽은 1부터)
@@ -223,6 +236,17 @@ bool parse_args(int argc, char** argv, Args& args) {
       } else {
         return false;
       }
+    } else if (a == "--viewport") {
+      if (!next(v)) return false;
+      const auto x = v.find('x');
+      if (x == std::string_view::npos || !parse_number(v.substr(0, x), args.viewport_w) ||
+          !parse_number(v.substr(x + 1), args.viewport_h) || args.viewport_w <= 0 ||
+          args.viewport_h <= 0)
+        return false;
+    } else if (a == "--no-page-cache") {
+      args.page_cache = false;
+    } else if (a == "--no-save") {
+      args.bench_save = false;
     } else if (a == "--no-copy") {
       args.permissions.copy = false;
     } else if (a == "--no-modify") {
@@ -653,6 +677,100 @@ int cmd_redact(const Args& args) {
   return 0;
 }
 
+// 성능 측정 (#374): 앱과 같은 배치·스케줄러·타일로 첫 화면과 스크롤 시간을, 쪽 하나를 고친 뒤 저장
+// 시간을 잰다. 렌더 자식처럼 쪽 핸들을 보관한다(--no-page-cache 면 끔). Qt 그리기와 프로세스 사이
+// 전달은 들어가지 않는다
+int cmd_bench(const Args& args) {
+  if (args.positional.size() != 1) return usage();
+  using Clock = std::chrono::steady_clock;
+  const auto ms_since = [](Clock::time_point t) {
+    return std::chrono::duration<double, std::milli>(Clock::now() - t).count();
+  };
+  auto start = Clock::now();
+  auto doc = PdfiumDocument::open(onpdf::path_from_utf8(args.positional[0]), args.password);
+  if (!doc) return fail(doc.error());
+  std::printf("open            %8.1f ms\n", ms_since(start));
+  start = Clock::now();
+  (void)doc->render_hazards();  // 첫 렌더 전에 한 번 하는 qpdf 스캔 (#121)
+  std::printf("scan            %8.1f ms\n", ms_since(start));
+
+  std::vector<onpdf::engine::PageSize> sizes;
+  for (int i = 0; i < doc->page_count(); ++i) {
+    auto size = doc->page_size(i);
+    if (!size) return fail(size.error());
+    sizes.push_back(*size);
+  }
+  if (args.page < 0 || args.page >= doc->page_count()) {
+    std::fprintf(stderr, "error: page %d out of range\n", args.page);
+    return 2;
+  }
+  if (args.page_cache) doc->set_render_page_cache(4);
+  onpdf::view::PageLayout layout(std::move(sizes));
+  layout.set_scale_q(onpdf::view::quantize_scale(args.scale));
+  onpdf::view::SyncTileSource source(*doc);
+  onpdf::view::TileCache cache;
+  onpdf::view::SchedulerOptions scheduling;
+  scheduling.prefetch_pages = 0;  // 보이는 것만 잰다
+  onpdf::view::TileScheduler scheduler(source, cache, scheduling);
+  scheduler.set_layout(&layout);
+  double first_ms = -1.0;
+  double covered_ms = -1.0;  // 흐리게라도 쪽 전체가 보일 때까지
+  scheduler.set_on_tile([&](const onpdf::view::TileKey& key) {
+    if (first_ms < 0) first_ms = ms_since(start);
+    if (covered_ms < 0 && key.scale_q != layout.scale_q()) covered_ms = ms_since(start);
+  });
+  const auto show = [&](const char* name, const onpdf::Rect& viewport) {
+    first_ms = covered_ms = -1.0;
+    const int before = scheduler.stats().requested;
+    start = Clock::now();
+    scheduler.update(viewport);
+    const double all_ms = ms_since(start);
+    std::printf("%-15s %8.1f ms  (%d tiles", name, all_ms, scheduler.stats().requested - before);
+    if (first_ms >= 0) std::printf(", first %.1f ms", first_ms);
+    if (covered_ms >= 0) std::printf(", preview %.1f ms", covered_ms);
+    std::printf(")\n");
+  };
+  const onpdf::Rect page = layout.page_rect(args.page);
+  onpdf::Rect viewport{page.x + std::max(0.0, (page.w - args.viewport_w) / 2), page.y,
+                       static_cast<double>(args.viewport_w), static_cast<double>(args.viewport_h)};
+  show("first view", viewport);
+  viewport.y += args.viewport_h;
+  show("scroll 1 screen", viewport);
+  if (scheduler.stats().failed > 0) {
+    std::fprintf(stderr, "error: %d tile(s) failed\n", scheduler.stats().failed);
+    return 1;
+  }
+  if (!args.bench_save) return 0;
+
+  // 저장은 새로 연 문서로: 보관한 핸들은 편집을 모른다
+  auto editable = PdfiumDocument::open(onpdf::path_from_utf8(args.positional[0]), args.password);
+  if (!editable) return fail(editable.error());
+  onpdf::engine::AnnotationSpec note;
+  note.kind = onpdf::engine::AnnotationKind::kSquare;
+  note.rect = {20, 20, 80, 40};
+  note.border_width = 1.0;
+  if (auto added = editable->add_annotation(args.page, note); !added) return fail(added.error());
+  std::random_device random;
+  std::error_code ec;
+  const std::filesystem::path out = std::filesystem::temp_directory_path(ec) /
+                                    ("onpdf-bench-" + std::to_string(random()) + ".pdf");
+  onpdf::engine::SaveOptions options;
+  options.incremental = editable->signature_count() > 0;
+  int status = 0;
+  for (const char* name : {"save (first)", "save (again)"}) {
+    start = Clock::now();
+    auto saved = onpdf::engine::save_document_safely(*editable, out, options);
+    if (!saved) {
+      status = fail(saved.error());
+      break;
+    }
+    std::printf("%-15s %8.1f ms  (%ju bytes)\n", name, ms_since(start),
+                static_cast<std::uintmax_t>(saved->bytes));
+  }
+  std::filesystem::remove(out, ec);
+  return status;
+}
+
 int run(int argc, char** argv) {
   Args args;
   if (!parse_args(argc, argv, args)) return usage();
@@ -672,6 +790,7 @@ int run(int argc, char** argv) {
   if (args.command == "protect") return cmd_security(args, true);
   if (args.command == "unprotect") return cmd_security(args, false);
   if (args.command == "redact") return cmd_redact(args);
+  if (args.command == "bench") return cmd_bench(args);
   return usage();
 }
 
