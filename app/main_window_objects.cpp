@@ -630,7 +630,7 @@ void MainWindow::update_history() {
 
 void MainWindow::update_history_gate() {
   if (right_panel_ == nullptr) return;
-  const bool printing = print_job_ && print_job_->active();
+  const bool printing = document_in_use();
   QString reason;
   if (!session_.has_document())
     reason = tr("No document is open");
@@ -638,13 +638,15 @@ void MainWindow::update_history_gate() {
     reason = tr("Wait until the current edit finishes");
   else if (saving_)
     reason = tr("Wait until saving finishes");
+  else if (exporting_page_images())
+    reason = tr("Wait until the export finishes");
   else if (printing)
     reason = tr("Wait until printing finishes");
   right_panel_->properties()->set_jump_allowed(reason.isEmpty(), reason);
 }
 
 void MainWindow::jump_history(int position) {
-  const bool printing = print_job_ && print_job_->active();
+  const bool printing = document_in_use();
   if (position < 0 || saving_ || printing || !session_.has_document()) return;
   edit_->jump_to(static_cast<std::size_t>(position));
 }

@@ -563,6 +563,7 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
 
 MainWindow::~MainWindow() {
   print_job_.reset();          // 신호 없이 취소 (printer_ 보다 먼저)
+  page_image_job_.reset();     // 쓰던 파일이 끝나기를 기다린다 (#385)
   view_->set_search(nullptr);  // 세션이 먼저 사라지므로 뷰가 댕글 포인터를 들지 않게
 }
 
@@ -618,6 +619,11 @@ void MainWindow::build_menus() {
   name_action(split_action_, "split");
   set_hint(split_action_, split_action_->statusTip());
   split_action_->setEnabled(false);
+  export_pages_action_ =
+      file->addAction(tr("Export Pages as &Images..."), this, &MainWindow::on_export_page_images);
+  name_action(export_pages_action_, "export_page_images");
+  set_hint(export_pages_action_, tr("Save pages as PNG or JPEG files"));
+  export_pages_action_->setEnabled(false);
   repair_action_ =
       file->addAction(tr("Save a Repaired Cop&y..."), this, &MainWindow::on_repair_action);
   repair_action_->setObjectName(QStringLiteral("repair_action"));
@@ -986,6 +992,7 @@ void MainWindow::continue_open(const QString& path, const QString& password,
     show_transient(tr("Not opened because a print job is running"));
     return;
   }
+  if (exporting_page_images() && !confirm_cancel_page_images_for(path)) return;  // (#385)
   show_transient(tr("Opening: %1").arg(QFileInfo(path).fileName()));
   print_unlock_.reset();
   // 세션 표식 (#131): 여는 중에 죽으면 다음 실행이 어떤 파일이었는지 안다
@@ -1042,6 +1049,7 @@ void MainWindow::on_opened(const QString& path, int page_count) {
     }
     reset_search();
     discard_print_job();
+    discard_page_image_job();
     print_prefs_applied_ = false;
     update_print_action();
     outline_task_.cancel();
@@ -1074,6 +1082,7 @@ void MainWindow::on_opened(const QString& path, int page_count) {
   settings_->set_session_stage(QStringLiteral("viewing"));  // (#131)
   set_action(QStringLiteral("view"));
   discard_print_job();
+  discard_page_image_job();
   print_prefs_applied_ = false;
   update_print_action();
   thumbnail_panel_->set_document(session_.handle(), dispatcher_);
@@ -1290,7 +1299,7 @@ void MainWindow::update_edit_actions() {
   const QScopedValueRollback guard(updating_actions_, true);
   const bool has_pages = session_.has_document() && session_.handle().valid() &&
                          session_.handle().info().page_count > 0;
-  const bool printing = print_job_ && print_job_->active();
+  const bool printing = document_in_use();
   // 편집 가능 상태(작업 중이 아님)와 편집 종류별 문서 권한을 따로 본다
   const bool idle = has_pages && !edit_->busy() && !saving_ && !printing;
   const bool can_assemble =
@@ -1449,6 +1458,13 @@ void MainWindow::update_edit_actions() {
   const bool structure_busy = structure_job_ != nullptr && structure_job_->active();
   split_action_->setEnabled(has_pages && !structure_busy);
   extract_pages_action_->setEnabled(has_pages && !structure_busy);
+  {  // 쪽을 이미지로 (#385): 내용 복사를 막은 문서에서는 이유를 보인다
+    const bool may_copy = has_pages && session_.handle().info().permissions.extract;
+    export_pages_action_->setEnabled(idle && may_copy);
+    export_pages_action_->setStatusTip(has_pages && !may_copy
+                                           ? tr("This document does not allow copying its content")
+                                           : tr("Save pages as PNG or JPEG files"));
+  }
   merge_action_->setEnabled(!structure_busy);
   start_page_->set_merge_enabled(!structure_busy);
   // 복구(#281)는 디스크 파일을 읽는다 — 쪽이 없어도(0쪽) 시도할 수 있다
@@ -5373,6 +5389,11 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     event->ignore();
     return;
   }
+  if (exporting_page_images()) {  // 조용히 끊지 않는다: 진행 창의 [취소] 로 멈출 수 있다 (#385)
+    show_transient(tr("You can close after the export finishes or is cancelled"));
+    event->ignore();
+    return;
+  }
   if (allow_close_ || !session_.has_document() ||
       (!document_modified() && view_->redaction_marks().empty())) {
     if (saving_) {  // 저장이 끝날 때까지 닫지 않는다 (원본 교체 중)
@@ -5768,6 +5789,10 @@ void MainWindow::discard_print_job() {
   if (was_active) show_transient(tr("Printing was cancelled to open a new document"));
 }
 
+bool MainWindow::document_in_use() const noexcept {
+  return (print_job_ && print_job_->active()) || exporting_page_images();
+}
+
 void MainWindow::cancel_print() {
   if (print_job_ && print_job_->active()) print_job_->cancel();
 }
@@ -5991,7 +6016,7 @@ QString MainWindow::outline_block_text(const std::string& block) const {
 void MainWindow::update_outline_editing() {
   const bool has_pages = session_.has_document() && session_.handle().valid() &&
                          session_.handle().info().page_count > 0;
-  const bool printing = print_job_ && print_job_->active();
+  const bool printing = document_in_use();
   const bool idle = has_pages && !edit_->busy() && !saving_ && !printing;
   const view::Outline* outline = outline_panel_->outline();
   const bool editable = idle && outline != nullptr && outline->editable;
@@ -6040,7 +6065,7 @@ void MainWindow::rename_bookmark(const QString& id, const QString& title) {
   // 바쁜 동안은 모아 두었다가 편집이 끝나면 실행한다 (예전에는 조용히 버렸다)
   const view::Outline* outline = outline_panel_->outline();
   if (outline == nullptr || !outline->editable) return;
-  const bool printing = print_job_ && print_job_->active();
+  const bool printing = document_in_use();
   if (edit_->busy() || saving_ || printing) {
     pending_bookmark_renames_.emplace_back(id, title);
     return;
@@ -6050,7 +6075,7 @@ void MainWindow::rename_bookmark(const QString& id, const QString& title) {
 }
 
 void MainWindow::flush_bookmark_renames() {
-  const bool printing = print_job_ && print_job_->active();
+  const bool printing = document_in_use();
   if (pending_bookmark_renames_.empty() || edit_->busy() || saving_ || printing) return;
   auto [id, title] = std::move(pending_bookmark_renames_.front());
   pending_bookmark_renames_.pop_front();

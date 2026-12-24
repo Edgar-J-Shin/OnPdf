@@ -3244,6 +3244,72 @@ The current file was not changed.</source>
         <source>Not Now</source>
         <translation>나중에</translation>
     </message>
+    <message>
+        <source>Wait until the export finishes</source>
+        <translation>내보내기가 끝난 뒤에 할 수 있습니다</translation>
+    </message>
+    <message>
+        <source>Export Page as Image</source>
+        <translation>쪽을 이미지로 내보내기</translation>
+    </message>
+    <message>
+        <source>Folder for the page images</source>
+        <translation>이미지를 저장할 폴더</translation>
+    </message>
+    <message>
+        <source>Export Pages as Images</source>
+        <translation>쪽을 이미지로 내보내기</translation>
+    </message>
+    <message>
+        <source>Applying edits. Try exporting again in a moment</source>
+        <translation>편집을 적용하는 중입니다. 잠시 뒤 다시 내보내세요</translation>
+    </message>
+    <message>
+        <source>Exporting pages…</source>
+        <translation>쪽을 내보내는 중…</translation>
+    </message>
+    <message>
+        <source>Pages are being exported as images. Cancel the export and open %1?</source>
+        <translation>쪽을 이미지로 내보내는 중입니다. 내보내기를 취소하고 %1을(를) 열까요?</translation>
+    </message>
+    <message>
+        <source>Cancel Export and Open</source>
+        <translation>내보내기 취소하고 열기</translation>
+    </message>
+    <message>
+        <source>Keep Exporting</source>
+        <translation>내보내기 계속하기</translation>
+    </message>
+    <message>
+        <source>Export cancelled</source>
+        <translation>내보내기를 취소했습니다</translation>
+    </message>
+    <message numerus="yes">
+        <source>Export cancelled. %n file(s) were already saved</source>
+        <translation>
+            <numerusform>내보내기를 취소했습니다. 이미 저장한 파일 %n개는 남아 있습니다</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>These pages could not be drawn: %1</source>
+        <translation>그리지 못한 쪽: %1</translation>
+    </message>
+    <message>
+        <source>These pages are very large and were saved at a lower resolution: %1</source>
+        <translation>아주 큰 쪽이라 해상도를 낮춰 저장했습니다: %1쪽</translation>
+    </message>
+    <message>
+        <source>Export Pages as &amp;Images...</source>
+        <translation>쪽을 이미지로 내보내기(&amp;I)...</translation>
+    </message>
+    <message>
+        <source>Save pages as PNG or JPEG files</source>
+        <translation>쪽을 PNG·JPEG 파일로 저장합니다</translation>
+    </message>
+    <message>
+        <source>You can close after the export finishes or is cancelled</source>
+        <translation>내보내기가 끝나거나 취소한 뒤에 닫을 수 있습니다</translation>
+    </message>
 </context>
 <context>
     <name>onpdf::app::NewDocumentDialog</name>
@@ -3654,6 +3720,75 @@ The current file was not changed.</source>
     <message>
         <source>Page %1 is not included</source>
         <translation>%1쪽은 대상이 아닙니다</translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::PageImageDialog</name>
+    <message>
+        <source>Export Pages as Images</source>
+        <translation>쪽을 이미지로 내보내기</translation>
+    </message>
+    <message>
+        <source>&amp;Current page (%1)</source>
+        <translation>현재 쪽(&amp;C) (%1쪽)</translation>
+    </message>
+    <message>
+        <source>&amp;All pages (%1)</source>
+        <translation>모든 쪽(&amp;A) (%1쪽)</translation>
+    </message>
+    <message>
+        <source>&amp;Pages:</source>
+        <translation>쪽 범위(&amp;P):</translation>
+    </message>
+    <message>
+        <source>e.g. 2-10, 12</source>
+        <translation>예: 2-10, 12</translation>
+    </message>
+    <message>
+        <source>PNG (sharp lines and text)</source>
+        <translation>PNG (선과 글자가 선명함)</translation>
+    </message>
+    <message>
+        <source>JPEG (smaller files for photos)</source>
+        <translation>JPEG (사진이 많을 때 파일이 작음)</translation>
+    </message>
+    <message>
+        <source>&amp;Format:</source>
+        <translation>형식(&amp;F):</translation>
+    </message>
+    <message>
+        <source>%1 dpi</source>
+        <translation>%1dpi</translation>
+    </message>
+    <message>
+        <source>&amp;Resolution:</source>
+        <translation>해상도(&amp;R):</translation>
+    </message>
+    <message>
+        <source>Redaction marks are not applied yet. The marked content will be visible in the images.</source>
+        <translation>리댁션 표시를 아직 적용하지 않았습니다. 표시한 내용이 이미지에 그대로 보입니다.</translation>
+    </message>
+    <message>
+        <source>Export…</source>
+        <translation>내보내기…</translation>
+    </message>
+    <message>
+        <source>Enter pages between 1 and %1</source>
+        <translation>1부터 %1 사이의 쪽을 입력하세요</translation>
+    </message>
+    <message>
+        <source>%1 × %2 pixels</source>
+        <translation>%1 × %2픽셀</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s), page %1 is %2 × %3 pixels</source>
+        <translation>
+            <numerusform>파일 %n개, %1쪽은 %2 × %3픽셀</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Very large pages are saved at a lower resolution.</source>
+        <translation>아주 큰 쪽은 해상도를 낮춰 저장합니다.</translation>
     </message>
 </context>
 <context>

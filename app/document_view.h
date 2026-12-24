@@ -367,6 +367,8 @@ class DocumentView : public QAbstractScrollArea {
   void scrollContentsBy(int dx, int dy) override;
   void wheelEvent(QWheelEvent* event) override;
   void keyPressEvent(QKeyEvent* event) override;
+  void keyReleaseEvent(QKeyEvent* event) override;
+  void focusOutEvent(QFocusEvent* event) override;
   void mousePressEvent(QMouseEvent* event) override;
   void contextMenuEvent(QContextMenuEvent* event) override;
   void mouseMoveEvent(QMouseEvent* event) override;
@@ -482,9 +484,15 @@ class DocumentView : public QAbstractScrollArea {
     kShape,
     kMoveText,
     kResize,
-    kMoveAnnotation  // 선택한 주석 끌기 (#217) — move_start_pt_·move_delta_ 를 텍스트 상자와 같이
-                     // 쓴다
+    kMoveAnnotation,  // 선택한 주석 끌기 (#217) — move_start_pt_·move_delta_ 를 텍스트 상자와 같이
+                      // 쓴다
+    kPan  // 화면 끌기 (#384): 스페이스 + 왼쪽 단추, 휠 단추
   } drag_ = Drag::kNone;
+  bool begin_pan(QMouseEvent* event);  // 끌기를 시작했으면 true
+  void end_pan();
+  bool space_held_ = false;
+  Qt::MouseButton pan_button_ = Qt::NoButton;
+  QPointF pan_last_;
   bool annotation_movable_ = false;
   bool annotation_nudge_enabled_ = false;
   void cancel_annotation_drag();
