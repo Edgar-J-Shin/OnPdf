@@ -21,11 +21,20 @@ std::vector<NeededTile> compute_needed(const PageLayout& layout, const Rect& vie
   const std::vector<int> visible_pages = layout.pages_in(viewport_doc);
   if (visible_pages.empty()) return out;
 
-  // 1. 보이는 쪽: 미리보기 + 뷰포트와 교차하는 타일
+  // 1. 보이는 쪽: 뷰포트와 교차하는 타일(가운데부터) + 쪽 전체 미리보기. 무거운 도면은 미리보기가
+  //    타일 하나보다 몇 배 오래 걸리므로(쪽의 모든 객체를 그린다) 가운데 타일 하나를 먼저 그리고,
+  //    나머지 자리는 미리보기로 덮은 뒤 채운다 (#378)
+  struct Candidate {
+    TileKey key;
+    double distance;  // 뷰포트 가운데까지 거리의 제곱
+  };
+  std::vector<Candidate> tiles;
+  std::vector<TileKey> previews;
+  const double cx = viewport_doc.x + viewport_doc.w / 2;
+  const double cy = viewport_doc.y + viewport_doc.h / 2;
   for (int page : visible_pages) {
     const engine::PageSize pt = layout.page_size_pt(page);
-    add({page, preview_scale_q_for(pt, options.preview_scale_q), 0, 0}, engine::Priority::kHigh,
-        true);
+    previews.push_back({page, preview_scale_q_for(pt, options.preview_scale_q), 0, 0});
     const Rect r = layout.page_rect(page);
     const Rect vis = viewport_doc.intersected(r).translated(-r.x, -r.y);  // 쪽 픽셀 좌표
     if (vis.empty()) continue;
@@ -38,10 +47,20 @@ std::vector<NeededTile> compute_needed(const PageLayout& layout, const Rect& vie
     const int max_ty = tiles_across(px.h) - 1;
     for (int ty = std::max(0, ty0); ty <= std::min(ty1, max_ty); ++ty) {
       for (int tx = std::max(0, tx0); tx <= std::min(tx1, max_tx); ++tx) {
-        add({page, scale_q, tx, ty}, engine::Priority::kHigh, true);
+        const TileKey key{page, scale_q, tx, ty};
+        // 타일에서 화면에 보이는 부분의 가운데 — 가장자리에 살짝 걸친 타일은 뒤로 간다
+        const Rect shown = tile_rect_px(key, pt).intersected(vis).translated(r.x, r.y);
+        const double dx = shown.x + shown.w / 2 - cx;
+        const double dy = shown.y + shown.h / 2 - cy;
+        tiles.push_back({key, dx * dx + dy * dy});
       }
     }
   }
+  std::stable_sort(tiles.begin(), tiles.end(),
+                   [](const Candidate& a, const Candidate& b) { return a.distance < b.distance; });
+  if (!tiles.empty()) add(tiles.front().key, engine::Priority::kHigh, true);
+  for (const TileKey& key : previews) add(key, engine::Priority::kHigh, true);
+  for (const Candidate& c : tiles) add(c.key, engine::Priority::kHigh, true);
 
   // 2. 앞뒤 쪽 미리 렌더 (타일 수가 적을 때만)
   const int first = visible_pages.front();
