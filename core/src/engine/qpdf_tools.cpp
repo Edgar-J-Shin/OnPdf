@@ -952,7 +952,8 @@ Result<JobReport> QpdfTools::rewrite(const std::filesystem::path& input,
         report.form_appearances =
             embed_form_appearances(q, options.form_fields, *options.form_builder);
       if (options.outline) report.outline_items = rewrite_outline(q, *options.outline);  // (#256)
-      QPDFWriter w(q, path_to_utf8(output).c_str());
+      const std::string output_utf8 = path_to_utf8(output);  // qpdf 가 포인터를 쓰기 끝까지 쥔다
+      QPDFWriter w(q, output_utf8.c_str());
       w.setObjectStreamMode(qpdf_o_preserve);
       w.setPreserveEncryption(!options.security);
       if (options.security && options.security->encrypted()) {  // (#181) 평문이면 매개변수 없음
