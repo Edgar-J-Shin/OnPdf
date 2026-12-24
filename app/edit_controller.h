@@ -48,6 +48,9 @@ class EditController : public QObject {
     return stack_.distance_from_clean();
   }
   void mark_saved();  // 현재 상태를 저장 지점으로
+  // 복구 파일로 연 문서 (#379): 저장할 때까지 수정됨. 렌더 자식도 메모리 바이트로 옮긴다 — 곧 지울
+  // 복구 파일을 재시작 때 다시 열지 않게
+  void mark_recovered();
 
   // 실행·취소·다시 실행 직전에 부른다 (#342 — 문서 위 편집기를 먼저 확정). false 면 실행하지 않는다
   void set_before_run(std::function<bool()> hook) { before_run_ = std::move(hook); }

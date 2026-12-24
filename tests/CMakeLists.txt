@@ -177,6 +177,7 @@ if(ONPDF_BUILD_APP)
     app/stall_test.cpp
     app/settings_test.cpp
     app/crash_report_test.cpp
+    app/recovery_test.cpp
     app/render_process_test.cpp
     app/design_test.cpp
     app/top_bar_test.cpp

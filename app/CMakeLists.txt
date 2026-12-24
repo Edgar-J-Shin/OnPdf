@@ -50,6 +50,7 @@ add_library(onpdf_app_lib STATIC
   text_edit_target.h
   structure_job.h structure_job.cpp
   backup_store.h backup_store.cpp
+  recovery_store.h recovery_store.cpp
   compare_dialog.h compare_dialog.cpp
   compare_pane.h compare_pane.cpp
   compare_scan.h compare_scan.cpp
