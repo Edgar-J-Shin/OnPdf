@@ -191,9 +191,10 @@ if(ONPDF_BUILD_APP)
     app/page_decorations_test.cpp
   )
   target_link_libraries(onpdf_app_tests PRIVATE onpdf_app_lib)
-  # 느린 Windows 러너에서 70~120초 걸린다(0.7.1 에서 120초 초과로 실패) → 상한 300초
+  # 475개쯤이 Windows 러너 속도에 따라 175~300초 걸린다(2026-12-24, 300초 초과로 실패) → 상한 600초.
+  # 멈춘 테스트는 test_main 이 하나당 120초에 끊으므로 이 상한은 전체 합에만 걸린다
   set_tests_properties(onpdf_app_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
-                                                  TIMEOUT 300)
+                                                  TIMEOUT 600)
   # 번역 누락 검사 (#8): 소스의 tr() 와 app/i18n/*.ts 가 맞는지, 한국어 번역이 다 찼는지
   find_package(Python3 COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)
