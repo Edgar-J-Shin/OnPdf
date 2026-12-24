@@ -3208,6 +3208,42 @@ The current file was not changed.</source>
         <source>Copied the opacity and line width (this annotation&apos;s color cannot be read). Select another annotation and paste it</source>
         <translation>불투명도와 선 두께를 복사했습니다 (이 주석의 색은 읽을 수 없습니다). 다른 주석을 골라 붙여 넣으세요</translation>
     </message>
+    <message>
+        <source>Your unsaved changes were restored. Save to keep them</source>
+        <translation>저장하지 않은 변경을 되살렸습니다. 저장해야 파일에 남습니다</translation>
+    </message>
+    <message>
+        <source>Restore Unsaved Changes</source>
+        <translation>저장하지 않은 변경 복구</translation>
+    </message>
+    <message>
+        <source>OnPdf closed before your changes to &apos;%1&apos; were saved. Restore them?</source>
+        <translation>&apos;%1&apos;의 변경을 저장하기 전에 OnPdf가 종료되었습니다. 복구할까요?</translation>
+    </message>
+    <message>
+        <source>Changes up to %1 were kept. The file itself does not change until you save.</source>
+        <translation>%1까지의 변경이 남아 있습니다. 저장하기 전에는 원래 파일이 바뀌지 않습니다.</translation>
+    </message>
+    <message>
+        <source>The original file could not be found.</source>
+        <translation>원래 파일을 찾을 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>The original file has changed since then. Saving will replace that newer version.</source>
+        <translation>그 뒤 원래 파일이 바뀌었습니다. 저장하면 바뀐 내용을 덮어씁니다.</translation>
+    </message>
+    <message>
+        <source>Restore</source>
+        <translation>복구</translation>
+    </message>
+    <message>
+        <source>Discard Changes</source>
+        <translation>변경 버리기</translation>
+    </message>
+    <message>
+        <source>Not Now</source>
+        <translation>나중에</translation>
+    </message>
 </context>
 <context>
     <name>onpdf::app::NewDocumentDialog</name>

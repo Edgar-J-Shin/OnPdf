@@ -104,8 +104,8 @@ class UndoHistoryTest : public ::testing::Test {
   }
 
   ScopedTempDir dir_;
+  UiDispatcher dispatcher_;  // 워커보다 오래 산다 (ui_dispatcher.h)
   engine::PdfiumWorker worker_;
-  UiDispatcher dispatcher_;
   MainWindow window_;
 };
 

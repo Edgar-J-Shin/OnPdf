@@ -426,6 +426,7 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
       if (statusBar()->currentMessage() == jump_message_) statusBar()->clearMessage();
       jump_message_.clear();
     }
+    update_recovery();  // (#379)
     update_edit_actions();
     update_history();
     update_title();
@@ -467,6 +468,10 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
           [this](int page) { set_action(QStringLiteral("render p.%1").arg(page + 1)); });  // (#131)
   connect(view_, &DocumentView::zoom_changed, this, &MainWindow::on_zoom_changed);
   connect(view_, &DocumentView::first_view_rendered, this, &MainWindow::on_first_view_rendered);
+  recovery_timer_ = new QTimer(this);  // (#379)
+  recovery_timer_->setObjectName(QStringLiteral("recovery_timer"));
+  recovery_timer_->setSingleShot(true);
+  connect(recovery_timer_, &QTimer::timeout, this, &MainWindow::write_recovery);
   // 타일이 도착할 때마다 캐시·렌더 통계를 갱신하되 1초에 한 번으로 묶는다
   status_timer_ = new QTimer(this);
   status_timer_->setObjectName(QStringLiteral("status_timer"));
@@ -974,7 +979,8 @@ void MainWindow::open_file(const QString& path, const QString& password) {
   maybe_save([this, path, password] { continue_open(path, password); });
 }
 
-void MainWindow::continue_open(const QString& path, const QString& password) {
+void MainWindow::continue_open(const QString& path, const QString& password,
+                               std::optional<recovery::Entry> recovery) {
   // 인쇄 중이면 먼저 묻는다: 그대로 두면 열지 않고, 취소하고 열기를 고르면 인쇄를 취소한 뒤 연다
   if (print_job_ && print_job_->active() && !confirm_cancel_print_for(path)) {
     show_transient(tr("Not opened because a print job is running"));
@@ -1000,7 +1006,12 @@ void MainWindow::continue_open(const QString& path, const QString& password) {
   opened_page_count_ = 0;   // (#344) 열기에 성공하면 채운다
   disk_ids_.reset();
   backup_ids_.reset();
-  session_.open(path, password);
+  opening_recovery_ = std::move(recovery);
+  if (opening_recovery_) {
+    session_.open_copy(opening_recovery_->file, path);
+  } else {
+    session_.open(path, password);
+  }
 }
 
 void MainWindow::on_open_action() {
@@ -1012,6 +1023,8 @@ void MainWindow::on_open_action() {
 void MainWindow::on_opened(const QString& path, int page_count) {
   output_security_.reset();  // 보안 설정은 문서마다 (#181)
   security_pending_ = false;
+  recovery_redacted_ = false;  // (#379)
+  const std::optional<recovery::Entry> recovered = std::exchange(opening_recovery_, std::nullopt);
   edit_->set_document(page_count > 0 ? session_.handle() : engine::DocumentHandle{});
   update_title();
   statusBar()->clearMessage();  // "여는 중" 임시 메시지가 문서 정보를 가리지 않게
@@ -1080,6 +1093,12 @@ void MainWindow::on_opened(const QString& path, int page_count) {
   // 검색 바가 열려 있으면 새 문서에서 같은 검색어로 다시 찾는다
   if (sidebar_->currentWidget() == search_panel_ && !search_panel_->query().trimmed().isEmpty()) {
     on_search_query(search_panel_->query(), search_panel_->options());
+  }
+  if (recovered) {
+    recovery_slot_.adopt(*recovered);  // 저장하거나 버릴 때까지 파일을 남겨 둔다
+    disk_ids_.emplace();               // 디스크 파일과 쪽 순서를 맞출 수 없다 (#344)
+    edit_->mark_recovered();
+    show_transient(tr("Your unsaved changes were restored. Save to keep them"));
   }
   refresh_status();
   show_hazard_notice();  // 렌더 위험 쪽이 있으면 한 번 알린다 (#121)
@@ -4904,6 +4923,7 @@ void MainWindow::on_view_context_menu(const QPoint& global_pos, int page, onpdf:
 
 void MainWindow::on_document_changed(const onpdf::engine::ChangeSet& change) {
   ++edit_generation_;
+  schedule_recovery();                                // (#379)
   if (compare_dialog_) compare_dialog_->set_stale();  // (#344) 결과는 두고 새로 고침 안내
   pending_insert_.reset();
   if (last_image_pages_command_) {  // 이미지 쪽 삽입 결과 (#349)
@@ -5361,6 +5381,7 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     }
     save_window_state();                // 실제로 닫히는 유일한 경로 (#129)
     settings_->clear_session_marker();  // 정상 종료 (#131)
+    discard_recovery();                 // (#379)
     event->accept();
     return;
   }
@@ -5514,6 +5535,7 @@ void MainWindow::show_security_dialog() {
   if (!output_security_ && was_plain && !chosen.encrypted()) return;  // 평문 그대로: 바꿀 것 없음
   output_security_ = chosen;
   security_pending_ = true;
+  update_recovery();  // 암호를 정했으면 평문 복구 파일을 남기지 않는다 (#379)
   update_title();
   update_edit_actions();
   show_transient(chosen.encrypted() ? tr("Security settings will be applied when you save")
@@ -6306,6 +6328,7 @@ void MainWindow::on_password_required(const QString& path) {
 void MainWindow::on_open_failed(const QString& path, const QString& message) {
   settings_->clear_session_marker();  // (#131)
   pending_access_.reset();            // (#360)
+  opening_recovery_.reset();  // (#379) 파일은 남긴다 — 다음 시작 때 다시 묻는다
   print_unlock_.reset();
   if (!screenshot_path_.isEmpty()) {
     fail_screenshot(message);
@@ -6786,6 +6809,10 @@ void MainWindow::open_report_folder() {
 
 bool MainWindow::maybe_show_crash_notice(const QString& cli_file) {
   const SessionMarker marker = settings_->session_marker();
+  if (offer_recovery()) {  // 안내를 꺼 두었어도 묻는다 — 잃은 편집은 그것과 다른 일이다 (#379)
+    settings_->clear_session_marker();
+    return false;
+  }
   if (!marker.valid()) {
     if (!marker.stage.isEmpty() || !marker.path.isEmpty()) settings_->clear_session_marker();
     return true;
@@ -6865,6 +6892,121 @@ bool MainWindow::maybe_show_crash_notice(const QString& cli_file) {
     QTimer::singleShot(0, this, [this, path] { open_remembered(path); });
   }
   return !same_as_cli;  // 같은 파일: "다시 열기" 면 이미 예약했고, "열지 않기" 면 열지 않는다
+}
+
+// ---------------------------------------------------------------- 저장하지 않은 편집 복구 (#379)
+
+bool MainWindow::recovery_allowed() {
+  if (!session_.has_document() || !screenshot_path_.isEmpty()) return false;
+  // 암호 문서, 이번에 암호를 정한 문서(메모리의 바이트는 평문이다)
+  if (session_.handle().info().security.encrypted || output_security_) return false;
+  // 리댁션 전 내용이 디스크에 남으면 안 된다. 실행 취소로 이력에서 사라져도 이 문서에서는 계속
+  // 막는다
+  if (!recovery_redacted_) {
+    const EditController::History history = edit_->history();
+    for (std::size_t i = 0; i < history.position; ++i)
+      recovery_redacted_ = recovery_redacted_ || history.entries[i].id == "redact";
+  }
+  return !recovery_redacted_;
+}
+
+void MainWindow::schedule_recovery() {
+  if (!recovery_allowed()) {
+    discard_recovery();
+    return;
+  }
+  if (recovery_timer_->isActive()) return;  // 이어지는 편집은 한 번에
+  constexpr std::chrono::milliseconds kLongest{60000};
+  // 무거운 문서는 워커를 쓰기에 10% 넘게 쓰지 않는다
+  recovery_timer_->start(std::max(recovery_delay_, std::min(recovery_cost_ * 10, kLongest)));
+}
+
+void MainWindow::update_recovery() {
+  if (edit_->busy() || saving_) return;  // 끝나면 다시 온다
+  if (!document_modified() || !recovery_allowed()) discard_recovery();
+}
+
+void MainWindow::discard_recovery() {
+  recovery_timer_->stop();
+  ++recovery_ticket_;
+  recovery_slot_.discard();
+}
+
+void MainWindow::write_recovery() {
+  if (saving_ || edit_->busy()) {
+    recovery_timer_->start(std::chrono::milliseconds(500));
+    return;
+  }
+  if (!edit_->is_modified() || !recovery_allowed()) return;
+  const QString file = recovery_slot_.prepare(session_.path());
+  if (file.isEmpty()) return;  // 폴더를 못 만들었거나 다른 OnPdf 가 같은 파일을 편집 중이다
+  const int ticket = ++recovery_ticket_;
+  engine::SaveOptions options;
+  options.form_appearances = form_appearance_builder_;
+  options.untouched_verify_budget = std::chrono::milliseconds(0);  // 건드린 쪽만 확인 (#376)
+  UiDispatcher* dispatcher = &dispatcher_;
+  QPointer<MainWindow> self(this);
+  const auto started = std::chrono::steady_clock::now();
+  // 저장과 같은 길로 쓴다: 목차 편집이 들어가고, 서명 문서는 증분이라 되살려도 서명이 유지된다
+  session_.handle().save(
+      onpdf::path_from_utf8(file.toUtf8().toStdString()), std::move(options),
+      // 워커 스레드: 메인으로 넘기기만
+      [dispatcher, self, ticket, file, started](onpdf::Result<engine::SaveResult> result) {
+        const auto cost = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - started);
+        const bool ok = result.has_value();
+        dispatcher->post_to(self, [ticket, file, cost, ok](MainWindow* window) {
+          if (ticket != window->recovery_ticket_) {
+            // 쓰는 사이에 저장했거나 버렸다. 같은 자리를 다시 맡지 않았으면 남은 파일을 지운다
+            if (!window->recovery_slot_.active()) recovery::remove({.file = file});
+            return;
+          }
+          window->recovery_cost_ = cost;
+          if (ok) window->recovery_slot_.commit();  // 실패하면 이전 복구 파일이 그대로 남는다
+        });
+      });
+}
+
+bool MainWindow::offer_recovery() {
+  const std::vector<recovery::Entry> entries = recovery::pending();
+  if (entries.empty()) return false;
+  const recovery::Entry& entry = entries.front();  // 나머지는 다음 시작 때
+  const QString name = QFileInfo(entry.original).fileName();
+  QMessageBox box(
+      QMessageBox::Question, tr("Restore Unsaved Changes"),
+      tr("OnPdf closed before your changes to '%1' were saved. Restore them?").arg(name),
+      QMessageBox::NoButton, this);
+  box.setObjectName(QStringLiteral("recovery_question"));
+  QString note = tr("Changes up to %1 were kept. The file itself does not change until you save.")
+                     .arg(QLocale().toString(entry.saved_at.toLocalTime(), QLocale::ShortFormat));
+  if (!QFileInfo::exists(entry.original)) {
+    note += QLatin1String("\n\n") + tr("The original file could not be found.");
+  } else if (entry.original_changed()) {
+    note += QLatin1String("\n\n") +
+            tr("The original file has changed since then. Saving will replace that newer version.");
+  }
+  box.setInformativeText(note);
+  QPushButton* restore = box.addButton(tr("Restore"), QMessageBox::AcceptRole);
+  restore->setObjectName(QStringLiteral("recovery_restore"));
+  QPushButton* discard = box.addButton(tr("Discard Changes"), QMessageBox::DestructiveRole);
+  discard->setObjectName(QStringLiteral("recovery_discard"));
+  QPushButton* later = box.addButton(tr("Not Now"), QMessageBox::RejectRole);
+  later->setObjectName(QStringLiteral("recovery_later"));
+  box.setDefaultButton(restore);
+  box.setEscapeButton(later);
+  box.exec();
+  if (box.clickedButton() == discard) recovery::remove(entry);
+  if (box.clickedButton() != restore) return false;
+  QTimer::singleShot(0, this, [this, entry] {
+    // 샌드박스에서 원래 자리에 저장할 권한 (#360). 없으면 저장할 때 다른 이름을 안내한다
+    QString path = entry.original;
+    if (auto reopened = file_access_->reopen(path)) {
+      pending_access_ = std::move(reopened->lease);
+      path = reopened->path;
+    }
+    continue_open(path, {}, entry);
+  });
+  return true;
 }
 
 // ---------------------------------------------------------------- 렌더 자식 프로세스 (#137)

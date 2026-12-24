@@ -1,6 +1,5 @@
 #pragma once
 
-#include "file_access_service.h"
 #include "onpdf/core/engine/document_security.h"
 #include "onpdf/core/engine/form_appearance.h"
 #include "onpdf/core/engine/pdfium_worker.h"
@@ -20,6 +19,7 @@
 #include "document_session.h"
 #include "document_view.h"
 #include "edit_controller.h"
+#include "file_access_service.h"
 #include "font_catalog_loader.h"
 #include "image_batch_import.h"
 #include "inline_edit_model.h"
@@ -27,6 +27,7 @@
 #include "new_document_dialog.h"
 #include "print_job.h"
 #include "properties_panel.h"
+#include "recovery_store.h"
 #include "settings.h"
 #include "structure_job.h"
 #include "text_edit_target.h"
@@ -362,7 +363,10 @@ class MainWindow : public QMainWindow {
   // 충돌 보고 (#131): 지난 실행의 세션 표식이 남아 있으면 안내 창(crash_notice). main 이 show()
   // 전에 부른다. 돌려주는 값 = cli_file 을 열어도 되는가(안내에서 "열지 않기" 를 고른 같은 파일이면
   // false)
+  // 저장하지 않은 편집이 남아 있으면 그것을 먼저 묻는다 (recovery_question, #379) — 되살리면 충돌
+  // 안내는 띄우지 않고 false
   bool maybe_show_crash_notice(const QString& cli_file);
+  void set_recovery_delay(std::chrono::milliseconds delay) { recovery_delay_ = delay; }  // 테스트
   void open_report_folder();
   // 렌더 자식 프로세스 (#137). 다음 문서를 열 때 설정에 따라 만들거나 뗀다. 테스트·점검용 훅
   void set_render_child_exe(std::filesystem::path exe) { render_child_exe_ = std::move(exe); }
@@ -483,7 +487,17 @@ class MainWindow : public QMainWindow {
   bool start_save(const QString& path, std::function<void()> then);
   // 수정된 문서면 [저장][저장 안 함][취소] 를 묻는다. 계속해도 되면 then 을 (저장 성공 뒤에) 부른다
   void maybe_save(std::function<void()> then);
-  void continue_open(const QString& path, const QString& password = {});
+  // recovery 가 있으면 그 복구 파일의 내용을 path 의 문서로 연다 (#379)
+  void continue_open(const QString& path, const QString& password = {},
+                     std::optional<recovery::Entry> recovery = std::nullopt);
+  // 복구 파일 (#379): 편집 뒤 잠시 모았다가 지금 문서를 앱 데이터 폴더에 쓴다. 암호 문서와 리댁션한
+  // 문서는 쓰지 않는다. 저장·버리기·정상 종료면 지운다
+  [[nodiscard]] bool recovery_allowed();
+  void schedule_recovery();
+  void write_recovery();
+  void update_recovery();  // 저장된 상태로 돌아왔거나 쓰면 안 되게 바뀌었으면 지운다
+  void discard_recovery();
+  bool offer_recovery();  // 지난 실행이 남긴 편집을 되살릴지 묻는다. 되살리면 true
   [[nodiscard]] QString command_label(std::string_view id) const;
   void on_edit_failed(onpdf::ErrorCode code, const QString& message);
   void build_annotation_ui();
@@ -905,6 +919,14 @@ class MainWindow : public QMainWindow {
   QAction* export_image_action_ = nullptr;
   QPointer<CompareDialog> compare_dialog_;
   QString backed_up_path_;  // 이번에 연 뒤 이미 원본을 백업한 경로 (#315) — 한 번만 백업한다
+  // 복구 파일 (#379)
+  recovery::Slot recovery_slot_;
+  QTimer* recovery_timer_ = nullptr;
+  std::chrono::milliseconds recovery_delay_{3000};  // 편집에서 쓰기까지
+  std::chrono::milliseconds recovery_cost_{0};  // 지난 쓰기에 걸린 시간 — 무거우면 덜 쓴다
+  int recovery_ticket_ = 0;  // 쓰기·지우기마다 증가. 늦게 끝난 쓰기를 버린다
+  bool recovery_redacted_ = false;  // 이 문서에 리댁션을 적용했다 — 다시 열 때까지 쓰지 않는다
+  std::optional<recovery::Entry> opening_recovery_;  // 여는 중인 복구 파일
   // 전후 비교의 쪽 대응 기준 (#344): 열 때 쪽 수(쪽 id 1..N = 그 순서), 이번 세션에 저장했으면
   // 저장한 순간의 쪽 id 목록(그 안의 위치 = 디스크 파일의 쪽 번호)
   int opened_page_count_ = 0;
