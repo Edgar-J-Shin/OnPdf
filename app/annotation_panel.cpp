@@ -1,9 +1,12 @@
 #include "annotation_panel.h"
 
+#include "annotation_cards.h"
 #include "annotation_index.h"
+#include "annotation_threads.h"
 #include "design/components.h"
 #include "design/theme.h"
 #include "design/tokens.h"
+#include "properties_panel.h"
 #include <QCoreApplication>
 #include <QHeaderView>
 #include <QLabel>
@@ -21,6 +24,7 @@ namespace {
 constexpr int kPageRole = Qt::UserRole;
 constexpr int kIdRole = Qt::UserRole + 1;
 constexpr int kIndexRole = Qt::UserRole + 2;
+constexpr int kReplyIdRole = Qt::UserRole + 3;  // 답글 항목 (#389)
 
 // 종류 이름은 주석 메뉴와 같은 번역을 쓴다
 QString kind_text(engine::AnnotationKind kind) {
@@ -145,19 +149,52 @@ void AnnotationPanel::rebuild() {
     top->setText(0, tr("Page %1 (%2)").arg(page + 1).arg(list.size()));
     top->setData(0, kPageRole, page);
     top->setFont(0, design::font(design::TextRole::kBodyStrong, top->font(0)));
-    for (std::size_t i = 0; i < list.size(); ++i) {
-      const engine::AnnotationInfo& a = list[i];
+    // 스레드(#389): 뿌리 항목 아래 답글 항목. 둘 다 뿌리 id 를 가리켜 누르면 뿌리를 고른다
+    const std::vector<AnnotationThread> threads = build_threads(list);
+    top->setText(0, tr("Page %1 (%2)").arg(page + 1).arg(threads.size()));
+    for (const AnnotationThread& t : threads) {
+      const engine::AnnotationInfo& a = *t.root;
+      const auto root_index = static_cast<int>(t.root - list.data());
       auto* child = new QTreeWidgetItem(top);
-      child->setText(0, item_text(a));
+      QString text = item_text(a);
+      if (t.state != engine::ReviewState::kNone)
+        text += QStringLiteral(" [%1]").arg(review_state_text(t.state));
+      child->setText(0, text);
       QString tip = kind_text(a.kind);
       if (!a.author.empty()) tip += QStringLiteral(" — ") + QString::fromStdString(a.author);
       if (!a.contents.empty()) tip += QLatin1Char('\n') + QString::fromStdString(a.contents);
+      if (t.state != engine::ReviewState::kNone) {
+        tip += QLatin1Char('\n') + tr("Review state: %1").arg(review_state_text(t.state));
+        if (!t.state_author.empty())
+          tip += QStringLiteral(" (%1)").arg(QString::fromStdString(t.state_author));
+      }
       child->setToolTip(0, tip);
       child->setData(0, kPageRole, page);
       child->setData(0, kIdRole, QString::fromStdString(a.id));
-      child->setData(0, kIndexRole, static_cast<int>(i));
+      child->setData(0, kIndexRole, root_index);
       if (a.has_color) child->setIcon(0, design::color_swatch_icon(a.color));
       if (page == current_page && QString::fromStdString(a.id) == current_id) restore = child;
+      for (const ThreadReply& r : t.replies) {
+        auto* reply = new QTreeWidgetItem(child);
+        QString contents = QString::fromStdString(r.info->contents).simplified();
+        if (contents.size() > 60) contents = contents.left(59) + QChar(0x2026);
+        reply->setText(
+            0, tr("Reply") + (contents.isEmpty() ? QString() : QStringLiteral(" · ") + contents));
+        QString reply_tip = tr("Reply");
+        if (!r.info->author.empty())
+          reply_tip += QStringLiteral(" — ") + QString::fromStdString(r.info->author);
+        const std::string& when =
+            r.info->modified.empty() ? r.info->creation_date : r.info->modified;
+        if (!when.empty()) reply_tip += QStringLiteral(" · ") + format_pdf_date(when);
+        if (!r.info->contents.empty())
+          reply_tip += QLatin1Char('\n') + QString::fromStdString(r.info->contents);
+        reply->setToolTip(0, reply_tip);
+        reply->setData(0, kPageRole, page);
+        reply->setData(0, kIdRole, QString::fromStdString(a.id));
+        reply->setData(0, kIndexRole, root_index);
+        reply->setData(0, kReplyIdRole, QString::fromStdString(r.info->id));
+      }
+      child->setExpanded(true);
     }
     top->setExpanded(!collapsed.contains(page));
   }
@@ -177,6 +214,7 @@ void AnnotationPanel::rebuild() {
 
 void AnnotationPanel::activate(QTreeWidgetItem* item) {
   if (item == nullptr || item->parent() == nullptr) return;  // 쪽 묶음 줄은 펼침만
+  // 답글 항목도 kIdRole·kIndexRole 이 뿌리를 가리킨다 (#389)
   const int page = item->data(0, kPageRole).toInt();
   const int index = item->data(0, kIndexRole).toInt();
   if (index_ == nullptr) return;

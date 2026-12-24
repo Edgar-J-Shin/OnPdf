@@ -60,6 +60,16 @@ class Engine {
   // 목차 (#256): 전위 순서 "깊이|제목|쪽(1부터, 대상 없음 -)". 실패면 result.ok = false
   [[nodiscard]] virtual std::vector<std::string> outline(const Path& pdf, const Path& scratch,
                                                          pp::Result* result) const = 0;
+  // 주석 목록 (#389): "쪽(1부터)|Subtype|NM|부모 NM(답글)|State|StateModel|Contents" 한 줄씩.
+  // 엔진이 주석 사전을 덤프하지 못하면 supported=false (Poppler 명령줄 도구에는 없다)
+  [[nodiscard]] virtual std::vector<std::string> annots(const Path& pdf, const Path& scratch,
+                                                        pp::Result* result, bool* supported) const {
+    (void)pdf;
+    (void)scratch;
+    if (result) *result = {true, {}};
+    if (supported) *supported = false;
+    return {};
+  }
   // 글꼴 목록(pdffonts)·문법 경고를 낼 수 있는가 (Poppler 만)
   [[nodiscard]] virtual bool lists_fonts() const { return false; }
   // 자간(Tc)을 넓힌 줄을 글자마다 띄어 추출하는가 — PDFKit 은 원본 파일도 "C h a r s p a c e d" 로
@@ -220,11 +230,25 @@ class CoreGraphicsEngine final : public Engine {
   bool opens_non_ascii_passwords() const override { return false; }
   std::vector<std::string> outline(const Path& pdf, const Path& scratch,
                                    pp::Result* result) const override {
-    const bool ok = pp::run(pp::quoted(tool()) + " outline " + pp::quoted(pdf),
-                            scratch / "cg.outline", scratch / "cg.err");
+    return run_lines("outline", pdf, scratch, result);
+  }
+  std::vector<std::string> annots(const Path& pdf, const Path& scratch, pp::Result* result,
+                                  bool* supported) const override {
+    if (supported) *supported = true;
+    return run_lines("annots", pdf, scratch, result);
+  }
+
+ private:
+  static Path tool() { return Path(ONPDF_CG_TOOL); }
+  // 도구의 줄 단위 출력(outline·annots)을 줄 목록으로
+  static std::vector<std::string> run_lines(const char* command, const Path& pdf,
+                                            const Path& scratch, pp::Result* result) {
+    const Path out_path = scratch / (std::string("cg.") + command);
+    const bool ok = pp::run(pp::quoted(tool()) + " " + command + " " + pp::quoted(pdf), out_path,
+                            scratch / "cg.err");
     if (result) *result = {ok, pp::read_text(scratch / "cg.err")};
     std::vector<std::string> out;
-    const std::string text = pp::read_text(scratch / "cg.outline");
+    const std::string text = pp::read_text(out_path);
     for (std::size_t at = 0; at < text.size();) {
       const auto end = text.find('\n', at);
       if (end == std::string::npos) break;
@@ -233,9 +257,6 @@ class CoreGraphicsEngine final : public Engine {
     }
     return out;
   }
-
- private:
-  static Path tool() { return Path(ONPDF_CG_TOOL); }
   static std::string password_arg(std::string_view password) {
     return password.empty() ? std::string() : " --password " + pp::shell_quoted(password);
   }

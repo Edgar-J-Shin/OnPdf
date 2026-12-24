@@ -1,12 +1,11 @@
 #include "main_window.h"
 
-#include "onpdf/core/platform/file_access.h"
-
 #include "onpdf/core/engine/qpdf_tools.h"
 #include "onpdf/core/engine/render_process.h"
 #include "onpdf/core/engine/save.h"
 #include "onpdf/core/engine/structure.h"
 #include "onpdf/core/page_ranges.h"
+#include "onpdf/core/platform/file_access.h"
 #include "onpdf/core/platform/font_dirs.h"
 #include "onpdf/core/platform/path.h"
 #include "onpdf/edit/add_text_command.h"
@@ -30,6 +29,7 @@
 #include "annotation_dialog.h"
 #include "annotation_index.h"
 #include "annotation_panel.h"
+#include "annotation_threads.h"
 #include "backup_store.h"
 #include "command_palette.h"
 #include "compare_dialog.h"
@@ -238,7 +238,32 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   right_panel_->cards()->set_index(annotation_index_);
   connect(right_panel_->cards(), &AnnotationCards::annotation_activated, this,
           &MainWindow::on_annotation_listed);
+  // 답글·검토 상태 (#389): 카드 작성칸·속성 패널 콤보 → Command
+  connect(right_panel_->cards(), &AnnotationCards::reply_requested, this,
+          [this](int page, const QString& parent, const QString& text) {
+            add_reply(page, parent.toStdString(), text);
+          });
+  connect(right_panel_->cards(), &AnnotationCards::review_state_requested, this,
+          [this](int page, const QString& parent, engine::ReviewState state) {
+            set_review_state(page, parent.toStdString(), state);
+          });
+  connect(right_panel_->cards(), &AnnotationCards::reply_edit_requested, this,
+          [this](int page, const QString& id) { edit_reply(page, id.toStdString()); });
+  connect(right_panel_->cards(), &AnnotationCards::reply_delete_requested, this,
+          [this](int page, const QString& id) { delete_reply(page, id.toStdString()); });
+  connect(annotation_index_, &AnnotationIndex::changed, this, [this] {
+    // 스레드(답글 수·상태)가 바뀌었다: 고른 주석의 속성·상태 메뉴를 다시 채운다
+    if (view_->selected_annotation()) {
+      update_properties_panel();
+      sync_review_state_menu();
+    }
+  });
   PropertiesPanel* properties = right_panel_->properties();
+  connect(properties, &PropertiesPanel::review_state_edited, this,
+          [this](engine::ReviewState state) {
+            if (const auto annot = view_->selected_annotation())
+              set_review_state(view_->selected_annotation_page(), annot->id, state);
+          });
   connect(properties, &PropertiesPanel::image_rect_edited, this, &MainWindow::on_image_rect_edited);
   connect(properties, &PropertiesPanel::find_similar_font, this, &MainWindow::find_similar_font);
   connect(properties, &PropertiesPanel::ignore_font_notice, this, [this] {
@@ -435,6 +460,13 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
       const AnnotationMoveReselect r =
           std::exchange(annotation_move_reselect_, std::nullopt).value();
       view_->reselect_annotation(r.page, r.command->annotation_id());
+    }
+    if (reply_reselect_ && !edit_->busy()) {  // (#389): "#index" 부모가 NM 을 받았다
+      const ReplyReselect r = std::exchange(reply_reselect_, std::nullopt).value();
+      const std::string parent = r.parent_id();
+      const auto selected = view_->selected_annotation();
+      if (!parent.empty() && (!selected || selected->id != parent))
+        view_->reselect_annotation(r.page, parent);
     }
     flush_pending_nudge();
     if (!edit_->busy()) form_in_flight_ = false;
@@ -712,9 +744,9 @@ void MainWindow::build_menus() {
   name_action(find_next_action_, "find_next");
   name_action(find_previous_action_, "find_previous");
   edit->addSeparator();
-  command_palette_action_ = edit->addAction(
-      tr("Co&mmand Palette..."), design::shortcut(design::Shortcut::kCommandPalette), this,
-      [this] { open_command_palette(); });
+  command_palette_action_ = edit->addAction(tr("Co&mmand Palette..."),
+                                            design::shortcut(design::Shortcut::kCommandPalette),
+                                            this, [this] { open_command_palette(); });
   command_palette_action_->setObjectName(QStringLiteral("command_palette_action"));
   command_palette_action_->setStatusTip(tr("Find and run any menu or toolbar command by name"));
   preferences_action_ = edit->addAction(tr("&Preferences..."), QKeySequence::Preferences, this,
@@ -786,9 +818,10 @@ void MainWindow::build_menus() {
 
   QMenu* view = menuBar()->addMenu(tr("&View"));
   // 맞춤 두 동작은 지금 맞춤 방식을 체크로 보인다 (직접 배율이면 둘 다 꺼짐, update_view_controls)
-  fit_width_action_ = view->addAction(design::glyph_icon(design::Glyph::kFitWidth), tr("Fit &Width"),
-                                      design::shortcut(design::Shortcut::kFitWidth), this,
-                                      [this] { view_->set_zoom_mode(ZoomMode::kFitWidth); });
+  fit_width_action_ =
+      view->addAction(design::glyph_icon(design::Glyph::kFitWidth), tr("Fit &Width"),
+                      design::shortcut(design::Shortcut::kFitWidth), this,
+                      [this] { view_->set_zoom_mode(ZoomMode::kFitWidth); });
   fit_width_action_->setObjectName(QStringLiteral("fit_width"));
   fit_width_action_->setCheckable(true);
   fit_page_action_ = view->addAction(design::glyph_icon(design::Glyph::kFitPage), tr("Fit &Page"),
@@ -1342,6 +1375,29 @@ void MainWindow::update_edit_actions() {
   // 도구는 권한으로만 켜고 끈다. 바쁨·저장·인쇄 중에는 요청(annotation_edits_allowed_)만 막아
   // 도구가 유지된다 (리뷰 W1)
   annotation_edits_allowed_ = idle && can_annotate;
+  {  // 답글·검토 상태 (#389): 주석 권한 + 서명 아님 + qpdf 가 읽음 (저장이 /IRT 를 쓴다)
+    const std::string reply_block =
+        has_pages ? session_.handle().info().reply_block : std::string();
+    reply_allowed_ = annotation_edits_allowed_ && reply_block.empty();
+    const QString reply_reason = !has_pages             ? QString()
+                                 : !can_annotate        ? annotate_tip
+                                 : !reply_block.empty() ? reply_block_text(reply_block)
+                                 : !idle                ? tr("Wait for the current edit to finish")
+                                                        : QString();
+    if (right_panel_ != nullptr) {
+      right_panel_->cards()->set_reply_enabled(reply_allowed_, reply_reason);
+      right_panel_->properties()->set_review_state_enabled(reply_allowed_, reply_reason);
+    }
+    if (reply_annotation_action_ != nullptr) {
+      const auto annot = view_->selected_annotation();
+      const bool target = annot.has_value() && annot->editable;
+      reply_annotation_action_->setEnabled(reply_allowed_ && target);
+      reply_annotation_action_->setStatusTip(
+          reply_reason.isEmpty() ? tr("Reply to the selected annotation") : reply_reason);
+      review_state_menu_->menuAction()->setEnabled(reply_allowed_ && target);
+      sync_review_state_menu();
+    }
+  }
   view_->set_annotation_movable(annotation_edits_allowed_);  // 끌기 (#217)
   view_->set_annotation_nudge_enabled(can_annotate);         // 화살표: 바쁘면 모은다
   for (QAction* action : tool_actions_) {
@@ -2270,10 +2326,45 @@ void MainWindow::build_annotation_ui() {
         sel_names[i], keys[i], this, [this, kind] { add_markup_from_selection(kind); });
     name_action(markup_selection_actions_[i], sel_ids[i]);
     markup_selection_actions_[i]->setEnabled(false);
-    markup_selection_actions_[i]->setIcon(
-        design::glyph_icon(i == 0   ? design::Glyph::kHighlight
-                           : i == 1 ? design::Glyph::kUnderline
-                                    : design::Glyph::kStrikeOut));
+    markup_selection_actions_[i]->setIcon(design::glyph_icon(i == 0   ? design::Glyph::kHighlight
+                                                             : i == 1 ? design::Glyph::kUnderline
+                                                                      : design::Glyph::kStrikeOut));
+  }
+  // 답글·검토 상태 (#389): 고른 주석에 답글(카드 작성칸으로) / 검토 상태 (배타 체크)
+  menu->addSeparator();
+  reply_annotation_action_ = menu->addAction(design::glyph_icon(design::Glyph::kReply),
+                                             tr("Reply..."), this, [this] { on_reply_action(); });
+  name_action(reply_annotation_action_, "reply_annotation");
+  reply_annotation_action_->setStatusTip(tr("Reply to the selected annotation"));
+  set_hint(reply_annotation_action_, reply_annotation_action_->statusTip());
+  reply_annotation_action_->setEnabled(false);
+  review_state_menu_ = menu->addMenu(tr("Review State"));
+  review_state_menu_->setObjectName(QStringLiteral("review_state_menu"));
+  review_state_menu_->menuAction()->setObjectName(QStringLiteral("review_state_menu"));
+  review_state_menu_->menuAction()->setEnabled(false);
+  {
+    auto* group = new QActionGroup(this);
+    group->setExclusive(true);
+    const engine::ReviewState states[5] = {
+        engine::ReviewState::kNone, engine::ReviewState::kAccepted, engine::ReviewState::kRejected,
+        engine::ReviewState::kCancelled, engine::ReviewState::kCompleted};
+    const char* ids[5] = {"review_state_none", "review_state_accepted", "review_state_rejected",
+                          "review_state_cancelled", "review_state_completed"};
+    for (int i = 0; i < 5; ++i) {
+      const engine::ReviewState state = states[i];
+      QAction* a = group->addAction(review_state_text(state));
+      a->setCheckable(true);
+      a->setChecked(i == 0);
+      name_action(a, ids[i]);
+      connect(a, &QAction::triggered, this, [this, state](bool checked) {
+        if (!checked) return;
+        const auto annot = view_->selected_annotation();
+        if (!annot || !set_review_state(view_->selected_annotation_page(), annot->id, state))
+          sync_review_state_menu();  // 거절되면 체크를 지금 상태로 되돌린다
+      });
+      review_state_menu_->addAction(a);
+      review_state_actions_[i] = a;
+    }
   }
   build_tool_strip();
   // 선택 막대·속성 패널·오른쪽 클릭 메뉴의 색 ▾·글자 크기 ▾ — 동작 이름이 있는 하위 메뉴
@@ -2415,7 +2506,8 @@ void MainWindow::update_properties_panel() {
     selection_color_action_->setIcon(color_icon(annotation_color_));
     edit_note_action_->setEnabled(annotation_edits_allowed_ &&
                                   annot->kind == engine::AnnotationKind::kText);
-    panel->show_annotation(view_->selected_annotation_page(), *annot);
+    const std::optional<AnnotationThread> thread = selected_thread();  // (#389)
+    panel->show_annotation(view_->selected_annotation_page(), *annot, thread ? &*thread : nullptr);
     right_panel_->cards()->set_selected(view_->selected_annotation_page(),
                                         QString::fromStdString(annot->id));
     return;
@@ -2572,6 +2664,10 @@ void MainWindow::update_selection_toolbar() {
       case SelectionItem::kOpacity:
         b.action = opacity_menu_->menuAction();
         b.text = tr("Opacity");
+        break;
+      case SelectionItem::kReply:  // (#389)
+        b.action = reply_annotation_action_;
+        b.text = tr("Reply");
         break;
       case SelectionItem::kDelete:
         b.action = delete_annotation_action_;
@@ -4114,6 +4210,95 @@ void MainWindow::on_annotation_edit_requested(int page, const engine::Annotation
       std::make_shared<edit::SetAnnotationContentsCommand>(page, info.id, text.toStdString()));
 }
 
+// ---------------------------------------------------------------- 답글·검토 상태 (#389)
+
+bool MainWindow::add_reply(int page, const std::string& parent_id, const QString& text) {
+  const QString body = text.trimmed();
+  if (!reply_allowed_ || parent_id.empty() || body.isEmpty()) return false;
+  auto command = std::make_shared<edit::AddReplyCommand>(page, parent_id, body.toStdString(),
+                                                         annotation_author());
+  if (!edit_->run(command)) return false;
+  reply_reselect_ = ReplyReselect{page, [command] { return command->parent_id(); }};
+  return true;
+}
+
+bool MainWindow::set_review_state(int page, const std::string& parent_id,
+                                  engine::ReviewState state) {
+  if (!reply_allowed_ || parent_id.empty()) return false;
+  if (const auto thread = selected_thread();
+      thread && thread->root->id == parent_id && thread->state == state)
+    return false;  // 이미 그 상태
+  auto command =
+      std::make_shared<edit::SetReviewStateCommand>(page, parent_id, state, annotation_author());
+  if (!edit_->run(command)) return false;
+  reply_reselect_ = ReplyReselect{page, [command] { return command->parent_id(); }};
+  return true;
+}
+
+void MainWindow::edit_reply(int page, const std::string& reply_id) {
+  if (!reply_allowed_ || annotation_index_ == nullptr) return;
+  const auto it = annotation_index_->lists().find(page);
+  if (it == annotation_index_->lists().end()) return;
+  const engine::AnnotationInfo* info = nullptr;
+  for (const engine::AnnotationInfo& a : it->second)
+    if (a.id == reply_id) info = &a;
+  if (info == nullptr) return;
+  const std::string before = info->contents;
+  AnnotationDialog dialog(tr("Edit Reply"), QString::fromStdString(before), this);
+  if (dialog.exec() != QDialog::Accepted) return;
+  const QString text = dialog.text().trimmed();
+  if (text.isEmpty() || text.toStdString() == before || !reply_allowed_) return;
+  edit_->run(
+      std::make_shared<edit::SetAnnotationContentsCommand>(page, reply_id, text.toStdString()));
+}
+
+bool MainWindow::delete_reply(int page, const std::string& reply_id) {
+  if (!reply_allowed_) return false;
+  auto command = std::make_shared<edit::RemoveAnnotationCommand>(page, reply_id);
+  if (!edit_->run(command)) return false;
+  show_undo_notice(tr("Deleted the reply"), command);
+  return true;
+}
+
+// "답글…" 동작: 주석 탭의 오른쪽 자리(카드)를 열고 작성칸에 포커스
+void MainWindow::on_reply_action() {
+  const auto annot = view_->selected_annotation();
+  if (!annot || !annot->editable || !reply_allowed_) return;
+  const int page = view_->selected_annotation_page();
+  if (work_tab_ != WorkTab::kAnnotate) set_work_tab(WorkTab::kAnnotate);
+  if (!right_visible_[static_cast<int>(WorkTab::kAnnotate)] && properties_action_ != nullptr &&
+      properties_action_->isEnabled() && !properties_action_->isChecked())
+    properties_action_->trigger();
+  right_panel_->cards()->focus_composer(page, QString::fromStdString(annot->id));
+}
+
+QString MainWindow::reply_block_text(const std::string& block) const {
+  if (block == "signed") return tr("Replies cannot be added to a signed document");
+  if (block == "unwritable")
+    return tr("Replies cannot be saved because the document structure cannot be rewritten");
+  return QString();
+}
+
+std::optional<AnnotationThread> MainWindow::selected_thread() const {
+  const auto annot = view_->selected_annotation();
+  if (!annot || annotation_index_ == nullptr) return std::nullopt;
+  const auto it = annotation_index_->lists().find(view_->selected_annotation_page());
+  if (it == annotation_index_->lists().end()) return std::nullopt;
+  for (const AnnotationThread& t : build_threads(it->second)) {
+    if (t.root->id == annot->id) return t;
+    for (const ThreadReply& r : t.replies)
+      if (r.info->id == annot->id) return t;
+  }
+  return std::nullopt;
+}
+
+void MainWindow::sync_review_state_menu() {
+  if (review_state_actions_[0] == nullptr) return;
+  const std::optional<AnnotationThread> thread = selected_thread();
+  const engine::ReviewState state = thread ? thread->state : engine::ReviewState::kNone;
+  for (int i = 0; i < 5; ++i) review_state_actions_[i]->setChecked(static_cast<int>(state) == i);
+}
+
 // ---------------------------------------------------------------- 병합·분할
 
 namespace {
@@ -4815,6 +5000,15 @@ void MainWindow::populate_view_menu(QMenu* menu,
         if (!annotation || annotation->kind != engine::AnnotationKind::kText) return false;
         shared = edit_note_action_;
         break;
+      case MenuItem::kReply:  // (#389)
+        if (!annotation || !annotation->editable) return false;
+        shared = reply_annotation_action_;
+        break;
+      case MenuItem::kReviewState:
+        if (!annotation || !annotation->editable) return false;
+        sync_review_state_menu();
+        shared = review_state_menu_->menuAction();
+        break;
       case MenuItem::kHighlight:
         shared = markup_selection_actions_[0];
         break;
@@ -5066,7 +5260,7 @@ bool MainWindow::start_save(const QString& path, std::function<void()> then) {
   if (!session_.has_document() || path.isEmpty()) return false;
   set_action(QStringLiteral("save"));      // (#131)
   if (!settle_form_edits()) return false;  // 입력 중인 칸·글까지 저장한다 (#51·#342)
-  if (saving_ || edit_->busy()) {      // 몇 ms 의 창이지만 조용히 멈추지 않는다 (리뷰 I1)
+  if (saving_ || edit_->busy()) {          // 몇 ms 의 창이지만 조용히 멈추지 않는다 (리뷰 I1)
     show_transient(tr("Cannot save right now. Try again in a moment"));
     return false;
   }
@@ -6353,7 +6547,7 @@ void MainWindow::on_password_required(const QString& path) {
 void MainWindow::on_open_failed(const QString& path, const QString& message) {
   settings_->clear_session_marker();  // (#131)
   pending_access_.reset();            // (#360)
-  opening_recovery_.reset();  // (#379) 파일은 남긴다 — 다음 시작 때 다시 묻는다
+  opening_recovery_.reset();          // (#379) 파일은 남긴다 — 다음 시작 때 다시 묻는다
   print_unlock_.reset();
   if (!screenshot_path_.isEmpty()) {
     fail_screenshot(message);
@@ -6866,8 +7060,8 @@ bool MainWindow::maybe_show_crash_notice(const QString& cli_file) {
              tr("OnPdf %1 · PDFium %2 · Qt %3")
                  .arg(app_version(), pdfium_version(), QString::fromLatin1(qVersion()));
 
-  const bool can_reopen = !marker.path.isEmpty() && (QFileInfo::exists(marker.path) ||
-                                                     settings_->has_bookmark(marker.path));
+  const bool can_reopen = !marker.path.isEmpty() &&
+                          (QFileInfo::exists(marker.path) || settings_->has_bookmark(marker.path));
   bool open_again = false;
   bool dont_show = false;
   for (;;) {  // ActionRole 버튼은 상자를 닫으므로 폴더·URL 을 연 뒤 다시 띄운다
@@ -7297,13 +7491,13 @@ void MainWindow::open_remembered(const QString& path) {
     open_file(reopened->path);
     return;
   }
-  QMessageBox box(QMessageBox::Information, tr("Cannot Open the File"),
-                  failure == BookmarkProvider::Failure::kDenied
-                      ? tr("OnPdf no longer has permission to open '%1'.")
-                            .arg(QFileInfo(path).fileName())
-                      : tr("'%1' could not be found. It may have been moved, renamed or deleted.")
-                            .arg(QFileInfo(path).fileName()),
-                  QMessageBox::NoButton, this);
+  QMessageBox box(
+      QMessageBox::Information, tr("Cannot Open the File"),
+      failure == BookmarkProvider::Failure::kDenied
+          ? tr("OnPdf no longer has permission to open '%1'.").arg(QFileInfo(path).fileName())
+          : tr("'%1' could not be found. It may have been moved, renamed or deleted.")
+                .arg(QFileInfo(path).fileName()),
+      QMessageBox::NoButton, this);
   box.setObjectName(QStringLiteral("remembered_unavailable"));
   box.setInformativeText(tr("Open it again with File > Open."));
   QPushButton* remove = box.addButton(tr("Remove from List"), QMessageBox::DestructiveRole);

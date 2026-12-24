@@ -22,6 +22,7 @@
 
 #include "../test_support.h"
 #include "engine.h"
+#include <algorithm>
 #include <cstdlib>
 #include <gtest/gtest.h>
 #include <iostream>
@@ -530,6 +531,46 @@ TEST_P(CompatTest, Annotations) {
   ASSERT_TRUE(save_document_safely(*doc, saved, {}));  // save_to 가 AP 를 만든다 (#53)
   expect_no_new_syntax_problems(testdata("simple.pdf"), saved);
   expect_same_rendering(saved, "annotations");
+}
+
+// E-14: 답글·검토 상태(#389). 다른 프로그램 답글이 든 픽스처에 OnPdf 답글과 상태 주석을 더해 저장
+// → 세 엔진이 답글 아이콘을 그리지 않고(공백 AP), PDFKit 이 /IRT 로 부모를 찾아 댓글 목록을 만든다.
+// NM 없는 메모는 상태를 달면서 NM 을 받는다 — 픽스처의 기존 답글(r3)도 그 NM 으로 부모를 가리킨다
+TEST_P(CompatTest, AnnotationReplies) {
+  auto doc = PdfiumDocument::open(testdata("annotation-replies.pdf"));
+  ASSERT_TRUE(doc);
+  edit::AddReplyCommand reply(0, "hl", "세 번째 답글 — OnPdf", "작성자");
+  ASSERT_TRUE(reply.execute(*doc));
+  edit::SetReviewStateCommand state(0, "#3", ReviewState::kCompleted, "검토자");
+  ASSERT_TRUE(state.execute(*doc));
+  const auto saved = out("annotation-replies.pdf");
+  auto result = save_document_safely(*doc, saved, {});
+  ASSERT_TRUE(result) << result.error().message;
+  EXPECT_TRUE(result->replies_written);
+  expect_no_new_syntax_problems(testdata("annotation-replies.pdf"), saved);
+  expect_same_rendering(saved, "replies");
+
+  auto reopened = PdfiumDocument::open(saved);
+  ASSERT_TRUE(reopened);
+  auto list = reopened->annotations(0);
+  ASSERT_TRUE(list);
+  // 메모(Text) 주석만 비교한다 — Subtype 이름은 엔진마다 표기가 다를 수 있다
+  std::vector<std::string> expected;
+  for (const auto& a : *list) {
+    if (a.kind != AnnotationKind::kText) continue;
+    expected.push_back("1|Text|" + a.id + "|" + a.in_reply_to + "|" + a.state + "|" +
+                       a.state_model + "|" + a.contents);
+  }
+  ASSERT_EQ(expected.size(), 8u);  // 메모 + r1·r2·r3 + 상태 2(Accepted·Marked) + 새 답글 + 새 상태
+  pp::Result annots_result;
+  bool supported = false;
+  auto actual = engine().annots(saved, scratch_.path(), &annots_result, &supported);
+  if (!supported) GTEST_SKIP() << engine().name() << " does not list annotation dictionaries";
+  ASSERT_TRUE(annots_result.ok) << engine().name() << ": " << annots_result.stderr_text;
+  std::erase_if(actual, [](const std::string& line) { return !line.starts_with("1|Text|"); });
+  std::sort(expected.begin(), expected.end());
+  std::sort(actual.begin(), actual.end());
+  EXPECT_EQ(actual, expected) << engine().name();
 }
 
 // E-4: 대체 글꼴이 OTF(CFF) — 저장 후처리가 FontFile3/OpenType + CIDFontType0 으로 바꾼다(#71).

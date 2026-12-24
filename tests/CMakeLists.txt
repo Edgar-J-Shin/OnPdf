@@ -167,6 +167,7 @@ if(ONPDF_BUILD_APP)
     app/image_tool_test.cpp
     app/object_actions_test.cpp
     app/right_panel_test.cpp
+    app/annotation_reply_test.cpp
     app/undo_history_test.cpp
     app/image_pages_test.cpp
     app/new_document_test.cpp
