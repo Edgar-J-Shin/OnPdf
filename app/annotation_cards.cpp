@@ -559,7 +559,8 @@ void AnnotationCards::set_reply_enabled(bool enabled, const QString& reason) {
 
 void AnnotationCards::focus_composer(int page, const QString& id) {
   set_selected(page, id);
-  if (reply_box_->isVisible()) reply_edit_->setFocus(Qt::OtherFocusReason);
+  // isVisible() 은 오른쪽 자리를 막 켠 직후·창이 보이기 전에는 거짓이라 setVisible 의 결과를 본다
+  if (!reply_box_->isHidden()) reply_edit_->setFocus(Qt::OtherFocusReason);
 }
 
 void AnnotationCards::set_filter(Filter filter) {

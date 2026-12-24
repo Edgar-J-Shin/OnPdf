@@ -146,12 +146,12 @@ void AnnotationPanel::rebuild() {
   const auto& lists = index_ != nullptr ? index_->lists() : kEmpty;
   for (const auto& [page, list] : lists) {
     auto* top = new QTreeWidgetItem(tree_);
-    top->setText(0, tr("Page %1 (%2)").arg(page + 1).arg(list.size()));
-    top->setData(0, kPageRole, page);
-    top->setFont(0, design::font(design::TextRole::kBodyStrong, top->font(0)));
-    // 스레드(#389): 뿌리 항목 아래 답글 항목. 둘 다 뿌리 id 를 가리켜 누르면 뿌리를 고른다
+    // 스레드(#389): 쪽 묶음의 수는 스레드 수. 뿌리 항목 아래 답글 항목 — 둘 다 뿌리 id 를 가리켜
+    // 누르면 뿌리를 고른다
     const std::vector<AnnotationThread> threads = build_threads(list);
     top->setText(0, tr("Page %1 (%2)").arg(page + 1).arg(threads.size()));
+    top->setData(0, kPageRole, page);
+    top->setFont(0, design::font(design::TextRole::kBodyStrong, top->font(0)));
     for (const AnnotationThread& t : threads) {
       const engine::AnnotationInfo& a = *t.root;
       const auto root_index = static_cast<int>(t.root - list.data());

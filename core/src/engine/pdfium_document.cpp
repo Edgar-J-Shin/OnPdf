@@ -1376,8 +1376,10 @@ Result<std::string> PdfiumDocument::add_reply(FPDF_PAGE page, const AnnotationSp
   if (!parent) return std::unexpected(parent.error());
   if (!is_editable_kind(kind_of(FPDFAnnot_GetSubtype(parent->annot.get()))))
     return make_error(ErrorCode::kInvalidArgument, "cannot reply to this annotation");
-  auto parent_nm = ensure_nm(parent->annot.get());  // "#index" 부모는 여기서 NM 을 얻는다
-  if (!parent_nm) return std::unexpected(parent_nm.error());
+  // 부모 NM 은 읽기만 한다 — "#index" 부모에 NM 을 붙이는 일은 답글이 다 만들어진 뒤에(리뷰 W2:
+  // 중간에 실패하면 부모 id 가 바뀐 채 남아 뷰 선택이 풀린다)
+  std::string parent_nm = annot_string(parent->annot.get(), "NM");
+  const int parent_index = parent->index;
   FS_RECTF rect{};
   if (!FPDFAnnot_GetRect(parent->annot.get(), &rect))
     return make_error(ErrorCode::kInvalidState, "FPDFAnnot_GetRect failed");
@@ -1414,7 +1416,18 @@ Result<std::string> PdfiumDocument::add_reply(FPDF_PAGE page, const AnnotationSp
     if (!set_annot_string(annot.get(), "StateModel", model)) return fail("cannot set /StateModel");
   }
   if (!set_empty_appearance(annot.get())) return fail("cannot set empty appearance");
-  reply_links_[nm] = *parent_nm;  // /IRT·/RT 는 저장 재작성이 쓴다 (reply_plan)
+  if (parent_nm
+          .empty()) {  // "#index" 부모: 답글이 완성된 뒤에야 NM 을 붙인다 (앞은 부모 index 그대로)
+    ScopedAnnotation parent_again(FPDFPage_GetAnnot(page, parent_index));
+    if (!parent_again) return fail("FPDFPage_GetAnnot failed");
+    auto named = ensure_nm(parent_again.get());
+    if (!named) {
+      (void)fail("cannot set parent /NM");
+      return std::unexpected(named.error());
+    }
+    parent_nm = *named;
+  }
+  reply_links_[nm] = parent_nm;  // /IRT·/RT 는 저장 재작성이 쓴다 (reply_plan)
   return nm;
 }
 
