@@ -169,6 +169,7 @@ if(ONPDF_BUILD_APP)
     app/undo_history_test.cpp
     app/image_pages_test.cpp
     app/new_document_test.cpp
+    app/page_image_test.cpp
     app/inline_editor_test.cpp
   app/page_tab_test.cpp
   app/recent_documents_test.cpp
