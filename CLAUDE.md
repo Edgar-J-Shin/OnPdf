@@ -61,6 +61,7 @@ ctest --preset dev                      # unit + rendering regression + roundtri
 ./build/dev/bin/onpdf_cli unprotect in.pdf out.pdf --password OWNER  # 암호 해제 (권한 암호)
 ./build/dev/bin/onpdf_cli redact in.pdf out.pdf --rect PAGE:X,Y,W,H [--rect ...] [--cover RRGGBB] [--keep-images]   # 리댁션 (#207, PAGE 는 1부터, 쪽 포인트 좌상단 원점)
 ./build/dev/bin/onpdf_cli repair in.pdf out.pdf [--keep-security]    # 복구 저장 (#281): qpdf 복구 재작성으로 깨끗한 사본 (원본 불변, 기본 평문)
+./build/release/bin/onpdf_cli bench in.pdf [--page N] [--scale S] [--viewport WxH] [--no-page-cache] [--no-save]   # 열기·첫 화면·스크롤·저장 시간 (#374, release 로 잰다). 기준 도면: python3 testdata/gen/make_bench_drawing.py out.pdf [--pages 40 --lines 60000]
 ./build/dev/bin/onpdf_cli new out.pdf [--pages N] [--size a4|letter|legal|a5|a3] [--landscape]   # 빈 쪽으로 된 새 PDF (#351)
 ONPDF_UPDATE_REFERENCES=1 ./build/dev/bin/onpdf_render_tests   # 렌더링 기준 이미지 갱신
 cmake --preset dev-app && cmake --build --preset dev-app        # Qt 앱 포함 빌드
