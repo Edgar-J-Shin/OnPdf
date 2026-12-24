@@ -332,6 +332,14 @@ class QpdfTools {
   // 대상의 쪽을 찾을 수 있는지). 열지 못하면 kPasswordRequired/kInvalidFormat
   [[nodiscard]] static Result<std::vector<std::string>> outline_titles(
       const std::vector<std::uint8_t>& bytes, std::string_view password = {});
+  // OnPdf 주석(/NM onpdf-…) 가운데 모양(/AP /N)이 없는 것이 있는 쪽 (#376, 0 기준 오름차순). 쪽
+  // 콘텐츠는 해석하지 않는다. page_count 는 qpdf 가 센 쪽 수 — PDFium 과 다르면 쓰지 않는다
+  struct MissingAppearances {
+    std::vector<int> pages;
+    int page_count = 0;
+  };
+  [[nodiscard]] static Result<MissingAppearances> scan_missing_appearances(
+      const std::vector<std::uint8_t>& bytes, std::string_view password);
   // scan_render_hazards + scan_signatures 를 한 번 열어서
   [[nodiscard]] static Result<DocumentScan> scan_document(const std::vector<std::uint8_t>& bytes,
                                                           std::string_view password = {});

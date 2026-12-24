@@ -648,15 +648,15 @@ TEST(Annotations, RenderSnapshotSkipsSavePreparationAndRendersTheSame) {
   EXPECT_GT(fraction_in(*actual, {300, 300, 120, 80}, 1.0, reddish), 0.02) << "새 주석이 그려진다";
 }
 
-// 저장 전 AP 확인은 AP 를 지우거나 AP 없이 주석을 만든 쪽만 연다 (#223). 모르는 때(연 직후·쪽 구조
-// 편집·바이트 교체)는 모든 쪽
+// 저장 전 AP 확인은 AP 를 지우거나 AP 없이 주석을 만든 쪽만 연다 (#223). 연 직후·바이트 교체 뒤에는
+// 바이트를 훑어 고르고(#376), 쪽 구조 편집 뒤에는 모든 쪽
 TEST(Annotations, AppearanceCheckOpensOnlyTouchedPages) {
   auto doc = PdfiumDocument::open(testdata("text-lines-form.pdf"));  // 4쪽
   ASSERT_TRUE(doc);
   const int n = doc->page_count();
   ASSERT_GE(n, 3);
   ASSERT_TRUE(doc->ensure_annotation_appearances());
-  EXPECT_EQ(doc->appearance_pages_checked(), n) << "연 직후는 모두";
+  EXPECT_EQ(doc->appearance_pages_checked(), 0) << "AP 없는 OnPdf 주석이 없는 파일";
   ASSERT_TRUE(doc->ensure_annotation_appearances());
   EXPECT_EQ(doc->appearance_pages_checked(), 0) << "바뀐 것이 없으면 열지 않는다";
   AnnotationSpec sq;
@@ -679,11 +679,33 @@ TEST(Annotations, AppearanceCheckOpensOnlyTouchedPages) {
   ASSERT_TRUE(doc->delete_pages({0}));
   ASSERT_TRUE(doc->ensure_annotation_appearances());
   EXPECT_EQ(doc->appearance_pages_checked(), n - 1);
-  // 바이트 교체(줄 수정·리댁션·상태 복원) 뒤에도 모두 — 빈 영역 리댁션도 바이트를 교체한다
+  // 바이트 교체(줄 수정·리댁션·상태 복원) 뒤에는 새 바이트를 훑는다 — 빈 영역 리댁션도 교체한다
   auto redacted = doc->redact({RedactionMark{0, Rect{400, 700, 30, 20}}}, {});
   ASSERT_TRUE(redacted) << redacted.error().message;
   ASSERT_TRUE(doc->ensure_annotation_appearances());
-  EXPECT_EQ(doc->appearance_pages_checked(), n - 1);
+  EXPECT_EQ(doc->appearance_pages_checked(), 0);
+}
+
+// AP 없이 저장된 OnPdf 주석이 있는 파일을 열면 그 쪽만 연다 (#376). 연 뒤 만든 주석도 함께 본다
+TEST(Annotations, AppearanceCheckFindsMissingOnesInOpenedBytes) {
+  auto doc = PdfiumDocument::open(testdata("text-lines-form.pdf"));
+  ASSERT_TRUE(doc);
+  AnnotationSpec sq;
+  sq.kind = AnnotationKind::kSquare;
+  sq.rect = {100, 100, 60, 40};
+  sq.border_width = 2;
+  ASSERT_TRUE(doc->add_annotation(1, sq));
+  auto bytes = doc->render_snapshot();  // 저장 전처리 없는 직렬화 = AP 없음
+  ASSERT_TRUE(bytes);
+  auto reopened = PdfiumDocument::open_from_memory(std::move(*bytes), "");
+  ASSERT_TRUE(reopened);
+  ASSERT_TRUE(reopened->add_annotation(2, sq));
+  auto rendered = reopened->ensure_annotation_appearances();
+  ASSERT_TRUE(rendered);
+  EXPECT_EQ(*rendered, 2);
+  EXPECT_EQ(reopened->appearance_pages_checked(), 2);
+  for (int page : {1, 2})
+    for (const auto& a : *reopened->annotations(page)) EXPECT_TRUE(a.has_appearance) << page;
 }
 
 // 저장 파일의 주석은 간접 객체다 (PDF 규격 표 30). FPDFPage_CreateAnnot 은 직접 사전을 넣지만, 저장

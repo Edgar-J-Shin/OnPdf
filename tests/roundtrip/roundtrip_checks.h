@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <gtest/gtest.h>
 #include <iostream>
+#include <optional>
 #include <string>
 
 namespace onpdf::test {
@@ -51,6 +52,13 @@ inline float bounded_render_scale(const engine::PageSize& size, float wanted = 0
   return static_cast<float>(std::min<double>(wanted, limit));
 }
 
+// 왕복 시험의 저장은 시간 제한 없이 모든 쪽을 자세히 검증한다 (#376)
+inline engine::SaveOptions every_page() {
+  engine::SaveOptions options;
+  options.untouched_verify_budget = std::nullopt;
+  return options;
+}
+
 // 왕복 검사 본문. gtest 의 ASSERT 는 void 함수에서만 쓸 수 있으므로 void 다 — 케이스마다 한 번
 // 부른다.
 inline void expect_roundtrip(const std::filesystem::path& file, const std::string& password,
@@ -60,7 +68,7 @@ inline void expect_roundtrip(const std::filesystem::path& file, const std::strin
 
   ScopedTempDir dir;
   const auto target = dir / "roundtrip.pdf";
-  engine::SaveOptions options;
+  engine::SaveOptions options = every_page();
   options.incremental = original->signature_count() > 0;
   auto saved = engine::save_document_safely(*original, target, options);
   ASSERT_TRUE(saved) << label << " stage=save: " << saved.error().message;
