@@ -2341,6 +2341,10 @@ void DocumentView::update_hover(QPointF viewport_pos) {
     hovered_annot_ = erase_now;
     if (hovered_annot_) update_page(hovered_annot_->first);
   }
+  if (space_held_) {  // 끌 준비 (#384): 누르면 대상이 아니라 화면을 잡는다
+    cursor = Qt::OpenHandCursor;
+    tooltip.clear();
+  }
   viewport()->setCursor(cursor);
   if (!tooltip.isEmpty()) {
     QToolTip::showText(viewport()->mapToGlobal(viewport_pos.toPoint()), tooltip, viewport());
@@ -2401,7 +2405,54 @@ void DocumentView::wheelEvent(QWheelEvent* event) {
   QAbstractScrollArea::wheelEvent(event);
 }
 
+bool DocumentView::begin_pan(QMouseEvent* event) {
+  const bool wanted =
+      event->button() == Qt::MiddleButton || (event->button() == Qt::LeftButton && space_held_);
+  if (!wanted || !layout_ || drag_ != Drag::kNone) return false;
+  drag_ = Drag::kPan;
+  pan_button_ = event->button();
+  pan_last_ = event->position();
+  viewport()->setCursor(Qt::ClosedHandCursor);
+  return true;
+}
+
+void DocumentView::end_pan() {
+  if (drag_ != Drag::kPan) return;
+  drag_ = Drag::kNone;
+  update_hover(viewport()->mapFromGlobal(QCursor::pos()));  // 도구의 커서로 되돌린다
+}
+
+void DocumentView::keyReleaseEvent(QKeyEvent* event) {
+  // 끄는 중에 스페이스를 먼저 놓아도 단추를 놓을 때까지 이어진다
+  if (event->key() == Qt::Key_Space && space_held_) {
+    if (!event->isAutoRepeat()) {
+      space_held_ = false;
+      if (drag_ == Drag::kNone) update_hover(viewport()->mapFromGlobal(QCursor::pos()));
+    }
+    event->accept();
+    return;
+  }
+  QAbstractScrollArea::keyReleaseEvent(event);
+}
+
+void DocumentView::focusOutEvent(QFocusEvent* event) {
+  // 다른 창으로 가면 놓는 이벤트가 오지 않는다
+  space_held_ = false;
+  end_pan();
+  QAbstractScrollArea::focusOutEvent(event);
+}
+
 void DocumentView::keyPressEvent(QKeyEvent* event) {
+  // 스페이스를 누른 채 끌면 화면이 따라온다 (#384). 글자 칸·편집기가 포커스를 가지면 여기로 오지
+  // 않는다
+  if (event->key() == Qt::Key_Space && layout_ && event->modifiers() == Qt::NoModifier) {
+    if (!event->isAutoRepeat() && !space_held_) {
+      space_held_ = true;
+      if (drag_ == Drag::kNone) update_hover(viewport()->mapFromGlobal(QCursor::pos()));
+    }
+    event->accept();
+    return;
+  }
   QScrollBar* v = verticalScrollBar();
   // 화살표: 선택한 펜·도형·메모를 1pt(Shift 10pt) 옮긴다 (#217)
   if (selected_annot_ && annotation_nudge_enabled_ && selected_annot_->info.editable &&
@@ -2543,6 +2594,10 @@ void DocumentView::keyPressEvent(QKeyEvent* event) {
 }
 
 void DocumentView::mousePressEvent(QMouseEvent* event) {
+  if (drag_ == Drag::kPan || begin_pan(event)) {  // 화면 끌기 (#384): 도구·선택보다 먼저
+    event->accept();
+    return;
+  }
   if (event->button() != Qt::LeftButton || !layout_) {
     QAbstractScrollArea::mousePressEvent(event);
     return;
@@ -2860,6 +2915,17 @@ void DocumentView::mousePressEvent(QMouseEvent* event) {
 }
 
 void DocumentView::mouseMoveEvent(QMouseEvent* event) {
+  if (drag_ == Drag::kPan) {
+    if (!(event->buttons() & pan_button_)) {  // 놓는 이벤트를 놓쳤다
+      end_pan();
+      return;
+    }
+    const QPoint delta = (event->position() - pan_last_).toPoint();
+    pan_last_ += delta;  // 반올림한 나머지는 다음 이동에 더해진다
+    horizontalScrollBar()->setValue(horizontalScrollBar()->value() - delta.x());
+    verticalScrollBar()->setValue(verticalScrollBar()->value() - delta.y());
+    return;
+  }
   if (drag_ == Drag::kInk) {
     if (ink_page_ >= 0) {
       // 다른 쪽 위로 나가도 시작한 쪽의 좌표로 투영한 뒤 쪽 안으로 클램프한다 (옆 쪽 좌표를 자르면
@@ -2958,6 +3024,11 @@ void DocumentView::mouseMoveEvent(QMouseEvent* event) {
 }
 
 void DocumentView::mouseReleaseEvent(QMouseEvent* event) {
+  if (drag_ == Drag::kPan) {
+    if (event->button() == pan_button_) end_pan();
+    event->accept();
+    return;
+  }
   if (event->button() != Qt::LeftButton) {
     QAbstractScrollArea::mouseReleaseEvent(event);
     return;
