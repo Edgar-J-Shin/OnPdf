@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <gtest/gtest.h>
 #include <map>
 #include <memory>
@@ -111,6 +112,26 @@ TEST_F(TileSchedulerTest, ComputeNeededCoversVisibleTilesPreviewAndPrefetch) {
   }
   EXPECT_EQ(visible_high, 2);  // 미리보기 + 타일(0,0)
   EXPECT_EQ(prefetch_low, 5);  // 다음 쪽 미리보기 + 2×2
+}
+
+// 무거운 도면에서 보고 있는 곳이 먼저 선명해지게 (#378): 가운데 타일 → 쪽 전체 미리보기 → 나머지는
+// 화면 가운데에 가까운 순
+TEST(TileSchedulerOrder, CentreTileThenPreviewThenOutward) {
+  PageLayout layout({{2560, 2560}}, {12, 16});
+  layout.set_scale_q(64);  // 5×5 타일
+  const Rect page = layout.page_rect(0);
+  const Rect viewport{page.x + 512, page.y + 512, 1536, 1536};  // 가운데 3×3
+  const auto needed = detail::compute_needed(layout, viewport, {});
+  ASSERT_EQ(needed.size(), 10u);
+  EXPECT_EQ(needed[0].key, (TileKey{0, 64, 2, 2}));
+  EXPECT_EQ(needed[1].key.scale_q, preview_scale_q_for({2560, 2560}, 8));
+  for (std::size_t i = 2; i < needed.size(); ++i) {
+    const TileKey& k = needed[i].key;
+    const int steps = std::abs(k.tx - 2) + std::abs(k.ty - 2);
+    EXPECT_EQ(steps, i < 6 ? 1 : 2) << "위아래옆 네 개 다음에 모서리 (" << i << ")";
+    EXPECT_TRUE(needed[i].visible);
+    EXPECT_EQ(needed[i].priority, engine::Priority::kHigh);
+  }
 }
 
 TEST_F(TileSchedulerTest, RequestsOnlyMissingTilesAndCompletesIntoCache) {
