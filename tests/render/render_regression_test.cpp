@@ -77,6 +77,7 @@ constexpr RenderCase kReferenceCases[] = {
     {"scanned.pdf", 0, 0.5f, "scanned-p0.png"},
     {"form-acro.pdf", 0, 1.0f, "form-acro-p0.png"},
     {"annotations.pdf", 0, 1.0f, "annotations-p0.png"},
+    {"annotation-replies.pdf", 0, 1.0f, "annotation-replies-p0.png"},  // 답글 아이콘 없음 (#389)
     {"mixed-sizes.pdf", 5, 0.5f, "mixed-sizes-p5.png"},
     {"print-flags.pdf", 0, 0.5f, "print-flags-p0-screen.png"},
     {"print-flags.pdf", 0, 0.5f, "print-flags-p0-print.png", true},
@@ -136,6 +137,11 @@ TEST(RenderRegression, AcroFormWidgets) {
 
 TEST(RenderRegression, Annotations) {
   expect_matches_reference({"annotations.pdf", 0, 1.0f, "annotations-p0.png"});
+}
+
+// 답글·검토 상태 주석(#389): 빈 AP 라 부모 주석만 보이고 답글 아이콘은 그려지지 않는다
+TEST(RenderRegression, AnnotationReplies) {
+  expect_matches_reference({"annotation-replies.pdf", 0, 1.0f, "annotation-replies-p0.png"});
 }
 
 // /Rotate 90 쪽: 가로·세로가 바뀐 비트맵

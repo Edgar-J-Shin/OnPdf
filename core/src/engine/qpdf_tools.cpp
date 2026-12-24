@@ -917,6 +917,51 @@ int rewrite_outline(QPDF& q, const OutlinePlan& plan) {
   return static_cast<int>(plan.items.size());
 }
 
+// 답글 연결 (#389): 쪽마다 /NM → 주석 사전 지도를 만들어 답글에 /IRT(부모)·/RT /R 을 쓴다.
+// 직접 사전인 주석은 간접 객체로 바꿔 /Annots 에 다시 넣는다 (/IRT 는 간접 참조여야 한다 — 규격
+// 표 170). 답글·부모 중 하나라도 없으면 예외 (안전 쪽: 연결이 빠진 저장본을 만들지 않는다)
+int rewrite_reply_links(QPDF& q, const std::vector<ReplyLink>& links) {
+  if (links.empty()) return 0;
+  const std::vector<QPDFPageObjectHelper> pages = QPDFPageDocumentHelper(q).getAllPages();
+  std::map<int, std::map<std::string, QPDFObjectHandle>> by_page;
+  for (const ReplyLink& link : links) {
+    if (link.page < 0 || link.page >= static_cast<int>(pages.size()))
+      throw std::runtime_error("reply link page out of range: " + std::to_string(link.page));
+    if (by_page.contains(link.page)) continue;
+    QPDFObjectHandle annots =
+        pages[static_cast<std::size_t>(link.page)].getObjectHandle().getKey("/Annots");
+    std::map<std::string, QPDFObjectHandle>& names = by_page[link.page];
+    if (!annots.isArray()) continue;
+    for (int i = 0; i < annots.getArrayNItems(); ++i) {
+      QPDFObjectHandle annot = annots.getArrayItem(i);
+      if (!annot.isDictionary()) continue;
+      if (!annot.isIndirect()) {  // 직접 사전은 간접 객체로 (참조 대상이 될 수 있게)
+        annot = q.makeIndirectObject(annot.shallowCopy());
+        annots.setArrayItem(i, annot);
+      }
+      QPDFObjectHandle nm = annot.getKey("/NM");
+      if (nm.isString()) names.emplace(nm.getUTF8Value(), annot);
+    }
+  }
+  int written = 0;
+  for (const ReplyLink& link : links) {
+    std::map<std::string, QPDFObjectHandle>& names = by_page[link.page];
+    const auto reply = names.find(link.reply_nm);
+    const auto parent = names.find(link.parent_nm);
+    if (reply == names.end())
+      throw std::runtime_error("reply annotation not found: " + link.reply_nm);
+    if (parent == names.end())
+      throw std::runtime_error("reply parent not found: " + link.parent_nm);
+    if (reply->second.getObjGen() == parent->second.getObjGen())
+      throw std::runtime_error("reply cannot answer itself: " + link.reply_nm);
+    QPDFObjectHandle reply_dict = reply->second;  // 핸들은 공유 포인터 — 사본으로 고쳐도 같은 객체
+    reply_dict.replaceKey("/IRT", parent->second);
+    reply_dict.replaceKey("/RT", QPDFObjectHandle::newName("/R"));
+    ++written;
+  }
+  return written;
+}
+
 }  // namespace
 
 Result<JobReport> QpdfTools::rewrite(const std::filesystem::path& input,
@@ -930,7 +975,7 @@ Result<JobReport> QpdfTools::rewrite(const std::filesystem::path& input,
   }
   const bool embed_forms = options.form_builder != nullptr && !options.form_fields.empty();
   if (!options.convert_cff_keys.empty() || embed_forms || options.security || options.outline ||
-      options.repair) {
+      options.replies || options.repair) {
     // 객체 모델 경로: 글꼴 사전을 고친 뒤 쓴다. QPDFWriter 는 트레일러에서 닿는 객체만 쓰므로
     // 미참조 폐기는 같다. repair(#281)도 이 경로 — #264 재시도·경고 수집이 여기에만 있다
     std::unique_ptr<QPDF> owned;
@@ -951,7 +996,8 @@ Result<JobReport> QpdfTools::rewrite(const std::filesystem::path& input,
       if (embed_forms)
         report.form_appearances =
             embed_form_appearances(q, options.form_fields, *options.form_builder);
-      if (options.outline) report.outline_items = rewrite_outline(q, *options.outline);  // (#256)
+      if (options.outline) report.outline_items = rewrite_outline(q, *options.outline);    // (#256)
+      if (options.replies) report.reply_links = rewrite_reply_links(q, *options.replies);  // (#389)
       const std::string output_utf8 = path_to_utf8(output);  // qpdf 가 포인터를 쓰기 끝까지 쥔다
       QPDFWriter w(q, output_utf8.c_str());
       w.setObjectStreamMode(qpdf_o_preserve);

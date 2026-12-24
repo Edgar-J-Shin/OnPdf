@@ -62,6 +62,7 @@ struct SaveResult {
   int form_appearances = 0;       // 임베딩 글꼴로 다시 그린 폼 위젯 수 (#163)
   bool security_changed = false;  // 출력 보안을 적용했다 (#181)
   bool outline_written = false;   // 편집한 목차를 다시 썼다 (#256)
+  bool replies_written = false;   // 이번 세션 답글의 /IRT 를 썼다 (#389)
   int pages_verified = 0;         // 저장본에서 자세히 확인한 쪽 수 (#376)
 };
 
@@ -69,10 +70,10 @@ struct SaveResult {
                                                       const std::filesystem::path& target,
                                                       const SaveOptions& options);
 
-// 생산자에 무관한 골격: 대상마다 임시 폴더(temp_dir_for)에 임시 파일을 만들고(쓰기 가능·권한 확인) write 가 모든
-// 임시 파일을 채운 뒤, verify 가 파일마다 검사하고, 전부 통과하면 디스크 동기화 후 순서대로
-// 교체한다. 하나라도 실패하면 어떤 대상도 바뀌지 않고 임시 파일은 지워진다. 스레드 무관 (호출자가
-// 생산자의 스레드 규칙을 지킨다)
+// 생산자에 무관한 골격: 대상마다 임시 폴더(temp_dir_for)에 임시 파일을 만들고(쓰기 가능·권한 확인)
+// write 가 모든 임시 파일을 채운 뒤, verify 가 파일마다 검사하고, 전부 통과하면 디스크 동기화 후
+// 순서대로 교체한다. 하나라도 실패하면 어떤 대상도 바뀌지 않고 임시 파일은 지워진다. 스레드 무관
+// (호출자가 생산자의 스레드 규칙을 지킨다)
 struct SafeWriteHooks {
   std::function<Result<void>(const std::vector<std::filesystem::path>& temps)> write;
   // index = targets 안의 위치. 비면 생략

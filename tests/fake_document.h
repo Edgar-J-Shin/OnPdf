@@ -157,7 +157,7 @@ class FakeDocument final : public engine::EditableDocument {
   };
   int fail_add_image = 0;
   int fail_add_image_after = -1;  // n 번 성공한 뒤 한 번 실패 (#349 보상 시험), -1 = 끔
-  int fail_next_reattach = 0;  // 다음 n 번의 reattach_objects 가 실패 (취소 보상 테스트)
+  int fail_next_reattach = 0;     // 다음 n 번의 reattach_objects 가 실패 (취소 보상 테스트)
   [[nodiscard]] const std::vector<FakeImage>& images_on(int page) const {
     static const std::vector<FakeImage> kEmpty;
     const auto it = images_.find(page);
@@ -830,8 +830,13 @@ class FakeDocument final : public engine::EditableDocument {
       info.contents = a.snap.contents;
       info.author = a.snap.author;
       info.flags = a.snap.flags;
+      info.in_reply_to = a.snap.in_reply_to;  // (#389)
+      if (!info.in_reply_to.empty()) info.reply_type = engine::ReplyType::kReply;
+      info.state = a.snap.state;
+      info.state_model = a.snap.state_model;
+      info.creation_date = a.snap.creation_date;
       info.editable = a.snap.kind != engine::AnnotationKind::kLink &&
-                      a.snap.kind != engine::AnnotationKind::kOther;
+                      a.snap.kind != engine::AnnotationKind::kOther && info.in_reply_to.empty();
       info.border_width = a.snap.border_width;
       info.has_border = a.snap.has_border;
       info.opacity = a.snap.color.a / 255.0f;
@@ -845,6 +850,29 @@ class FakeDocument final : public engine::EditableDocument {
     if (!valid(page)) return make_error(ErrorCode::kPageNotFound, "page");
     if (page == fail_add_on_page) return make_error(ErrorCode::kInvalidState, "injected failure");
     FakeAnnot a;
+    if (!spec.in_reply_to.empty()) {  // 답글 (#389): 부모 자리, 빈 AP, 부모 NM 확보
+      if (spec.kind != engine::AnnotationKind::kText)
+        return make_error(ErrorCode::kInvalidArgument, "reply must be a text annotation");
+      FakeAnnot* parent = find_mutable(page, spec.in_reply_to);
+      if (parent == nullptr) return make_error(ErrorCode::kInvalidArgument, "annotation not found");
+      if (parent->snap.id.empty()) parent->snap.id = "fake-" + std::to_string(next_nm_++);
+      a.snap.in_reply_to = parent->snap.id;
+      a.snap.state = spec.state;
+      a.snap.state_model = spec.state.empty()         ? std::string{}
+                           : spec.state_model.empty() ? std::string(engine::kStateModelReview)
+                                                      : spec.state_model;
+      a.snap.creation_date = "D:20260101000000Z";
+      a.snap.kind = spec.kind;
+      a.snap.id = spec.id.empty() ? "fake-" + std::to_string(next_nm_++) : spec.id;
+      a.snap.flags = spec.flags;
+      a.snap.contents = spec.contents;
+      a.snap.author = spec.author;
+      a.snap.rect = parent->snap.rect;
+      a.rect = parent->rect;
+      a.has_ap = true;
+      annots_[page].push_back(std::move(a));
+      return annots_[page].back().snap.id;
+    }
     a.snap.kind = spec.kind;
     a.snap.id = spec.id.empty() ? "fake-" + std::to_string(next_nm_++) : spec.id;
     a.snap.color = spec.color;
@@ -878,14 +906,33 @@ class FakeDocument final : public engine::EditableDocument {
     FakeAnnot* a = find_mutable(page, id);
     if (a == nullptr) return make_error(ErrorCode::kInvalidArgument, "annotation not found");
     if (a->snap.id.empty()) a->snap.id = "fake-" + std::to_string(next_nm_++);
-    a->has_ap = false;  // 실제 엔진처럼 AP 를 지우고 읽는다
-    return a->snap;
+    // 실제 엔진처럼 AP 를 지우고 읽는다 — 답글의 빈 AP 는 겉모양이라 남긴다 (#389)
+    if (a->snap.in_reply_to.empty()) a->has_ap = false;
+    engine::AnnotationSnapshot snap = a->snap;
+    snap.replies.clear();
+    for (const std::string& d : descendants(page, snap.id)) {  // 후손 전위 순서 (#389)
+      const FakeAnnot* child = annotation(page, d);
+      if (child == nullptr) continue;
+      engine::AnnotationSnapshot r = child->snap;
+      r.replies.clear();
+      snap.replies.push_back(std::move(r));
+    }
+    return snap;
   }
   [[nodiscard]] Result<void> remove_annotation(int page, std::string_view id) override {
     auto& list = annots_[page];
     for (auto it = list.begin(); it != list.end(); ++it) {
       if (matches(*it, static_cast<int>(it - list.begin()), id)) {
+        const std::vector<std::string> gone = descendants(page, it->snap.id);  // 연쇄 (#389)
         list.erase(it);
+        for (const std::string& d : gone) {
+          for (auto k = list.begin(); k != list.end(); ++k) {
+            if (k->snap.id == d) {
+              list.erase(k);
+              break;
+            }
+          }
+        }
         return {};
       }
     }
@@ -898,11 +945,37 @@ class FakeDocument final : public engine::EditableDocument {
       --fail_restores;
       return make_error(ErrorCode::kInvalidState, "injected restore failure");
     }
-    FakeAnnot a;
-    a.snap = snap;
-    a.rect = {snap.rect[0], snap.rect[1], snap.rect[2] - snap.rect[0], snap.rect[3] - snap.rect[1]};
-    annots_[page].push_back(std::move(a));
+    const auto push = [&](const engine::AnnotationSnapshot& s) {
+      FakeAnnot a;
+      a.snap = s;
+      a.snap.replies.clear();
+      a.rect = {s.rect[0], s.rect[1], s.rect[2] - s.rect[0], s.rect[3] - s.rect[1]};
+      a.has_ap = !s.in_reply_to.empty() && s.kind == engine::AnnotationKind::kText;  // 빈 AP
+      annots_[page].push_back(std::move(a));
+    };
+    push(snap);
+    for (const auto& r : snap.replies) push(r);  // 후손 (#389)
     return {};
+  }
+  // 이 주석에 달린 답글(후손) id — 전위 순서 (#389)
+  [[nodiscard]] std::vector<std::string> descendants(int page, std::string_view id) const {
+    std::vector<std::string> out;
+    const auto it = annots_.find(page);
+    if (it == annots_.end()) return out;
+    for (const FakeAnnot& a : it->second) {
+      if (a.snap.in_reply_to != id || a.snap.id.empty()) continue;
+      out.push_back(a.snap.id);
+      for (std::string& d : descendants(page, a.snap.id)) out.push_back(std::move(d));
+    }
+    return out;
+  }
+  // 답글 NM → 부모 NM (#389, 엔진 연결표에 해당)
+  [[nodiscard]] std::map<std::string, std::string> reply_links() const {
+    std::map<std::string, std::string> links;
+    for (const auto& [page, list] : annots_)
+      for (const FakeAnnot& a : list)
+        if (!a.snap.in_reply_to.empty()) links[a.snap.id] = a.snap.in_reply_to;
+    return links;
   }
   [[nodiscard]] Result<void> set_annotation_color(int page, std::string_view id,
                                                   engine::Color color) override {

@@ -71,6 +71,16 @@ struct JobReport {
   int form_appearances = 0;           // rewrite 가 임베딩 글꼴로 다시 그린 폼 위젯 수 (#163)
   bool security_applied = false;      // rewrite 가 RewriteOptions::security 를 적용했다 (#181)
   int outline_items = -1;             // rewrite 가 다시 쓴 목차 항목 수 (#256), -1 = 하지 않음
+  int reply_links = -1;               // rewrite 가 /IRT 를 쓴 답글 수 (#389), -1 = 하지 않음
+};
+
+// 답글 연결 (#389): 쪽 page 의 /NM reply_nm 주석에 /IRT = 같은 쪽의 /NM parent_nm 주석, /RT /R 을
+// 쓴다. PDFium 공개 API 로는 간접 참조·이름 값을 못 써서 저장 재작성이 맡는다
+struct ReplyLink {
+  int page = 0;
+  std::string reply_nm;
+  std::string parent_nm;
+  friend bool operator==(const ReplyLink&, const ReplyLink&) = default;
 };
 
 // rewrite 옵션 (#73): OnPdf 가 FPDFText_LoadCidType2Font 로 넣은 OTF(CFF) 서브셋은 /FontFile2 안의
@@ -92,6 +102,10 @@ struct RewriteOptions {
   // /Next /Prev /Count)만 바꾸고 나머지(대상·액션·색·굵게·알 수 없는 키)는 그대로. 새 항목은 /Title
   // /Dest [쪽 /XYZ left top null]. 계획이 비면 /Outlines 를 지운다
   std::optional<OutlinePlan> outline;
+  // 답글 연결 (#389): 각 항목의 쪽에서 /NM 으로 답글·부모 주석을 찾아 답글에 /IRT(부모 간접 참조)·
+  // /RT /R 을 쓴다. 직접 사전인 주석은 먼저 간접 객체로 바꾼다. 둘 중 하나라도 없으면 실패(안전
+  // 쪽). 빈 목록은 "쓸 것 없음" — 객체 모델 경로만 탄다
+  std::optional<std::vector<ReplyLink>> replies;
   // 복구 저장 (#281): 다른 옵션이 모두 비어도 객체 모델 경로로 간다 — 비ASCII 암호의 PDFDoc
   // 재시도(#264)와 경고 수집이 그 경로에만 있다. security 가 없으면 입력의 암호화를 유지한다
   bool repair = false;

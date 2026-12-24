@@ -725,6 +725,59 @@ def make_annotation_popup() -> bytes:
     return w.write(root=root, info=info, file_id=g.file_id_for("annotation-popup.pdf"))
 
 
+def make_annotation_replies() -> bytes:
+    """다른 프로그램이 만든 답글·검토 상태 (#389). 하이라이트(NM hl) ← 답글 r1 ← 답글 r2, NM 없는 메모 ←
+    답글 r3(Popup 딸림) + 검토 상태 Review/Accepted + Marked/Marked. 답글은 Acrobat 처럼 부모 /Rect 에 빈
+    AP(아이콘 없음)·/RT /R·/CreationDate, 한글 작성자·내용."""
+    w = PdfWriter()
+    pages = w.reserve()
+    helv = g.simple_font(w)
+    page_num = w.reserve()
+    hl_num, r1_num, r2_num = w.reserve(), w.reserve(), w.reserve()
+    note_num, r3_num, popup_num, state_num, marked_num = (w.reserve() for _ in range(5))
+    empty_ap = w.stream(b"/Type /XObject /Subtype /Form /BBox [0 0 0 0]", b"")
+    gs = w.add(b"<< /Type /ExtGState /BM /Multiply >>")
+    hl_ap = w.stream(b"/Type /XObject /Subtype /Form /BBox [70 696 330 722] /Resources << /ExtGState << /GS0 %d 0 R >> >>" % gs,
+                     content("/GS0 gs 1 1 0 rg 70 696 260 26 re f"))
+
+    def reply(num: int, parent: int, rect: bytes, author: str, text: str, date: str, extra: bytes = b"") -> None:
+        w.set(num, b"<< /Type /Annot /Subtype /Text /Rect " + rect + b" /F 28 /P %d 0 R /IRT %d 0 R /RT /R " % (page_num, parent)
+              + b"/NM (" + num_nm(num) + b") /T " + text_string(author) + b" /Contents " + text_string(text)
+              + b" /M (D:" + date.encode() + b") /CreationDate (D:" + date.encode() + b") /AP << /N %d 0 R >> " % empty_ap
+              + extra + b">>")
+
+    def num_nm(num: int) -> bytes:
+        return {r1_num: b"r1", r2_num: b"r2", r3_num: b"r3", state_num: b"st", marked_num: b"mk"}[num]
+
+    w.set(hl_num, b"<< /Type /Annot /Subtype /Highlight /Rect [70 696 330 722] /QuadPoints [70 722 330 722 70 696 330 696] "
+          b"/C [1 1 0] /CA 1 /F 4 /P %d 0 R /NM (hl) /T " % page_num + text_string("검토자")
+          + b" /Contents " + text_string("이 문장을 확인해 주세요") + b" /M (D:20260101090000Z) /CreationDate (D:20260101090000Z) /AP << /N %d 0 R >> >>" % hl_ap)
+    reply(r1_num, hl_num, b"[70 696 330 722]", "작성자", "확인했습니다. 다음 판에 고칩니다.", "20260102100000Z")
+    reply(r2_num, r1_num, b"[70 696 330 722]", "검토자", "고맙습니다.", "20260102110000Z")
+    # NM 없는 메모 (답글이 달리면 엔진이 NM 을 붙인다) + Popup 이 딸린 답글 + 검토 상태 둘
+    w.set(note_num, b"<< /Type /Annot /Subtype /Text /Rect [340 580 360 600] /C [1 0.8 0] /Name /Comment /Open false "
+          b"/F 28 /P %d 0 R /T " % page_num + text_string("작성자") + b" /Contents " + text_string("메모 주석입니다")
+          + b" /M (D:20260101120000Z) >>")
+    reply(r3_num, note_num, b"[340 580 360 600]", "검토자", "메모 답글", "20260103090000Z", b"/Popup %d 0 R " % popup_num)
+    w.set(popup_num, b"<< /Type /Annot /Subtype /Popup /Rect [370 500 560 600] /Open false /F 28 /P %d 0 R /Parent %d 0 R >>"
+          % (page_num, r3_num))
+    reply(state_num, note_num, b"[340 580 360 600]", "검토자", "Accepted set by 검토자", "20260103100000Z",
+          b"/State (Accepted) /StateModel (Review) ")
+    reply(marked_num, note_num, b"[340 580 360 600]", "검토자", "Marked set by 검토자", "20260103100100Z",
+          b"/State (Marked) /StateModel (Marked) ")
+    c = w.stream(b"", content(
+        _label(72, 740, 18, "Annotation replies test"),
+        _label(72, 702, 14, "This sentence is highlighted and has two replies."),
+        _label(72, 560, 11, "The note on the right has a reply, an Accepted review state and a Marked state."),
+    ))
+    g.page(w, pages, g.LETTER, c, _helv_resources(helv),
+           annots=[hl_num, r1_num, r2_num, note_num, r3_num, popup_num, state_num, marked_num], num=page_num)
+    g.pages_tree(w, pages, [page_num])
+    root = g.catalog(w, pages)
+    info = g.info_dict(w, "Annotation replies")
+    return w.write(root=root, info=info, file_id=g.file_id_for("annotation-replies.pdf"))
+
+
 # ----------------------------------------------------------------- 18~20
 
 

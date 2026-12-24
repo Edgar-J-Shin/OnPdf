@@ -56,6 +56,9 @@ struct DocumentInfo {
   QpdfHealth qpdf_health = QpdfHealth::kOk;
   std::vector<std::string> qpdf_warnings;
   DocumentMetadata metadata;  // (#334) 속성 패널의 문서 정보. 읽지 못한 값은 빈 문자열
+  // 답글 편집을 막는 사유 (#389): "signed"(증분 저장만)·"unwritable"(qpdf 가 못 읽음), 빈 값 =
+  // 가능. 주석 권한(permissions.annotate)은 따로 본다
+  std::string reply_block;
 };
 
 class RenderProcess;

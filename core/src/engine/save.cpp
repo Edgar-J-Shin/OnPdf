@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <optional>
 #include <random>
@@ -103,7 +104,8 @@ bool same_outline(const view::Outline& a, const view::Outline& b) {
 // 원본 바이트가 앞부분과 같음. 자세히 본 쪽 수를 돌려준다
 Result<int> verify_saved(const PdfiumDocument& source, const std::filesystem::path& saved,
                          bool incremental, std::string_view password,
-                         std::optional<std::chrono::milliseconds> untouched_budget) {
+                         std::optional<std::chrono::milliseconds> untouched_budget,
+                         const std::optional<std::vector<ReplyLink>>& reply_plan) {
   auto reopened = PdfiumDocument::open(saved, password);
   if (!reopened)
     return std::unexpected(verify_error("cannot reopen saved file: " + reopened.error().message));
@@ -201,6 +203,26 @@ Result<int> verify_saved(const PdfiumDocument& source, const std::filesystem::pa
     auto actual = reopened->load_outline();
     if (!expected || !actual) return std::unexpected(verify_error("cannot read the outline"));
     if (!same_outline(*expected, *actual)) return std::unexpected(verify_error("outline differs"));
+  }
+  // 답글 연결(#389): 다시 연 문서에는 연결표가 없으므로 /IRT 만으로 부모를 찾아야 한다
+  if (reply_plan) {
+    std::map<int, std::vector<AnnotationInfo>> lists;
+    for (const ReplyLink& link : *reply_plan) {
+      auto it = lists.find(link.page);
+      if (it == lists.end()) {
+        auto list = reopened->annotations(link.page);
+        if (!list) return std::unexpected(verify_error("cannot read reply annotations"));
+        it = lists.emplace(link.page, std::move(*list)).first;
+      }
+      const auto reply =
+          std::find_if(it->second.begin(), it->second.end(),
+                       [&](const AnnotationInfo& a) { return a.id == link.reply_nm; });
+      if (reply == it->second.end() || reply->in_reply_to != link.parent_nm ||
+          reply->reply_type != ReplyType::kReply) {
+        return std::unexpected(
+            verify_error("reply link lost on page " + std::to_string(link.page + 1)));
+      }
+    }
   }
   if (incremental) {
     const auto& original = source.original_bytes();
@@ -361,15 +383,15 @@ Result<std::vector<SaveResult>> write_files_safely(
     if (!replaced && !prepared[i].existed && prepared[i].temp_dir->owned()) {
       // 임시 폴더가 다른 볼륨이라 이름 바꾸기가 안 됐다(#360). 대상이 없던 새 파일이면 지킬 원본이
       // 없으므로 복사해 넣는다 — 실패하면 만든 대상을 지운다
-      replaced = platform::install_new_file(temp_paths[i], prepared[i].real,
-                                            prepared[i].keep_permissions);
+      replaced =
+          platform::install_new_file(temp_paths[i], prepared[i].real, prepared[i].keep_permissions);
     }
     if (!replaced) return std::unexpected(replaced.error());
     temps[i]->release();
   }
-  // 이미 교체는 끝났으므로 실패해도 저장 실패로 보지 않는다. 샌드박스에서는 하지 않는다 (#360): 권한은
-  // 파일에만 있어 폴더를 열면 실패하거나, 문서·데스크탑 폴더면 개인정보 보호 확인 창이 떠 저장이 그
-  // 창을 기다리며 멈춘다
+  // 이미 교체는 끝났으므로 실패해도 저장 실패로 보지 않는다. 샌드박스에서는 하지 않는다 (#360):
+  // 권한은 파일에만 있어 폴더를 열면 실패하거나, 문서·데스크탑 폴더면 개인정보 보호 확인 창이 떠
+  // 저장이 그 창을 기다리며 멈춘다
   if (!platform::is_sandboxed()) {
     for (const auto& p : prepared) (void)platform::flush_directory(p.dir);
   }
@@ -396,12 +418,17 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
   std::optional<OutlinePlan> outline_plan = doc.outline_plan();
   if (options.incremental && outline_plan)
     return make_error(ErrorCode::kUnsupported, "outline edits require a full save");
+  // (#389) 답글의 /IRT 도 재작성으로만 — 계획을 만들면서 사라진 답글은 연결표에서 정리된다
+  const std::optional<std::vector<ReplyLink>> reply_plan = doc.reply_plan();
+  if (options.incremental && reply_plan)
+    return make_error(ErrorCode::kUnsupported, "reply edits require a full save");
   SafeWriteHooks hooks;
   bool fonts_cleaned = false;
   bool security_changed = false;
   bool fonts_converted = false;
   int form_appearances = 0;
   bool outline_written = false;
+  bool replies_written = false;
   int pages_verified = 0;
   hooks.write = [&](const std::vector<std::filesystem::path>& temps) -> Result<void> {
     const std::filesystem::path& temp = temps.front();
@@ -426,15 +453,18 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
     }
     rewrite_options.security = options.security;                       // (#181)
     if (!options.incremental) rewrite_options.outline = outline_plan;  // (#256)
+    if (!options.incremental) rewrite_options.replies = reply_plan;    // (#389)
     const bool outline = rewrite_options.outline.has_value();
+    const bool replies = rewrite_options.replies.has_value();
     if (clean || !rewrite_options.convert_cff_keys.empty() ||
-        rewrite_options.form_builder != nullptr || options.security || outline) {
+        rewrite_options.form_builder != nullptr || options.security || outline || replies) {
       TempFile rewritten(temp_path_in(temp.parent_path().empty() ? std::filesystem::path(".")
                                                                  : temp.parent_path()));
       int converted = 0;
       int appearances = 0;
       bool secured = false;
       int outline_items = -1;
+      int reply_links = -1;
       Result<void> ok =
           options.rewrite_for_testing
               ? options.rewrite_for_testing(temp, rewritten.path(), doc.password(), rewrite_options)
@@ -444,6 +474,7 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
                       appearances = r.form_appearances;
                       secured = r.security_applied;
                       outline_items = r.outline_items;
+                      reply_links = r.reply_links;
                     });
       // 보안은 최선 노력이 아니다: 재작성이 실패하면 원래 암호화 그대로 저장하지 않고 실패한다
       if (options.security && !ok) return ok;
@@ -454,11 +485,16 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
       if (outline && !options.rewrite_for_testing &&
           outline_items != static_cast<int>(rewrite_options.outline->items.size()))
         return make_error(ErrorCode::kJobFailed, "outline was not rewritten");
+      // 답글 연결도 최선 노력이 아니다 (#389): 답글이 부모를 잃은 채 저장하지 않는다
+      if (replies && !ok) return ok;
+      if (replies && !options.rewrite_for_testing &&
+          reply_links != static_cast<int>(rewrite_options.replies->size()))
+        return make_error(ErrorCode::kJobFailed, "replies were not linked");
       std::error_code ec;
       // 한 일이 없으면(취소로 사라진 CFF 키만 있을 때) PDFium 산출물을 둔다 — 불필요한 구조 변경
       // 회피 (리뷰 W3). 테스트 훅은 변환 수를 모르므로 한 것으로 본다
       const bool useful = clean || converted > 0 || appearances > 0 || secured || outline ||
-                          static_cast<bool>(options.rewrite_for_testing);
+                          replies || static_cast<bool>(options.rewrite_for_testing);
       if (ok && useful && std::filesystem::is_regular_file(rewritten.path(), ec)) {
         std::filesystem::rename(rewritten.path(), temp,
                                 ec);  // 같은 폴더: 임시 파일을 재작성본으로 교체
@@ -469,7 +505,8 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
           form_appearances = appearances;
           security_changed = options.security.has_value();
           outline_written = outline;
-        } else if (options.security || outline) {
+          replies_written = replies;
+        } else if (options.security || outline || replies) {
           return make_error(ErrorCode::kIoError,
                             "cannot replace the temporary file: " + ec.message());
         }
@@ -484,7 +521,8 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
         options.security ? options.security->reopen_password() : doc.password();
     const bool every_page = options.security.has_value() || doc.has_redactions();
     auto ok = verify_saved(doc, temp, options.incremental, password,
-                           every_page ? std::nullopt : options.untouched_verify_budget);
+                           every_page ? std::nullopt : options.untouched_verify_budget,
+                           reply_plan);  // 증분이면 계획이 없다 (위에서 거절)
     if (!ok) return std::unexpected(ok.error());
     pages_verified = *ok;
     if (options.security) return verify_security(temp, *options.security);
@@ -499,6 +537,7 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
   result.form_appearances = form_appearances;
   result.security_changed = security_changed;
   result.outline_written = outline_written;
+  result.replies_written = replies_written;
   result.pages_verified = pages_verified;
   return result;
 }
