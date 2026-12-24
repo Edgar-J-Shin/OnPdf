@@ -25,6 +25,7 @@
 #include "inline_edit_model.h"
 #include "inline_text_editor.h"
 #include "new_document_dialog.h"
+#include "page_image_job.h"
 #include "print_job.h"
 #include "properties_panel.h"
 #include "recovery_store.h"
@@ -208,6 +209,11 @@ class MainWindow : public QMainWindow {
   }
   [[nodiscard]] const DocumentSession& session() const noexcept { return session_; }
   [[nodiscard]] StructureJob* structure_job() const noexcept { return structure_job_; }
+  [[nodiscard]] QAction* export_pages_action() const noexcept { return export_pages_action_; }
+  [[nodiscard]] PageImageJob* page_image_job() const noexcept { return page_image_job_.get(); }
+  // 쪽(0 기준)마다 paths 의 같은 자리에 이미지로 쓴다 (#385). 끝나면 결과를 알린다
+  bool export_page_images(const std::vector<int>& pages, const PageImageOptions& options,
+                          const QStringList& paths);
   [[nodiscard]] QAction* tool_action(AnnotationTool tool) const;
   [[nodiscard]] QAction* delete_annotation_action() const noexcept {
     return delete_annotation_action_;
@@ -740,6 +746,16 @@ class MainWindow : public QMainWindow {
   bool confirm_cancel_print_for(const QString& path);
   void
   discard_print_job();  // 진행 중이던 인쇄를 조용히 버리고 진행 창을 닫는다 (새 문서가 열렸을 때)
+  // 인쇄하거나 이미지로 내보내는 중: 쪽 번호·크기가 바뀌지 않게 편집을 막는다
+  [[nodiscard]] bool document_in_use() const noexcept;
+  // 쪽을 이미지로 내보내기 (#385, main_window_page_images.cpp)
+  [[nodiscard]] bool exporting_page_images() const noexcept;
+  void on_export_page_images();
+  bool confirm_page_image_overwrite(const QStringList& paths);
+  bool confirm_cancel_page_images_for(const QString& path);
+  void on_page_images_finished();
+  void close_page_image_progress();
+  void discard_page_image_job();
   void update_print_action();
   void on_outline_item(const onpdf::view::Link& target);
   // 쪽 대상으로 이동: location(링크)이면 바로, user_location(목차)이면 워커에서 변환 후, 둘 다
@@ -946,6 +962,7 @@ class MainWindow : public QMainWindow {
   QAction* insert_pages_action_ = nullptr;
   QAction* merge_action_ = nullptr;
   QAction* split_action_ = nullptr;
+  QAction* export_pages_action_ = nullptr;  // (#385)
   QAction* extract_pages_action_ = nullptr;
   QAction* repair_action_ = nullptr;    // 복구 저장 (#281)
   QAction* new_document_action_ = nullptr;  // 새 PDF (#351)
@@ -1148,6 +1165,8 @@ class MainWindow : public QMainWindow {
   // 선언 순서 중요: print_job_ 이 printer_ 를 참조하므로 printer_ 가 먼저 선언되어 나중에 소멸한다
   std::unique_ptr<QPrinter> printer_;
   std::unique_ptr<PrintJob> print_job_;
+  std::unique_ptr<PageImageJob> page_image_job_;  // (#385)
+  QProgressDialog* page_image_progress_ = nullptr;
 };
 
 }  // namespace onpdf::app

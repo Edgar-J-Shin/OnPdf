@@ -11,6 +11,7 @@
 #include "onpdf/edit/new_document.h"
 
 #include "crash_report.h"
+#include "page_image_job.h"
 #include <QByteArray>
 #include <QDateTime>
 #include <QObject>
@@ -168,6 +169,9 @@ class Settings : public QObject {
   // files/new_document (#351): "images=0;paper=a4;landscape=0;fit=paper". 깨진 값은 기본
   [[nodiscard]] NewDocumentDefaults new_document_defaults() const;
   void set_new_document_defaults(const NewDocumentDefaults& defaults);
+  // files/page_images (#385): "format=png;dpi=150". 깨진 값은 기본
+  [[nodiscard]] PageImageOptions page_image_options() const;
+  void set_page_image_options(const PageImageOptions& options);
   // 명령 팔레트의 최근 사용 (#328): 동작 objectName, 최근이 앞. 상태라 "기본값으로" 가 지우지
   // 않는다
   [[nodiscard]] QStringList recent_commands() const;

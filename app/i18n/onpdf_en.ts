@@ -280,6 +280,13 @@ Save a repaired copy? The original file is not changed.</numerusform>
             <numerusform>Saved %n pages to %1.</numerusform>
         </translation>
     </message>
+    <message numerus="yes">
+        <source>Export cancelled. %n file(s) were already saved</source>
+        <translation>
+            <numerusform>Export cancelled. %n file was already saved</numerusform>
+            <numerusform>Export cancelled. %n files were already saved</numerusform>
+        </translation>
+    </message>
 </context>
 <context>
     <name>onpdf::app::NewDocumentDialog</name>
@@ -305,6 +312,16 @@ Save a repaired copy? The original file is not changed.</numerusform>
         <translation>
             <numerusform>Delete %n Bookmark</numerusform>
             <numerusform>Delete %n Bookmarks</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::PageImageDialog</name>
+    <message numerus="yes">
+        <source>%n file(s), page %1 is %2 × %3 pixels</source>
+        <translation>
+            <numerusform>%n file, page %1 is %2 × %3 pixels</numerusform>
+            <numerusform>%n files, page %1 is %2 × %3 pixels</numerusform>
         </translation>
     </message>
 </context>
