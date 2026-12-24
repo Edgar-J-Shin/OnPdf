@@ -7,10 +7,15 @@
 
 #include "../test_support.h"
 #include <algorithm>
+#include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <gtest/gtest.h>
+#include <optional>
 #include <regex>
+#include <utility>
+#include <vector>
 
 namespace onpdf::engine {
 namespace {
@@ -821,5 +826,85 @@ TEST(SaveDocument, NonCidCffFontIsConvertedWithoutCharsetRewrite) {
   ASSERT_TRUE(check);
   EXPECT_TRUE(check->warnings.empty());
 }
+// 저장 검증은 건드린 쪽을 늘 자세히 보고, 나머지는 시간 안에서만 본다 (#376)
+TEST(SaveDocument, VerifiesTouchedPagesAndTheRestWithinBudget) {
+  ScopedTempDir dir;
+  auto doc = PdfiumDocument::open(testdata("text-lines-form.pdf"));  // 4쪽
+  ASSERT_TRUE(doc);
+  const int n = doc->page_count();
+  ASSERT_GE(n, 3);
+  SaveOptions no_budget;
+  no_budget.untouched_verify_budget = std::chrono::milliseconds(0);
+  SaveOptions every;
+  every.untouched_verify_budget = std::nullopt;
+  const auto verified = [&](const SaveOptions& options) {
+    auto saved = save_document_safely(*doc, dir / "out.pdf", options);
+    EXPECT_TRUE(saved) << saved.error().message;
+    return saved ? saved->pages_verified : -1;
+  };
+  // 읽기만 하면(렌더·글자·주석 조회) 건드린 것이 아니다
+  ASSERT_TRUE(std::as_const(*doc).render_page(0, {}));
+  ASSERT_TRUE(doc->load_text(0));
+  ASSERT_TRUE(doc->annotations(0));
+  ASSERT_TRUE(doc->text_lines(0));
+  EXPECT_EQ(verified(no_budget), 0);
+  EXPECT_EQ(verified(every), n);
+
+  AnnotationSpec note;
+  note.kind = AnnotationKind::kSquare;
+  note.rect = {100, 100, 60, 40};
+  ASSERT_TRUE(doc->add_annotation(2, note));
+  EXPECT_FALSE(doc->page_touched(1));
+  EXPECT_TRUE(doc->page_touched(2));
+  EXPECT_EQ(verified(no_budget), 1);
+  // 앞쪽을 지우면 건드린 쪽도 따라 움직이고, 끼운 쪽은 건드린 쪽이다
+  ASSERT_TRUE(doc->delete_pages({0}));
+  EXPECT_TRUE(doc->page_touched(1));
+  EXPECT_FALSE(doc->page_touched(2));
+  ASSERT_TRUE(doc->insert_blank_pages(0, {200, 200}, 1));
+  EXPECT_TRUE(doc->page_touched(0));
+  EXPECT_TRUE(doc->page_touched(2));
+  EXPECT_EQ(verified(no_budget), 2);
+}
+
+TEST(SaveDocument, RedactedDocumentsAlwaysVerifyEveryPage) {
+  ScopedTempDir dir;
+  auto doc = PdfiumDocument::open(testdata("text-lines-form.pdf"));
+  ASSERT_TRUE(doc);
+  ASSERT_TRUE(doc->redact({RedactionMark{0, Rect{60, 60, 200, 40}}}, {}));
+  SaveOptions options;
+  options.untouched_verify_budget = std::chrono::milliseconds(0);
+  auto saved = save_document_safely(*doc, dir / "out.pdf", options);
+  ASSERT_TRUE(saved) << saved.error().message;
+  EXPECT_EQ(saved->pages_verified, doc->page_count());
+}
+
+// 건드린 쪽의 객체가 사라지면 시간 제한이 0 이어도 저장을 거절하고 원본을 그대로 둔다
+TEST(SaveDocument, DamagedTouchedPageIsRefusedWithoutBudget) {
+  ScopedTempDir dir;
+  const auto target = dir / "a.pdf";
+  std::filesystem::copy_file(testdata("simple.pdf"), target);
+  const auto before = read_bytes(target);
+  auto doc = PdfiumDocument::open(target);
+  ASSERT_TRUE(doc);
+  ImagePixels pixels;
+  pixels.width = pixels.height = 4;
+  pixels.bgra.assign(4 * 4 * 4, 128);
+  ImageSpec image;
+  image.source = std::move(pixels);
+  image.rect = {50, 50, 40, 40};
+  ASSERT_TRUE(doc->add_image_object(1, image));
+  SaveOptions options;
+  options.untouched_verify_budget = std::chrono::milliseconds(0);
+  options.after_write_for_testing = [](const std::filesystem::path& temp) {
+    std::filesystem::copy_file(testdata("simple.pdf"), temp,
+                               std::filesystem::copy_options::overwrite_existing);
+  };
+  auto saved = save_document_safely(*doc, target, options);
+  ASSERT_FALSE(saved);
+  EXPECT_EQ(saved.error().code, ErrorCode::kSaveVerifyFailed);
+  EXPECT_EQ(read_bytes(target), before);
+}
+
 }  // namespace
 }  // namespace onpdf::engine

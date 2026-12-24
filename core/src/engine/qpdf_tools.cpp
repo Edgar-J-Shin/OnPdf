@@ -2755,6 +2755,28 @@ Result<std::vector<std::string>> QpdfTools::outline_titles(const std::vector<std
   });
 }
 
+Result<QpdfTools::MissingAppearances> QpdfTools::scan_missing_appearances(
+    const std::vector<std::uint8_t>& bytes, std::string_view password) {
+  return with_memory_document(bytes, password, [](QPDF& q) {
+    MissingAppearances out;
+    for (auto& page : QPDFPageDocumentHelper(q).getAllPages()) {
+      const int index = out.page_count++;
+      QPDFObjectHandle annots = page.getObjectHandle().getKey("/Annots");
+      if (!annots.isArray()) continue;
+      for (auto& annot : annots.getArrayAsVector()) {
+        if (!annot.isDictionary()) continue;
+        QPDFObjectHandle name = annot.getKey("/NM");
+        if (!name.isString() || !name.getUTF8Value().starts_with("onpdf-")) continue;
+        QPDFObjectHandle ap = annot.getKey("/AP");
+        if (ap.isDictionary() && ap.getKey("/N").isStream()) continue;
+        out.pages.push_back(index);
+        break;
+      }
+    }
+    return out;
+  });
+}
+
 Result<DocumentScan> QpdfTools::scan_document(const std::vector<std::uint8_t>& bytes,
                                               std::string_view password) {
   return with_memory_document(bytes, password, [](QPDF& q) {

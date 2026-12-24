@@ -8,6 +8,7 @@
 #include "onpdf/core/platform/path.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -98,14 +99,18 @@ bool same_outline(const view::Outline& a, const view::Outline& b) {
 }
 
 // 저장 결과 검증: password(보통 같은 암호, 보안을 바꿨으면 새 권한 암호)로 열림, 쪽 수·크기 같음,
-// 모든 쪽 로드, (증분이면) 원본 바이트가 앞부분과 같음
-Result<void> verify_saved(const PdfiumDocument& source, const std::filesystem::path& saved,
-                          bool incremental, std::string_view password) {
+// 건드린 쪽(+ untouched_budget 안에서 나머지 쪽, nullopt = 전부)은 쪽 로드·객체 id 까지, (증분이면)
+// 원본 바이트가 앞부분과 같음. 자세히 본 쪽 수를 돌려준다
+Result<int> verify_saved(const PdfiumDocument& source, const std::filesystem::path& saved,
+                         bool incremental, std::string_view password,
+                         std::optional<std::chrono::milliseconds> untouched_budget) {
   auto reopened = PdfiumDocument::open(saved, password);
   if (!reopened)
     return std::unexpected(verify_error("cannot reopen saved file: " + reopened.error().message));
   const int count = source.page_count();
   if (reopened->page_count() != count) return std::unexpected(verify_error("page count changed"));
+  int verified = 0;
+  std::chrono::steady_clock::duration untouched_spent{};
   for (int i = 0; i < count; ++i) {
     auto expected = source.page_size(i);
     auto actual = reopened->page_size(i);
@@ -115,6 +120,9 @@ Result<void> verify_saved(const PdfiumDocument& source, const std::filesystem::p
         std::abs(expected->height - actual->height) > 0.01) {
       return std::unexpected(verify_error("page size changed on page " + std::to_string(i + 1)));
     }
+    const bool touched = source.page_touched(i);
+    if (!touched && untouched_budget && untouched_spent >= *untouched_budget) continue;  // (#376)
+    const auto started = std::chrono::steady_clock::now();
     // 쪽을 실제로 열 수 있어야 한다 (회전 조회가 FPDF_LoadPage 를 거친다)
     if (auto loaded = reopened->page_rotation(i); !loaded) {
       return std::unexpected(verify_error("cannot load page " + std::to_string(i + 1)));
@@ -132,6 +140,8 @@ Result<void> verify_saved(const PdfiumDocument& source, const std::filesystem::p
       if (o.marked) after_ids.insert(o.id);
     if (before_ids != after_ids)
       return std::unexpected(verify_error("page objects changed on page " + std::to_string(i + 1)));
+    ++verified;
+    if (!touched) untouched_spent += std::chrono::steady_clock::now() - started;
   }
   // 리댁션 영역(#207)에 글자·이미지가 되살아나지 않았어야 한다 — 저장본을 다시 열어 확인
   for (const auto& [page_index, regions] : source.redacted_regions()) {
@@ -203,7 +213,7 @@ Result<void> verify_saved(const PdfiumDocument& source, const std::filesystem::p
       return std::unexpected(verify_error("incremental save did not preserve original bytes"));
     }
   }
-  return {};
+  return verified;
 }
 
 // 출력 보안 검증 (#181): 평문이면 암호 없이 열리고 암호화가 없다. 암호화면 R6, 열기 암호로 열리고
@@ -392,6 +402,7 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
   bool fonts_converted = false;
   int form_appearances = 0;
   bool outline_written = false;
+  int pages_verified = 0;
   hooks.write = [&](const std::vector<std::filesystem::path>& temps) -> Result<void> {
     const std::filesystem::path& temp = temps.front();
     if (auto written = doc.save_to(temp, options.incremental); !written) return written;
@@ -471,7 +482,11 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
                      const std::filesystem::path& temp) -> Result<void> {
     const std::string& password =
         options.security ? options.security->reopen_password() : doc.password();
-    if (auto ok = verify_saved(doc, temp, options.incremental, password); !ok) return ok;
+    const bool every_page = options.security.has_value() || doc.has_redactions();
+    auto ok = verify_saved(doc, temp, options.incremental, password,
+                           every_page ? std::nullopt : options.untouched_verify_budget);
+    if (!ok) return std::unexpected(ok.error());
+    pages_verified = *ok;
     if (options.security) return verify_security(temp, *options.security);
     return {};
   };
@@ -484,6 +499,7 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
   result.form_appearances = form_appearances;
   result.security_changed = security_changed;
   result.outline_written = outline_written;
+  result.pages_verified = pages_verified;
   return result;
 }
 

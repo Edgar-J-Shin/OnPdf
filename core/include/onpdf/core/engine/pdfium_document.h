@@ -300,6 +300,8 @@ class PdfiumDocument final : public EditableDocument {
   [[nodiscard]] std::optional<OutlinePlan> outline_plan() const;
   // 쪽 id (#256): 쪽 구조 편집과 그 취소를 따라가는 쪽 정체성 (테스트·진단용)
   [[nodiscard]] std::uint64_t page_id(int page_index) const;
+  // 연 뒤 내용을 바꿨을 수 있는 쪽 (#376 저장 검증). 삽입한 쪽 포함, 순서만 바뀐 쪽은 아니다
+  [[nodiscard]] bool page_touched(int page_index) const;
   // 모든 쪽의 id, 쪽 순서 (#344 — 전후 비교가 원본 쪽과 맞춘다. 연 직후 1..N)
   [[nodiscard]] std::vector<std::uint64_t> page_ids() const;
   // 인쇄 권한(FPDF_GetDocPermissions)과 문서가 정한 인쇄 기본값(/ViewerPreferences)
@@ -315,6 +317,10 @@ class PdfiumDocument final : public EditableDocument {
   PdfiumDocument(std::vector<std::uint8_t> data, ScopedDocument doc);
 
   Result<ScopedPage> load_page(int page_index) const;
+  // 문서를 바꾸는(비 const) 함수에서 부르면 이쪽이 골라져 그 쪽을 "건드린 쪽" 으로 적는다 (#376) —
+  // 편집 함수마다 따로 적지 않아도 빠지지 않는다. 읽기만 한 쪽이 섞일 수 있지만 더 검사할 뿐이다
+  Result<ScopedPage> load_page(int page_index);
+  void note_touched(int page_index) const;
   // 렌더할 쪽: 보관한 핸들이 있으면 그것을, 없으면 연다. 보관을 껐으면 owned 가 소유한다 (#375)
   [[nodiscard]] Result<FPDF_PAGE> page_for_render(int page_index, ScopedPage& owned) const;
   [[nodiscard]] static EditPermissions permissions_of(FPDF_DOCUMENT doc);
@@ -399,6 +405,9 @@ class PdfiumDocument final : public EditableDocument {
   mutable bool outline_scanned_ = false;
   mutable std::vector<std::uint64_t> page_ids_;  // 쪽 순서대로 (비면 처음 쓸 때 1..N)
   mutable std::uint64_t next_page_id_ = 1;
+  // 연 뒤 건드린 쪽의 쪽 id (#376). 줄지 않는다 — 저장 검증이 이 쪽들을 자세히 본다
+  mutable std::unordered_set<std::uint64_t> touched_pages_;
+  bool all_touched_ = false;  // 쪽 정체성을 잃었다 (방어)
 
   // 렌더 위험 캐시 (#121). nullopt = 아직 검사 안 함. 렌더는 const 라 mutable
   void ensure_hazards() const;
@@ -412,13 +421,15 @@ class PdfiumDocument final : public EditableDocument {
   // (replace_bytes) 뒤의 재스캔이 열 때의 안내 근거를 바꾸지 않게
   mutable std::optional<QpdfHealth> qpdf_health_;
   mutable std::vector<std::string> qpdf_warnings_;
-  // 저장 전 AP 확인(#53)이 볼 쪽 (#223): AP 를 지우거나 AP 없이 주석을 만든 쪽. nullopt = 모름 —
-  // 다음 확인이 모든 쪽을 훑는다 (연 직후·쪽 구조 편집·바이트 교체). 다 본 뒤에는 빈 집합
-  mutable std::optional<std::set<int>> ap_pending_;
+  // 저장 전 AP 확인(#53)이 볼 쪽 (#223): AP 를 지우거나 AP 없이 주석을 만든 쪽. 다 본 뒤에는 빈
+  // 집합
+  mutable std::set<int> ap_pending_;
+  // 그 밖에 아직 모르는 것: 문서 바이트에 있던 주석(연 직후·바이트 교체 — qpdf 로 훑는다, #376)
+  // 또는 모든 쪽(쪽 구조 편집 — 쪽 번호가 바이트와 다르다)
+  enum class ApUnknown { kNone, kBytes, kAll };
+  mutable ApUnknown ap_unknown_ = ApUnknown::kBytes;
   mutable int ap_pages_checked_ = 0;
-  void note_appearance_pending(int page_index) const {
-    if (ap_pending_) ap_pending_->insert(page_index);
-  }
+  void note_appearance_pending(int page_index) const { ap_pending_.insert(page_index); }
   mutable bool owner_checked_ = false;  // qpdf 판정을 이미 시도했다 (실패해도 — 같은 바이트면 같다)
 
   // 선언 순서 중요: doc_ 가 data_ 를 참조하므로 doc_ 가 먼저 소멸해야 한다.

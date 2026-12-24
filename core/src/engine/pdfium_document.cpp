@@ -38,6 +38,7 @@
 #include <string>
 #include <tuple>
 #include <unordered_set>
+#include <utility>
 #include <variant>
 
 namespace onpdf::engine {
@@ -188,6 +189,9 @@ PdfiumDocument& PdfiumDocument::operator=(PdfiumDocument&& other) noexcept {
   qpdf_health_ = other.qpdf_health_;
   qpdf_warnings_ = std::move(other.qpdf_warnings_);
   ap_pending_ = std::move(other.ap_pending_);
+  ap_unknown_ = other.ap_unknown_;
+  touched_pages_ = std::move(other.touched_pages_);
+  all_touched_ = other.all_touched_;
   outline_ = std::move(other.outline_);
   outline_block_ = std::move(other.outline_block_);
   scanned_outline_titles_ = std::move(other.scanned_outline_titles_);
@@ -506,6 +510,7 @@ Result<void> PdfiumDocument::insert_from_snapshot(SnapshotId id, const std::vect
       inserted.push_back(page_id != 0 ? page_id : next_page_id_++);
     }
     page_ids_.insert(page_ids_.begin() + at, inserted.begin(), inserted.end());
+    touched_pages_.insert(inserted.begin(), inserted.end());  // (#376)
   }
   // 끼운 쪽의 렌더 위험을 스냅샷에서 이식한다 (#121)
   const auto& src_hazards = it->second.hazards;
@@ -553,6 +558,7 @@ Result<void> PdfiumDocument::insert_blank_pages(int at, PageSize size, int count
   std::vector<std::uint64_t> ids(static_cast<std::size_t>(count));
   for (auto& page_id : ids) page_id = next_page_id_++;
   page_ids_.insert(page_ids_.begin() + at, ids.begin(), ids.end());
+  touched_pages_.insert(ids.begin(), ids.end());  // (#376)
   return {};
 }
 
@@ -1077,11 +1083,21 @@ Result<int> PdfiumDocument::ensure_annotation_appearances() const {
   // 만들어 사전에 넣는다. 렌더되지 않은 채 저장하면 AP 가 없어 다른 뷰어가 제멋대로
   // 그린다(미리보기: /CA 무시) — 저장 전에 그 쪽만 렌더한다 (#53). OnPdf 가 만든·고친 주석(/NM
   // onpdf-…)만 본다: 다른 프로그램 주석의 AP 를 새로 만들면 서명 문서의 증분 저장에 섞인다
-  // 볼 쪽 (#223): AP 를 지우거나 AP 없이 주석을 만든 쪽만. 모르면(연 직후·구조 편집·바이트 교체)
-  // 모든 쪽 — 쪽마다 여는 비용이 커서(352쪽 75ms) 매번 훑지 않는다
+  // 볼 쪽 (#223): AP 를 지우거나 AP 없이 주석을 만든 쪽만. 쪽 구조를 편집한 뒤에는 모든 쪽 — 쪽마다
+  // 여는 비용이 커서(352쪽 75ms) 매번 훑지 않는다
+  if (ap_unknown_ == ApUnknown::kBytes) {
+    // 연 뒤(바이트 교체 뒤) 쪽 구조가 그대로다: 바이트를 qpdf 로 훑어 AP 없는 OnPdf 주석이 있는
+    // 쪽만 고른다 — 도면은 쪽을 여는 것만 수십 ms 다 (#376). qpdf 가 못 읽으면 모든 쪽
+    const auto found = QpdfTools::scan_missing_appearances(data_, password_);
+    if (found && found->page_count == page_count()) {
+      ap_pending_.insert(found->pages.begin(), found->pages.end());
+    } else {
+      ap_unknown_ = ApUnknown::kAll;
+    }
+  }
   std::vector<int> pages;
-  if (ap_pending_) {
-    pages.assign(ap_pending_->begin(), ap_pending_->end());
+  if (ap_unknown_ != ApUnknown::kAll) {
+    pages.assign(ap_pending_.begin(), ap_pending_.end());
   } else {
     pages.resize(static_cast<std::size_t>(std::max(0, page_count())));
     std::iota(pages.begin(), pages.end(), 0);
@@ -1109,9 +1125,11 @@ Result<int> PdfiumDocument::ensure_annotation_appearances() const {
     ScopedBitmap bitmap(FPDFBitmap_Create(1, 1, 1));
     if (!bitmap) return make_error(ErrorCode::kRenderFailed, "FPDFBitmap_Create failed");
     FPDF_RenderPageBitmap(bitmap.get(), page->get(), 0, 0, 1, 1, 0, FPDF_ANNOT);
+    note_touched(i);
     ++rendered;
   }
-  ap_pending_.emplace();  // 다 봤다
+  ap_pending_.clear();  // 다 봤다
+  ap_unknown_ = ApUnknown::kNone;
   return rendered;
 }
 
@@ -2291,7 +2309,9 @@ Result<void> PdfiumDocument::reattach_objects(DetachedId id) {
 }
 
 void PdfiumDocument::remap_detached_pages(const std::vector<int>& new_index_of_old) {
-  ap_pending_.reset();  // 쪽 번호가 바뀌고 삽입한 쪽의 주석은 모른다 → 다음 AP 확인은 전부 (#223)
+  // 쪽 번호가 바뀌고 삽입한 쪽의 주석은 모른다 → 다음 AP 확인은 전부 (#223)
+  ap_pending_.clear();
+  ap_unknown_ = ApUnknown::kAll;
   spacing_pending_.clear();  // 쪽 번호가 바뀐다 — 구조 편집은 콘텐츠를 재생성하지 않는다 (#87)
   spacing_widths_.clear();
   spacing_failed_pages_.clear();
@@ -2528,6 +2548,24 @@ EditPermissions PdfiumDocument::permissions_of(FPDF_DOCUMENT doc) {
   permissions.fill_forms = bit(6) || (revision >= 3 && bit(9));
   permissions.assemble = revision >= 3 ? bit(11) : bit(4);
   return permissions;
+}
+
+void PdfiumDocument::note_touched(int page_index) const {
+  ensure_page_ids();
+  if (page_index >= 0 && page_index < static_cast<int>(page_ids_.size()))
+    touched_pages_.insert(page_ids_[static_cast<std::size_t>(page_index)]);
+}
+
+bool PdfiumDocument::page_touched(int page_index) const {
+  if (all_touched_) return true;
+  ensure_page_ids();
+  return page_index >= 0 && page_index < static_cast<int>(page_ids_.size()) &&
+         touched_pages_.contains(page_ids_[static_cast<std::size_t>(page_index)]);
+}
+
+Result<ScopedPage> PdfiumDocument::load_page(int page_index) {
+  note_touched(page_index);
+  return std::as_const(*this).load_page(page_index);
 }
 
 Result<ScopedPage> PdfiumDocument::load_page(int page_index) const {
@@ -6420,13 +6458,17 @@ Result<void> PdfiumDocument::replace_bytes(std::vector<std::uint8_t> bytes) {
   field_pages_.clear();
   spacing_widths_.clear();  // 새 바이트의 폭은 정산이 다시 잰다 (#94)
   spacing_failed_pages_.clear();
-  ap_pending_.reset();  // 새 바이트의 주석 AP 는 모른다 (#223)
+  // 새 바이트의 주석 AP 는 모른다 (#223) → 다음 AP 확인이 바이트를 훑는다
+  ap_pending_.clear();
+  ap_unknown_ = ApUnknown::kBytes;
   field_pages_ready_ = false;
   for (auto& [id, d] : detached_) d.objects.clear();  // 혹시 남은 것은 옛 문서와 함께 버린다
   // 렌더 위험 캐시(#121): OnPdf 는 패턴을 만들지 않으므로 쪽 수가 같으면 유지, 다르면 다시 검사
   if (hazards_ && FPDF_GetPageCount(doc->get()) != page_count()) hazards_.reset();
-  if (FPDF_GetPageCount(doc->get()) != page_count())
+  if (FPDF_GetPageCount(doc->get()) != page_count()) {
     page_ids_.clear();  // (#256) 방어 — 쪽 수가 같다
+    all_touched_ = true;
+  }
   doc_.reset();
   data_ = std::move(bytes);
   doc_ = std::move(*doc);
