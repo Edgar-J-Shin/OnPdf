@@ -216,6 +216,12 @@ void paint_glyph(QPainter& painter, const QRectF& rect, Glyph glyph, const QColo
       painter.drawLine(QPointF(12, 5), QPointF(12, 19));
       painter.drawLine(QPointF(5, 12), QPointF(19, 12));
       break;
+    case Glyph::kReply:  // 말풍선 + 왼쪽 아래 꼬리, 안에 글줄 둘
+      painter.drawPath(
+          polygon_path({{4, 5}, {20, 5}, {20, 15}, {10, 15}, {6, 19}, {6, 15}, {4, 15}}, true));
+      painter.drawLine(QPointF(8, 9), QPointF(16, 9));
+      painter.drawLine(QPointF(8, 12), QPointF(13, 12));
+      break;
     case Glyph::kZoomOut:  // 돋보기 + 빼기
     case Glyph::kZoomIn:   // 돋보기 + 더하기
       painter.drawEllipse(QRectF(4, 4, 12, 12));

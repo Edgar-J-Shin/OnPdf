@@ -27,6 +27,7 @@ add_library(onpdf_app_lib STATIC
   annotation_panel.h annotation_panel.cpp
   annotation_index.h annotation_index.cpp
   annotation_cards.h annotation_cards.cpp
+  annotation_threads.h annotation_threads.cpp
   selection_layout.h selection_layout.cpp
   selection_toolbar.h selection_toolbar.cpp
   font_popup.h font_popup.cpp

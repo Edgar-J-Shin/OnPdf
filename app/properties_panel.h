@@ -13,6 +13,7 @@
 #include "onpdf/core/engine/document_metadata.h"
 #include "onpdf/core/geometry.h"
 
+#include "annotation_threads.h"
 #include <QDateTime>
 #include <QList>
 #include <QString>
@@ -22,6 +23,7 @@
 
 class QAction;
 class QCheckBox;
+class QComboBox;
 class QDoubleSpinBox;
 class QFormLayout;
 class QLabel;
@@ -93,7 +95,12 @@ class PropertiesPanel : public QWidget {
 
   void show_text(const TextFieldValues& values);
   void show_image(const ImageFieldValues& values);
-  void show_annotation(int page, const engine::AnnotationInfo& info);
+  // thread 가 있으면 검토 상태 콤보·답글 수를 채운다 (#389; nullptr = 스레드를 아직 모름)
+  void show_annotation(int page, const engine::AnnotationInfo& info,
+                       const AnnotationThread* thread = nullptr);
+  // 검토 상태 콤보를 켜고 끈다 (권한·서명·qpdf·바쁨). 이유는 툴팁
+  void set_review_state_enabled(bool enabled, const QString& reason);
+  [[nodiscard]] QComboBox* review_state_combo() const noexcept { return review_state_; }
   void set_document(const std::optional<DocumentFieldValues>& values);  // nullopt = 문서 없음
   void show_document();
   void clear() { show_document(); }
@@ -116,11 +123,12 @@ class PropertiesPanel : public QWidget {
   bool eventFilter(QObject* watched, QEvent* event) override;
 
  signals:
-  void image_rect_edited(const onpdf::Rect& rect);  // 이미지 칸을 확정했다 (쪽 포인트)
-  void find_similar_font();                         // 글꼴 대체 카드 [비슷한 글꼴 찾기]
-  void ignore_font_notice();                        // 글꼴 대체 카드 [무시]
-  void recent_activated(int page);                  // 이력 줄을 눌렀다
-  void history_jump_requested(int position);        // 두 번 클릭·Enter·[이 시점으로]
+  void image_rect_edited(const onpdf::Rect& rect);             // 이미지 칸을 확정했다 (쪽 포인트)
+  void review_state_edited(onpdf::engine::ReviewState state);  // 검토 상태 콤보를 골랐다 (#389)
+  void find_similar_font();                                    // 글꼴 대체 카드 [비슷한 글꼴 찾기]
+  void ignore_font_notice();                                   // 글꼴 대체 카드 [무시]
+  void recent_activated(int page);                             // 이력 줄을 눌렀다
+  void history_jump_requested(int position);                   // 두 번 클릭·Enter·[이 시점으로]
 
  private:
   void set_page(Page page);
@@ -154,6 +162,10 @@ class PropertiesPanel : public QWidget {
   QLabel* author_ = nullptr;
   QLabel* modified_ = nullptr;
   QLabel* contents_ = nullptr;
+  QComboBox* review_state_ = nullptr;  // (#389)
+  QLabel* replies_ = nullptr;
+  engine::ReviewState shown_state_ = engine::ReviewState::kNone;
+  bool syncing_state_ = false;
   QVBoxLayout* buttons_ = nullptr;
   QList<QAction*> actions_;
   // 문서

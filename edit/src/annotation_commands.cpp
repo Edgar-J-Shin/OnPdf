@@ -99,6 +99,83 @@ Result<engine::ChangeSet> RemoveAnnotationCommand::undo(engine::EditableDocument
   return page_change({page_});
 }
 
+// ---------------------------------------------------------------- Reply (#389)
+
+namespace {
+
+// 답글 추가 공용: spec 으로 추가한 뒤 자기 in_reply_to 로 부모의 NM 을 알아낸다 ("#index" 부모는
+// 엔진이 첫 답글에서 NM 을 붙인다)
+Result<engine::ChangeSet> add_reply_spec(engine::EditableDocument& doc, int page,
+                                         std::string& parent_id, std::string& reply_id,
+                                         engine::AnnotationSpec spec) {
+  spec.kind = engine::AnnotationKind::kText;
+  spec.in_reply_to = parent_id;
+  spec.flags = engine::kReplyFlags;
+  spec.id = reply_id;  // 다시 실행이면 같은 NM
+  auto added = doc.add_annotation(page, spec);
+  if (!added) return std::unexpected(added.error());
+  reply_id = *added;
+  if (auto list = doc.annotations(page)) {
+    for (const engine::AnnotationInfo& info : *list) {
+      if (info.id == reply_id && !info.in_reply_to.empty()) {
+        parent_id = info.in_reply_to;
+        break;
+      }
+    }
+  }
+  return page_change({page});
+}
+
+}  // namespace
+
+AddReplyCommand::AddReplyCommand(int page, std::string parent_id, std::string contents_utf8,
+                                 std::string author)
+    : page_(page),
+      parent_id_(std::move(parent_id)),
+      contents_(std::move(contents_utf8)),
+      author_(std::move(author)) {}
+
+Result<engine::ChangeSet> AddReplyCommand::execute(engine::EditableDocument& doc) {
+  if (contents_.empty()) return make_error(ErrorCode::kInvalidArgument, "empty reply");
+  engine::AnnotationSpec spec;
+  spec.contents = contents_;
+  spec.author = author_;
+  auto change = add_reply_spec(doc, page_, parent_id_, reply_id_, std::move(spec));
+  if (!change) return change;
+  executed_ = true;
+  return change;
+}
+
+Result<engine::ChangeSet> AddReplyCommand::undo(engine::EditableDocument& doc) {
+  if (!executed_) return make_error(ErrorCode::kInvalidState, "undo before execute");
+  if (auto removed = doc.remove_annotation(page_, reply_id_); !removed)
+    return std::unexpected(removed.error());
+  return page_change({page_});
+}
+
+SetReviewStateCommand::SetReviewStateCommand(int page, std::string parent_id,
+                                             engine::ReviewState state, std::string author)
+    : page_(page), parent_id_(std::move(parent_id)), state_(state), author_(std::move(author)) {}
+
+Result<engine::ChangeSet> SetReviewStateCommand::execute(engine::EditableDocument& doc) {
+  engine::AnnotationSpec spec;
+  spec.state = std::string(engine::review_state_name(state_));
+  spec.state_model = std::string(engine::kStateModelReview);
+  spec.contents = author_.empty() ? spec.state : spec.state + " set by " + author_;  // Acrobat 문구
+  spec.author = author_;
+  auto change = add_reply_spec(doc, page_, parent_id_, reply_id_, std::move(spec));
+  if (!change) return change;
+  executed_ = true;
+  return change;
+}
+
+Result<engine::ChangeSet> SetReviewStateCommand::undo(engine::EditableDocument& doc) {
+  if (!executed_) return make_error(ErrorCode::kInvalidState, "undo before execute");
+  if (auto removed = doc.remove_annotation(page_, reply_id_); !removed)
+    return std::unexpected(removed.error());
+  return page_change({page_});
+}
+
 // ---------------------------------------------------------------- Color
 
 SetAnnotationColorCommand::SetAnnotationColorCommand(int page, std::string id, engine::Color color)

@@ -22,9 +22,10 @@ MenuLayout menu_layout(MenuTarget target) {
            kRotateRight, kRotateLeft},
           {kSelectAll, kZoomIn, kZoomOut, kFitWidth, kFitPage, kSeparator, kFullScreen, kPrint}};
     case MenuTarget::kAnnotation:
-      return {{kEditNote, kColor, kOpacity, kWidth, kSeparator, kCopyStyle, kPasteStyle, kSeparator,
-               kDelete},
-              {kSelectAll, kZoomIn, kZoomOut, kFitWidth, kFitPage}};
+      // 답글·검토 상태(#389)가 앞자리를 차지해 서식 복사·붙여넣기는 "더 보기" 로
+      return {{kEditNote, kReply, kReviewState, kColor, kOpacity, kWidth, kSeparator, kDelete},
+              {kCopyStyle, kPasteStyle, kSeparator, kSelectAll, kZoomIn, kZoomOut, kFitWidth,
+               kFitPage}};
     case MenuTarget::kPage:
       return {{kPaste, kEditText, kAddNote, kSeparator, kRotateRight, kRotateLeft, kSeparator,
                kSelectAll},

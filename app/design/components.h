@@ -68,8 +68,9 @@ enum class Glyph {
   kFullScreen,      // 전체 화면: 바깥으로 벌어진 네 귀퉁이
   kMore,            // 메뉴 더 보기 (#323): 가로 점 세 개
   kEraser,          // 지우개 (#330): 기울인 지우개 + 바닥 선
+  kReply,           // 답글 (#389): 말풍선 + 왼쪽 아래 꼬리
 };
-inline constexpr int kGlyphCount = static_cast<int>(Glyph::kEraser) + 1;
+inline constexpr int kGlyphCount = static_cast<int>(Glyph::kReply) + 1;
 
 // rect 가운데 정사각형에 color 로 그린다 (스페시먼·테스트는 테마를 골라 직접 부른다)
 void paint_glyph(QPainter& painter, const QRectF& rect, Glyph glyph, const QColor& color);

@@ -4,6 +4,13 @@
 <context>
     <name>onpdf::app::AnnotationCards</name>
     <message numerus="yes">
+        <source>%n reply(ies)</source>
+        <translation>
+            <numerusform>%n reply</numerusform>
+            <numerusform>%n replies</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
         <source>%n annotation(s)</source>
         <translation>
             <numerusform>%n annotation</numerusform>

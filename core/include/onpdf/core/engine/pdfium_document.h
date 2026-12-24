@@ -7,6 +7,7 @@
 #include "onpdf/core/engine/form.h"
 #include "onpdf/core/engine/pdfium_handles.h"
 #include "onpdf/core/engine/qpdf_health.h"
+#include "onpdf/core/engine/qpdf_tools.h"
 #include "onpdf/core/engine/render_hazard.h"
 #include "onpdf/core/engine/render_types.h"
 #include "onpdf/core/error.h"
@@ -298,6 +299,13 @@ class PdfiumDocument final : public EditableDocument {
   [[nodiscard]] Result<OutlineItemState> outline_item(std::string_view id) const override;
   // 저장 재작성 계획: 목차를 편집했을 때만 값이 있다 (오버레이가 없으면 nullopt — 재작성하지 않음)
   [[nodiscard]] std::optional<OutlinePlan> outline_plan() const;
+  // 답글 연결 계획 (#389): 이번 세션에 만든 답글(연결표)의 /IRT 를 저장 재작성이 쓴다. 답글과
+  // 부모가 지금 문서의 같은 쪽에 둘 다 있는 항목만 남기고 나머지(상태 토큰 복원·쪽 삭제로 사라진
+  // 것)는 연결표에서 지운다. 쓸 것이 없으면 nullopt. 건드린 쪽만 훑는다 — 답글은 비 const load_page
+  // 로만 생긴다
+  [[nodiscard]] std::optional<std::vector<ReplyLink>> reply_plan() const;
+  // 답글 편집을 막는 사유 ("signed"·"unwritable"), 빈 값 = 가능. 권한(annotate)은 따로
+  [[nodiscard]] std::string reply_block() const;
   // 쪽 id (#256): 쪽 구조 편집과 그 취소를 따라가는 쪽 정체성 (테스트·진단용)
   [[nodiscard]] std::uint64_t page_id(int page_index) const;
   // 연 뒤 내용을 바꿨을 수 있는 쪽 (#376 저장 검증). 삽입한 쪽 포함, 순서만 바뀐 쪽은 아니다
@@ -339,6 +347,12 @@ class PdfiumDocument final : public EditableDocument {
   [[nodiscard]] Result<void> prepare_for_save() const;
   [[nodiscard]] Result<TextObjectsResult> add_text_objects_to(FPDF_PAGE page,
                                                               const TextObjectsSpec& spec);
+  // 답글 추가 (#389, add_annotation 의 spec.in_reply_to 경로): 부모 /Rect 를 복사한 Text 주석 +
+  // 빈 AP + 연결표. 부모는 같은 쪽의 편집 가능한 종류여야 한다
+  [[nodiscard]] Result<std::string> add_reply(FPDF_PAGE page, const AnnotationSpec& spec);
+  // 스냅샷 하나를 주석으로 되살린다 (후손은 restore_annotation 이 차례로). 실패하면 반만 만든
+  // 주석을 지운다
+  [[nodiscard]] Result<void> restore_one(FPDF_PAGE page, const AnnotationSnapshot& snap);
   // 줄 삭제·교체 공용 (replacement == nullptr 이면 삭제)
   [[nodiscard]] Result<LineEditResult> edit_line(int page_index, std::string_view line_id,
                                                  const LineReplacement* replacement,
@@ -403,6 +417,11 @@ class PdfiumDocument final : public EditableDocument {
   // — outline_block 이 따로 읽는다. 참인데 값이 없으면 qpdf 가 읽지 못했다
   mutable std::optional<std::vector<std::string>> scanned_outline_titles_;
   mutable bool outline_scanned_ = false;
+  // 답글 연결표 (#389): 이번 세션에 만든 답글 NM → 부모 NM. PDFium 공개 API 로 /IRT 를 못 써서
+  // 메모리 문서에는 없고 저장 재작성(reply_plan)이 쓴다. 바이트 교체·상태 토큰과 무관 — 사라진
+  // 항목은 reply_plan 이 정리한다
+  mutable std::map<std::string, std::string>
+      reply_links_;                              // reply_plan(const 저장 경로)이 정리한다
   mutable std::vector<std::uint64_t> page_ids_;  // 쪽 순서대로 (비면 처음 쓸 때 1..N)
   mutable std::uint64_t next_page_id_ = 1;
   // 연 뒤 건드린 쪽의 쪽 id (#376). 줄지 않는다 — 저장 검증이 이 쪽들을 자세히 본다

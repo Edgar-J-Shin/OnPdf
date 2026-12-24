@@ -52,6 +52,52 @@ class RemoveAnnotationCommand final : public Command {
   bool executed_ = false;
 };
 
+// 답글 (#389): 부모와 같은 자리의 Text 주석. /IRT·/RT /R 은 엔진 연결표에 두었다가 저장 재작성이
+// 쓴다. 첫 실행에서 NM 없는 부모("#index")에 NM 이 붙으므로 parent_id() 는 그 뒤의 id — 앱이
+// 재선택에 쓴다. 취소 = 답글 삭제, 다시 실행 = 같은 NM 으로 다시 추가
+class AddReplyCommand final : public Command {
+ public:
+  AddReplyCommand(int page, std::string parent_id, std::string contents_utf8, std::string author);
+  [[nodiscard]] std::string_view id() const noexcept override { return "add_reply"; }
+  Result<engine::ChangeSet> execute(engine::EditableDocument& doc) override;
+  Result<engine::ChangeSet> undo(engine::EditableDocument& doc) override;
+  [[nodiscard]] int page() const noexcept { return page_; }
+  [[nodiscard]] const std::string& parent_id() const noexcept { return parent_id_; }
+  [[nodiscard]] const std::string& reply_id() const noexcept { return reply_id_; }  // 실행 뒤 NM
+
+ private:
+  int page_;
+  std::string parent_id_;
+  std::string contents_;
+  std::string author_;
+  std::string reply_id_;
+  bool executed_ = false;
+};
+
+// 검토 상태 (#389): Acrobat 방식 — /StateModel /Review, /State 를 가진 답글(Text) 하나를 더한다.
+// 내용은 "<State> set by <author>"(작성자가 비면 "<State>"). 최근 것이 현재 상태다. 취소 = 그
+// 상태 주석 삭제
+class SetReviewStateCommand final : public Command {
+ public:
+  SetReviewStateCommand(int page, std::string parent_id, engine::ReviewState state,
+                        std::string author);
+  [[nodiscard]] std::string_view id() const noexcept override { return "set_review_state"; }
+  Result<engine::ChangeSet> execute(engine::EditableDocument& doc) override;
+  Result<engine::ChangeSet> undo(engine::EditableDocument& doc) override;
+  [[nodiscard]] int page() const noexcept { return page_; }
+  [[nodiscard]] const std::string& parent_id() const noexcept { return parent_id_; }
+  [[nodiscard]] const std::string& reply_id() const noexcept { return reply_id_; }
+  [[nodiscard]] engine::ReviewState state() const noexcept { return state_; }
+
+ private:
+  int page_;
+  std::string parent_id_;
+  engine::ReviewState state_;
+  std::string author_;
+  std::string reply_id_;
+  bool executed_ = false;
+};
+
 // 색 변경: 이전 색을 보관해 취소 때 되돌린다 (모양은 PDFium 이 다시 그린다)
 class SetAnnotationColorCommand final : public Command {
  public:

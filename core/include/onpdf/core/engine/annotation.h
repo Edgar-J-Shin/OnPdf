@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace onpdf::engine {
@@ -39,6 +40,40 @@ constexpr int kAnnotFlagNoZoom = 1 << 3;
 constexpr int kAnnotFlagNoRotate = 1 << 4;
 constexpr int kAnnotFlagNoView = 1 << 5;
 
+// 답글 종류 (/RT, #389): 답글(기본 R) 또는 묶음(Group)
+enum class ReplyType { kNone, kReply, kGroup };
+
+// 검토 상태 (/StateModel /Review 의 /State 값, #389). 파일에는 영어 이름 그대로 쓴다 — Acrobat 과
+// 같은 값이라 다른 뷰어의 댓글 목록이 읽는다
+enum class ReviewState { kNone, kAccepted, kRejected, kCancelled, kCompleted };
+
+inline constexpr std::string_view kStateModelReview = "Review";
+
+[[nodiscard]] constexpr std::string_view review_state_name(ReviewState state) noexcept {
+  switch (state) {
+    case ReviewState::kAccepted:
+      return "Accepted";
+    case ReviewState::kRejected:
+      return "Rejected";
+    case ReviewState::kCancelled:
+      return "Cancelled";
+    case ReviewState::kCompleted:
+      return "Completed";
+    case ReviewState::kNone:
+      break;
+  }
+  return "None";
+}
+
+[[nodiscard]] constexpr std::optional<ReviewState> parse_review_state(
+    std::string_view name) noexcept {
+  for (ReviewState s : {ReviewState::kNone, ReviewState::kAccepted, ReviewState::kRejected,
+                        ReviewState::kCancelled, ReviewState::kCompleted}) {
+    if (review_state_name(s) == name) return s;
+  }
+  return std::nullopt;
+}
+
 // 끌어서 옮길 수 있는 주석 (#217): 펜·사각형·원·메모. 형광펜·밑줄·취소선은 글자에 붙은 표시라
 // 옮기지 않는다 (Acrobat 과 같다). 넷 다 PDFium 이 모양(AP)을 다시 만들 수 있는 종류다
 [[nodiscard]] constexpr bool annotation_movable(AnnotationKind kind) noexcept {
@@ -65,7 +100,18 @@ struct AnnotationInfo {
   bool has_bs = false;   // /BS 가 있는 주석: 두께는 삭제·재생성으로만 바꿀 수 있다
   bool has_appearance =
       false;  // /AP /N 이 있다 (새·고친 주석은 렌더·저장 때 PDFium 이 만든다, #53)
+  // 답글·검토 상태 (#389). in_reply_to 가 비어 있지 않으면 이 주석은 답글(또는 상태 주석)이고
+  // 부모 id(NM 또는 "#index")를 가리킨다 — 쪽 위에 그리지 않고 선택도 안 된다(editable=false)
+  std::string in_reply_to;
+  ReplyType reply_type = ReplyType::kNone;
+  std::string state;          // /State 원문 ("Accepted" …). 비어 있으면 상태 주석이 아니다
+  std::string state_model;    // /StateModel 원문 ("Review"·"Marked")
+  std::string creation_date;  // /CreationDate
 };
+
+[[nodiscard]] inline bool is_reply(const AnnotationInfo& info) noexcept {
+  return !info.in_reply_to.empty();
+}
 
 // 선 두께(/Border)가 의미 있는 종류: 펜·사각형·원 (edit 의 Command 와 app 의 메뉴가 같은 기준을
 // 쓴다)
@@ -87,7 +133,15 @@ struct AnnotationSpec {
       interior;  // Square·Circle 채움색(/IC). 없으면 채우지 않음. 알파는 무시(color.a 가 /CA)
   std::string contents, author;  // UTF-8
   std::string id;  // /NM. 비어 있으면 엔진이 만든다 (재실행 때 같은 NM 을 쓰도록 Command 가 채운다)
+  // 답글 (#389): 비어 있지 않으면 부모 id. kind 는 kText 여야 하고 rect·quads·ink 는 무시된다(부모
+  // /Rect 를 쓴다). 엔진이 빈 AP 를 붙여 어느 뷰어도 아이콘을 그리지 않게 하고, /IRT·/RT 는 저장
+  // 때 qpdf 가 쓴다(PDFium 공개 API 로는 간접 참조를 못 쓴다)
+  std::string in_reply_to;
+  std::string state, state_model;  // 상태 주석이면 "Accepted"·"Review" 처럼 (/State·/StateModel)
 };
+
+// 답글·상태 주석의 /F: Acrobat 메모와 같다 (빈 AP 라 보이지 않지만 플래그는 규격대로)
+inline constexpr int kReplyFlags = kAnnotFlagPrint | kAnnotFlagNoZoom | kAnnotFlagNoRotate;
 
 // 삭제·색·내용 취소용 원시값 (PDF 사용자 좌표, 좌하단 원점). 같은 NM 으로 다시 만들 수 있다.
 // 모양 스트림(AP)은 보관하지 않는다: 스냅샷을 뜰 때 AP 를 지우고 색·내부색·불투명도를 읽어 두며,
@@ -108,6 +162,11 @@ struct AnnotationSnapshot {
   bool has_bs = false;  // /BS 존재 (복원 때는 쓰지 않는다 — 삭제·재생성으로 두께를 바꾸는 근거)
   int flags = 0;
   std::string contents, author, modified, subject;  // UTF-8
+  // 답글·상태 (#389). in_reply_to 는 부모 NM. replies 는 이 주석의 후손(답글·상태 주석) 스냅샷을
+  // 전위 순서로 평탄하게 둔 것 — 부모를 지울 때 함께 지우고 복원할 때 함께 되살린다(각 항목의
+  // replies 는 비어 있다)
+  std::string in_reply_to, state, state_model, creation_date;
+  std::vector<AnnotationSnapshot> replies;
 };
 
 }  // namespace onpdf::engine

@@ -16,6 +16,7 @@
 #include "onpdf/edit/redaction_commands.h"
 #include "onpdf/edit/text_box_commands.h"
 
+#include "annotation_threads.h"
 #include "document_session.h"
 #include "document_view.h"
 #include "edit_controller.h"
@@ -218,6 +219,16 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] QAction* delete_annotation_action() const noexcept {
     return delete_annotation_action_;
   }
+  // 답글·검토 상태 (#389). 테스트·카드·속성 패널·메뉴가 같은 길로 온다
+  [[nodiscard]] QAction* reply_annotation_action() const noexcept {
+    return reply_annotation_action_;
+  }
+  [[nodiscard]] QMenu* review_state_menu() const noexcept { return review_state_menu_; }
+  bool add_reply(int page, const std::string& parent_id, const QString& text);
+  bool set_review_state(int page, const std::string& parent_id, engine::ReviewState state);
+  void edit_reply(int page, const std::string& reply_id);
+  bool delete_reply(int page, const std::string& reply_id);
+  [[nodiscard]] bool reply_allowed() const noexcept { return reply_allowed_; }
   [[nodiscard]] ToolStrip* tool_strip() const noexcept { return tool_strip_; }
   [[nodiscard]] engine::Color annotation_color() const noexcept { return annotation_color_; }
   [[nodiscard]] double shape_border_width() const noexcept {
@@ -455,6 +466,11 @@ class MainWindow : public QMainWindow {
   // ---- 목차 편집 (#256) ----
   void update_outline_editing();
   [[nodiscard]] QString outline_block_text(const std::string& block) const;
+  [[nodiscard]] QString reply_block_text(const std::string& block) const;  // (#389)
+  // 고른 주석의 스레드 (AnnotationIndex 가 그 쪽을 읽었을 때만)
+  [[nodiscard]] std::optional<AnnotationThread> selected_thread() const;
+  void on_reply_action();
+  void sync_review_state_menu();
   void add_bookmark(const QString& parent_id, int index);
   void remove_bookmarks(const QStringList& ids);
   void rename_bookmark(const QString& id, const QString& title);
@@ -840,6 +856,15 @@ class MainWindow : public QMainWindow {
   QAction* thumb_smaller_action_ = nullptr;
   QAction* thumb_larger_action_ = nullptr;
   QAction* edit_note_action_ = nullptr;
+  QAction* reply_annotation_action_ = nullptr;  // "답글…" (#389)
+  QMenu* review_state_menu_ = nullptr;          // 검토 상태 ▸ (배타 체크 5개)
+  QAction* review_state_actions_[5] = {};
+  bool reply_allowed_ = false;  // annotation_edits_allowed_ ∧ reply_block 없음
+  struct ReplyReselect {        // 답글·상태를 단 뒤 부모가 NM 을 새로 받으면 다시 고른다
+    int page = 0;
+    std::function<std::string()> parent_id;  // 실행 뒤의 부모 id (Command 가 안다)
+  };
+  std::optional<ReplyReselect> reply_reselect_;
   UndoNotice* undo_notice_ = nullptr;  // 지운 뒤 5초 "실행 취소" 안내 (UX 5단계)
   std::weak_ptr<const edit::Command> undo_notice_command_;  // 안내가 되돌릴 Command
   SelectionToolbar* selection_toolbar_ = nullptr;           // 선택 옆 도구 막대 (UX 4단계)
@@ -939,8 +964,8 @@ class MainWindow : public QMainWindow {
   recovery::Slot recovery_slot_;
   QTimer* recovery_timer_ = nullptr;
   std::chrono::milliseconds recovery_delay_{3000};  // 편집에서 쓰기까지
-  std::chrono::milliseconds recovery_cost_{0};  // 지난 쓰기에 걸린 시간 — 무거우면 덜 쓴다
-  int recovery_ticket_ = 0;  // 쓰기·지우기마다 증가. 늦게 끝난 쓰기를 버린다
+  std::chrono::milliseconds recovery_cost_{0};      // 지난 쓰기에 걸린 시간 — 무거우면 덜 쓴다
+  int recovery_ticket_ = 0;                         // 쓰기·지우기마다 증가. 늦게 끝난 쓰기를 버린다
   bool recovery_redacted_ = false;  // 이 문서에 리댁션을 적용했다 — 다시 열 때까지 쓰지 않는다
   std::optional<recovery::Entry> opening_recovery_;  // 여는 중인 복구 파일
   // 전후 비교의 쪽 대응 기준 (#344): 열 때 쪽 수(쪽 id 1..N = 그 순서), 이번 세션에 저장했으면
@@ -964,9 +989,9 @@ class MainWindow : public QMainWindow {
   QAction* split_action_ = nullptr;
   QAction* export_pages_action_ = nullptr;  // (#385)
   QAction* extract_pages_action_ = nullptr;
-  QAction* repair_action_ = nullptr;    // 복구 저장 (#281)
+  QAction* repair_action_ = nullptr;        // 복구 저장 (#281)
   QAction* new_document_action_ = nullptr;  // 새 PDF (#351)
-  QAction* security_action_ = nullptr;  // (#181)
+  QAction* security_action_ = nullptr;      // (#181)
   StructureJob* structure_job_ = nullptr;
   QProgressDialog* structure_progress_ = nullptr;
   std::vector<std::filesystem::path>

@@ -30,8 +30,38 @@
 <context>
     <name>onpdf::app::AnnotationCards</name>
     <message>
+        <source>Accepted</source>
+        <translation>승인</translation>
+    </message>
+    <message>
+        <source>Rejected</source>
+        <translation>거절</translation>
+    </message>
+    <message>
+        <source>Cancelled</source>
+        <translation>취소</translation>
+    </message>
+    <message>
+        <source>Completed</source>
+        <translation>완료</translation>
+    </message>
+    <message>
+        <source>No status</source>
+        <translation>상태 없음</translation>
+    </message>
+    <message>
+        <source>Reply</source>
+        <translation>답글</translation>
+    </message>
+    <message>
         <source>%1 · p.%2</source>
         <translation>%1 · %2쪽</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n reply(ies)</source>
+        <translation>
+            <numerusform>답글 %n개</numerusform>
+        </translation>
     </message>
     <message>
         <source>All</source>
@@ -52,6 +82,18 @@
     <message>
         <source>Annotations</source>
         <translation>주석</translation>
+    </message>
+    <message>
+        <source>Review state</source>
+        <translation>검토 상태</translation>
+    </message>
+    <message>
+        <source>Write a reply…</source>
+        <translation>답글을 입력하세요…</translation>
+    </message>
+    <message>
+        <source>Add the reply (Ctrl+Enter)</source>
+        <translation>답글 달기 (Ctrl+Enter)</translation>
     </message>
     <message>
         <source>Annotations by %1</source>
@@ -83,6 +125,14 @@
         <source>No annotations match this filter.</source>
         <translation>이 필터에 맞는 주석이 없습니다.</translation>
     </message>
+    <message>
+        <source>Edit Reply…</source>
+        <translation>답글 편집…</translation>
+    </message>
+    <message>
+        <source>Delete Reply</source>
+        <translation>답글 삭제</translation>
+    </message>
 </context>
 <context>
     <name>onpdf::app::AnnotationDialog</name>
@@ -108,6 +158,14 @@
     <message>
         <source>Page %1 (%2)</source>
         <translation>%1쪽 (%2)</translation>
+    </message>
+    <message>
+        <source>Review state: %1</source>
+        <translation>검토 상태: %1</translation>
+    </message>
+    <message>
+        <source>Reply</source>
+        <translation>답글</translation>
     </message>
     <message>
         <source>Open a document to see its annotations.</source>
@@ -2140,6 +2198,14 @@ No files were created.</source>
         <source>Show details on the right</source>
         <translation>오른쪽에서 자세히 보기</translation>
     </message>
+    <message>
+        <source>Wait for the current edit to finish</source>
+        <translation>진행 중인 편집이 끝날 때까지 기다리세요</translation>
+    </message>
+    <message>
+        <source>Reply to the selected annotation</source>
+        <translation>선택한 주석에 답글을 답니다</translation>
+    </message>
     <message numerus="yes">
         <source>Duplicated %n page(s)</source>
         <translation>
@@ -2257,6 +2323,14 @@ No file was created or changed.</source>
         <translation>복사한 서식을 고른 주석이나 텍스트에 입힙니다</translation>
     </message>
     <message>
+        <source>Reply...</source>
+        <translation>답글...</translation>
+    </message>
+    <message>
+        <source>Review State</source>
+        <translation>검토 상태</translation>
+    </message>
+    <message>
         <source>Another edit was made since then, so nothing was undone</source>
         <translation>그 뒤에 다른 편집이 있어 되돌리지 않았습니다</translation>
     </message>
@@ -2289,6 +2363,10 @@ No file was created or changed.</source>
         <translation>전후 비교</translation>
     </message>
     <message>
+        <source>Reply</source>
+        <translation>답글</translation>
+    </message>
+    <message>
         <source>There is no text or image on the clipboard to paste</source>
         <translation>클립보드에 붙여넣을 글이나 이미지가 없습니다</translation>
     </message>
@@ -2307,6 +2385,22 @@ No file was created or changed.</source>
     <message>
         <source>Changed the font to %1</source>
         <translation>글꼴을 %1(으)로 바꿨습니다</translation>
+    </message>
+    <message>
+        <source>Edit Reply</source>
+        <translation>답글 편집</translation>
+    </message>
+    <message>
+        <source>Deleted the reply</source>
+        <translation>답글을 삭제했습니다</translation>
+    </message>
+    <message>
+        <source>Replies cannot be added to a signed document</source>
+        <translation>서명된 문서에는 답글을 달 수 없습니다</translation>
+    </message>
+    <message>
+        <source>Replies cannot be saved because the document structure cannot be rewritten</source>
+        <translation>문서 구조를 다시 쓸 수 없어 답글을 저장할 수 없습니다</translation>
     </message>
     <message>
         <source>Rotate Right</source>
@@ -3976,6 +4070,14 @@ The current file was not changed.</source>
     <message>
         <source>Contents</source>
         <translation>내용</translation>
+    </message>
+    <message>
+        <source>Replies</source>
+        <translation>답글</translation>
+    </message>
+    <message>
+        <source>Review state</source>
+        <translation>검토 상태</translation>
     </message>
     <message>
         <source>Open a document to see its details.</source>
