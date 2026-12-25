@@ -117,11 +117,7 @@ void PageOrganizer::restyle() {
   QPalette title_pal = title_->palette();
   title_pal.setColor(QPalette::WindowText, design::to_qcolor(t.shell.text));
   title_->setPalette(title_pal);
-  // 격자 바탕 = 캔버스 (문서 뒤 회색 — 시안)
-  QPalette grid_pal = grid_->list()->palette();
-  grid_pal.setColor(QPalette::Base, design::to_qcolor(t.colors.canvas));
-  grid_pal.setColor(QPalette::Text, design::to_qcolor(t.colors.canvas_text));
-  grid_->list()->setPalette(grid_pal);
+  // 격자 바탕(캔버스)은 ThumbnailPanel 이 격자 모드에서 스스로 정한다 (restyle_list, #398)
   update();
 }
 

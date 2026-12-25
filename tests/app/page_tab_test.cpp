@@ -136,6 +136,33 @@ TEST_F(PageTabTest, InsertBlankPageUsesThePreviousPageSize) {
   ASSERT_TRUE(spin_until([&] { return idle() && pages() == 7; }));
 }
 
+// 모양(밝게·어둡게)은 MainWindow 가 패널을 만든 뒤 apply_settings 에서 적용한다 — 그때 사이드바
+// 목록 배경(명시한 Base)이 생성 시점의 어두운 창 색으로 남았다 (#398). 격자는 캔버스 색
+TEST(ThumbnailPanelTheme, ListBackgroundFollowsAppearanceChange) {
+  // offscreen 의 팔레트는 색 모양을 따르지 않으므로 모양 전환이 하는 일(앱 팔레트 교체)을 직접 한다
+  const QPalette original = QApplication::palette();
+  struct Restore {
+    QPalette palette;
+    ~Restore() { QApplication::setPalette(palette); }
+  } restore{original};
+  QApplication::setPalette(QPalette(QColor(40, 40, 40)));  // 시스템이 어두울 때 패널이 만들어진다
+  ThumbnailPanel panel;
+  const QColor dark_window = panel.palette().color(QPalette::Window);
+  EXPECT_EQ(panel.list()->palette().color(QPalette::Base), dark_window);
+  QApplication::setPalette(QPalette(QColor(236, 236, 236)));  // 설정 > 모양 "밝게"
+  QApplication::processEvents();
+  const QColor light_window = panel.palette().color(QPalette::Window);
+  ASSERT_NE(light_window, dark_window);
+  EXPECT_GT(light_window.lightness(), dark_window.lightness());
+  EXPECT_EQ(panel.list()->palette().color(QPalette::Base), light_window);
+
+  panel.set_grid_mode(true);
+  EXPECT_EQ(panel.list()->palette().color(QPalette::Base),
+            design::to_qcolor(design::current().colors.canvas));
+  panel.set_grid_mode(false);
+  EXPECT_EQ(panel.list()->palette().color(QPalette::Base), light_window);
+}
+
 TEST(PageTabText, MoveBadgeText) {
   EXPECT_EQ(move_badge_text({8}, 6, 12), QStringLiteral("9쪽 → 6쪽 뒤로"));
   EXPECT_EQ(move_badge_text({2}, 0, 12), QStringLiteral("3쪽 → 1쪽 앞으로"));

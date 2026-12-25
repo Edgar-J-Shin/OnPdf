@@ -485,10 +485,7 @@ ThumbnailPanel::ThumbnailPanel(QWidget* parent) : QWidget(parent) {
   list_->setAcceptDrops(true);
   list_->viewport()->setAcceptDrops(true);
   list_->verticalScrollBar()->setSingleStep(24);
-  // 흰 쪽이 배경과 구분되도록 목록 배경을 창 색으로
-  QPalette pal = list_->palette();
-  pal.setColor(QPalette::Base, pal.color(QPalette::Window));
-  list_->setPalette(pal);
+  restyle_list();
   column->addWidget(list_);
 
   request_timer_ = new QTimer(this);
@@ -636,7 +633,25 @@ void ThumbnailPanel::set_grid_mode(bool grid) {
   // setMovement(Static) 이 viewport 의 놓기 받기를 끈다 — 그러면 격자에 놓은 쪽·파일이 창으로
   // 넘어가 문서 보기의 드롭(열기·이미지 추가)이 된다 (#349)
   list_->viewport()->setAcceptDrops(true);
+  restyle_list();
   update_thumb_width(true);
+}
+
+void ThumbnailPanel::restyle_list() {
+  // 생성 때 한 번 고정하면 안 된다: MainWindow 는 패널을 만든 뒤 설정의 모양(밝게·어둡게)을
+  // 적용하고, 시스템 모양도 실행 중 바뀐다 — 그때 Window 는 새 팔레트를 물려받지만 명시한 Base 는
+  // 옛 색으로 남아 사이드바가 검게 보였다 (#398). 그래서 PaletteChange 마다 다시 정한다
+  const design::Theme& t = design::current();
+  QPalette pal = list_->palette();
+  if (grid_) {
+    pal.setColor(QPalette::Base, design::to_qcolor(t.colors.canvas));
+    pal.setColor(QPalette::Text, design::to_qcolor(t.colors.canvas_text));
+  } else {
+    // 흰 쪽이 배경과 구분되도록 목록 배경을 창 색으로 (이 패널이 물려받은 현재 팔레트)
+    pal.setColor(QPalette::Base, palette().color(QPalette::Window));
+    pal.setColor(QPalette::Text, palette().color(QPalette::Text));
+  }
+  list_->setPalette(pal);
 }
 
 int ThumbnailPanel::grid_drop_row(const QPoint& pos) const {
@@ -829,6 +844,11 @@ bool ThumbnailPanel::event(QEvent* event) {
     refused_.clear();
     retried_.clear();
     schedule_request();
+  } else if (event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange) {
+    // 모양(밝게·어둡게·시스템)이 바뀌어 물려받은 팔레트가 새로 왔다. 목록의 명시한 Base 는
+    // 따라오지 않으므로 여기서 다시 정한다 (#398). 자식 list_ 의 setPalette 는 이 패널에
+    // PaletteChange 를 다시 보내지 않는다
+    restyle_list();
   }
   return QWidget::event(event);
 }
