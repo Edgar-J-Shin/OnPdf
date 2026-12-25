@@ -123,9 +123,12 @@ class ThumbnailPanel : public QWidget {
  protected:
   void resizeEvent(QResizeEvent* event) override;
   void showEvent(QShowEvent* event) override;
-  bool event(QEvent* event) override;  // DevicePixelRatioChange (모니터 이동)
+  bool event(QEvent* event) override;  // DevicePixelRatioChange (모니터 이동)·PaletteChange (모양)
 
  private:
+  // 목록 배경: 사이드바는 창 색(흰 쪽이 구분되게), 격자는 캔버스(문서 뒤 회색 — 시안). 명시한
+  // 팔레트 역할은 앱 팔레트가 바뀌어도 따라오지 않으므로 모양이 바뀔 때마다 다시 정한다 (#398)
+  void restyle_list();
   struct Entry {
     QImage image;
     int generation = 0;
