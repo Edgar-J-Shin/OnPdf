@@ -4,6 +4,9 @@
 
 ## [Unreleased]
 
+### 수정
+- **편집 전 위치 대조**(#393): 줄·문단 수정, 아래 내용 내리기, 자간 재적용, 리댁션이 고칠 연산자마다 qpdf 로 계산한 위치를 PDFium 객체 위치와 비교한다. 객체 수는 같지만 순번이 밀린 문서에서 엉뚱한 글자를 고르던 것을 수술 전에 거절한다
+
 ### 문서
 - **0.22.0 배포본 QA 기록**(#406): macOS 26.7.3 Apple Silicon 에서 `OnPdf-0.22.0-macos-arm64.dmg` 체크섬·번들(0.22.0, minos 13.0, Developer ID 서명·공증 accepted)·한글 경로 self-test·신기능 식별자 탐지를 `docs/qa-checklist.md` 진행 기록에 남겼다
 

@@ -4632,6 +4632,122 @@ Result<int> PdfiumDocument::debug_check_object_texts(int page_index) const {
   return detail::count_object_text_mismatches(page->get(), text_page.get());
 }
 
+namespace {
+
+// 수술이 고칠 객체의 PDFium 위치를 순번에 적는다 (#393). 좌표는 컨테이너 콘텐츠 좌표 (Form 안
+// 객체면 Form 좌표 — container_matrix 를 곱하지 않는다). 셰이딩은 자기 위치가 없어 대조하지 않는다
+void expect_place(ExpectedPlaces& out, FPDF_PAGEOBJECT obj, int ordinal) {
+  FS_MATRIX m{};
+  if (obj == nullptr || ordinal < 0 || !FPDFPageObj_GetMatrix(obj, &m)) return;
+  const auto box_of = [&](double l, double b, double r, double t) {
+    PlaceBox box{1e300, 1e300, -1e300, -1e300};
+    for (const double x : {l, r}) {
+      for (const double y : {b, t}) {
+        const double px = m.a * x + m.c * y + m.e, py = m.b * x + m.d * y + m.f;
+        box = {std::min(box[0], px), std::min(box[1], py), std::max(box[2], px),
+               std::max(box[3], py)};
+      }
+    }
+    return box;
+  };
+  switch (FPDFPageObj_GetType(obj)) {
+    case FPDF_PAGEOBJ_TEXT: {
+      float size = 0;
+      FPDFTextObj_GetFontSize(obj, &size);
+      out.text[ordinal] = {m.e, m.f, std::abs(size) * std::hypot(m.c, m.d)};
+      break;
+    }
+    case FPDF_PAGEOBJ_IMAGE:
+      out.images[ordinal] = box_of(0, 0, 1, 1);
+      break;
+    case FPDF_PAGEOBJ_FORM:
+      out.forms[ordinal] = box_of(0, 0, 1, 1);
+      break;
+    case FPDF_PAGEOBJ_PATH: {
+      // 경계 상자는 선 폭·이음새를 포함하므로 점으로 잰다
+      double l = 1e300, b = 1e300, r = -1e300, t = -1e300;
+      const int count = FPDFPath_CountSegments(obj);
+      for (int i = 0; i < count; ++i) {
+        float x = 0, y = 0;
+        if (!FPDFPathSegment_GetPoint(FPDFPath_GetPathSegment(obj, i), &x, &y)) continue;
+        l = std::min(l, static_cast<double>(x));
+        r = std::max(r, static_cast<double>(x));
+        b = std::min(b, static_cast<double>(y));
+        t = std::max(t, static_cast<double>(y));
+      }
+      if (l <= r) out.paths[ordinal] = box_of(l, b, r, t);
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+void add_expected(ExpectedPlaces& to, const ExpectedPlaces& from) {
+  to.text.insert(from.text.begin(), from.text.end());
+  to.images.insert(from.images.begin(), from.images.end());
+  to.forms.insert(from.forms.begin(), from.forms.end());
+  to.paths.insert(from.paths.begin(), from.paths.end());
+}
+
+}  // namespace
+
+Result<PdfiumDocument::ObjectMapCheck> PdfiumDocument::debug_check_object_map(
+    int page_index, const std::vector<std::uint8_t>& bytes) const {
+  PdfiumLibrary::assert_current_thread();
+  auto page = load_page(page_index);
+  if (!page) return std::unexpected(page.error());
+  auto actual = QpdfTools::content_places(bytes, password_, page_index);
+  if (!actual) return std::unexpected(actual.error());
+  ObjectMapCheck out;
+  const auto compare = [&](int container, const char* kind, const auto& got, const auto& want) {
+    if (got.size() != want.size()) {
+      ++out.count_mismatches;
+      return;
+    }
+    for (const auto& [ordinal, expected] : want) {
+      const double ratio = place_distance(got[static_cast<std::size_t>(ordinal)], expected) /
+                           place_tolerance(expected);
+      ++out.checked;
+      out.worst = std::max(out.worst, ratio);
+      if (ratio <= 1.0) continue;
+      if (++out.mismatches == 1)
+        out.first = std::to_string(container) + "/" + kind + " " + std::to_string(ordinal) + " x" +
+                    std::to_string(ratio);
+    }
+  };
+  const auto check = [&](int container, const std::vector<FPDF_PAGEOBJECT>& objects) {
+    const auto it = actual->find(container);
+    if (it == actual->end()) {
+      ++out.count_mismatches;
+      return;
+    }
+    ExpectedPlaces want;
+    std::map<int, int> next;  // 종류 → 순번
+    for (FPDF_PAGEOBJECT obj : objects) expect_place(want, obj, next[FPDFPageObj_GetType(obj)]++);
+    compare(container, "text", it->second.text, want.text);
+    compare(container, "image", it->second.images, want.images);
+    compare(container, "form", it->second.forms, want.forms);
+    compare(container, "path", it->second.paths, want.paths);
+  };
+  std::vector<FPDF_PAGEOBJECT> objects;
+  const int count = FPDFPage_CountObjects(page->get());
+  for (int i = 0; i < count; ++i)
+    if (FPDF_PAGEOBJECT obj = FPDFPage_GetObject(page->get(), i)) objects.push_back(obj);
+  check(-1, objects);
+  int form_index = 0;
+  for (FPDF_PAGEOBJECT form : objects) {
+    if (FPDFPageObj_GetType(form) != FPDF_PAGEOBJ_FORM) continue;
+    std::vector<FPDF_PAGEOBJECT> children;
+    const int n = FPDFFormObj_CountObjects(form);
+    for (int i = 0; i < n; ++i)
+      if (FPDF_PAGEOBJECT obj = FPDFFormObj_GetObject(form, static_cast<unsigned long>(i)))
+        children.push_back(obj);
+    check(form_index++, children);
+  }
+  return out;
+}
+
 Result<std::vector<TextLineInfo>> PdfiumDocument::text_lines(int page_index) const {
   PdfiumLibrary::assert_current_thread();
   auto page = load_page(page_index);
@@ -4874,6 +4990,17 @@ std::vector<ShowOpFit> spacing_fits(const detail::PageSpace& space,
   return fits;
 }
 
+// 자간을 넣을 표시 연산자의 PDFium 위치 (#393)
+void expect_fits(ExpectedPlaces& out, const detail::PageAnalysis& analysis,
+                 const std::vector<ShowOpFit>& fits) {
+  for (const ShowOpFit& fit : fits) {
+    const auto it = std::find_if(
+        analysis.objects.begin(), analysis.objects.end(),
+        [&](const auto& o) { return o.container == fit.container && o.ordinal == fit.ordinal; });
+    if (it != analysis.objects.end()) expect_place(out, it->handle, it->ordinal);
+  }
+}
+
 // 폭 캐시와 현재 폭이 객체 집합·값 모두 같은가 (#94)
 bool widths_match(const std::unordered_map<std::string, double>& cached,
                   const std::unordered_map<std::string, double>& current) {
@@ -4974,6 +5101,7 @@ bool boxes_hit(const UserBox& p, const UserBox& q) {
 struct PushPlan {
   std::string refusal;  // 비면 가능 ("push-…")
   ContentShift shift;
+  ExpectedPlaces expected;                 // 내릴 객체의 PDFium 위치 (#393)
   double dy_pt = 0.0;                      // 내리는 거리 (정수 pt, 쪽 포인트 아래 = +)
   std::vector<Rect> moved_old, moved_new;  // 쪽 포인트
 };
@@ -5072,10 +5200,12 @@ PushPlan plan_push(FPDF_PAGE page, const detail::PageSpace& space,
   bool unsupported = false;
   for (const Item& it : items) {
     if (!it.moved) continue;
-    if (it.target == nullptr || it.ordinal < 0)
+    if (it.target == nullptr || it.ordinal < 0) {
       unsupported = true;  // 알 수 없는 객체·빈 글
-    else
+    } else {
       it.target->insert(it.ordinal);
+      expect_place(plan.expected, it.obj, it.ordinal);
+    }
   }
   if (unsupported) return refuse("push-unsupported");
   // 쪽 밖
@@ -5749,6 +5879,7 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
         ops.page_ordinals.insert(it->ordinal);
       else
         ops.form_ordinals[it->container].insert(it->ordinal);
+      expect_place(ops.expected[it->container], old, it->ordinal);
     }
     // 원 줄 자간을 새 객체에 Tc 로 (#77). 구간 수정은 구간마다 (#242)
     if (!run_targets.empty()) {
@@ -5758,6 +5889,7 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
       for (FPDF_PAGEOBJECT obj : inserted) targets.emplace_back(obj, line_spacing);
       ops.fits = spacing_fits(space, analysis, targets);
     }
+    if (!ops.fits.empty()) expect_fits(ops.expected[-1], analysis, ops.fits);
     // 문단이 다른 내용과 겹친다 (#252): 내리기를 요청했으면 계획을 수술에 싣고, 아니면 내리기
     // 가능성(기하 + qpdf 시험 수술)을 실어 묻게 한다. 문서는 아직 그대로(새 객체만 걷어 낸다)
     if (paragraph != nullptr && paragraph_overlaps && paragraph_old_area && paragraph_new_area) {
@@ -5770,18 +5902,20 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
           return fail(make_error(ErrorCode::kUnsupported,
                                  std::string(kParagraphPushPrefix) + plan.refusal));
         ops.shift = plan.shift;
+        add_expected(ops.expected[-1], plan.expected);
         push = std::move(plan);
       } else {
         std::string why = plan.refusal;
         if (why.empty()) {
           ShowOpSurgery trial = ops;
           trial.shift = plan.shift;
+          add_expected(trial.expected[-1], plan.expected);
           auto bytes = save_to_memory();
           auto trial_report =
               bytes ? QpdfTools::remove_text_show_ops(*bytes, password_, page_index, trial)
                     : Result<SurgeryReport>(std::unexpected(bytes.error()));
           if (!trial_report || trial_report->shared_content > 0 ||
-              !trial_report->shift_refusal.empty())
+              !trial_report->shift_refusal.empty() || !trial_report->place_mismatch.empty())
             why = "push-unsupported";
         }
         return fail(make_error(ErrorCode::kInvalidState,
@@ -5816,6 +5950,10 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
       mismatch += " (form " + std::to_string(form) + ")";
     }
   }
+  // 개수는 같은데 위치가 다르다: 순번이 밀렸다 — 엉뚱한 글자를 지우기 전에 거절 (#393)
+  if (consistent && !report->place_mismatch.empty())
+    return fail(make_error(ErrorCode::kUnsupported,
+                           "object-map-mismatch (" + report->place_mismatch + ")"));
   if (!consistent || report->needs_displacement > 0 || report->shared_forms > 0) {
     return fail(make_error(ErrorCode::kUnsupported,
                            !consistent ? "content stream does not match page objects" + mismatch
@@ -5929,6 +6067,7 @@ struct SurgeryInputs {
   std::vector<detail::GlyphInfo> glyphs;
   std::map<int, int> text_counts;
   std::map<int, int> image_counts;
+  std::map<int, ExpectedPlaces> places;  // container → 모든 순번의 위치 (#393)
 };
 
 SurgeryInputs surgery_inputs_of(int page_index, const detail::PageAnalysis& analysis,
@@ -5940,6 +6079,9 @@ SurgeryInputs surgery_inputs_of(int page_index, const detail::PageAnalysis& anal
     in.objects.push_back({o.container, o.ordinal, o.size, o.matrix[0], o.matrix[1]});
   in.images.reserve(analysis.images.size());
   for (const auto& im : analysis.images) in.images.push_back({im.container, im.image_ordinal});
+  for (const auto& o : analysis.objects) expect_place(in.places[o.container], o.handle, o.ordinal);
+  for (const auto& im : analysis.images)
+    if (!im.nested) expect_place(in.places[im.container], im.handle, im.image_ordinal);
   in.glyphs = glyphs;
   in.text_counts[-1] = analysis.page_text_objects;
   in.image_counts[-1] = analysis.page_image_objects;
@@ -6079,6 +6221,21 @@ bool build_redaction_surgery(const SurgeryInputs& in, const std::map<int, std::s
   for (int k : removed_images) {
     const auto& im = in.images[static_cast<std::size_t>(k)];
     surgery.image_ordinals[im.container].insert(im.image_ordinal);
+  }
+  // 고칠 순번의 위치 (#393) — 모든 순번 가운데 이 명세가 건드리는 것만
+  for (const auto& [container, ops] : surgery.show_ops) {
+    const auto at = in.places.find(container);
+    if (at == in.places.end()) continue;
+    for (const ShowOpRedaction& op : ops)
+      if (const auto it = at->second.text.find(op.ordinal); it != at->second.text.end())
+        surgery.expected[container].text.insert(*it);
+  }
+  for (const auto& [container, ordinals] : surgery.image_ordinals) {
+    const auto at = in.places.find(container);
+    if (at == in.places.end()) continue;
+    for (const int ordinal : ordinals)
+      if (const auto it = at->second.images.find(ordinal); it != at->second.images.end())
+        surgery.expected[container].images.insert(*it);
   }
   return true;
 }
@@ -6581,6 +6738,7 @@ Result<bool> PdfiumDocument::reapply_spacing(int page_index) {
   // 쪽 직속 OnPdf 텍스트 객체 가운데 마크 ls ≠ 0 → fit, PDFium 텍스트 객체 수, 대상 영역(쪽 포인트)
   struct Plan {
     std::vector<ShowOpFit> fits;
+    ExpectedPlaces expected;  // (#393)
     int page_text_objects = 0;
     Rect area;
     bool has_area = false;
@@ -6646,6 +6804,7 @@ Result<bool> PdfiumDocument::reapply_spacing(int page_index) {
     const detail::PageAnalysis analysis = detail::analyze_page(page->get(), text_page.get());
     plan.page_text_objects = analysis.page_text_objects;
     plan.fits = spacing_fits(space, analysis, targets);
+    expect_fits(plan.expected, analysis, plan.fits);
     return plan;
   };
 
@@ -6692,6 +6851,7 @@ Result<bool> PdfiumDocument::reapply_spacing(int page_index) {
   if (!pre) return fail(pre.error());
   ShowOpSurgery ops;
   ops.fits = plan->fits;
+  ops.expected[-1] = plan->expected;
   auto report = QpdfTools::remove_text_show_ops(*pre, password_, page_index, ops);
   if (!report) return fail(report.error());
   if (report->shared_content > 0) {  // 다른 쪽과 공유하는 쪽 스트림에는 Tc 를 넣지 않는다 (F2)
@@ -6701,6 +6861,10 @@ Result<bool> PdfiumDocument::reapply_spacing(int page_index) {
   if (report->page_show_ops != plan->page_text_objects) {
     return fail(remember_if_permanent(
         Error{ErrorCode::kUnsupported, "content stream does not match page objects"}));
+  }
+  if (!report->place_mismatch.empty()) {  // (#393)
+    return fail(remember_if_permanent(
+        Error{ErrorCode::kUnsupported, "object-map-mismatch (" + report->place_mismatch + ")"}));
   }
   if (report->fitted == 0) {
     (void)unpark_detached(*parked);

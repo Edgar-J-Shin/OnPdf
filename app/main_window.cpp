@@ -2144,7 +2144,8 @@ void MainWindow::on_edit_failed(onpdf::ErrorCode code, const QString& message) {
     show_transient(tr("Text inside a form shared by several pages cannot be edited"));
     return;
   }
-  if (message.startsWith(QStringLiteral("content stream does not match"))) {
+  if (message.startsWith(QStringLiteral("content stream does not match")) ||
+      message.startsWith(QStringLiteral("object-map-mismatch"))) {  // 순번 어긋남 (#393)
     show_transient(
         tr("The content structure of this document cannot be read, so the line cannot be edited"));
     return;

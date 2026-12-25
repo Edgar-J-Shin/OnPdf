@@ -26,6 +26,7 @@
 | `incremental-update.pdf` | ok |  | 3 | gen | Apache-2.0 | 증분 갱신으로 3쪽 추가 (/Prev) |
 | `annotations.pdf` | ok |  | 2 | gen | Apache-2.0 | Highlight(AP, BM Multiply)·Square·Text(PDFium 생성 AP)·Link 3종(URI, 내부 GoTo, 차단 스킴) |
 | `annotation-popup.pdf` | ok |  | 1 | gen | Apache-2.0 | Text 메모 + 연결된 /Popup — 메모 삭제 시 Popup 도 함께 지우는지 (I8) |
+| `annotation-replies.pdf` | ok |  | 1 | gen | Apache-2.0 | 답글·검토 상태(#389): 하이라이트(NM hl) ← r1 ← r2, NM 없는 메모 ← r3(Popup)·Review/Accepted·Marked — 답글은 부모 /Rect·빈 AP·/RT /R, 렌더에 답글 아이콘 없음 |
 | `empty-page.pdf` | ok |  | 1 | gen | Apache-2.0 | 내용 없는 1쪽 |
 | `unicode-metadata.pdf` | ok |  | 1 | gen | Apache-2.0 | Info 한글 제목·작성자(UTF-16BE) |
 | `transparency.pdf` | ok |  | 1 | gen | Apache-2.0 | ExtGState ca/CA 0.5 겹친 원 |
@@ -56,6 +57,7 @@
 | `text-lines-basic-enc.pdf` | password | user `user` / owner `owner` | 1 | gen | Apache-2.0 | text-lines-basic 의 RC4 암호본 — 암호 유지 수술 |
 | `text-lines-form.pdf` | ok |  | 4 | gen | Apache-2.0 | Form XObject 1단계 줄(수정 가능)·2단계 줄(불가), 쪽 직속 줄, 이미지; 2쪽은 BT 안에서 나뉜 /Contents 배열(밀림); 3·4쪽은 공유 Form(불가) |
 | `text-lines-type3.pdf` | ok |  | 1 | gen | Apache-2.0 | Type3 줄(대체 글꼴)·임베딩 CID 한글 줄(원본 글꼴 재사용)·보이지 않는 3 Tr 줄(불가)·행렬 배율 줄 1 Tf+Tm 18(#141) |
+| `text-lines-shifted.pdf` | ok |  | 1 | gen | Apache-2.0 | 순번이 밀린 콘텐츠(#393): qpdf 만 세는 Tj(글꼴 없음)와 PDFium 만 세는 Tj(이름 피연산자)가 하나씩 — 개수는 같고 위치가 다르다 |
 | `text-lines-kern.pdf` | ok |  | 1 | gen | Apache-2.0 | 줄 폭 맞춤(#77): TJ 넓힘·Tc 자간·끝 공백·좁힘 커닝·보통·큰 자간(한계)·배열 문자열 하나 TJ 줄 |
 | `text-lines-split.pdf` | ok |  | 1 | gen | Apache-2.0 | /Contents 배열이 피연산자와 연산자 사이에서 나뉜 쪽(Word·LiveCycle 식, #81): 이어 붙여 세고 스트림별로 지운다 |
 | `text-lines-color.pdf` | ok |  | 1 | gen | Apache-2.0 | 색이 섞인 줄(#238): 같은 Helvetica 줄에서 가운데 `red` 만 빨강, 둘째 줄은 한 색(파랑) — 줄 수정 전 확인 창 |

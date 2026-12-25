@@ -35,6 +35,7 @@
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <functional>
 #include <locale>
 #include <map>
 #include <memory>
@@ -43,6 +44,7 @@
 #include <span>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 
@@ -1211,6 +1213,7 @@ struct RewriteResult {
   std::vector<ContentEdit> edits;
   int show_ops = 0;
   bool dangling = false;
+  std::vector<ContentOp> ops;  // 위치 대조용 (#393)
 };
 
 // data[from, to) 에 치환을 적용한 결과. 범위가 조각을 넘어가면 조각 안 부분만 지우고 text 는 끝나는
@@ -1423,6 +1426,208 @@ std::string shift_edits(const std::vector<ContentOp>& ops, const std::string& da
   return {};
 }
 
+// ---- 순번 ↔ 위치 대조 (#393) ----
+Mat6 matrix_of(QPDFObjectHandle h) {  // 사전의 /Matrix. 없거나 잘못됐으면 단위 행렬
+  Mat6 m{1, 0, 0, 1, 0, 0};
+  if (!h.isArray() || h.getArrayNItems() != 6) return m;
+  for (int k = 0; k < 6; ++k) {
+    QPDFObjectHandle v = h.getArrayItem(k);
+    m[static_cast<std::size_t>(k)] = v.isNumber() ? v.getNumericValue() : 0.0;
+  }
+  return m;
+}
+std::pair<double, double> mat_apply(const Mat6& m, double x, double y) {
+  return {x * m[0] + y * m[2] + m[4], x * m[1] + y * m[3] + m[5]};
+}
+PlaceBox mat_box(const Mat6& m, const PlaceBox& r) {
+  PlaceBox out{1e300, 1e300, -1e300, -1e300};
+  for (const double x : {r[0], r[2]}) {
+    for (const double y : {r[1], r[3]}) {
+      const auto [px, py] = mat_apply(m, x, y);
+      out = {std::min(out[0], px), std::min(out[1], py), std::max(out[2], px),
+             std::max(out[3], py)};
+    }
+  }
+  return out;
+}
+
+// Do 이름 → 1 이미지, 2 Form, 0 그 밖
+std::function<int(const std::string&)> do_kind_of(QPDFObjectHandle resources) {
+  QPDFObjectHandle xobjects =
+      resources.isDictionary() ? resources.getKey("/XObject") : QPDFObjectHandle::newNull();
+  return [xobjects](const std::string& name) mutable {
+    QPDFObjectHandle x =
+        xobjects.isDictionary() ? xobjects.getKey(name) : QPDFObjectHandle::newNull();
+    if (!x.isStream()) return 0;
+    QPDFObjectHandle subtype = x.getDict().getKey("/Subtype");
+    return subtype.isNameAndEquals("/Image") ? 1 : subtype.isNameAndEquals("/Form") ? 2 : 0;
+  };
+}
+
+QPDFObjectHandle font_resource(QPDFObjectHandle resources, const std::string& name) {
+  if (!resources.isDictionary()) return QPDFObjectHandle::newNull();
+  QPDFObjectHandle fonts = resources.getKey("/Font");
+  if (!fonts.isDictionary()) return QPDFObjectHandle::newNull();
+  return fonts.getKey(name);
+}
+
+// 세로쓰기 글꼴인가 (Type0 의 CMap 이 WMode 1). 이어지는 글이 y 축으로 나아간다
+bool is_vertical_font(QPDFObjectHandle font) {
+  if (!font.isDictionary() || !font.getKey("/Subtype").isNameAndEquals("/Type0")) return false;
+  QPDFObjectHandle encoding = font.getKey("/Encoding");
+  if (encoding.isName()) return encoding.getName() == "/V" || encoding.getName().ends_with("-V");
+  if (!encoding.isStream()) return false;
+  QPDFObjectHandle mode = encoding.getDict().getKey("/WMode");
+  return mode.isInteger() && mode.getIntValue() == 1;
+}
+
+// 연산자를 따라가며 종류별 순번의 위치를 계산한다. 상태 규칙은 PDFium 과 같다: 글 행렬·줄 위치도
+// q/Q 로 저장·복원되고, 모자란 피연산자는 0 이다. base = 컨테이너의 첫 CTM (Form 은 /Matrix)
+ContentPlaces trace_places(const std::vector<ContentOp>& ops, const Mat6& base,
+                           QPDFObjectHandle resources) {
+  const std::function<int(const std::string&)> do_kind = do_kind_of(resources);
+  std::map<std::string, bool> vertical_fonts;
+  struct State {
+    Mat6 ctm{1, 0, 0, 1, 0, 0};
+    Mat6 tm{1, 0, 0, 1, 0, 0};
+    double line_x = 0, line_y = 0;  // 줄 시작 (글 행렬 안)
+    double leading = 0, rise = 0, font_size = 1, h_scale = 1;
+    bool vertical = false;
+    bool fresh = true;  // 위치 지정 뒤 표시 연산자가 없었다
+  };
+  ContentPlaces out;
+  State s;
+  s.ctm = base;
+  std::vector<State> saved;
+  std::optional<PlaceBox> path;
+  std::optional<std::pair<double, double>> pending_move;  // 뒤에 선이 없는 m 은 PDFium 이 버린다
+  bool inline_image = false;
+  const auto grow = [&](double x, double y) {
+    if (!path) path = PlaceBox{x, y, x, y};
+    *path = {std::min((*path)[0], x), std::min((*path)[1], y), std::max((*path)[2], x),
+             std::max((*path)[3], y)};
+  };
+  const auto next_line = [&](double tx, double ty) {
+    s.line_x += tx;
+    s.line_y += ty;
+    s.fresh = true;
+  };
+  for (const ContentOp& op : ops) {
+    const std::string& nm = op.name;
+    // 끝에서 k 번째 피연산자의 수
+    const auto num = [&](std::size_t k) {
+      if (k >= op.operands.size()) return 0.0;
+      const QPDFObjectHandle& h = op.operands[op.operands.size() - 1 - k];
+      return h.isNumber() ? h.getNumericValue() : 0.0;
+    };
+    const auto matrix = [&] { return Mat6{num(5), num(4), num(3), num(2), num(1), num(0)}; };
+    if (nm == "q") {
+      saved.push_back(s);
+    } else if (nm == "Q") {
+      if (!saved.empty()) {
+        s = saved.back();
+        saved.pop_back();
+      }
+    } else if (nm == "cm") {
+      s.ctm = mat_mul(matrix(), s.ctm);
+    } else if (nm == "BT") {
+      s.tm = {1, 0, 0, 1, 0, 0};
+      s.line_x = s.line_y = 0;
+      s.fresh = true;
+    } else if (nm == "Tm") {
+      s.tm = matrix();
+      s.line_x = s.line_y = 0;
+      s.fresh = true;
+    } else if (nm == "Td") {
+      next_line(num(1), num(0));
+    } else if (nm == "TD") {
+      next_line(num(1), num(0));
+      s.leading = -num(0);
+    } else if (nm == "T*" || nm == "'" || nm == "\"") {
+      next_line(0, -s.leading);
+    } else if (nm == "TL") {
+      s.leading = num(0);
+    } else if (nm == "Ts") {
+      s.rise = num(0);
+    } else if (nm == "Tz") {
+      s.h_scale = num(0) / 100.0;
+    } else if (nm == "Tf") {
+      s.font_size = num(0);
+      if (op.operands.size() >= 2 && op.operands[op.operands.size() - 2].isName()) {
+        const std::string name = op.operands[op.operands.size() - 2].getName();
+        const auto [it, added] = vertical_fonts.try_emplace(name, false);
+        if (added) it->second = is_vertical_font(font_resource(resources, name));
+        s.vertical = it->second;
+      }
+    } else if (is_path_construction(nm)) {
+      const auto flush_move = [&] {
+        if (pending_move) grow(pending_move->first, pending_move->second);
+        pending_move.reset();
+      };
+      if (nm == "m") {
+        pending_move = {num(1), num(0)};
+      } else if (nm == "re") {
+        pending_move.reset();
+        grow(num(3), num(2));
+        grow(num(3) + num(1), num(2) + num(0));
+      } else {
+        flush_move();
+        if (nm != "h") grow(num(1), num(0));
+        if (nm == "c" || nm == "v" || nm == "y") grow(num(3), num(2));
+        if (nm == "c") grow(num(5), num(4));
+      }
+    } else if (is_path_paint(nm)) {
+      if (nm != "n") out.paths.push_back(mat_box(s.ctm, path.value_or(PlaceBox{0, 0, 0, 0})));
+      path.reset();
+      pending_move.reset();
+    } else if (nm == "BI") {
+      inline_image = true;
+    } else if (nm == "EI") {
+      if (inline_image) out.images.push_back(mat_box(s.ctm, {0, 0, 1, 1}));
+      inline_image = false;
+    } else if (nm == "Do" && !op.operands.empty() && op.operands.back().isName()) {
+      const int kind = do_kind(op.operands.back().getName());
+      if (kind == 1) out.images.push_back(mat_box(s.ctm, {0, 0, 1, 1}));
+      if (kind == 2) out.forms.push_back(mat_box(s.ctm, {0, 0, 1, 1}));
+    }
+    if (!is_show_op(nm)) continue;
+    if (non_empty_show(nm, op.operands)) {
+      double x = s.line_x, y = s.line_y + s.rise;
+      if (nm == "TJ") {  // 첫 글자 앞의 커닝 수는 시작 자리를 옮긴다
+        for (auto& item : op.operands.back().getArrayAsVector()) {
+          if (item.isString() && !item.getStringValue().empty()) break;
+          if (!item.isNumber()) continue;
+          const double kern = item.getNumericValue() * s.font_size / 1000.0;
+          (s.vertical ? y : x) -= s.vertical ? kern : kern * s.h_scale;
+        }
+      }
+      const Mat6 full = mat_mul(s.tm, s.ctm);
+      TextPlace place;
+      std::tie(place.x, place.y) = mat_apply(full, x, y);
+      const std::size_t axis = s.vertical ? 2 : 0;
+      const double len = std::hypot(full[axis], full[axis + 1]);
+      if (len > 0) {
+        place.dir_x = full[axis] / len;
+        place.dir_y = full[axis + 1] / len;
+      }
+      place.exact = s.fresh;
+      out.text.push_back(place);
+    }
+    // 글자가 없어도 TJ 의 수는 뒤 글을 민다
+    if (!op.operands.empty()) s.fresh = false;
+  }
+  return out;
+}
+
+// 콘텐츠에서 기대한 순번들이 제자리인지. 비면 맞다
+std::string check_places(const std::vector<ContentOp>& ops, const Mat6& base,
+                         QPDFObjectHandle resources, const std::map<int, ExpectedPlaces>& expected,
+                         int container) {
+  const auto it = expected.find(container);
+  if (it == expected.end()) return {};
+  return find_place_mismatch(trace_places(ops, base, resources), it->second);
+}
+
 RewriteResult rewrite_content(QPDF& owner, const std::string& data, const std::set<int>& ordinals,
                               int ordinal_base, int& needs_displacement,
                               std::vector<std::string>* do_names,
@@ -1550,6 +1755,7 @@ RewriteResult rewrite_content(QPDF& owner, const std::string& data, const std::s
   }
   std::sort(r.edits.begin(), r.edits.end(),
             [](const ContentEdit& x, const ContentEdit& y) { return x.start < y.start; });
+  r.ops = std::move(c.ops);
   return r;
 }
 
@@ -1648,16 +1854,7 @@ Result<SurgeryReport> QpdfTools::remove_text_show_ops(const std::vector<std::uin
     }
     // Do 의 종류 (1 이미지, 2 Form, 0 그 밖) — 내리기 순번용 (#252)
     QPDFObjectHandle page_resources = page.getAttribute("/Resources", false);
-    QPDFObjectHandle page_xobjects = page_resources.isDictionary()
-                                         ? page_resources.getKey("/XObject")
-                                         : QPDFObjectHandle::newNull();
-    const std::function<int(const std::string&)> do_kind = [&](const std::string& name) {
-      QPDFObjectHandle x =
-          page_xobjects.isDictionary() ? page_xobjects.getKey(name) : QPDFObjectHandle::newNull();
-      if (!x.isStream()) return 0;
-      QPDFObjectHandle subtype = x.getDict().getKey("/Subtype");
-      return subtype.isNameAndEquals("/Image") ? 1 : subtype.isNameAndEquals("/Form") ? 2 : 0;
-    };
+    const std::function<int(const std::string&)> do_kind = do_kind_of(page_resources);
     RewriteResult r = rewrite_content(q, joined, ops.page_ordinals, 0, report.needs_displacement,
                                       &do_names, page_fits, &report.fitted, &report.already_fitted,
                                       fonts_known ? &known_fonts : nullptr,
@@ -1673,6 +1870,8 @@ Result<SurgeryReport> QpdfTools::remove_text_show_ops(const std::vector<std::uin
         streams[k].replaceStreamData(out, QPDFObjectHandle::newNull(), QPDFObjectHandle::newNull());
     }
     report.page_show_ops = r.show_ops;
+    report.place_mismatch =
+        check_places(r.ops, {1, 0, 0, 1, 0, 0}, page_resources, ops.expected, -1);
     if (!ops.form_ordinals.empty()) {
       // /Resources 는 /Pages 트리에서 상속될 수 있다
       QPDFObjectHandle resources = page.getAttribute("/Resources", false);
@@ -1723,6 +1922,12 @@ Result<SurgeryReport> QpdfTools::remove_text_show_ops(const std::vector<std::uin
         if (fr.dangling)
           return make_error(ErrorCode::kUnsupported, "content stream ends inside an operator");
         report.form_show_ops[form_index] = fr.show_ops;
+        if (report.place_mismatch.empty()) {
+          QPDFObjectHandle form_resources = form.getDict().getKey("/Resources");
+          report.place_mismatch = check_places(
+              fr.ops, matrix_of(form.getDict().getKey("/Matrix")),
+              form_resources.isDictionary() ? form_resources : resources, ops.expected, form_index);
+        }
         bool changed = false;
         const std::string out = apply_edits(form_data, fr.edits, 0, form_data.size(), &changed);
         if (changed)
@@ -1952,13 +2157,6 @@ int code_bytes_of(QPDFObjectHandle font) {
   return 0;
 }
 
-QPDFObjectHandle font_resource(QPDFObjectHandle resources, const std::string& name) {
-  if (!resources.isDictionary()) return QPDFObjectHandle::newNull();
-  QPDFObjectHandle fonts = resources.getKey("/Font");
-  if (!fonts.isDictionary()) return QPDFObjectHandle::newNull();
-  return fonts.getKey(name);
-}
-
 // 표시 연산자 피연산자를 코드·수치 열로 펼친 것
 struct ShowPiece {
   bool is_number = false;
@@ -2133,7 +2331,8 @@ QPDFObjectHandle property_resource(QPDFObjectHandle resources, const std::string
 RedactRewrite rewrite_for_redaction(QPDF& owner, const std::string& data,
                                     QPDFObjectHandle resources, QPDFObjectHandle page_resources,
                                     const std::vector<ShowOpRedaction>& show_ops,
-                                    const std::set<int>& image_ordinals) {
+                                    const std::set<int>& image_ordinals, const Mat6& base,
+                                    const std::map<int, ExpectedPlaces>& expected, int container) {
   CollectOps c;
   auto stream = QPDFObjectHandle::newStream(&owner, data);
   QPDFObjectHandle::parseContentStream(stream, &c);
@@ -2181,6 +2380,13 @@ RedactRewrite rewrite_for_redaction(QPDF& owner, const std::string& data,
   }
   r.show_ops = n;
   r.image_ops = m;
+  // 순번의 위치가 PDFium 과 다르면 글리프 수를 보기 전에 거절 (#393 — 개수 비교는 호출자가 먼저)
+  if (!check_places(c.ops, base, resources.isDictionary() ? resources : page_resources, expected,
+                    container)
+           .empty()) {
+    r.refusal = "object-map-mismatch";
+    return r;
+  }
   auto follower_shifts = [&](std::size_t from) {
     for (std::size_t k = from; k < c.ops.size(); ++k) {
       const std::string& nm = c.ops[k].name;
@@ -2438,7 +2644,8 @@ Result<RedactionReport> QpdfTools::redact_content(const std::vector<std::uint8_t
         return report;
       }
       RedactRewrite pr =
-          rewrite_for_redaction(q, joined, resources, resources, ops_of(-1), images_of(-1));
+          rewrite_for_redaction(q, joined, resources, resources, ops_of(-1), images_of(-1),
+                                {1, 0, 0, 1, 0, 0}, surgery.expected, -1);
       if (pr.dangling) {
         refuse("dangling", surgery.page_index, -1, -1);
         return report;
@@ -2502,8 +2709,9 @@ Result<RedactionReport> QpdfTools::redact_content(const std::vector<std::uint8_t
         }
         QPDFObjectHandle form_resources = form.getDict().getKey("/Resources");
         const std::string form_data = stream_bytes(form);
-        RedactRewrite fr = rewrite_for_redaction(q, form_data, form_resources, resources,
-                                                 ops_of(container), images_of(container));
+        RedactRewrite fr = rewrite_for_redaction(
+            q, form_data, form_resources, resources, ops_of(container), images_of(container),
+            matrix_of(form.getDict().getKey("/Matrix")), surgery.expected, container);
         if (fr.dangling) {
           refuse("dangling", surgery.page_index, container, -1);
           return report;
@@ -2570,6 +2778,49 @@ Result<std::string> QpdfTools::page_content(const std::vector<std::uint8_t>& in,
   } catch (const std::exception& e) {
     return make_error(ErrorCode::kJobFailed, std::string("qpdf: ") + e.what());
   }
+}
+
+Result<std::map<int, ContentPlaces>> QpdfTools::content_places(const std::vector<std::uint8_t>& in,
+                                                               std::string_view password,
+                                                               int page_index) {
+  std::map<int, ContentPlaces> out;
+  try {
+    const auto owned = open_qpdf_memory(in, password);
+    QPDF& q = *owned;
+    auto pages = QPDFPageDocumentHelper(q).getAllPages();
+    if (page_index < 0 || page_index >= static_cast<int>(pages.size()))
+      return make_error(ErrorCode::kInvalidArgument, "page index out of range");
+    QPDFPageObjectHelper& page = pages[static_cast<std::size_t>(page_index)];
+    std::string joined;
+    for (QPDFObjectHandle& stream : content_streams_of(page)) {
+      if (!joined.empty()) joined += '\n';
+      joined += stream_bytes(stream);
+    }
+    const auto collect = [&](const std::string& data) {
+      CollectOps c;
+      auto stream = QPDFObjectHandle::newStream(&q, data);
+      QPDFObjectHandle::parseContentStream(stream, &c);
+      return std::move(c.ops);
+    };
+    QPDFObjectHandle resources = page.getAttribute("/Resources", false);
+    const auto ops = collect(joined);
+    const auto kind = do_kind_of(resources);
+    out[-1] = trace_places(ops, {1, 0, 0, 1, 0, 0}, resources);
+    int form_index = 0;
+    for (const ContentOp& op : ops) {
+      if (op.name != "Do" || op.operands.empty() || !op.operands.back().isName()) continue;
+      const std::string name = op.operands.back().getName();
+      if (kind(name) != 2) continue;
+      QPDFObjectHandle form = resources.getKey("/XObject").getKey(name);
+      QPDFObjectHandle own = form.getDict().getKey("/Resources");
+      out[form_index++] =
+          trace_places(collect(stream_bytes(form)), matrix_of(form.getDict().getKey("/Matrix")),
+                       own.isDictionary() ? own : resources);
+    }
+  } catch (const std::exception& e) {
+    return make_error(ErrorCode::kJobFailed, std::string("qpdf: ") + e.what());
+  }
+  return out;
 }
 
 // ---- 렌더 위험 검사 (#121) ----

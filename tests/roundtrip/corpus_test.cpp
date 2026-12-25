@@ -145,6 +145,22 @@ TEST_P(CorpusRoundtrip, ObjectTextsMatchReference) {
   }
 }
 
+// 순번 ↔ 위치 대조 (#393): qpdf 로 계산한 위치가 PDFium 객체 위치와 맞는다 — 틀린 거절이 없다
+TEST_P(CorpusRoundtrip, ObjectPlacesMatchPdfium) {
+  const CorpusEntry& e = GetParam();
+  const auto file = corpus_file(e);
+  if (!std::filesystem::is_regular_file(file) || e.expect == "invalid") GTEST_SKIP();
+  auto doc = PdfiumDocument::open(file, e.password);
+  ASSERT_TRUE(doc) << e.name;
+  const auto bytes = onpdf::test::read_bytes(file);
+  for (int page = 0; page < std::min(doc->page_count(), 30); ++page) {
+    auto check = doc->debug_check_object_map(page, bytes);
+    // qpdf 가 쪽 트리를 못 읽는 손상 문서(수술도 거절한다)
+    if (!check) GTEST_SKIP() << check.error().message;
+    EXPECT_EQ(check->mismatches, 0) << e.name << " p" << page << ": " << check->first;
+  }
+}
+
 // 목차 편집(#256): 편집 가능한 문서마다 첫 항목 이름 바꾸기 + 최상위 항목 추가 → 저장 → 다시
 // 연 목차가 편집 결과와 같다 (원본 순번 대응·재작성·검증 경로 전체)
 TEST_P(CorpusRoundtrip, OutlineEditSurvivesSave) {

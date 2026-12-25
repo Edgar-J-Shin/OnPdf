@@ -1112,6 +1112,28 @@ def make_text_lines_basic(*, encrypt: g.Encryption | None = None, file_id_name: 
     return w.write(root=root, info=info, file_id=g.file_id_for(file_id_name), encrypt=encrypt)
 
 
+def make_text_lines_shifted() -> bytes:
+    """순번이 밀린 콘텐츠(#393): 글꼴을 정하기 전의 Tj 는 qpdf 만 세고(PDFium 은 객체를 만들지 않는다), 피연산자가
+    이름인 Tj 는 PDFium 만 센다 — 텍스트 객체 수는 같지만 첫 세 줄의 순번이 하나씩 어긋난다."""
+    w = PdfWriter()
+    pages = w.reserve()
+    helv = g.simple_font(w)
+    c = w.stream(b"", content(
+        "BT 72 730 Td (No font yet) Tj ET",
+        "BT /F1 12 Tf 72 700 Td (First visible line) Tj ET",
+        "BT /F1 12 Tf 72 670 Td (Second visible line) Tj ET",
+        "BT /F1 12 Tf 72 640 Td (Third visible line) Tj ET",
+        "BT /F1 12 Tf 72 610 Td /Ghost Tj ET",
+        "BT /F1 12 Tf 72 580 Td (Line after the shift) Tj ET",
+    ), compress=False)
+    p = g.page(w, pages, g.LETTER, c, b"<< /Font << /F1 %d 0 R >> >>" % helv)
+    g.pages_tree(w, pages, [p])
+    root = g.catalog(w, pages)
+    info = w.reserve()
+    g.info_dict(w, "Text lines with shifted ordinals", num=info)
+    return w.write(root=root, info=info, file_id=g.file_id_for("text-lines-shifted.pdf"))
+
+
 def make_text_lines_kern() -> bytes:
     """줄 폭 맞춤(#77): TJ 로 넓힌 줄, Tc 자간 줄, 끝 공백 줄, 음수 방향(좁힘) 커닝 줄, 보통 줄, 큰 자간 줄(한계),
     배열 문자열 하나인 TJ 줄(qpdf 치환 단위 테스트)."""
