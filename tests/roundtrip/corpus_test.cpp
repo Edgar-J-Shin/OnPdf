@@ -161,6 +161,57 @@ TEST_P(CorpusRoundtrip, ObjectPlacesMatchPdfium) {
   }
 }
 
+// 글자 수가 같은 수정 (#394): 임베딩 글꼴 줄마다 이미 있는 글자로 한 글자를 바꾼다 — 코드 치환이면
+// 새 글이 추출되고, 취소하면 원래 글이다. 치환할 수 없으면 보통 수술(또는 그 거절)로 간다
+TEST_P(CorpusRoundtrip, SameLengthLineEdit) {
+  const CorpusEntry& e = GetParam();
+  const auto file = corpus_file(e);
+  if (!std::filesystem::is_regular_file(file) || e.expect == "invalid") GTEST_SKIP();
+  if (e.size > 1'000'000) GTEST_SKIP() << "줄마다 문서를 다시 저장한다 — 큰 파일은 뺀다";
+  auto doc = PdfiumDocument::open(file, e.password);
+  ASSERT_TRUE(doc) << e.name;
+  int swapped = 0;
+  for (int page = 0; page < std::min(doc->page_count(), 3); ++page) {
+    auto lines = doc->text_lines(page);
+    ASSERT_TRUE(lines) << e.name;
+    int on_page = 0;
+    for (std::size_t i = 0; i < lines->size() && on_page < 5; ++i) {
+      const TextLineInfo line = (*lines)[i];
+      if (!line.editable || !line.font_embedded || line.font_type3 || line.runs.size() != 1)
+        continue;
+      // 서로 다른 ASCII 글자 둘: 뒤 글자를 앞 자리에
+      std::string text = line.text;
+      std::size_t a = 0;
+      const auto plain = [](char c) { return c > ' ' && c < 0x7F; };
+      while (a < text.size() && !plain(text[a])) ++a;
+      std::size_t b = a;
+      while (b < text.size() && (!plain(text[b]) || text[b] == text[a])) ++b;
+      if (b >= text.size()) continue;
+      text[a] = text[b];
+      ++on_page;
+      LineReplacement r;
+      r.utf8 = text;
+      auto result = doc->replace_text_line(page, line.id, r);
+      if (!result) continue;  // 보통 수술의 거절 (대체 글꼴을 주지 않았다)
+      if (result->box.empty()) {
+        ++swapped;
+        auto now = doc->text_lines(page);
+        ASSERT_TRUE(now);
+        EXPECT_TRUE(
+            std::any_of(now->begin(), now->end(), [&](const auto& l) { return l.text == text; }))
+            << e.name << " p" << page << ": " << text;
+      }
+      ASSERT_TRUE(doc->restore_document_state(result->before)) << e.name;
+      doc->drop_document_state(result->before);
+      auto back = doc->text_lines(page);
+      ASSERT_TRUE(back);
+      ASSERT_EQ(back->size(), lines->size()) << e.name;
+      EXPECT_EQ((*back)[i].id, line.id) << e.name;
+    }
+  }
+  RecordProperty("swapped", swapped);
+}
+
 // 목차 편집(#256): 편집 가능한 문서마다 첫 항목 이름 바꾸기 + 최상위 항목 추가 → 저장 → 다시
 // 연 목차가 편집 결과와 같다 (원본 순번 대응·재작성·검증 경로 전체)
 TEST_P(CorpusRoundtrip, OutlineEditSurvivesSave) {

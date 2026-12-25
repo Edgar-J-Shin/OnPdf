@@ -220,6 +220,29 @@ struct SurgeryReport {
   std::string place_mismatch;
 };
 
+// ---- 글자 코드 치환 (#394) ----
+// 표시 연산자의 문자열 안에서 글자 하나의 코드 바이트만 바꾼다. TJ 커닝·연산자·다른 바이트는 그대로
+struct CodeSwap {
+  int container = -1;
+  int ordinal = 0;
+  int glyph = 0;        // 그 연산자의 코드 순번 (0부터)
+  int glyph_count = 0;  // PDFium 이 센 글리프 수 — 코드 수와 같아야 한다
+  char32_t from = 0;    // 지금 글자 — 글꼴 대응표의 글자와 같아야 한다
+  char32_t to = 0;
+};
+struct CodeSwapPlan {
+  std::vector<CodeSwap> swaps;
+  std::map<int, int> text_counts;          // container → PDFium 텍스트 객체 수
+  std::map<int, ExpectedPlaces> expected;  // container → 고칠 순번의 위치 (#393)
+};
+struct CodeSwapReport {
+  std::vector<std::uint8_t> bytes;
+  // 비면 성공. "shared-form" | "shared-content" | "content-mismatch" | "object-map-mismatch" |
+  // "glyph-mismatch" | "unsupported-encoding" | "vertical" | "no-code"(글꼴 대응표에 새 글자가
+  // 없거나 코드가 여럿) | "width"(폭이 달라 뒤 글자가 눈에 띄게 밀린다) | "syntax" | "dangling"
+  std::string refusal;
+};
+
 // ---- 리댁션 수술 (#207) ----
 // 표시 연산자 하나에서 지울 글리프 구간. 글리프 index 는 그 연산자의 코드 순서(0부터). adjust 는
 // 지운 글리프 자리에 넣을 TJ 수치(천분율 텍스트 공간, 다음 글리프 위치가 그대로이도록 음수)
@@ -313,6 +336,10 @@ class QpdfTools {
   [[nodiscard]] static Result<RedactionReport> redact_content(
       const std::vector<std::uint8_t>& in, std::string_view password,
       const std::vector<RedactionSurgery>& pages, bool dry_run);
+  // 글자 코드 치환 (#394). 거절은 오류가 아니라 report.refusal — 호출자는 보통 수술로 돌아간다
+  [[nodiscard]] static Result<CodeSwapReport> swap_codes(const std::vector<std::uint8_t>& in,
+                                                         std::string_view password, int page_index,
+                                                         const CodeSwapPlan& plan);
   // mark_id = 마크 "OnPdf" 의 id. 옮긴 자리의 좌표 변환이 원래 자리와 다르면(닫히지 않은 cm 이 남은
   // 콘텐츠 — Chrome 이 만든 PDF) 새 스트림 머리에 보정 cm 을 넣는다. 거절은 report.refusal
   [[nodiscard]] static Result<ReorderReport> reorder_content_stream(

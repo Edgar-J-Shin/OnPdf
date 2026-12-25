@@ -1256,6 +1256,51 @@ def make_text_lines_runs() -> bytes:
     return w.write(root=root, info=info, file_id=g.file_id_for("text-lines-runs.pdf"))
 
 
+def make_text_lines_cells() -> bytes:
+    """글자 수가 같은 수정(#394): TJ 커닝으로 열을 벌린 표 줄. 1) /F0 CID(Identity-H + ToUnicode) 16진 문자열
+    2) /F1 단순 TrueType(WinAnsi, ToUnicode 없음) 리터럴 문자열 — 괄호·숫자를 8진·역슬래시로 적었다
+    3) 같은 BT 에서 위치 연산자 없이 이어지는 두 TJ 4) 폭이 크게 다른 글자가 든 줄 5) Form XObject 안의 표 줄."""
+    meta = _load_font_meta()
+    used: set[int] = set()
+
+    def cid(text: str) -> str:
+        hexs, gids = _cid_text(meta, text)
+        used.update(gids)
+        return hexs
+
+    ops = [
+        f"BT /F0 12 Tf 72 700 Td [{cid('항목')} -4000 {cid('1200')} -3000 {cid('35')}] TJ ET",
+        r"BT /F1 12 Tf 72 670 Td [(Item \(1\)) -2500 (12\0600) -2500 (3\65)] TJ ET",
+        "BT /F1 12 Tf 72 640 Td [(Sum) -2500 (480)] TJ [(77) -2500 (91)] TJ ET",
+        "BT /F1 12 Tf 72 610 Td [(ill) -2500 (900)] TJ ET",
+    ]
+    form_row = f"BT /F0 12 Tf 0 10 Td [{cid('전체')} -3000 {cid('640')}] TJ ET"
+    cid("0123456789항목전체제목")
+    w = PdfWriter()
+    pages = w.reserve()
+    f0 = _embed_cid_font(w, meta, used, "ABCDEF", meta["family"])
+    ttf = FONT_TTF.read_bytes()
+    font_file = w.stream(b"/Length1 %d" % len(ttf), ttf)
+    bbox = b" ".join(b"%d" % v for v in meta["bbox"])
+    simple_name = b"MNOPQR+" + meta["family"].encode() + b"-Latin"
+    descriptor = w.add(
+        b"<< /Type /FontDescriptor /FontName /%s /Flags 32 /FontBBox [%s] /ItalicAngle 0 /Ascent %d "
+        b"/Descent %d /CapHeight %d /StemV 80 /FontFile2 %d 0 R >>"
+        % (simple_name, bbox, meta["ascent"], meta["descent"], meta["cap_height"], font_file))
+    widths = b" ".join(b"%d" % meta["glyphs"].get(chr(c), {"width": 0})["width"] for c in range(32, 127))
+    f1 = w.add(b"<< /Type /Font /Subtype /TrueType /BaseFont /%s /Encoding /WinAnsiEncoding /FirstChar 32 "
+               b"/LastChar 126 /Widths [%s] /FontDescriptor %d 0 R >>" % (simple_name, widths, descriptor))
+    form = w.stream(b"/Type /XObject /Subtype /Form /BBox [0 0 400 40] /Matrix [1 0 0 1 2 3] "
+                    b"/Resources << /Font << /F0 %d 0 R >> >>" % f0, form_row.encode("latin-1"))
+    c = w.stream(b"", content(*ops, "q 1 0 0 1 70 560 cm /Fm0 Do Q", "0 0 1 rg 72 500 200 20 re f"), compress=False)
+    p = g.page(w, pages, g.LETTER, c, b"<< /Font << /F0 %d 0 R /F1 %d 0 R >> /XObject << /Fm0 %d 0 R >> >>"
+               % (f0, f1, form))
+    g.pages_tree(w, pages, [p])
+    root = g.catalog(w, pages)
+    info = g.info_dict(w, "Table rows spaced with TJ kerning")
+    return w.write(root=root, info=info, file_id=g.file_id_for("text-lines-cells.pdf"))
+
+
 def make_text_paragraphs() -> bytes:
     """문단 리플로우(#248): 임베딩 NotoSansKR 서브셋(보통 /F0 · 굵게 /F1)과 비임베딩 Helvetica(/F2)로 만든
     문단들. 1) 영문 왼쪽 맞춤 4줄, 첫 줄 들여쓰기, 둘째 줄 가운데 굵은 낱말 2) 한글 양쪽 맞춤 3줄(공백 뒤 TJ

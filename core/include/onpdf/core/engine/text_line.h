@@ -165,7 +165,7 @@ using DocumentStateId = std::uint64_t;  // 0 = 없음. 수술 전 문서 바이�
 struct LineEditResult {
   DocumentStateId before = 0;      // 수술을 했으면 수술 전 상태 토큰 (OnPdf 상자 재수정은 0)
   bool used_fallback = false;      // 대체 글꼴로 넣었다
-  std::string box;                 // 새 텍스트 상자 id (삭제면 빈 문자열)
+  std::string box;  // 새 텍스트 상자 id (삭제이거나 코드만 바꿨으면(#394) 빈 문자열)
   std::vector<std::string> ids;    // 새 줄 객체 id
   bool fitted = false;             // 새 객체에 원 줄 자간(TJ 커닝)을 넣었다 (#77)
   std::vector<int> fallback_runs;  // 구간 수정에서 대체 글꼴로 넣은 source 구간 (#239)

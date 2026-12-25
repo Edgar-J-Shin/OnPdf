@@ -5253,6 +5253,172 @@ PushPlan plan_push(FPDF_PAGE page, const detail::PageSpace& space,
 
 }  // namespace
 
+Result<std::optional<LineEditResult>> PdfiumDocument::swap_line_codes(int page_index,
+                                                                      std::string_view line_id,
+                                                                      const std::string& utf8) {
+  const std::u32string wanted = detail::utf8_to_utf32(utf8);
+  struct Target {
+    CodeSwapPlan plan;
+    Rect bbox;
+    double eff_size = 0;
+    int container = -1, first_index = -1;
+    std::map<int, std::pair<double, double>> origins;  // 줄 객체 순번 → 원점 (쪽 사용자 좌표)
+  };
+  // 줄을 찾아 바꿀 글자를 고른다. 조건이 안 맞으면 nullopt (문서를 저장하기 전에 걸러 낸다)
+  const auto target_of = [&]() -> Result<std::optional<Target>> {
+    auto page = load_page(page_index);
+    if (!page) return std::unexpected(page.error());
+    const detail::PageSpace space = detail::PageSpace::of(page->get());
+    ScopedTextPage text_page(FPDFText_LoadPage(page->get()));
+    if (!text_page) return make_error(ErrorCode::kInvalidState, "FPDFText_LoadPage failed");
+    const detail::PageAnalysis analysis = detail::analyze_page(page->get(), text_page.get());
+    const auto line =
+        std::find_if(analysis.lines.begin(), analysis.lines.end(), [&](const auto& l) {
+          return !l.members.empty() && detail::line_id_of(analysis, l) == line_id;
+        });
+    if (line == analysis.lines.end() || line->runs.size() != 1 ||
+        line->text.size() != wanted.size() || line->text == wanted)
+      return std::nullopt;
+    const TextLineInfo info = line_info_of(doc_.get(), analysis, *line, space);
+    if (!info.editable || !info.font_embedded || info.font_type3) return std::nullopt;
+    const auto& first = analysis.objects[static_cast<std::size_t>(line->members.front())];
+    const std::vector<detail::GlyphInfo> glyphs = detail::collect_glyphs(text_page.get(), analysis);
+    const std::vector<detail::LineChar> chars =
+        detail::line_chars(text_page.get(), analysis, *line, glyphs);
+    if (chars.size() != wanted.size()) return std::nullopt;
+    Target out;
+    std::u32string added;
+    // 폭 차이로 거절될 것은 문서를 저장하기 전에 거른다 (정확한 판정은 swap_codes). 단위 em
+    std::map<int, double> shift_of;
+    const auto width_of = [&](char32_t c) {
+      float w = 0;
+      return FPDFFont_GetGlyphWidth(first.font, static_cast<uint32_t>(c), 1.0f, &w)
+                 ? static_cast<double>(w)
+                 : 0.0;
+    };
+    for (std::size_t i = 0; i < chars.size(); ++i) {
+      if (chars[i].c == wanted[i]) continue;
+      if (chars[i].glyph < 0) return std::nullopt;  // 위치 간격이 만든 공백
+      const detail::GlyphInfo& g = glyphs[static_cast<std::size_t>(chars[i].glyph)];
+      if (g.object < 0 || g.char_count != 1 || g.space || wanted[i] <= U' ' || wanted[i] == 0xA0 ||
+          wanted[i] == 0x3000)
+        return std::nullopt;
+      const auto& o = analysis.objects[static_cast<std::size_t>(g.object)];
+      if (o.actual_text || o.ordinal < 0) return std::nullopt;
+      out.plan.swaps.push_back({o.container, o.ordinal, g.index,
+                                detail::glyph_count_of(glyphs, g.object), chars[i].c, wanted[i]});
+      expect_place(out.plan.expected[o.container], o.handle, o.ordinal);
+      added += wanted[i];
+      double& shift = shift_of[g.object];
+      shift += width_of(wanted[i]) - width_of(chars[i].c);
+      double limit = 0.26;
+      if (o.has_bounds && std::abs(o.dir_y) < 0.001 && o.eff_size > 0)
+        limit = std::min(limit, 0.06 * ((o.right - o.left) / o.eff_size + 0.2));
+      if (std::abs(shift) > limit) return std::nullopt;
+    }
+    if (!detail::font_covers(first.font, added)) return std::nullopt;
+    out.plan.text_counts[-1] = analysis.page_text_objects;
+    for (std::size_t c = 0; c < analysis.form_text_objects.size(); ++c)
+      out.plan.text_counts[static_cast<int>(c)] = analysis.form_text_objects[c];
+    out.bbox = info.bbox;
+    out.eff_size = first.eff_size;
+    out.container = first.container;
+    out.first_index = first.index;
+    for (const int k : line->members) {
+      const auto& o = analysis.objects[static_cast<std::size_t>(k)];
+      out.origins[o.ordinal] = {o.matrix[4], o.matrix[5]};
+    }
+    return out;
+  };
+  {
+    auto preview = target_of();
+    if (!preview) return std::unexpected(preview.error());
+    if (!*preview) return std::nullopt;
+  }
+
+  // 떼어 둔 객체를 맨 뒤에 되돌린 바이트로 수술한다 (edit_line 과 같다). 기존 순번은 그대로다
+  auto parked = park_detached();
+  if (!parked) return std::unexpected(parked.error());
+  const auto skip = [&]() -> Result<std::optional<LineEditResult>> {
+    if (auto back = unpark_detached(*parked); !back) return std::unexpected(back.error());
+    return std::nullopt;
+  };
+  const auto fail = [&](Error error) -> Result<std::optional<LineEditResult>> {
+    (void)unpark_detached(*parked);
+    return std::unexpected(std::move(error));
+  };
+  auto target = target_of();
+  if (!target) return fail(target.error());
+  if (!*target) return skip();
+  auto bytes = save_to_memory();
+  if (!bytes) return fail(bytes.error());
+  auto report = QpdfTools::swap_codes(*bytes, password_, page_index, (*target)->plan);
+  if (!report || !report->refusal.empty()) return skip();  // 보통 수술이 사유를 다시 판단한다
+  RenderOptions render;
+  render.scale = 1.0f;
+  render.render_annotations = false;
+  auto before_render = render_page(page_index, render);
+  if (!before_render) return fail(before_render.error());
+  const DocumentStateId before = store_state(std::move(*bytes));
+  if (auto replaced = replace_bytes(std::move(report->bytes)); !replaced) {
+    drop_document_state(before);
+    return fail(replaced.error());  // 옛 문서가 그대로 살아 있다
+  }
+
+  // 검증: 줄 글이 새 글이고, 줄 객체의 자리가 그대로이고, 줄 밖 픽셀이 같다. 쪽 핸들은 람다 안에서
+  // 닫는다 (되돌리기가 문서를 다시 연다)
+  const auto verified = [&]() -> bool {
+    auto after_render = render_page(page_index, render);
+    auto page = load_page(page_index);
+    if (!after_render || !page) return false;
+    const detail::PageSpace space = detail::PageSpace::of(page->get());
+    ScopedTextPage text_page(FPDFText_LoadPage(page->get()));
+    if (!text_page) return false;
+    const detail::PageAnalysis analysis = detail::analyze_page(page->get(), text_page.get());
+    const Target& t = **target;
+    const auto line =
+        std::find_if(analysis.lines.begin(), analysis.lines.end(), [&](const auto& l) {
+          if (l.members.empty()) return false;
+          const auto& o = analysis.objects[static_cast<std::size_t>(l.members.front())];
+          return o.container == t.container && o.index == t.first_index;
+        });
+    if (line == analysis.lines.end() || line->text != wanted ||
+        line->members.size() != t.origins.size())
+      return false;
+    for (const int k : line->members) {
+      const auto& o = analysis.objects[static_cast<std::size_t>(k)];
+      const auto origin = t.origins.find(o.ordinal);
+      if (origin == t.origins.end() ||
+          std::hypot(o.matrix[4] - origin->second.first, o.matrix[5] - origin->second.second) >
+              0.02 * std::max(t.eff_size, 1.0))
+        return false;
+    }
+    const double pad = std::max(2.0, 0.35 * t.eff_size);
+    const Rect boxes[2] = {t.bbox, space.to_rect(line->left, line->right, line->bottom, line->top)};
+    std::vector<PixelRect> mask;
+    for (const Rect& box : boxes)
+      mask.push_back({static_cast<int>(std::floor(box.x - pad)),
+                      static_cast<int>(std::floor(box.y - pad)),
+                      static_cast<int>(std::ceil(box.right() + pad)),
+                      static_cast<int>(std::ceil(box.bottom() + pad))});
+    return same_outside_mask(*before_render, *after_render, mask);
+  };
+  if (!verified()) {
+    auto restored = replace_bytes(states_[before].bytes);
+    drop_document_state(before);
+    if (!restored) return fail(restored.error());
+    return skip();
+  }
+  if (auto unparked = unpark_detached(*parked); !unparked) {
+    (void)replace_bytes(states_[before].bytes);
+    drop_document_state(before);
+    return fail(unparked.error());
+  }
+  LineEditResult result;
+  result.before = before;
+  return result;
+}
+
 Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_view line_id,
                                                  const LineReplacement* replacement,
                                                  const ParagraphReplacement* paragraph) {
@@ -5262,6 +5428,14 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
     return make_error(ErrorCode::kUnsupported, "page cannot be rendered");  // 검증 렌더 불가 (#121)
   for (const auto& [id, d] : detached_) {
     if (d.foreign) return make_error(ErrorCode::kInvalidState, "foreign detached object");
+  }
+  // ---- 0. 글자 수가 같고 서식이 그대로면 코드만 바꾼다 (#394) — TJ 커닝·열 간격이 그대로 남는다
+  if (replacement != nullptr && paragraph == nullptr && replacement->runs.empty() &&
+      !replacement->force_fallback && !replacement->size && !replacement->color &&
+      !line_id.starts_with(kBoxPrefix) && !line_id.starts_with(kParagraphPrefix)) {
+    auto swapped = swap_line_codes(page_index, line_id, replacement->utf8);
+    if (!swapped) return std::unexpected(swapped.error());
+    if (*swapped) return std::move(**swapped);
   }
   // ---- 1. 수술 전 바이트(떼어 둔 객체를 맨 뒤에 되돌려 포함) → 상태 토큰. 새 텍스트를 넣기 전
   // 상태다.
