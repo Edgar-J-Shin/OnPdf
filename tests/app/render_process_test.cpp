@@ -167,8 +167,10 @@ TEST_F(RenderProcessAppTest, CrashOnOnePageRefusesOnlyThatPage) {
 
 TEST_F(RenderProcessAppTest, HangIsCutByTimeout) {
   onpdf::test::set_env("ONPDF_RENDER_CHILD_FAULT", "hang:0");
-  Settings().set_render_timeout_seconds(5);  // 하한
-  make_window();
+  MainWindow& w = make_window();
+  // 설정의 하한은 5초라 멈춤 두 번(재시작 → 거절)에 10초 넘게 걸렸다 → 테스트 훅으로 2초 (#396).
+  // 2쪽의 정상 렌더가 느린 러너에서도 이 예산 안에 끝나야 한다
+  w.set_render_timeout_for_testing(2s);
   const auto t0 = std::chrono::steady_clock::now();
   ASSERT_TRUE(open("simple.pdf"));
   EXPECT_TRUE(spin_until([&] { return view()->refused_pages().contains(0); }, 25000));
