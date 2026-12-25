@@ -199,6 +199,17 @@ DMG 판과 같은 기능 스모크(C 절)를 하되, 샌드박스 때문에 다�
 
 ### 진행 기록
 
+#### 0.22.0 — 2026-12-25, macOS 26.7.3 Apple Silicon (#406)
+
+앱은 **GitHub Release `v0.22.0` 의 `OnPdf-0.22.0-macos-arm64.dmg`**(배포물 그대로, Developer ID 서명·공증)를 읽기 전용으로 마운트해 꺼낸 것. `/Applications` 에는 설치하지 않았다. Release 워크플로우는 macOS 러너 용량 때문에 PR 리허설의 macOS 잡이 4번 배정 실패(15분 취소)한 뒤 5번째에 통과했고, 태그 빌드의 `macos-appstore` 도 1차 취소 → retry.yml 2차 통과 — 코드와 무관한 러너 문제.
+
+| ID | macOS Apple Silicon | 비고 |
+|---|---|---|
+| B-1 (일부) | 통과 | `SHA256SUMS.txt` 와 체크섬 일치(`fd148f0c…c862`). DMG 안 `OnPdf.app`·Applications 바로가기·README, `CFBundleShortVersionString` 0.22.0, `LSMinimumSystemVersion` 13.0, 실행 파일 arm64 · minos 13.0, `codesign --verify --deep --strict` 통과(TeamIdentifier 8J34RQBV4G, 타임스탬프 있음). 한글 이름 폴더에서 `--self-test`(한글 경로 PDF) `ok: OnPdf 0.22.0, pages 1`, 종료 코드 0 |
+| B-3 | 통과 | `spctl --assess --type execute` **accepted, source=Notarized Developer ID**(앱), DMG 도 accepted + `stapler validate` 통과(티켓은 DMG 에 스테이플, 앱 번들에는 없음 — 온라인 확인으로 통과) |
+| 신기능 탐지 | 통과 | 배포 바이너리에 0.22.0 고유 식별자 전부 있음: 답글 `reply_composer`·`reply_send`·`review_state_menu`·"Reply…"·"Review State", 복구 `recovery_question`, 쪽 이미지 내보내기 `page_image_dialog`·`page_images`·"Export Pages as Images" |
+| C · E 항목 | 보류 | 화면 조작 QA 는 이번에 하지 않았다. 답글 E-14 는 바로 아래 develop 기록(구조·미리보기 통과, Reader 는 다음 QA)으로 갈음 — 같은 코드가 이 배포본에 들어 있다 |
+
 #### develop(0.21.0+) — 2026-12-25, macOS 26.7.3 Apple Silicon — E-14 주석 답글·검토 상태 (#389, 기록 #400)
 
 앱은 배포물이 아니라 **develop 59f5db2(#397 머지 직후)의 dev-app 빌드**. 저장본 `e14.pdf` 는 앱 카드 대신 **같은 Command·저장 경로**로 만들었다 — `ONPDF_COMPAT_KEEP=<폴더> onpdf_compat_tests --gtest_filter='*AnnotationReplies*'`(`AddReplyCommand`(하이라이트 스레드, 한글 "세 번째 답글 — OnPdf")·`SetReviewStateCommand`(메모 → Completed, 작성자 "검토자") → `save_document_safely`). 카드·작성칸·상태 콤보 흐름은 앱 테스트 `tests/app/annotation_reply_test.cpp` 7개가 다룬다. QA 폴더는 `/Users/Shared/`(Claude Code 셸에서 `open` 으로 띄운 앱은 바탕 화면·다운로드 파일의 `open()` 이 권한 창 없이 영영 막힌다 — 앱 문제 아님, 열기 작업이 멈춤 감시 대상이 아니라 조용히 멈추는 것은 개선 후보).

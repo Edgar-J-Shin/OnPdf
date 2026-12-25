@@ -4,6 +4,9 @@
 
 ## [Unreleased]
 
+### 문서
+- **0.22.0 배포본 QA 기록**(#406): macOS 26.7.3 Apple Silicon 에서 `OnPdf-0.22.0-macos-arm64.dmg` 체크섬·번들(0.22.0, minos 13.0, Developer ID 서명·공증 accepted)·한글 경로 self-test·신기능 식별자 탐지를 `docs/qa-checklist.md` 진행 기록에 남겼다
+
 ## [0.22.0] - 2026-12-25
 
 주석에 답글을 달고 검토 상태를 매기는 판. 쪽을 PNG·JPEG 로 내보내고, 스페이스·휠 단추로 화면을 끌며, 비정상 종료 뒤 저장하지 않은 편집을 복구한다. 도면처럼 무거운 쪽은 첫 화면·스크롤·저장이 몇 배 빨라졌다.
