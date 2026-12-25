@@ -9,6 +9,7 @@
 
 ### 테스트
 - **앱 테스트 ctest 샤드**(#396): 510개 앱 테스트가 Windows 러너에서 165~345초 걸려 한 ctest 항목의 상한에 닿았다 → gtest 샤딩(`GTEST_SHARD_INDEX`)으로 `onpdf_app_tests_0`~`_3` 네 항목(각 300초)으로 나눴다. 렌더 자식 멈춤 테스트는 테스트 전용 렌더 예산(2초)으로 10.9초 → 약 4초
+- **ctest 병렬 실행**(#411): 세 test preset 에 `execution.jobs` 4 — Windows 잡의 테스트 단계가 직렬 486초(corpus 167초 + 앱 샤드 279초 + 단위 28초)에서 가장 긴 항목 수준으로 줄어든다
 
 ### 문서
 - **0.22.0 배포본 QA 기록**(#406): macOS 26.7.3 Apple Silicon 에서 `OnPdf-0.22.0-macos-arm64.dmg` 체크섬·번들(0.22.0, minos 13.0, Developer ID 서명·공증 accepted)·한글 경로 self-test·신기능 식별자 탐지를 `docs/qa-checklist.md` 진행 기록에 남겼다
