@@ -7249,10 +7249,11 @@ bool MainWindow::default_render_child_system_fonts() {
 void MainWindow::ensure_render_process() {
   if (!settings_->render_process() && !render_process_forced_) {
     session_.set_render_process(nullptr);  // 워커 렌더 (다음 문서부터)
-    render_process_timeout_applied_ = -1;
+    render_process_timeout_applied_ = std::chrono::milliseconds{-1};
     return;
   }
-  const int timeout = settings_->render_timeout_seconds();
+  const std::chrono::milliseconds timeout =
+      render_timeout_override_.value_or(std::chrono::seconds(settings_->render_timeout_seconds()));
   const auto existing = session_.render_process();
   if (existing && !existing->unavailable() && render_process_timeout_applied_ == timeout) return;
   engine::RenderProcess::Options options;
@@ -7261,7 +7262,7 @@ void MainWindow::ensure_render_process() {
           ? onpdf::path_from_utf8(QCoreApplication::applicationFilePath().toUtf8().toStdString())
           : render_child_exe_;
   options.use_system_fonts = render_child_system_fonts_;
-  options.timeout = std::chrono::seconds(timeout);
+  options.timeout = timeout;
   options.report_dir = onpdf::path_from_utf8(report_dir().absolutePath().toUtf8().toStdString());
   session_.set_render_process(std::make_shared<engine::RenderProcess>(std::move(options)));
   render_process_timeout_applied_ = timeout;
