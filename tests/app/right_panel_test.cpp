@@ -163,8 +163,8 @@ TEST(RightPanelStart, ToggleIsEnabledAfterOpeningWithPanelOff) {
   }
   engine::PdfiumWorker::Options o;
   o.use_system_fonts = false;
-  engine::PdfiumWorker worker(o);
   UiDispatcher dispatcher;
+  engine::PdfiumWorker worker(o);
   MainWindow window(worker, dispatcher);
   window.resize(1200, 900);
   window.show();

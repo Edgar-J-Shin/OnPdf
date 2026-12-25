@@ -30,8 +30,38 @@
 <context>
     <name>onpdf::app::AnnotationCards</name>
     <message>
+        <source>Accepted</source>
+        <translation>승인</translation>
+    </message>
+    <message>
+        <source>Rejected</source>
+        <translation>거절</translation>
+    </message>
+    <message>
+        <source>Cancelled</source>
+        <translation>취소</translation>
+    </message>
+    <message>
+        <source>Completed</source>
+        <translation>완료</translation>
+    </message>
+    <message>
+        <source>No status</source>
+        <translation>상태 없음</translation>
+    </message>
+    <message>
+        <source>Reply</source>
+        <translation>답글</translation>
+    </message>
+    <message>
         <source>%1 · p.%2</source>
         <translation>%1 · %2쪽</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n reply(ies)</source>
+        <translation>
+            <numerusform>답글 %n개</numerusform>
+        </translation>
     </message>
     <message>
         <source>All</source>
@@ -52,6 +82,18 @@
     <message>
         <source>Annotations</source>
         <translation>주석</translation>
+    </message>
+    <message>
+        <source>Review state</source>
+        <translation>검토 상태</translation>
+    </message>
+    <message>
+        <source>Write a reply…</source>
+        <translation>답글을 입력하세요…</translation>
+    </message>
+    <message>
+        <source>Add the reply (Ctrl+Enter)</source>
+        <translation>답글 달기 (Ctrl+Enter)</translation>
     </message>
     <message>
         <source>Annotations by %1</source>
@@ -83,6 +125,14 @@
         <source>No annotations match this filter.</source>
         <translation>이 필터에 맞는 주석이 없습니다.</translation>
     </message>
+    <message>
+        <source>Edit Reply…</source>
+        <translation>답글 편집…</translation>
+    </message>
+    <message>
+        <source>Delete Reply</source>
+        <translation>답글 삭제</translation>
+    </message>
 </context>
 <context>
     <name>onpdf::app::AnnotationDialog</name>
@@ -108,6 +158,14 @@
     <message>
         <source>Page %1 (%2)</source>
         <translation>%1쪽 (%2)</translation>
+    </message>
+    <message>
+        <source>Review state: %1</source>
+        <translation>검토 상태: %1</translation>
+    </message>
+    <message>
+        <source>Reply</source>
+        <translation>답글</translation>
     </message>
     <message>
         <source>Open a document to see its annotations.</source>
@@ -2140,6 +2198,14 @@ No files were created.</source>
         <source>Show details on the right</source>
         <translation>오른쪽에서 자세히 보기</translation>
     </message>
+    <message>
+        <source>Wait for the current edit to finish</source>
+        <translation>진행 중인 편집이 끝날 때까지 기다리세요</translation>
+    </message>
+    <message>
+        <source>Reply to the selected annotation</source>
+        <translation>선택한 주석에 답글을 답니다</translation>
+    </message>
     <message numerus="yes">
         <source>Duplicated %n page(s)</source>
         <translation>
@@ -2257,6 +2323,14 @@ No file was created or changed.</source>
         <translation>복사한 서식을 고른 주석이나 텍스트에 입힙니다</translation>
     </message>
     <message>
+        <source>Reply...</source>
+        <translation>답글...</translation>
+    </message>
+    <message>
+        <source>Review State</source>
+        <translation>검토 상태</translation>
+    </message>
+    <message>
         <source>Another edit was made since then, so nothing was undone</source>
         <translation>그 뒤에 다른 편집이 있어 되돌리지 않았습니다</translation>
     </message>
@@ -2289,6 +2363,10 @@ No file was created or changed.</source>
         <translation>전후 비교</translation>
     </message>
     <message>
+        <source>Reply</source>
+        <translation>답글</translation>
+    </message>
+    <message>
         <source>There is no text or image on the clipboard to paste</source>
         <translation>클립보드에 붙여넣을 글이나 이미지가 없습니다</translation>
     </message>
@@ -2307,6 +2385,22 @@ No file was created or changed.</source>
     <message>
         <source>Changed the font to %1</source>
         <translation>글꼴을 %1(으)로 바꿨습니다</translation>
+    </message>
+    <message>
+        <source>Edit Reply</source>
+        <translation>답글 편집</translation>
+    </message>
+    <message>
+        <source>Deleted the reply</source>
+        <translation>답글을 삭제했습니다</translation>
+    </message>
+    <message>
+        <source>Replies cannot be added to a signed document</source>
+        <translation>서명된 문서에는 답글을 달 수 없습니다</translation>
+    </message>
+    <message>
+        <source>Replies cannot be saved because the document structure cannot be rewritten</source>
+        <translation>문서 구조를 다시 쓸 수 없어 답글을 저장할 수 없습니다</translation>
     </message>
     <message>
         <source>Rotate Right</source>
@@ -3208,6 +3302,108 @@ The current file was not changed.</source>
         <source>Copied the opacity and line width (this annotation&apos;s color cannot be read). Select another annotation and paste it</source>
         <translation>불투명도와 선 두께를 복사했습니다 (이 주석의 색은 읽을 수 없습니다). 다른 주석을 골라 붙여 넣으세요</translation>
     </message>
+    <message>
+        <source>Your unsaved changes were restored. Save to keep them</source>
+        <translation>저장하지 않은 변경을 되살렸습니다. 저장해야 파일에 남습니다</translation>
+    </message>
+    <message>
+        <source>Restore Unsaved Changes</source>
+        <translation>저장하지 않은 변경 복구</translation>
+    </message>
+    <message>
+        <source>OnPdf closed before your changes to &apos;%1&apos; were saved. Restore them?</source>
+        <translation>&apos;%1&apos;의 변경을 저장하기 전에 OnPdf가 종료되었습니다. 복구할까요?</translation>
+    </message>
+    <message>
+        <source>Changes up to %1 were kept. The file itself does not change until you save.</source>
+        <translation>%1까지의 변경이 남아 있습니다. 저장하기 전에는 원래 파일이 바뀌지 않습니다.</translation>
+    </message>
+    <message>
+        <source>The original file could not be found.</source>
+        <translation>원래 파일을 찾을 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>The original file has changed since then. Saving will replace that newer version.</source>
+        <translation>그 뒤 원래 파일이 바뀌었습니다. 저장하면 바뀐 내용을 덮어씁니다.</translation>
+    </message>
+    <message>
+        <source>Restore</source>
+        <translation>복구</translation>
+    </message>
+    <message>
+        <source>Discard Changes</source>
+        <translation>변경 버리기</translation>
+    </message>
+    <message>
+        <source>Not Now</source>
+        <translation>나중에</translation>
+    </message>
+    <message>
+        <source>Wait until the export finishes</source>
+        <translation>내보내기가 끝난 뒤에 할 수 있습니다</translation>
+    </message>
+    <message>
+        <source>Export Page as Image</source>
+        <translation>쪽을 이미지로 내보내기</translation>
+    </message>
+    <message>
+        <source>Folder for the page images</source>
+        <translation>이미지를 저장할 폴더</translation>
+    </message>
+    <message>
+        <source>Export Pages as Images</source>
+        <translation>쪽을 이미지로 내보내기</translation>
+    </message>
+    <message>
+        <source>Applying edits. Try exporting again in a moment</source>
+        <translation>편집을 적용하는 중입니다. 잠시 뒤 다시 내보내세요</translation>
+    </message>
+    <message>
+        <source>Exporting pages…</source>
+        <translation>쪽을 내보내는 중…</translation>
+    </message>
+    <message>
+        <source>Pages are being exported as images. Cancel the export and open %1?</source>
+        <translation>쪽을 이미지로 내보내는 중입니다. 내보내기를 취소하고 %1을(를) 열까요?</translation>
+    </message>
+    <message>
+        <source>Cancel Export and Open</source>
+        <translation>내보내기 취소하고 열기</translation>
+    </message>
+    <message>
+        <source>Keep Exporting</source>
+        <translation>내보내기 계속하기</translation>
+    </message>
+    <message>
+        <source>Export cancelled</source>
+        <translation>내보내기를 취소했습니다</translation>
+    </message>
+    <message numerus="yes">
+        <source>Export cancelled. %n file(s) were already saved</source>
+        <translation>
+            <numerusform>내보내기를 취소했습니다. 이미 저장한 파일 %n개는 남아 있습니다</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>These pages could not be drawn: %1</source>
+        <translation>그리지 못한 쪽: %1</translation>
+    </message>
+    <message>
+        <source>These pages are very large and were saved at a lower resolution: %1</source>
+        <translation>아주 큰 쪽이라 해상도를 낮춰 저장했습니다: %1쪽</translation>
+    </message>
+    <message>
+        <source>Export Pages as &amp;Images...</source>
+        <translation>쪽을 이미지로 내보내기(&amp;I)...</translation>
+    </message>
+    <message>
+        <source>Save pages as PNG or JPEG files</source>
+        <translation>쪽을 PNG·JPEG 파일로 저장합니다</translation>
+    </message>
+    <message>
+        <source>You can close after the export finishes or is cancelled</source>
+        <translation>내보내기가 끝나거나 취소한 뒤에 닫을 수 있습니다</translation>
+    </message>
 </context>
 <context>
     <name>onpdf::app::NewDocumentDialog</name>
@@ -3621,6 +3817,75 @@ The current file was not changed.</source>
     </message>
 </context>
 <context>
+    <name>onpdf::app::PageImageDialog</name>
+    <message>
+        <source>Export Pages as Images</source>
+        <translation>쪽을 이미지로 내보내기</translation>
+    </message>
+    <message>
+        <source>&amp;Current page (%1)</source>
+        <translation>현재 쪽(&amp;C) (%1쪽)</translation>
+    </message>
+    <message>
+        <source>&amp;All pages (%1)</source>
+        <translation>모든 쪽(&amp;A) (%1쪽)</translation>
+    </message>
+    <message>
+        <source>&amp;Pages:</source>
+        <translation>쪽 범위(&amp;P):</translation>
+    </message>
+    <message>
+        <source>e.g. 2-10, 12</source>
+        <translation>예: 2-10, 12</translation>
+    </message>
+    <message>
+        <source>PNG (sharp lines and text)</source>
+        <translation>PNG (선과 글자가 선명함)</translation>
+    </message>
+    <message>
+        <source>JPEG (smaller files for photos)</source>
+        <translation>JPEG (사진이 많을 때 파일이 작음)</translation>
+    </message>
+    <message>
+        <source>&amp;Format:</source>
+        <translation>형식(&amp;F):</translation>
+    </message>
+    <message>
+        <source>%1 dpi</source>
+        <translation>%1dpi</translation>
+    </message>
+    <message>
+        <source>&amp;Resolution:</source>
+        <translation>해상도(&amp;R):</translation>
+    </message>
+    <message>
+        <source>Redaction marks are not applied yet. The marked content will be visible in the images.</source>
+        <translation>리댁션 표시를 아직 적용하지 않았습니다. 표시한 내용이 이미지에 그대로 보입니다.</translation>
+    </message>
+    <message>
+        <source>Export…</source>
+        <translation>내보내기…</translation>
+    </message>
+    <message>
+        <source>Enter pages between 1 and %1</source>
+        <translation>1부터 %1 사이의 쪽을 입력하세요</translation>
+    </message>
+    <message>
+        <source>%1 × %2 pixels</source>
+        <translation>%1 × %2픽셀</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s), page %1 is %2 × %3 pixels</source>
+        <translation>
+            <numerusform>파일 %n개, %1쪽은 %2 × %3픽셀</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Very large pages are saved at a lower resolution.</source>
+        <translation>아주 큰 쪽은 해상도를 낮춰 저장합니다.</translation>
+    </message>
+</context>
+<context>
     <name>onpdf::app::PageOrganizer</name>
     <message>
         <source>Organize Pages</source>
@@ -3805,6 +4070,14 @@ The current file was not changed.</source>
     <message>
         <source>Contents</source>
         <translation>내용</translation>
+    </message>
+    <message>
+        <source>Replies</source>
+        <translation>답글</translation>
+    </message>
+    <message>
+        <source>Review state</source>
+        <translation>검토 상태</translation>
     </message>
     <message>
         <source>Open a document to see its details.</source>

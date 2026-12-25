@@ -58,6 +58,9 @@ RenderOptions to_options(const proto::Render& r) {
   return o;
 }
 
+// 화면에 보이는 쪽과 앞뒤로 미리 그리는 쪽. 해석한 쪽은 메모리를 쓰므로 적게 둔다 (#375)
+constexpr int kRenderPageCache = 4;
+
 class Child {
  public:
   Child(platform::Pipe in, platform::Pipe out) : in_(std::move(in)), out_(std::move(out)) {
@@ -106,6 +109,7 @@ class Child {
       return;
     }
     document_.emplace(std::move(*doc));
+    document_->set_render_page_cache(kRenderPageCache);  // 자식의 문서는 편집하지 않는다
     reply(id, proto::Ok{});
   }
 
@@ -128,6 +132,7 @@ class Child {
     }
     document_.reset();
     document_.emplace(std::move(*doc));
+    document_->set_render_page_cache(kRenderPageCache);  // 자식의 문서는 편집하지 않는다
     generation_ = m.generation;
     reply(id, proto::Ok{});
   }

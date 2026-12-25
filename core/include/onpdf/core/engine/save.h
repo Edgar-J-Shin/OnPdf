@@ -10,6 +10,7 @@
 #include "onpdf/core/error.h"
 #include "onpdf/core/platform/file_access.h"
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -38,6 +39,11 @@ struct SaveOptions {
   // 깨진다), 소유자 권한 없이 연 암호 문서면 kPermissionDenied, 규칙 위반(security_problem)이면
   // kInvalidArgument. 재작성 실패는 저장 실패다 (보안은 최선 노력이 아니다)
   std::optional<DocumentSecurity> security;
+  // 저장본 검증 (#376): 연 뒤 건드린 쪽은 늘 자세히(쪽 열기·객체 id) 보고, 건드리지 않은 쪽은 이
+  // 시간 안에서 앞쪽부터 보고 나머지는 쪽 수·크기만 확인한다 — 도면은 쪽마다 수십 ms 라 모두 보면
+  // 저장이 몇 초씩 걸렸다. 보통 문서는 시간 안에 모든 쪽을 본다. nullopt = 모든 쪽(왕복 시험).
+  // 리댁션한 문서와 보안을 바꾸는 저장은 이 값과 무관하게 모든 쪽을 본다
+  std::optional<std::chrono::milliseconds> untouched_verify_budget = std::chrono::milliseconds(500);
   // 테스트용: 임시 파일을 쓴 뒤·검증 전에 호출된다 (검증 실패 주입)
   std::function<void(const std::filesystem::path& temp)> after_write_for_testing;
   // 테스트용: 재작성 함수 대체 (실패·손상 주입). 비면 QpdfTools::rewrite
@@ -56,16 +62,18 @@ struct SaveResult {
   int form_appearances = 0;       // 임베딩 글꼴로 다시 그린 폼 위젯 수 (#163)
   bool security_changed = false;  // 출력 보안을 적용했다 (#181)
   bool outline_written = false;   // 편집한 목차를 다시 썼다 (#256)
+  bool replies_written = false;   // 이번 세션 답글의 /IRT 를 썼다 (#389)
+  int pages_verified = 0;         // 저장본에서 자세히 확인한 쪽 수 (#376)
 };
 
 [[nodiscard]] Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
                                                       const std::filesystem::path& target,
                                                       const SaveOptions& options);
 
-// 생산자에 무관한 골격: 대상마다 임시 폴더(temp_dir_for)에 임시 파일을 만들고(쓰기 가능·권한 확인) write 가 모든
-// 임시 파일을 채운 뒤, verify 가 파일마다 검사하고, 전부 통과하면 디스크 동기화 후 순서대로
-// 교체한다. 하나라도 실패하면 어떤 대상도 바뀌지 않고 임시 파일은 지워진다. 스레드 무관 (호출자가
-// 생산자의 스레드 규칙을 지킨다)
+// 생산자에 무관한 골격: 대상마다 임시 폴더(temp_dir_for)에 임시 파일을 만들고(쓰기 가능·권한 확인)
+// write 가 모든 임시 파일을 채운 뒤, verify 가 파일마다 검사하고, 전부 통과하면 디스크 동기화 후
+// 순서대로 교체한다. 하나라도 실패하면 어떤 대상도 바뀌지 않고 임시 파일은 지워진다. 스레드 무관
+// (호출자가 생산자의 스레드 규칙을 지킨다)
 struct SafeWriteHooks {
   std::function<Result<void>(const std::vector<std::filesystem::path>& temps)> write;
   // index = targets 안의 위치. 비면 생략

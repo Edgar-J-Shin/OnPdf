@@ -7,6 +7,7 @@
 #include "onpdf/core/engine/form.h"
 #include "onpdf/core/engine/pdfium_handles.h"
 #include "onpdf/core/engine/qpdf_health.h"
+#include "onpdf/core/engine/qpdf_tools.h"
 #include "onpdf/core/engine/render_hazard.h"
 #include "onpdf/core/engine/render_types.h"
 #include "onpdf/core/error.h"
@@ -63,6 +64,11 @@ class PdfiumDocument final : public EditableDocument {
   [[nodiscard]] Result<int> ensure_annotation_appearances() const;
   // 테스트용 (#223): 마지막 ensure_annotation_appearances 가 연 쪽 수
   [[nodiscard]] int appearance_pages_checked() const noexcept { return ap_pages_checked_; }
+
+  // 렌더(render_page·render_region)가 최근 쪽 핸들을 capacity 개까지 다시 쓴다 (#375). 타일마다
+  // 쪽을 다시 해석하지 않아 도면처럼 무거운 쪽이 몇 배 빠르다. 기본 0 = 끔. 보관한 핸들은 편집을
+  // 모르므로 편집하지 않는 문서(렌더 자식·CLI 측정)에서만 켠다
+  void set_render_page_cache(int capacity);
 
   [[nodiscard]] int page_count() const noexcept override;
   [[nodiscard]] Result<PageSize> page_size(int page_index) const override;
@@ -293,8 +299,17 @@ class PdfiumDocument final : public EditableDocument {
   [[nodiscard]] Result<OutlineItemState> outline_item(std::string_view id) const override;
   // 저장 재작성 계획: 목차를 편집했을 때만 값이 있다 (오버레이가 없으면 nullopt — 재작성하지 않음)
   [[nodiscard]] std::optional<OutlinePlan> outline_plan() const;
+  // 답글 연결 계획 (#389): 이번 세션에 만든 답글(연결표)의 /IRT 를 저장 재작성이 쓴다. 답글과
+  // 부모가 지금 문서의 같은 쪽에 둘 다 있는 항목만 남기고 나머지(상태 토큰 복원·쪽 삭제로 사라진
+  // 것)는 연결표에서 지운다. 쓸 것이 없으면 nullopt. 건드린 쪽만 훑는다 — 답글은 비 const load_page
+  // 로만 생긴다
+  [[nodiscard]] std::optional<std::vector<ReplyLink>> reply_plan() const;
+  // 답글 편집을 막는 사유 ("signed"·"unwritable"), 빈 값 = 가능. 권한(annotate)은 따로
+  [[nodiscard]] std::string reply_block() const;
   // 쪽 id (#256): 쪽 구조 편집과 그 취소를 따라가는 쪽 정체성 (테스트·진단용)
   [[nodiscard]] std::uint64_t page_id(int page_index) const;
+  // 연 뒤 내용을 바꿨을 수 있는 쪽 (#376 저장 검증). 삽입한 쪽 포함, 순서만 바뀐 쪽은 아니다
+  [[nodiscard]] bool page_touched(int page_index) const;
   // 모든 쪽의 id, 쪽 순서 (#344 — 전후 비교가 원본 쪽과 맞춘다. 연 직후 1..N)
   [[nodiscard]] std::vector<std::uint64_t> page_ids() const;
   // 인쇄 권한(FPDF_GetDocPermissions)과 문서가 정한 인쇄 기본값(/ViewerPreferences)
@@ -310,6 +325,12 @@ class PdfiumDocument final : public EditableDocument {
   PdfiumDocument(std::vector<std::uint8_t> data, ScopedDocument doc);
 
   Result<ScopedPage> load_page(int page_index) const;
+  // 문서를 바꾸는(비 const) 함수에서 부르면 이쪽이 골라져 그 쪽을 "건드린 쪽" 으로 적는다 (#376) —
+  // 편집 함수마다 따로 적지 않아도 빠지지 않는다. 읽기만 한 쪽이 섞일 수 있지만 더 검사할 뿐이다
+  Result<ScopedPage> load_page(int page_index);
+  void note_touched(int page_index) const;
+  // 렌더할 쪽: 보관한 핸들이 있으면 그것을, 없으면 연다. 보관을 껐으면 owned 가 소유한다 (#375)
+  [[nodiscard]] Result<FPDF_PAGE> page_for_render(int page_index, ScopedPage& owned) const;
   [[nodiscard]] static EditPermissions permissions_of(FPDF_DOCUMENT doc);
   [[nodiscard]] FPDF_FORMHANDLE form_handle() const noexcept;
   // 구조 편집(쪽 삭제·이동·삽입) 뒤 필드·페이지 뷰를 다시 맞춘다
@@ -326,6 +347,12 @@ class PdfiumDocument final : public EditableDocument {
   [[nodiscard]] Result<void> prepare_for_save() const;
   [[nodiscard]] Result<TextObjectsResult> add_text_objects_to(FPDF_PAGE page,
                                                               const TextObjectsSpec& spec);
+  // 답글 추가 (#389, add_annotation 의 spec.in_reply_to 경로): 부모 /Rect 를 복사한 Text 주석 +
+  // 빈 AP + 연결표. 부모는 같은 쪽의 편집 가능한 종류여야 한다
+  [[nodiscard]] Result<std::string> add_reply(FPDF_PAGE page, const AnnotationSpec& spec);
+  // 스냅샷 하나를 주석으로 되살린다 (후손은 restore_annotation 이 차례로). 실패하면 반만 만든
+  // 주석을 지운다
+  [[nodiscard]] Result<void> restore_one(FPDF_PAGE page, const AnnotationSnapshot& snap);
   // 줄 삭제·교체 공용 (replacement == nullptr 이면 삭제)
   [[nodiscard]] Result<LineEditResult> edit_line(int page_index, std::string_view line_id,
                                                  const LineReplacement* replacement,
@@ -390,8 +417,16 @@ class PdfiumDocument final : public EditableDocument {
   // — outline_block 이 따로 읽는다. 참인데 값이 없으면 qpdf 가 읽지 못했다
   mutable std::optional<std::vector<std::string>> scanned_outline_titles_;
   mutable bool outline_scanned_ = false;
+  // 답글 연결표 (#389): 이번 세션에 만든 답글 NM → 부모 NM. PDFium 공개 API 로 /IRT 를 못 써서
+  // 메모리 문서에는 없고 저장 재작성(reply_plan)이 쓴다. 바이트 교체·상태 토큰과 무관 — 사라진
+  // 항목은 reply_plan 이 정리한다
+  mutable std::map<std::string, std::string>
+      reply_links_;                              // reply_plan(const 저장 경로)이 정리한다
   mutable std::vector<std::uint64_t> page_ids_;  // 쪽 순서대로 (비면 처음 쓸 때 1..N)
   mutable std::uint64_t next_page_id_ = 1;
+  // 연 뒤 건드린 쪽의 쪽 id (#376). 줄지 않는다 — 저장 검증이 이 쪽들을 자세히 본다
+  mutable std::unordered_set<std::uint64_t> touched_pages_;
+  bool all_touched_ = false;  // 쪽 정체성을 잃었다 (방어)
 
   // 렌더 위험 캐시 (#121). nullopt = 아직 검사 안 함. 렌더는 const 라 mutable
   void ensure_hazards() const;
@@ -405,13 +440,15 @@ class PdfiumDocument final : public EditableDocument {
   // (replace_bytes) 뒤의 재스캔이 열 때의 안내 근거를 바꾸지 않게
   mutable std::optional<QpdfHealth> qpdf_health_;
   mutable std::vector<std::string> qpdf_warnings_;
-  // 저장 전 AP 확인(#53)이 볼 쪽 (#223): AP 를 지우거나 AP 없이 주석을 만든 쪽. nullopt = 모름 —
-  // 다음 확인이 모든 쪽을 훑는다 (연 직후·쪽 구조 편집·바이트 교체). 다 본 뒤에는 빈 집합
-  mutable std::optional<std::set<int>> ap_pending_;
+  // 저장 전 AP 확인(#53)이 볼 쪽 (#223): AP 를 지우거나 AP 없이 주석을 만든 쪽. 다 본 뒤에는 빈
+  // 집합
+  mutable std::set<int> ap_pending_;
+  // 그 밖에 아직 모르는 것: 문서 바이트에 있던 주석(연 직후·바이트 교체 — qpdf 로 훑는다, #376)
+  // 또는 모든 쪽(쪽 구조 편집 — 쪽 번호가 바이트와 다르다)
+  enum class ApUnknown { kNone, kBytes, kAll };
+  mutable ApUnknown ap_unknown_ = ApUnknown::kBytes;
   mutable int ap_pages_checked_ = 0;
-  void note_appearance_pending(int page_index) const {
-    if (ap_pending_) ap_pending_->insert(page_index);
-  }
+  void note_appearance_pending(int page_index) const { ap_pending_.insert(page_index); }
   mutable bool owner_checked_ = false;  // qpdf 판정을 이미 시도했다 (실패해도 — 같은 바이트면 같다)
 
   // 선언 순서 중요: doc_ 가 data_ 를 참조하므로 doc_ 가 먼저 소멸해야 한다.
@@ -469,10 +506,18 @@ class PdfiumDocument final : public EditableDocument {
   int spacing_previews_ = 0;        // 테스트용 카운터
   std::unordered_map<int, std::unordered_set<std::string>>
       dropped_marks_;  // 쪽 → drop_detached 로 버린 마크 id (복원 뒤 되살아나면 지운다)
-  // 폼 필 환경 (#51). 마지막에 선언 → 가장 먼저 소멸 (FPDFDOC_ExitFormFillEnvironment 는 문서를
+  // 폼 필 환경 (#51). 문서보다 뒤에 선언 → 먼저 소멸 (FPDFDOC_ExitFormFillEnvironment 는 문서를
   // 닫기 전에)
   FormType form_type_ = FormType::kNone;
   std::unique_ptr<detail::FormEnvironment> form_;
+  // 렌더용으로 보관한 쪽 핸들, 최근에 쓴 것이 앞 (#375). 문서보다 먼저 닫히게 마지막에 선언한다
+  struct RenderPage {
+    int index = -1;
+    int objects = 0;
+    ScopedPage page;
+  };
+  mutable std::vector<RenderPage> render_pages_;
+  std::size_t render_page_capacity_ = 0;
   mutable std::unordered_map<std::string, std::vector<int>> field_pages_;
   mutable bool field_pages_ready_ = false;
 };

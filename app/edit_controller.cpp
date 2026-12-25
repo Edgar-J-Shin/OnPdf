@@ -52,6 +52,12 @@ void EditController::mark_saved() {
   emit state_changed();
 }
 
+void EditController::mark_recovered() {
+  stack_.invalidate();
+  handle_.apply_change(engine::ChangeSet{});
+  emit state_changed();
+}
+
 bool EditController::dispatch(std::shared_ptr<edit::Command> command, Op op) {
   if (!command || busy_ || !handle_.valid()) return false;
   if (before_run_ && !before_run_()) return false;

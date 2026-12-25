@@ -9,8 +9,9 @@ constexpr int kMaxInFlight = 4;
 }  // namespace
 
 bool annotation_listed(const engine::AnnotationInfo& a) {
+  // 답글(#389)은 Hidden 이어도 스레드에 보인다 — 다른 프로그램이 답글을 숨김으로 만들기도 한다
   return a.kind != engine::AnnotationKind::kLink && a.kind != engine::AnnotationKind::kOther &&
-         (a.flags & engine::kAnnotFlagHidden) == 0;
+         ((a.flags & engine::kAnnotFlagHidden) == 0 || !a.in_reply_to.empty());
 }
 
 AnnotationIndex::AnnotationIndex(QObject* parent) : QObject(parent) {}

@@ -27,6 +27,7 @@
 namespace onpdf::engine {
 namespace {
 
+using onpdf::test::every_page;
 using onpdf::test::load_manifest;
 using onpdf::test::ManifestEntry;
 using onpdf::test::ScopedTempDir;
@@ -50,7 +51,7 @@ TEST(Roundtrip, RotatedDocument) {
   ASSERT_TRUE(doc->set_page_rotation(2, 1));
   ScopedTempDir dir;
   const auto target = dir / "rotated.pdf";
-  ASSERT_TRUE(save_document_safely(*doc, target, {}));
+  ASSERT_TRUE(save_document_safely(*doc, target, every_page()));
   auto reopened = PdfiumDocument::open(target);
   ASSERT_TRUE(reopened);
   EXPECT_EQ(*reopened->page_rotation(2), 1);
@@ -82,7 +83,7 @@ TEST(Roundtrip, DeletedAndMovedDocument) {
   ASSERT_TRUE(mv.execute(*doc));
   ScopedTempDir dir;
   const auto target = dir / "pages.pdf";
-  ASSERT_TRUE(save_document_safely(*doc, target, {}));
+  ASSERT_TRUE(save_document_safely(*doc, target, every_page()));
   auto reopened = PdfiumDocument::open(target);
   ASSERT_TRUE(reopened);
   ASSERT_EQ(reopened->page_count(), 9);
@@ -114,7 +115,7 @@ TEST(Roundtrip, InsertedFromAnotherFile) {
   const std::string korean_text = page_text(*doc, 3);
   ScopedTempDir dir;
   const auto target = dir / "inserted.pdf";
-  ASSERT_TRUE(save_document_safely(*doc, target, {}));
+  ASSERT_TRUE(save_document_safely(*doc, target, every_page()));
   auto reopened = PdfiumDocument::open(target);
   ASSERT_TRUE(reopened);
   ASSERT_EQ(reopened->page_count(), 4);
@@ -137,7 +138,7 @@ TEST(Roundtrip, SignedDocumentInsertSavesIncrementally) {
   ASSERT_TRUE(cmd.execute(*doc));
   ScopedTempDir dir;
   const auto target = dir / "signed-inserted.pdf";
-  SaveOptions options;
+  SaveOptions options = every_page();
   options.incremental = true;
   auto saved = save_document_safely(*doc, target, options);
   ASSERT_TRUE(saved) << saved.error().message;
@@ -197,7 +198,7 @@ TEST(Roundtrip, AnnotationsSurviveSave) {
   ASSERT_TRUE(doc->render_page(1, render));
   ScopedTempDir dir;
   const auto target = dir / "annotated.pdf";
-  ASSERT_TRUE(save_document_safely(*doc, target, {}));
+  ASSERT_TRUE(save_document_safely(*doc, target, every_page()));
   auto reopened = PdfiumDocument::open(target);
   ASSERT_TRUE(reopened);
   auto p0 = reopened->annotations(0);
@@ -253,7 +254,7 @@ TEST(Roundtrip, ShapesSurviveSave) {
   ASSERT_TRUE(doc->render_page(1, render));
   ScopedTempDir dir;
   const auto target = dir / "shapes.pdf";
-  ASSERT_TRUE(save_document_safely(*doc, target, {}));
+  ASSERT_TRUE(save_document_safely(*doc, target, every_page()));
   auto reopened = PdfiumDocument::open(target);
   ASSERT_TRUE(reopened);
   auto p0 = reopened->annotations(0);
@@ -319,7 +320,7 @@ TEST(Roundtrip, AddedTextSurvivesSave) {
     const auto before_objects = *doc->text_objects(0);
     ScopedTempDir dir;
     const auto target = dir / "text.pdf";
-    engine::SaveOptions options;
+    engine::SaveOptions options = every_page();
     options.incremental = c.incremental;
     auto saved = save_document_safely(*doc, target, options);
     ASSERT_TRUE(saved) << c.file << ": " << saved.error().message;
@@ -388,7 +389,7 @@ TEST(Roundtrip, EditedTextSurvivesSave) {
   const auto before_objects = *doc->text_objects(0);
   ScopedTempDir dir;
   const auto target = dir / "edited.pdf";
-  ASSERT_TRUE(save_document_safely(*doc, target, {}));
+  ASSERT_TRUE(save_document_safely(*doc, target, every_page()));
   auto reopened = PdfiumDocument::open(target);
   ASSERT_TRUE(reopened);
   const auto after_objects = *reopened->text_objects(0);
@@ -479,7 +480,7 @@ TEST(Roundtrip, EditedLinesSurviveSave) {
     const auto before_objects = *doc->text_objects(0);
     ScopedTempDir dir;
     const auto target_path = dir / "lines.pdf";
-    auto saved = save_document_safely(*doc, target_path, {});
+    auto saved = save_document_safely(*doc, target_path, every_page());
     ASSERT_TRUE(saved) << c.file << ": " << saved.error().message;
     auto reopened = PdfiumDocument::open(target_path, c.password);
     ASSERT_TRUE(reopened) << c.file;
@@ -539,7 +540,7 @@ TEST(Roundtrip, PreservedRunsSurviveSave) {
     ASSERT_TRUE(before);
     ScopedTempDir dir;
     const auto target_path = dir / "runs.pdf";
-    auto saved = save_document_safely(*doc, target_path, {});
+    auto saved = save_document_safely(*doc, target_path, every_page());
     ASSERT_TRUE(saved) << c.file << ": " << saved.error().message;
     auto reopened = PdfiumDocument::open(target_path);
     ASSERT_TRUE(reopened) << c.file;
@@ -586,7 +587,7 @@ TEST(Roundtrip, ReflowedParagraphsSurviveSave) {
     ASSERT_TRUE(before);
     ScopedTempDir dir;
     const auto target_path = dir / "paragraph.pdf";
-    auto saved = save_document_safely(*doc, target_path, {});
+    auto saved = save_document_safely(*doc, target_path, every_page());
     ASSERT_TRUE(saved) << needle << ": " << saved.error().message;
     auto reopened = PdfiumDocument::open(target_path);
     ASSERT_TRUE(reopened);
@@ -629,7 +630,7 @@ TEST(Roundtrip, PushedParagraphSurvivesSave) {
   ASSERT_TRUE(before);
   ScopedTempDir dir;
   const auto target_path = dir / "pushed.pdf";
-  auto saved = save_document_safely(*doc, target_path, {});
+  auto saved = save_document_safely(*doc, target_path, every_page());
   ASSERT_TRUE(saved) << saved.error().message;
   auto check = engine::QpdfTools::check(target_path);
   ASSERT_TRUE(check);
@@ -680,7 +681,7 @@ TEST(Roundtrip, CffLinesSurviveSave) {
     ASSERT_TRUE(before);
     ScopedTempDir dir;
     const auto path = dir / "cff-lines.pdf";
-    auto saved = save_document_safely(*doc, path, {});
+    auto saved = save_document_safely(*doc, path, every_page());
     ASSERT_TRUE(saved) << file << ": " << saved.error().message;
     EXPECT_TRUE(saved->fonts_converted);
     auto census = engine::QpdfTools::font_census(path, password);
@@ -769,7 +770,7 @@ TEST(Roundtrip, ImagesSurviveSave) {
     const auto before_objects = *doc->page_objects(0);
     ScopedTempDir dir;
     const auto target = dir / "images.pdf";
-    engine::SaveOptions options;
+    engine::SaveOptions options = every_page();
     options.incremental = c.incremental;
     auto saved = save_document_safely(*doc, target, options);
     ASSERT_TRUE(saved) << c.file << ": " << saved.error().message;
@@ -811,7 +812,7 @@ TEST(Roundtrip, EditingExistingAnnotationsKeepsOthers) {
   ASSERT_TRUE(doc->render_page(0, render));
   ScopedTempDir dir;
   const auto target = dir / "edited.pdf";
-  ASSERT_TRUE(save_document_safely(*doc, target, {}));
+  ASSERT_TRUE(save_document_safely(*doc, target, every_page()));
   auto reopened = PdfiumDocument::open(target);
   ASSERT_TRUE(reopened);
   auto list = reopened->annotations(0);
@@ -845,7 +846,7 @@ TEST(Roundtrip, SignedDocumentNoteSavesIncrementally) {
   ASSERT_TRUE(add.execute(*doc));
   ScopedTempDir dir;
   const auto target = dir / "signed-note.pdf";
-  SaveOptions options;
+  SaveOptions options = every_page();
   options.incremental = true;
   ASSERT_TRUE(save_document_safely(*doc, target, options));
   const auto original = onpdf::test::read_bytes(testdata("signed-dummy.pdf"));
@@ -945,7 +946,7 @@ TEST(Roundtrip, FormValuesSurviveSave) {
     const auto before_values = *doc->form_values();
     ScopedTempDir dir;
     const auto target = dir / "form.pdf";
-    engine::SaveOptions options;
+    engine::SaveOptions options = every_page();
     options.incremental = c.incremental;
     auto saved = save_document_safely(*doc, target, options);
     ASSERT_TRUE(saved) << c.file << ": " << saved.error().message;
@@ -988,7 +989,7 @@ TEST(Roundtrip, UndoneTextDoesNotBloatFile) {
     ASSERT_TRUE(add.undo(*doc)) << c.file;
     ScopedTempDir dir;
     const auto target = dir / "undone.pdf";
-    auto saved = save_document_safely(*doc, target, {});
+    auto saved = save_document_safely(*doc, target, every_page());
     ASSERT_TRUE(saved) << c.file << ": " << saved.error().message;
     EXPECT_TRUE(saved->fonts_cleaned) << c.file;
     EXPECT_LT(saved->bytes, std::filesystem::file_size(testdata(c.file)) + 2000) << c.file;
@@ -1022,10 +1023,10 @@ TEST(Roundtrip, RedactionsSurviveSave) {
   EXPECT_EQ(cmd.result().glyphs(), 2);
   ScopedTempDir dir;
   const auto target = dir / "redacted.pdf";
-  SaveOptions incremental;
+  SaveOptions incremental = every_page();
   incremental.incremental = true;
   EXPECT_FALSE(save_document_safely(*doc, dir / "incremental.pdf", incremental));
-  auto saved = save_document_safely(*doc, target, {});
+  auto saved = save_document_safely(*doc, target, every_page());
   ASSERT_TRUE(saved) << saved.error().message;
   auto reopened = PdfiumDocument::open(target);
   ASSERT_TRUE(reopened);
@@ -1051,7 +1052,7 @@ TEST(Roundtrip, RedactionsSurviveSave) {
   // 되돌리기 → 저장 → 원본 글 그대로
   ASSERT_TRUE(cmd.undo(*doc));
   const auto restored = dir / "restored.pdf";
-  ASSERT_TRUE(save_document_safely(*doc, restored, {}));
+  ASSERT_TRUE(save_document_safely(*doc, restored, every_page()));
   auto reopened2 = PdfiumDocument::open(restored);
   ASSERT_TRUE(reopened2);
   EXPECT_EQ(page_text(*reopened2, 0), original);

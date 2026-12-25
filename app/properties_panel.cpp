@@ -1,11 +1,13 @@
 #include "properties_panel.h"
 
+#include "annotation_cards.h"
 #include "annotation_panel.h"
 #include "design/components.h"
 #include "design/theme.h"
 #include "design/tokens.h"
 #include <QAction>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QHBoxLayout>
@@ -14,6 +16,7 @@
 #include <QListWidget>
 #include <QMenu>
 #include <QPushButton>
+#include <QScopedValueRollback>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSignalBlocker>
@@ -202,6 +205,22 @@ PropertiesPanel::PropertiesPanel(QWidget* parent) : QWidget(parent) {
   form->addRow(tr("Author"), author_);
   form->addRow(tr("Modified"), modified_);
   form->addRow(tr("Contents"), contents_);
+  // 답글·검토 상태 (#389)
+  replies_ = new QLabel(annotation);
+  replies_->setObjectName(QStringLiteral("properties_replies"));
+  form->addRow(tr("Replies"), replies_);
+  review_state_ = new QComboBox(annotation);
+  review_state_->setObjectName(QStringLiteral("properties_review_state"));
+  for (engine::ReviewState s :
+       {engine::ReviewState::kNone, engine::ReviewState::kAccepted, engine::ReviewState::kRejected,
+        engine::ReviewState::kCancelled, engine::ReviewState::kCompleted})
+    review_state_->addItem(review_state_text(s), static_cast<int>(s));
+  connect(review_state_, &QComboBox::activated, this, [this](int index) {
+    if (syncing_state_) return;
+    const auto state = static_cast<engine::ReviewState>(review_state_->itemData(index).toInt());
+    if (state != shown_state_) emit review_state_edited(state);
+  });
+  form->addRow(tr("Review state"), review_state_);
   annotation_column->addLayout(form);
   buttons_ = new QVBoxLayout();
   buttons_->setSpacing(design::space::kXs);
@@ -402,13 +421,26 @@ void PropertiesPanel::image_value_edited(QDoubleSpinBox* edited) {
   emit image_rect_edited(rect);
 }
 
-void PropertiesPanel::show_annotation(int page, const engine::AnnotationInfo& info) {
+void PropertiesPanel::show_annotation(int page, const engine::AnnotationInfo& info,
+                                      const AnnotationThread* thread) {
   kind_->setText(annotation_kind_text(info.kind));
   annot_page_->setText(tr("Page %1").arg(page + 1));
   author_->setText(or_dash(QString::fromStdString(info.author)));
   modified_->setText(or_dash(format_pdf_date(info.modified)));
   contents_->setText(or_dash(QString::fromStdString(info.contents)));
+  shown_state_ = thread != nullptr ? thread->state : engine::ReviewState::kNone;
+  replies_->setText(thread != nullptr ? QString::number(thread->reply_count())
+                                      : or_dash(QString()));
+  {
+    const QScopedValueRollback guard(syncing_state_, true);
+    review_state_->setCurrentIndex(review_state_->findData(static_cast<int>(shown_state_)));
+  }
   set_page(Page::kAnnotation);
+}
+
+void PropertiesPanel::set_review_state_enabled(bool enabled, const QString& reason) {
+  review_state_->setEnabled(enabled);
+  review_state_->setToolTip(enabled ? QString() : reason);
 }
 
 void PropertiesPanel::set_document(const std::optional<DocumentFieldValues>& values) {

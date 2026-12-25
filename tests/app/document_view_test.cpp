@@ -9,6 +9,7 @@
 #include "ui_dispatcher.h"
 #include <QApplication>
 #include <QEventLoop>
+#include <QFocusEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QNativeGestureEvent>
@@ -513,6 +514,76 @@ TEST_F(DocumentViewTest, DarkPaperInvertsThePageOnScreen) {
   EXPECT_LT(lightness(), 60);
   view_.set_dark_paper(false);
   EXPECT_GT(lightness(), 200);
+}
+
+// 화면 끌기 (#384): 휠 단추로 끌면 가로·세로로 따라오고 고른 도구는 그대로다
+TEST_F(DocumentViewTest, MiddleButtonDragPansWithAnyTool) {
+  ASSERT_TRUE(open("simple.pdf"));
+  ASSERT_TRUE(wait_first_view());
+  view_.set_zoom(4.0);
+  view_.set_tool(AnnotationTool::kPen);
+  QScrollBar* h = view_.horizontalScrollBar();
+  QScrollBar* v = view_.verticalScrollBar();
+  h->setValue(100);
+  v->setValue(200);
+  int inks = 0;
+  QObject::connect(&view_, &DocumentView::ink_requested, &view_, [&] { ++inks; });
+  const QPointF from(200, 200);
+  send_mouse(QEvent::MouseButtonPress, from, Qt::MiddleButton, Qt::MiddleButton);
+  EXPECT_EQ(view_.viewport()->cursor().shape(), Qt::ClosedHandCursor);
+  send_mouse(QEvent::MouseMove, from - QPointF(30, 50), Qt::NoButton, Qt::MiddleButton);
+  EXPECT_EQ(h->value(), 130);
+  EXPECT_EQ(v->value(), 250);
+  // 끄는 동안 왼쪽 단추를 눌러도 그리지 않는다
+  send_mouse(QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton | Qt::MiddleButton);
+  send_mouse(QEvent::MouseButtonRelease, from, Qt::LeftButton, Qt::MiddleButton);
+  send_mouse(QEvent::MouseMove, from, Qt::NoButton, Qt::MiddleButton);
+  EXPECT_EQ(h->value(), 100);
+  EXPECT_EQ(v->value(), 200);
+  send_mouse(QEvent::MouseButtonRelease, from, Qt::MiddleButton, Qt::NoButton);
+  EXPECT_NE(view_.viewport()->cursor().shape(), Qt::ClosedHandCursor);
+  EXPECT_EQ(view_.tool(), AnnotationTool::kPen);
+  send_mouse(QEvent::MouseMove, from + QPointF(40, 40), Qt::NoButton, Qt::NoButton);
+  EXPECT_EQ(v->value(), 200);  // 놓은 뒤에는 따라오지 않는다
+  EXPECT_EQ(inks, 0);
+}
+
+TEST_F(DocumentViewTest, SpaceDragPansInsteadOfSelecting) {
+  ASSERT_TRUE(open("simple.pdf"));
+  ASSERT_TRUE(wait_first_view());
+  ASSERT_TRUE(wait_text(0));
+  const auto space = [&](QEvent::Type type, bool repeat = false) {
+    QKeyEvent ev(type, Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "), repeat);
+    QApplication::sendEvent(&view_, &ev);
+  };
+  view_.set_zoom(3.0);
+  QScrollBar* v = view_.verticalScrollBar();
+  v->setValue(100);
+  const QPointF from(200, 200);
+  space(QEvent::KeyPress);
+  EXPECT_EQ(view_.viewport()->cursor().shape(), Qt::OpenHandCursor);
+  send_mouse(QEvent::MouseButtonPress, from);
+  // 누르고 있으면 반복 입력이 온다 — 끌기가 끊기지 않는다
+  space(QEvent::KeyRelease, true);
+  space(QEvent::KeyPress, true);
+  send_mouse(QEvent::MouseMove, from - QPointF(0, 40), Qt::NoButton, Qt::LeftButton);
+  EXPECT_EQ(v->value(), 140);
+  space(QEvent::KeyRelease);  // 단추보다 먼저 놓아도 이어진다
+  send_mouse(QEvent::MouseMove, from - QPointF(0, 60), Qt::NoButton, Qt::LeftButton);
+  EXPECT_EQ(v->value(), 160);
+  send_mouse(QEvent::MouseButtonRelease, from, Qt::LeftButton, Qt::NoButton);
+  EXPECT_FALSE(view_.has_selection());
+  EXPECT_NE(view_.viewport()->cursor().shape(), Qt::OpenHandCursor);
+  // 포커스를 잃으면 누른 상태도 잊는다 (놓는 이벤트가 오지 않는다)
+  space(QEvent::KeyPress);
+  send_mouse(QEvent::MouseButtonPress, from);
+  QFocusEvent out(QEvent::FocusOut, Qt::ActiveWindowFocusReason);
+  QApplication::sendEvent(&view_, &out);
+  send_mouse(QEvent::MouseMove, from - QPointF(0, 30), Qt::NoButton, Qt::LeftButton);
+  EXPECT_EQ(v->value(), 160);
+  send_mouse(QEvent::MouseButtonRelease, from, Qt::LeftButton, Qt::NoButton);
+  drag(char_left(0, 0), char_right(0, 3));  // 왼쪽 끌기는 다시 글자 선택이다
+  EXPECT_EQ(v->value(), 160);
 }
 
 }  // namespace

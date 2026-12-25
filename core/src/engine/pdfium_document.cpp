@@ -38,6 +38,7 @@
 #include <string>
 #include <tuple>
 #include <unordered_set>
+#include <utility>
 #include <variant>
 
 namespace onpdf::engine {
@@ -78,8 +79,21 @@ Result<std::vector<std::uint8_t>> read_file(const std::filesystem::path& path) {
   if (!in) {
     return make_error(ErrorCode::kIoError, "cannot open: " + path_to_utf8(path));
   }
-  std::vector<std::uint8_t> data((std::istreambuf_iterator<char>(in)),
-                                 std::istreambuf_iterator<char>());
+  // 블록 단위로 읽는다 (#377). 크기는 버퍼를 미리 잡는 데만 쓰고 끝은 실제로 읽은 만큼으로 정한다 —
+  // 읽는 동안 파일이 늘거나 줄어도 된다
+  constexpr std::size_t kBlock = std::size_t{1} << 20;
+  const std::uintmax_t size = std::filesystem::file_size(path, ec);
+  std::vector<std::uint8_t> data;
+  if (!ec) data.reserve(static_cast<std::size_t>(size) + 1);
+  std::size_t used = 0;
+  while (in) {
+    const std::size_t room = data.capacity() - used;
+    const std::size_t want = room > 0 ? std::min(room, kBlock) : kBlock;
+    data.resize(used + want);
+    in.read(reinterpret_cast<char*>(data.data() + used), static_cast<std::streamsize>(want));
+    used += static_cast<std::size_t>(in.gcount());
+  }
+  data.resize(used);
   if (in.bad()) {
     return make_error(ErrorCode::kIoError, "read failed: " + path_to_utf8(path));
   }
@@ -140,6 +154,7 @@ PdfiumDocument::PdfiumDocument(PdfiumDocument&&) noexcept = default;
 
 PdfiumDocument& PdfiumDocument::operator=(PdfiumDocument&& other) noexcept {
   if (this == &other) return *this;
+  render_pages_.clear();
   // 정리 순서: 폼 환경 → 문서에 딸린 객체 → 문서 → 바이트 (문서가 data_ 를 참조한다)
   form_.reset();
   detached_.clear();
@@ -174,12 +189,18 @@ PdfiumDocument& PdfiumDocument::operator=(PdfiumDocument&& other) noexcept {
   qpdf_health_ = other.qpdf_health_;
   qpdf_warnings_ = std::move(other.qpdf_warnings_);
   ap_pending_ = std::move(other.ap_pending_);
+  ap_unknown_ = other.ap_unknown_;
+  touched_pages_ = std::move(other.touched_pages_);
+  all_touched_ = other.all_touched_;
   outline_ = std::move(other.outline_);
   outline_block_ = std::move(other.outline_block_);
   scanned_outline_titles_ = std::move(other.scanned_outline_titles_);
   outline_scanned_ = other.outline_scanned_;
+  reply_links_ = std::move(other.reply_links_);
   page_ids_ = std::move(other.page_ids_);
   next_page_id_ = other.next_page_id_;
+  render_pages_ = std::move(other.render_pages_);
+  render_page_capacity_ = other.render_page_capacity_;
   return *this;
 }
 
@@ -490,6 +511,7 @@ Result<void> PdfiumDocument::insert_from_snapshot(SnapshotId id, const std::vect
       inserted.push_back(page_id != 0 ? page_id : next_page_id_++);
     }
     page_ids_.insert(page_ids_.begin() + at, inserted.begin(), inserted.end());
+    touched_pages_.insert(inserted.begin(), inserted.end());  // (#376)
   }
   // 끼운 쪽의 렌더 위험을 스냅샷에서 이식한다 (#121)
   const auto& src_hazards = it->second.hazards;
@@ -537,6 +559,7 @@ Result<void> PdfiumDocument::insert_blank_pages(int at, PageSize size, int count
   std::vector<std::uint64_t> ids(static_cast<std::size_t>(count));
   for (auto& page_id : ids) page_id = next_page_id_++;
   page_ids_.insert(page_ids_.begin() + at, ids.begin(), ids.end());
+  touched_pages_.insert(ids.begin(), ids.end());  // (#376)
   return {};
 }
 
@@ -951,6 +974,140 @@ bool fill_color(FPDF_ANNOTATION annot, Color& color,
   return true;
 }
 
+// ---- 답글 (#389) ----
+
+// 주석의 id: /NM, 없으면 "#<index>"
+std::string annot_id(FPDF_ANNOTATION annot, int index) {
+  std::string id = annot_string(annot, "NM");
+  return id.empty() ? "#" + std::to_string(index) : id;
+}
+
+// 답글의 부모 id: /IRT 가 같은 쪽의 주석이면 그 id(NM 또는 "#index"), 아니면 연결표(이번 세션에
+// 만든 답글 — 메모리 문서에는 /IRT 가 없다). 둘 다 없으면 빈 값 = 최상위
+std::string parent_id_of(FPDF_PAGE page, FPDF_ANNOTATION annot,
+                         const std::map<std::string, std::string>& links) {
+  if (ScopedAnnotation linked(FPDFAnnot_GetLinkedAnnot(annot, "IRT")); linked) {
+    const int index = FPDFPage_GetAnnotIndex(page, linked.get());
+    if (index >= 0) return annot_id(linked.get(), index);
+    return {};  // 다른 쪽을 가리키는 /IRT — 규격 밖, 최상위로 본다
+  }
+  const std::string nm = annot_string(annot, "NM");
+  if (nm.empty()) return {};
+  const auto it = links.find(nm);
+  return it == links.end() ? std::string{} : it->second;
+}
+
+// 답글 겉모양 (R7 실측): 아무것도 그리지 않는 AP(본문 공백 한 글자). AP 없는 Text 주석은
+// PDFium·Poppler·PDFKit 모두 아이콘을 그리고, Hidden 은 Acrobat 이 댓글 목록에서 뺄 수 있다. 본문을
+// 완전히 비우지 않는 이유: 재작성(qpdf)이 Flate 로 압축한 길이 0 스트림을 PDFium 이 풀지 못해 원시
+// 바이트를 내용으로 쓴다(CPDF_StreamAcc — 빈 결과를 실패로 본다)
+bool set_empty_appearance(FPDF_ANNOTATION annot) {
+  const std::vector<unsigned short> wide = detail::to_wide(" ");
+  return FPDFAnnot_SetAP(annot, FPDF_ANNOT_APPEARANCEMODE_NORMAL, wide.data()) &&
+         FPDFAnnot_HasKey(annot, "AP");
+}
+
+// 답글이면서 Text 주석: AP 를 지우지 않고(빈 AP 유지) 복원 때 빈 AP 를 다시 준다. 다른 종류의
+// 후손(묶음 /RT /Group 의 마크업 등)은 보통 주석처럼 PDFium 이 모양을 다시 만든다
+bool keeps_empty_appearance(AnnotationKind kind, std::string_view parent_id) {
+  return kind == AnnotationKind::kText && !parent_id.empty();
+}
+
+// 쪽 안 답글 트리 한 번 훑기
+struct AnnotNode {
+  int index = -1;
+  int parent = -1;  // 부모 주석 index, -1 = 최상위(부모가 이 쪽에 없는 고아 포함)
+  std::string id;
+};
+
+std::vector<AnnotNode> annot_tree(FPDF_PAGE page, const std::map<std::string, std::string>& links) {
+  const int count = std::max(0, FPDFPage_GetAnnotCount(page));
+  std::vector<AnnotNode> nodes(static_cast<std::size_t>(count));
+  std::vector<std::string> parents(static_cast<std::size_t>(count));
+  std::map<std::string, int> index_of;
+  for (int i = 0; i < count; ++i) {
+    AnnotNode& node = nodes[static_cast<std::size_t>(i)];
+    node.index = i;
+    ScopedAnnotation annot(FPDFPage_GetAnnot(page, i));
+    if (!annot) continue;
+    node.id = annot_id(annot.get(), i);
+    index_of.emplace(node.id, i);
+    parents[static_cast<std::size_t>(i)] = parent_id_of(page, annot.get(), links);
+  }
+  for (int i = 0; i < count; ++i) {
+    const std::string& parent = parents[static_cast<std::size_t>(i)];
+    if (parent.empty()) continue;
+    const auto it = index_of.find(parent);
+    if (it != index_of.end() && it->second != i)
+      nodes[static_cast<std::size_t>(i)].parent = it->second;
+  }
+  return nodes;
+}
+
+// root 의 후손 index 를 전위 순서(형제는 index 순)로. 순환은 방문 집합으로 끊는다
+std::vector<int> descendants_of(const std::vector<AnnotNode>& nodes, int root) {
+  std::vector<int> out;
+  std::vector<bool> seen(nodes.size(), false);
+  if (root < 0 || root >= static_cast<int>(nodes.size())) return out;
+  seen[static_cast<std::size_t>(root)] = true;
+  std::vector<int> stack{root};
+  while (!stack.empty()) {
+    const int parent = stack.back();
+    stack.pop_back();
+    if (parent != root) out.push_back(parent);
+    for (int i = static_cast<int>(nodes.size()) - 1; i >= 0;
+         --i) {  // 거꾸로 밀어 index 순으로 꺼낸다
+      const std::size_t k = static_cast<std::size_t>(i);
+      if (nodes[k].parent != parent || seen[k]) continue;
+      seen[k] = true;
+      stack.push_back(i);
+    }
+  }
+  return out;
+}
+
+// 스냅샷의 주석 자체 필드 (id·답글 필드·후손은 호출자가). AP 가 있으면 색을 읽지 못하므로 색이
+// 필요한 주석은 호출자가 먼저 AP 를 지운다
+void read_snapshot_fields(FPDF_ANNOTATION annot, AnnotationSnapshot& snap) {
+  snap.kind = kind_of(FPDFAnnot_GetSubtype(annot));
+  FS_RECTF rect{};
+  if (FPDFAnnot_GetRect(annot, &rect)) snap.rect = {rect.left, rect.bottom, rect.right, rect.top};
+  const std::size_t quads = FPDFAnnot_CountAttachmentPoints(annot);
+  for (std::size_t i = 0; i < quads; ++i) {
+    FS_QUADPOINTSF q{};
+    if (FPDFAnnot_GetAttachmentPoints(annot, i, &q))
+      snap.quads.push_back({q.x1, q.y1, q.x2, q.y2, q.x3, q.y3, q.x4, q.y4});
+  }
+  const unsigned long strokes = FPDFAnnot_GetInkListCount(annot);
+  for (unsigned long s = 0; s < strokes; ++s) {
+    const unsigned long n = FPDFAnnot_GetInkListPath(annot, s, nullptr, 0);
+    std::vector<FS_POINTF> pts(n);
+    if (n > 0) FPDFAnnot_GetInkListPath(annot, s, pts.data(), n);
+    std::vector<Point> stroke;
+    stroke.reserve(pts.size());
+    for (const auto& p : pts) stroke.push_back({p.x, p.y});
+    snap.ink.push_back(std::move(stroke));
+  }
+  // FPDFAnnot_GetColor 는 키가 없어도 기본 검정으로 성공한다 → 키 존재를 함께 본다 (없던 /IC 를
+  // 검정 채움으로 복원하지 않게)
+  snap.has_color = FPDFAnnot_HasKey(annot, "C") && fill_color(annot, snap.color);
+  snap.has_interior = FPDFAnnot_HasKey(annot, "IC") &&
+                      fill_color(annot, snap.interior, FPDFANNOT_COLORTYPE_InteriorColor);
+  snap.interior.a = snap.color.a;  // 알파는 /CA 하나 — 내부색 알파는 별도 값이 아니다
+  float hr = 0, vr = 0, bw = 0;
+  snap.has_border = FPDFAnnot_GetBorder(annot, &hr, &vr, &bw) != 0;
+  snap.border_width = bw;
+  snap.has_bs = FPDFAnnot_HasKey(annot, "BS") != 0;
+  snap.flags = FPDFAnnot_GetFlags(annot);
+  snap.contents = annot_string(annot, "Contents");
+  snap.author = annot_string(annot, "T");
+  snap.modified = annot_string(annot, "M");
+  snap.subject = annot_string(annot, "Subj");
+  snap.state = annot_string(annot, "State");
+  snap.state_model = annot_string(annot, "StateModel");
+  snap.creation_date = annot_string(annot, "CreationDate");
+}
+
 }  // namespace
 
 Result<std::vector<AnnotationInfo>> PdfiumDocument::annotations(int page_index) const {
@@ -1042,7 +1199,16 @@ Result<std::vector<AnnotationInfo>> PdfiumDocument::annotations(int page_index,
     info.author = annot_string(annot.get(), "T");
     info.modified = annot_string(annot.get(), "M");
     info.flags = FPDFAnnot_GetFlags(annot.get());
-    info.editable = is_editable_kind(info.kind);
+    // 답글 (#389): /IRT 또는 이번 세션의 연결표. 답글은 뷰의 선택·이동 대상이 아니다
+    info.in_reply_to = parent_id_of(page->get(), annot.get(), reply_links_);
+    if (!info.in_reply_to.empty()) {
+      info.reply_type =
+          annot_string(annot.get(), "RT") == "Group" ? ReplyType::kGroup : ReplyType::kReply;
+    }
+    info.state = annot_string(annot.get(), "State");
+    info.state_model = annot_string(annot.get(), "StateModel");
+    info.creation_date = annot_string(annot.get(), "CreationDate");
+    info.editable = is_editable_kind(info.kind) && info.in_reply_to.empty();
     float hr = 0, vr = 0, bw = 0;
     info.has_border = FPDFAnnot_GetBorder(annot.get(), &hr, &vr, &bw) != 0;
     info.border_width = info.has_border ? bw : 0.0f;
@@ -1061,11 +1227,21 @@ Result<int> PdfiumDocument::ensure_annotation_appearances() const {
   // 만들어 사전에 넣는다. 렌더되지 않은 채 저장하면 AP 가 없어 다른 뷰어가 제멋대로
   // 그린다(미리보기: /CA 무시) — 저장 전에 그 쪽만 렌더한다 (#53). OnPdf 가 만든·고친 주석(/NM
   // onpdf-…)만 본다: 다른 프로그램 주석의 AP 를 새로 만들면 서명 문서의 증분 저장에 섞인다
-  // 볼 쪽 (#223): AP 를 지우거나 AP 없이 주석을 만든 쪽만. 모르면(연 직후·구조 편집·바이트 교체)
-  // 모든 쪽 — 쪽마다 여는 비용이 커서(352쪽 75ms) 매번 훑지 않는다
+  // 볼 쪽 (#223): AP 를 지우거나 AP 없이 주석을 만든 쪽만. 쪽 구조를 편집한 뒤에는 모든 쪽 — 쪽마다
+  // 여는 비용이 커서(352쪽 75ms) 매번 훑지 않는다
+  if (ap_unknown_ == ApUnknown::kBytes) {
+    // 연 뒤(바이트 교체 뒤) 쪽 구조가 그대로다: 바이트를 qpdf 로 훑어 AP 없는 OnPdf 주석이 있는
+    // 쪽만 고른다 — 도면은 쪽을 여는 것만 수십 ms 다 (#376). qpdf 가 못 읽으면 모든 쪽
+    const auto found = QpdfTools::scan_missing_appearances(data_, password_);
+    if (found && found->page_count == page_count()) {
+      ap_pending_.insert(found->pages.begin(), found->pages.end());
+    } else {
+      ap_unknown_ = ApUnknown::kAll;
+    }
+  }
   std::vector<int> pages;
-  if (ap_pending_) {
-    pages.assign(ap_pending_->begin(), ap_pending_->end());
+  if (ap_unknown_ != ApUnknown::kAll) {
+    pages.assign(ap_pending_.begin(), ap_pending_.end());
   } else {
     pages.resize(static_cast<std::size_t>(std::max(0, page_count())));
     std::iota(pages.begin(), pages.end(), 0);
@@ -1084,6 +1260,8 @@ Result<int> PdfiumDocument::ensure_annotation_appearances() const {
       ScopedAnnotation annot(FPDFPage_GetAnnot(page->get(), a));
       if (!annot || !is_editable_kind(kind_of(FPDFAnnot_GetSubtype(annot.get())))) continue;
       if (annot_string(annot.get(), "NM").rfind("onpdf-", 0) != 0) continue;
+      // 답글(#389)은 빈 AP 가 겉모양이다 — 만들지 않는다
+      if (!parent_id_of(page->get(), annot.get(), reply_links_).empty()) continue;
       needs = FPDFAnnot_GetAP(annot.get(), FPDF_ANNOT_APPEARANCEMODE_NORMAL, nullptr, 0) <= 2;
     }
     if (!needs) continue;
@@ -1093,9 +1271,11 @@ Result<int> PdfiumDocument::ensure_annotation_appearances() const {
     ScopedBitmap bitmap(FPDFBitmap_Create(1, 1, 1));
     if (!bitmap) return make_error(ErrorCode::kRenderFailed, "FPDFBitmap_Create failed");
     FPDF_RenderPageBitmap(bitmap.get(), page->get(), 0, 0, 1, 1, 0, FPDF_ANNOT);
+    note_touched(i);
     ++rendered;
   }
-  ap_pending_.emplace();  // 다 봤다
+  ap_pending_.clear();  // 다 봤다
+  ap_unknown_ = ApUnknown::kNone;
   return rendered;
 }
 
@@ -1113,6 +1293,7 @@ Result<std::string> PdfiumDocument::add_annotation(int page_index, const Annotat
     return make_error(ErrorCode::kInvalidArgument, "shape needs rect");
   auto page = load_page(page_index);
   if (!page) return std::unexpected(page.error());
+  if (!spec.in_reply_to.empty()) return add_reply(page->get(), spec);  // (#389) AP 를 만들지 않는다
   note_appearance_pending(page_index);  // AP 를 지우거나 AP 없이 만든다 → 저장 전 확인 (#223)
   const detail::PageSpace space = detail::PageSpace::of(page->get());
   ScopedAnnotation annot(FPDFPage_CreateAnnot(page->get(), subtype_of(spec.kind)));
@@ -1182,7 +1363,71 @@ Result<std::string> PdfiumDocument::add_annotation(int page_index, const Annotat
     return make_error(ErrorCode::kInvalidState, "cannot set /Contents");
   }
   if (!spec.author.empty()) (void)set_annot_string(annot.get(), "T", spec.author);
-  (void)set_annot_string(annot.get(), "M", pdf_date_now());
+  const std::string now = pdf_date_now();
+  (void)set_annot_string(annot.get(), "M", now);
+  (void)set_annot_string(annot.get(), "CreationDate", now);  // 규격 권장 (#389 부터 모든 새 주석)
+  return nm;
+}
+
+Result<std::string> PdfiumDocument::add_reply(FPDF_PAGE page, const AnnotationSpec& spec) {
+  if (spec.kind != AnnotationKind::kText)
+    return make_error(ErrorCode::kInvalidArgument, "reply must be a text annotation");
+  auto parent = find_annot(page, spec.in_reply_to);
+  if (!parent) return std::unexpected(parent.error());
+  if (!is_editable_kind(kind_of(FPDFAnnot_GetSubtype(parent->annot.get()))))
+    return make_error(ErrorCode::kInvalidArgument, "cannot reply to this annotation");
+  // 부모 NM 은 읽기만 한다 — "#index" 부모에 NM 을 붙이는 일은 답글이 다 만들어진 뒤에(리뷰 W2:
+  // 중간에 실패하면 부모 id 가 바뀐 채 남아 뷰 선택이 풀린다)
+  std::string parent_nm = annot_string(parent->annot.get(), "NM");
+  const int parent_index = parent->index;
+  FS_RECTF rect{};
+  if (!FPDFAnnot_GetRect(parent->annot.get(), &rect))
+    return make_error(ErrorCode::kInvalidState, "FPDFAnnot_GetRect failed");
+  parent->annot.reset();
+  const int before = FPDFPage_GetAnnotCount(page);
+  ScopedAnnotation annot(FPDFPage_CreateAnnot(page, FPDF_ANNOT_TEXT));
+  if (!annot) return make_error(ErrorCode::kInvalidState, "FPDFPage_CreateAnnot failed");
+  // 중간에 실패하면 반만 만든 주석을 남기지 않고 연결표에도 넣지 않는다
+  const auto fail = [&](const char* what) -> Result<std::string> {
+    annot.reset();
+    FPDFPage_RemoveAnnot(page, before);
+    return make_error(ErrorCode::kInvalidState, what);
+  };
+  if (!FPDFAnnot_SetRect(annot.get(), &rect))
+    return fail("FPDFAnnot_SetRect failed");  // 부모와 같은 자리
+  if (!FPDFAnnot_SetColor(annot.get(), FPDFANNOT_COLORTYPE_Color, spec.color.r, spec.color.g,
+                          spec.color.b, spec.color.a)) {
+    return fail("FPDFAnnot_SetColor failed");
+  }
+  if (!FPDFAnnot_SetFlags(annot.get(), spec.flags != 0 ? spec.flags : kReplyFlags))
+    return fail("FPDFAnnot_SetFlags failed");
+  const std::string nm = spec.id.empty() ? new_nm() : spec.id;
+  if (!set_annot_string(annot.get(), "NM", nm)) return fail("cannot set /NM");
+  if (!spec.contents.empty() && !set_annot_string(annot.get(), "Contents", spec.contents))
+    return fail("cannot set /Contents");
+  if (!spec.author.empty()) (void)set_annot_string(annot.get(), "T", spec.author);
+  const std::string now = pdf_date_now();
+  (void)set_annot_string(annot.get(), "M", now);
+  (void)set_annot_string(annot.get(), "CreationDate", now);
+  if (!spec.state.empty()) {  // 검토 상태 주석 (/StateModel /Review)
+    if (!set_annot_string(annot.get(), "State", spec.state)) return fail("cannot set /State");
+    const std::string model =
+        spec.state_model.empty() ? std::string(kStateModelReview) : spec.state_model;
+    if (!set_annot_string(annot.get(), "StateModel", model)) return fail("cannot set /StateModel");
+  }
+  if (!set_empty_appearance(annot.get())) return fail("cannot set empty appearance");
+  if (parent_nm
+          .empty()) {  // "#index" 부모: 답글이 완성된 뒤에야 NM 을 붙인다 (앞은 부모 index 그대로)
+    ScopedAnnotation parent_again(FPDFPage_GetAnnot(page, parent_index));
+    if (!parent_again) return fail("FPDFPage_GetAnnot failed");
+    auto named = ensure_nm(parent_again.get());
+    if (!named) {
+      (void)fail("cannot set parent /NM");
+      return std::unexpected(named.error());
+    }
+    parent_nm = *named;
+  }
+  reply_links_[nm] = parent_nm;  // /IRT·/RT 는 저장 재작성이 쓴다 (reply_plan)
   return nm;
 }
 
@@ -1198,46 +1443,44 @@ Result<AnnotationSnapshot> PdfiumDocument::snapshot_annotation(int page_index,
   auto nm = ensure_nm(annot);
   if (!nm) return std::unexpected(nm.error());
   AnnotationSnapshot snap;
-  snap.kind = kind_of(FPDFAnnot_GetSubtype(annot));
   snap.id = *nm;
-  FS_RECTF rect{};
-  if (FPDFAnnot_GetRect(annot, &rect)) snap.rect = {rect.left, rect.bottom, rect.right, rect.top};
-  const std::size_t quads = FPDFAnnot_CountAttachmentPoints(annot);
-  for (std::size_t i = 0; i < quads; ++i) {
-    FS_QUADPOINTSF q{};
-    if (FPDFAnnot_GetAttachmentPoints(annot, i, &q))
-      snap.quads.push_back({q.x1, q.y1, q.x2, q.y2, q.x3, q.y3, q.x4, q.y4});
+  // 답글 (#389): 부모 id — 복원이 같은 부모에 다시 붙도록 부모도 NM 을 확보한다
+  const std::vector<AnnotNode> tree = annot_tree(page->get(), reply_links_);
+  std::map<int, std::string> nm_of{{found->index, *nm}};
+  snap.in_reply_to = parent_id_of(page->get(), annot, reply_links_);
+  if (const int p = tree[static_cast<std::size_t>(found->index)].parent; p >= 0) {
+    ScopedAnnotation parent(FPDFPage_GetAnnot(page->get(), p));
+    if (!parent) return make_error(ErrorCode::kInvalidState, "FPDFPage_GetAnnot failed");
+    auto parent_nm = ensure_nm(parent.get());
+    if (!parent_nm) return std::unexpected(parent_nm.error());
+    snap.in_reply_to = *parent_nm;
   }
-  const unsigned long strokes = FPDFAnnot_GetInkListCount(annot);
-  for (unsigned long s = 0; s < strokes; ++s) {
-    const unsigned long n = FPDFAnnot_GetInkListPath(annot, s, nullptr, 0);
-    std::vector<FS_POINTF> pts(n);
-    if (n > 0) FPDFAnnot_GetInkListPath(annot, s, pts.data(), n);
-    std::vector<Point> stroke;
-    stroke.reserve(pts.size());
-    for (const auto& p : pts) stroke.push_back({p.x, p.y});
-    snap.ink.push_back(std::move(stroke));
-  }
+  const AnnotationKind kind = kind_of(FPDFAnnot_GetSubtype(annot));
   // AP 가 있으면 색을 읽지 못한다: 스냅샷은 삭제·색 변경 직전에만 뜨므로 여기서 AP 를 지우고 읽는다
-  // (다음 렌더가 다시 만든다)
-  if (!FPDFAnnot_SetAP(annot, FPDF_ANNOT_APPEARANCEMODE_NORMAL, nullptr)) {
+  // (다음 렌더가 다시 만든다). 답글의 빈 AP 는 겉모양 자체라 지우지 않는다 (#389)
+  if (!keeps_empty_appearance(kind, snap.in_reply_to) &&
+      !FPDFAnnot_SetAP(annot, FPDF_ANNOT_APPEARANCEMODE_NORMAL, nullptr)) {
     return make_error(ErrorCode::kInvalidState, "cannot clear appearance stream");
   }
-  // FPDFAnnot_GetColor 는 키가 없어도 기본 검정으로 성공한다 → 키 존재를 함께 본다 (없던 /IC 를
-  // 검정 채움으로 복원하지 않게)
-  snap.has_color = FPDFAnnot_HasKey(annot, "C") && fill_color(annot, snap.color);
-  snap.has_interior = FPDFAnnot_HasKey(annot, "IC") &&
-                      fill_color(annot, snap.interior, FPDFANNOT_COLORTYPE_InteriorColor);
-  snap.interior.a = snap.color.a;  // 알파는 /CA 하나 — 내부색 알파는 별도 값이 아니다
-  float hr = 0, vr = 0, bw = 0;
-  snap.has_border = FPDFAnnot_GetBorder(annot, &hr, &vr, &bw) != 0;
-  snap.border_width = bw;
-  snap.has_bs = FPDFAnnot_HasKey(annot, "BS") != 0;
-  snap.flags = FPDFAnnot_GetFlags(annot);
-  snap.contents = annot_string(annot, "Contents");
-  snap.author = annot_string(annot, "T");
-  snap.modified = annot_string(annot, "M");
-  snap.subject = annot_string(annot, "Subj");
+  read_snapshot_fields(annot, snap);
+  // 후손 (#389): 부모를 지우면 함께 지워지므로 같이 보관한다 — 전위 순서(부모가 먼저), 모두 NM
+  for (const int d : descendants_of(tree, found->index)) {
+    ScopedAnnotation child(FPDFPage_GetAnnot(page->get(), d));
+    if (!child) continue;
+    auto child_nm = ensure_nm(child.get());
+    if (!child_nm) return std::unexpected(child_nm.error());
+    nm_of[d] = *child_nm;
+    AnnotationSnapshot r;
+    r.id = *child_nm;
+    r.in_reply_to = nm_of.at(tree[static_cast<std::size_t>(d)].parent);
+    const AnnotationKind child_kind = kind_of(FPDFAnnot_GetSubtype(child.get()));
+    if (!keeps_empty_appearance(child_kind, r.in_reply_to) &&
+        !FPDFAnnot_SetAP(child.get(), FPDF_ANNOT_APPEARANCEMODE_NORMAL, nullptr)) {
+      return make_error(ErrorCode::kInvalidState, "cannot clear appearance stream");
+    }
+    read_snapshot_fields(child.get(), r);
+    snap.replies.push_back(std::move(r));
+  }
   return snap;
 }
 
@@ -1247,23 +1490,36 @@ Result<void> PdfiumDocument::remove_annotation(int page_index, std::string_view 
   if (!page) return std::unexpected(page.error());
   auto found = find_annot(page->get(), id);
   if (!found) return std::unexpected(found.error());
-  std::vector<int> indices{found->index};
-  // 외부 프로그램이 만든 메모의 /Popup 은 함께 지운다 (남으면 고아가 된다). 복원 때는 다시 만들지
-  // 않는다 — 뷰어는 Popup 없이도 내용을 보여 준다
-  if (ScopedAnnotation popup(FPDFAnnot_GetLinkedAnnot(found->annot.get(), "Popup")); popup) {
-    const int popup_index = FPDFPage_GetAnnotIndex(page->get(), popup.get());
-    if (popup_index >= 0 && popup_index != found->index) indices.push_back(popup_index);
+  // 답글 후손(#389)은 함께 지운다 — 부모 없는 답글은 어느 뷰어도 제대로 보이지 않는다
+  const std::vector<AnnotNode> tree = annot_tree(page->get(), reply_links_);
+  std::vector<int> targets{found->index};
+  for (const int d : descendants_of(tree, found->index)) targets.push_back(d);
+  found->annot.reset();  // 지우기 전에 핸들을 닫는다
+  std::set<int> indices;
+  std::vector<std::string> removed_nms;
+  for (const int t : targets) {
+    ScopedAnnotation annot(FPDFPage_GetAnnot(page->get(), t));
+    if (!annot) continue;
+    indices.insert(t);
+    if (std::string nm = annot_string(annot.get(), "NM"); !nm.empty())
+      removed_nms.push_back(std::move(nm));
+    // 외부 프로그램이 만든 메모의 /Popup 은 함께 지운다 (남으면 고아가 된다). 복원 때는 다시 만들지
+    // 않는다 — 뷰어는 Popup 없이도 내용을 보여 준다
+    if (ScopedAnnotation popup(FPDFAnnot_GetLinkedAnnot(annot.get(), "Popup")); popup) {
+      const int popup_index = FPDFPage_GetAnnotIndex(page->get(), popup.get());
+      if (popup_index >= 0) indices.insert(popup_index);
+    }
   }
-  found->annot.reset();                         // 지우기 전에 핸들을 닫는다
-  std::sort(indices.rbegin(), indices.rend());  // 뒤쪽부터 지워야 앞 인덱스가 밀리지 않는다
   const int before = FPDFPage_GetAnnotCount(page->get());
-  for (int i : indices) {
-    if (!FPDFPage_RemoveAnnot(page->get(), i))
+  for (auto it = indices.rbegin(); it != indices.rend();
+       ++it) {  // 뒤쪽부터 — 앞 인덱스가 안 밀린다
+    if (!FPDFPage_RemoveAnnot(page->get(), *it))
       return make_error(ErrorCode::kInvalidState, "FPDFPage_RemoveAnnot failed");
   }
   if (FPDFPage_GetAnnotCount(page->get()) != before - static_cast<int>(indices.size())) {
     return make_error(ErrorCode::kInvalidState, "annotation count mismatch after remove");
   }
+  for (const std::string& nm : removed_nms) reply_links_.erase(nm);
   return {};
 }
 
@@ -1274,12 +1530,28 @@ Result<void> PdfiumDocument::restore_annotation(int page_index, const Annotation
   if (!page) return std::unexpected(page.error());
   note_appearance_pending(page_index);  // AP 를 지우거나 AP 없이 만든다 → 저장 전 확인 (#223)
   const int before = FPDFPage_GetAnnotCount(page->get());
-  ScopedAnnotation annot(FPDFPage_CreateAnnot(page->get(), subtype_of(snap.kind)));
+  Result<void> result = restore_one(page->get(), snap);
+  // 후손 (#389): 전위 순서라 부모가 늘 먼저 있다
+  for (std::size_t i = 0; result && i < snap.replies.size(); ++i)
+    result = restore_one(page->get(), snap.replies[i]);
+  if (!result) {  // 만든 것을 전부 거둔다 (restore_one 은 자기 것만 지운다)
+    for (int i = FPDFPage_GetAnnotCount(page->get()) - 1; i >= before; --i)
+      FPDFPage_RemoveAnnot(page->get(), i);
+    reply_links_.erase(snap.id);
+    for (const AnnotationSnapshot& r : snap.replies) reply_links_.erase(r.id);
+  }
+  return result;
+}
+
+Result<void> PdfiumDocument::restore_one(FPDF_PAGE page, const AnnotationSnapshot& snap) {
+  if (snap.id.empty()) return make_error(ErrorCode::kInvalidArgument, "snapshot without id");
+  const int before = FPDFPage_GetAnnotCount(page);
+  ScopedAnnotation annot(FPDFPage_CreateAnnot(page, subtype_of(snap.kind)));
   if (!annot) return make_error(ErrorCode::kInvalidState, "FPDFPage_CreateAnnot failed");
   // 중간에 실패하면 반만 만든 주석을 남기지 않는다
   const auto fail = [&](const char* what) -> Result<void> {
     annot.reset();
-    FPDFPage_RemoveAnnot(page->get(), before);
+    FPDFPage_RemoveAnnot(page, before);
     return make_error(ErrorCode::kInvalidState, what);
   };
   for (const auto& q : snap.quads) {
@@ -1313,7 +1585,21 @@ Result<void> PdfiumDocument::restore_annotation(int page_index, const Annotation
   if (!snap.author.empty()) (void)set_annot_string(annot.get(), "T", snap.author);
   if (!snap.modified.empty()) (void)set_annot_string(annot.get(), "M", snap.modified);
   if (!snap.subject.empty()) (void)set_annot_string(annot.get(), "Subj", snap.subject);
-  return {};  // AP 는 두지 않는다: 다음 렌더가 PDFium 모양으로 다시 만든다
+  if (!snap.creation_date.empty())
+    (void)set_annot_string(annot.get(), "CreationDate", snap.creation_date);
+  if (!snap.state.empty()) {  // 검토 상태 (#389)
+    if (!set_annot_string(annot.get(), "State", snap.state)) return fail("cannot set /State");
+    const std::string model =
+        snap.state_model.empty() ? std::string(kStateModelReview) : snap.state_model;
+    if (!set_annot_string(annot.get(), "StateModel", model)) return fail("cannot set /StateModel");
+  }
+  if (!snap.in_reply_to.empty()) {  // 답글 (#389): 빈 AP 가 겉모양, /IRT 는 저장 재작성이 쓴다
+    if (keeps_empty_appearance(snap.kind, snap.in_reply_to) && !set_empty_appearance(annot.get())) {
+      return fail("cannot set empty appearance");
+    }
+    reply_links_[snap.id] = snap.in_reply_to;
+  }
+  return {};  // 그 밖의 AP 는 두지 않는다: 다음 렌더가 PDFium 모양으로 다시 만든다
 }
 
 Result<void> PdfiumDocument::set_annotation_color(int page_index, std::string_view id,
@@ -2275,7 +2561,9 @@ Result<void> PdfiumDocument::reattach_objects(DetachedId id) {
 }
 
 void PdfiumDocument::remap_detached_pages(const std::vector<int>& new_index_of_old) {
-  ap_pending_.reset();  // 쪽 번호가 바뀌고 삽입한 쪽의 주석은 모른다 → 다음 AP 확인은 전부 (#223)
+  // 쪽 번호가 바뀌고 삽입한 쪽의 주석은 모른다 → 다음 AP 확인은 전부 (#223)
+  ap_pending_.clear();
+  ap_unknown_ = ApUnknown::kAll;
   spacing_pending_.clear();  // 쪽 번호가 바뀐다 — 구조 편집은 콘텐츠를 재생성하지 않는다 (#87)
   spacing_widths_.clear();
   spacing_failed_pages_.clear();
@@ -2514,6 +2802,24 @@ EditPermissions PdfiumDocument::permissions_of(FPDF_DOCUMENT doc) {
   return permissions;
 }
 
+void PdfiumDocument::note_touched(int page_index) const {
+  ensure_page_ids();
+  if (page_index >= 0 && page_index < static_cast<int>(page_ids_.size()))
+    touched_pages_.insert(page_ids_[static_cast<std::size_t>(page_index)]);
+}
+
+bool PdfiumDocument::page_touched(int page_index) const {
+  if (all_touched_) return true;
+  ensure_page_ids();
+  return page_index >= 0 && page_index < static_cast<int>(page_ids_.size()) &&
+         touched_pages_.contains(page_ids_[static_cast<std::size_t>(page_index)]);
+}
+
+Result<ScopedPage> PdfiumDocument::load_page(int page_index) {
+  note_touched(page_index);
+  return std::as_const(*this).load_page(page_index);
+}
+
 Result<ScopedPage> PdfiumDocument::load_page(int page_index) const {
   if (page_index < 0 || page_index >= page_count()) {
     return make_error(ErrorCode::kPageNotFound,
@@ -2524,6 +2830,46 @@ Result<ScopedPage> PdfiumDocument::load_page(int page_index) const {
     return std::unexpected(last_pdfium_error("FPDF_LoadPage failed"));
   }
   return page;
+}
+
+namespace {
+constexpr std::int64_t kMaxRenderPageObjects = 600'000;  // 보관한 쪽의 객체 수 합 (#375)
+}
+
+void PdfiumDocument::set_render_page_cache(int capacity) {
+  PdfiumLibrary::assert_current_thread();
+  render_page_capacity_ = static_cast<std::size_t>(std::max(0, capacity));
+  if (render_pages_.size() > render_page_capacity_) render_pages_.resize(render_page_capacity_);
+}
+
+Result<FPDF_PAGE> PdfiumDocument::page_for_render(int page_index, ScopedPage& owned) const {
+  const auto it = std::find_if(render_pages_.begin(), render_pages_.end(),
+                               [&](const RenderPage& p) { return p.index == page_index; });
+  if (it != render_pages_.end()) {
+    std::rotate(render_pages_.begin(), it, it + 1);  // 방금 쓴 쪽을 맨 앞으로
+    return render_pages_.front().page.get();
+  }
+  auto page = load_page(page_index);
+  if (!page) return std::unexpected(page.error());
+  if (render_page_capacity_ == 0) {
+    owned = std::move(*page);
+    return owned.get();
+  }
+  if (render_pages_.size() >= render_page_capacity_)
+    render_pages_.resize(render_page_capacity_ - 1);  // 가장 오래 안 쓴 쪽을 닫는다
+  const int objects = std::max(0, FPDFPage_CountObjects(page->get()));
+  render_pages_.insert(render_pages_.begin(), RenderPage{page_index, objects, std::move(*page)});
+  // 해석한 쪽은 객체 수만큼 메모리를 쓴다 (6만 개에 약 15MB). 무거운 쪽이 이어지면 덜 보관한다 —
+  // 방금 연 쪽은 늘 남긴다
+  std::int64_t total = 0;
+  for (std::size_t i = 0; i < render_pages_.size(); ++i) {
+    total += render_pages_[i].objects;
+    if (i > 0 && total > kMaxRenderPageObjects) {
+      render_pages_.resize(i);
+      break;
+    }
+  }
+  return render_pages_.front().page.get();
 }
 
 Result<PageSize> PdfiumDocument::page_size(int page_index) const {
@@ -2564,13 +2910,12 @@ Result<Bitmap> PdfiumDocument::render_page(int page_index, const RenderOptions& 
       return make_error(ErrorCode::kInvalidArgument, "rotation must be 0/90/180/270");
   }
 
-  auto page = load_page(page_index);
-  if (!page) {
-    return std::unexpected(page.error());
-  }
+  ScopedPage owned;  // 핸들 보관을 껐을 때만 쓴다 (#375)
+  auto page = page_for_render(page_index, owned);
+  if (!page) return std::unexpected(page.error());
 
-  double page_w = FPDF_GetPageWidthF(page->get());
-  double page_h = FPDF_GetPageHeightF(page->get());
+  double page_w = FPDF_GetPageWidthF(*page);
+  double page_h = FPDF_GetPageHeightF(*page);
   if (rotate % 2 == 1) {
     std::swap(page_w, page_h);
   }
@@ -2588,9 +2933,9 @@ Result<Bitmap> PdfiumDocument::render_page(int page_index, const RenderOptions& 
   if (options.lcd_text) flags |= FPDF_LCD_TEXT;
   if (options.printing) flags |= FPDF_PRINTING;
   if (options.grayscale) flags |= FPDF_GRAYSCALE;
-  FPDF_RenderPageBitmap(bitmap.get(), page->get(), 0, 0, width, height, rotate, flags);
+  FPDF_RenderPageBitmap(bitmap.get(), *page, 0, 0, width, height, rotate, flags);
   if (options.render_annotations)
-    draw_form(bitmap.get(), page->get(), 0, 0, width, height, rotate, flags);  // 위젯 (#51)
+    draw_form(bitmap.get(), *page, 0, 0, width, height, rotate, flags);  // 위젯 (#51)
 
   const int stride = FPDFBitmap_GetStride(bitmap.get());
   const auto* buffer = static_cast<const std::uint8_t*>(FPDFBitmap_GetBuffer(bitmap.get()));
@@ -2627,7 +2972,8 @@ Result<Bitmap> PdfiumDocument::render_region(int page_index, const RenderOptions
     if (const RenderHazard* h = hazard_for(page_index))
       return make_error(ErrorCode::kRenderRefused, h->detail);  // (#121)
   }
-  auto page = load_page(page_index);
+  ScopedPage owned;  // 핸들 보관을 껐을 때만 쓴다 (#375)
+  auto page = page_for_render(page_index, owned);
   if (!page) return std::unexpected(page.error());
 
   ScopedBitmap bitmap(FPDFBitmap_CreateEx(width, height, FPDFBitmap_BGRA, nullptr, 0));
@@ -2648,13 +2994,13 @@ Result<Bitmap> PdfiumDocument::render_region(int page_index, const RenderOptions
   if (options.lcd_text) flags |= FPDF_LCD_TEXT;
   if (options.printing) flags |= FPDF_PRINTING;
   if (options.grayscale) flags |= FPDF_GRAYSCALE;
-  FPDF_RenderPageBitmapWithMatrix(bitmap.get(), page->get(), &matrix, &clip, flags);
+  FPDF_RenderPageBitmapWithMatrix(bitmap.get(), *page, &matrix, &clip, flags);
   if (options.render_annotations) {
     // 위젯은 행렬을 받지 않는다: 쪽 전체를 그린 장치 평면에서 영역 원점만큼 음수로 시작 (#51
     // 프로브: 전체 렌더와 일치)
-    const double page_w = FPDF_GetPageWidthF(page->get()) * options.scale;
-    const double page_h = FPDF_GetPageHeightF(page->get()) * options.scale;
-    draw_form(bitmap.get(), page->get(), static_cast<int>(std::lround(-region_px.x)),
+    const double page_w = FPDF_GetPageWidthF(*page) * options.scale;
+    const double page_h = FPDF_GetPageHeightF(*page) * options.scale;
+    draw_form(bitmap.get(), *page, static_cast<int>(std::lround(-region_px.x)),
               static_cast<int>(std::lround(-region_px.y)),
               std::max(1, static_cast<int>(std::lround(page_w))),
               std::max(1, static_cast<int>(std::lround(page_h))), 0, flags);
@@ -2961,6 +3307,47 @@ std::string PdfiumDocument::outline_block() const {
   }
   outline_block_ = block;
   return block;
+}
+
+// ---------------------------------------------------------------- 답글 (#389)
+
+std::optional<std::vector<ReplyLink>> PdfiumDocument::reply_plan() const {
+  PdfiumLibrary::assert_current_thread();
+  if (reply_links_.empty()) return std::nullopt;
+  std::vector<ReplyLink> plan;
+  std::set<std::string> planned;
+  const int pages = page_count();
+  for (int p = 0; p < pages; ++p) {
+    // 답글은 비 const load_page 로만 생기므로 건드린 쪽에만 있다 — 그 쪽만 연다 (1,000쪽 저장마다
+    // 전부 열지 않게). 쪽 정체성을 잃었으면 모두
+    if (!all_touched_ && !page_touched(p)) continue;
+    auto page = load_page(p);  // const 오버로드 — 건드린 쪽으로 적지 않는다
+    if (!page) continue;
+    std::set<std::string> names;
+    const int count = std::max(0, FPDFPage_GetAnnotCount(page->get()));
+    for (int i = 0; i < count; ++i) {
+      ScopedAnnotation annot(FPDFPage_GetAnnot(page->get(), i));
+      if (!annot) continue;
+      if (std::string nm = annot_string(annot.get(), "NM"); !nm.empty())
+        names.insert(std::move(nm));
+    }
+    for (const auto& [reply_nm, parent_nm] : reply_links_) {
+      if (!names.contains(reply_nm) || !names.contains(parent_nm) || reply_nm == parent_nm)
+        continue;
+      plan.push_back({p, reply_nm, parent_nm});
+      planned.insert(reply_nm);
+    }
+  }
+  // 지금 문서에 없는 답글(상태 토큰 복원·쪽 삭제)·부모를 잃은 답글은 연결표에서 뺀다
+  std::erase_if(reply_links_, [&](const auto& kv) { return !planned.contains(kv.first); });
+  if (plan.empty()) return std::nullopt;
+  return plan;
+}
+
+std::string PdfiumDocument::reply_block() const {
+  if (signature_count() > 0) return "signed";  // 증분 저장만 — 재작성이 서명을 깨뜨린다
+  if (qpdf_health() == QpdfHealth::kUnreadable) return "unwritable";  // 재작성이 /IRT 를 못 쓴다
+  return {};
 }
 
 Result<detail::OutlineOverlay*> PdfiumDocument::outline_for_edit() {
@@ -6364,13 +6751,17 @@ Result<void> PdfiumDocument::replace_bytes(std::vector<std::uint8_t> bytes) {
   field_pages_.clear();
   spacing_widths_.clear();  // 새 바이트의 폭은 정산이 다시 잰다 (#94)
   spacing_failed_pages_.clear();
-  ap_pending_.reset();  // 새 바이트의 주석 AP 는 모른다 (#223)
+  // 새 바이트의 주석 AP 는 모른다 (#223) → 다음 AP 확인이 바이트를 훑는다
+  ap_pending_.clear();
+  ap_unknown_ = ApUnknown::kBytes;
   field_pages_ready_ = false;
   for (auto& [id, d] : detached_) d.objects.clear();  // 혹시 남은 것은 옛 문서와 함께 버린다
   // 렌더 위험 캐시(#121): OnPdf 는 패턴을 만들지 않으므로 쪽 수가 같으면 유지, 다르면 다시 검사
   if (hazards_ && FPDF_GetPageCount(doc->get()) != page_count()) hazards_.reset();
-  if (FPDF_GetPageCount(doc->get()) != page_count())
+  if (FPDF_GetPageCount(doc->get()) != page_count()) {
     page_ids_.clear();  // (#256) 방어 — 쪽 수가 같다
+    all_touched_ = true;
+  }
   doc_.reset();
   data_ = std::move(bytes);
   doc_ = std::move(*doc);

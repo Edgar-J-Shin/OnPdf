@@ -22,7 +22,7 @@ namespace onpdf::app {
 
 class UiDispatcher;
 
-// 목록에 보일 주석인가 (링크·폼 칸·팝업·숨긴 주석은 사람이 단 주석이 아니다)
+// 목록에 보일 주석인가 (링크·폼 칸·팝업·숨긴 주석은 사람이 단 주석이 아니다; 답글은 숨겨도 보인다)
 [[nodiscard]] bool annotation_listed(const engine::AnnotationInfo& a);
 
 class AnnotationIndex : public QObject {

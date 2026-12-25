@@ -27,6 +27,7 @@ add_library(onpdf_app_lib STATIC
   annotation_panel.h annotation_panel.cpp
   annotation_index.h annotation_index.cpp
   annotation_cards.h annotation_cards.cpp
+  annotation_threads.h annotation_threads.cpp
   selection_layout.h selection_layout.cpp
   selection_toolbar.h selection_toolbar.cpp
   font_popup.h font_popup.cpp
@@ -40,6 +41,9 @@ add_library(onpdf_app_lib STATIC
   page_organizer.h page_organizer.cpp
   page_toolbar.h page_toolbar.cpp
   print_job.h print_job.cpp
+  page_image_job.h page_image_job.cpp
+  page_image_dialog.h page_image_dialog.cpp
+  main_window_page_images.cpp
   print_preview_dialog.h print_preview_dialog.cpp
   edit_controller.h edit_controller.cpp
   annotation_dialog.h annotation_dialog.cpp
@@ -50,6 +54,7 @@ add_library(onpdf_app_lib STATIC
   text_edit_target.h
   structure_job.h structure_job.cpp
   backup_store.h backup_store.cpp
+  recovery_store.h recovery_store.cpp
   compare_dialog.h compare_dialog.cpp
   compare_pane.h compare_pane.cpp
   compare_scan.h compare_scan.cpp

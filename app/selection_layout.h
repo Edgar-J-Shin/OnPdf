@@ -38,6 +38,7 @@ enum class SelectionItem {
   kExportImage,
   kWidth,
   kOpacity,
+  kReply,  // 답글 (#389)
   kDelete,
 };
 

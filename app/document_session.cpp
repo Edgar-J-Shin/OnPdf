@@ -34,10 +34,15 @@ DocumentSession::~DocumentSession() {
 }
 
 void DocumentSession::open(const QString& path, const QString& password) {
-  try_open(path, password_candidates(password), 0);
+  try_open(path, path, password_candidates(password), 0);
 }
 
-void DocumentSession::try_open(const QString& path, const QStringList& candidates, int index) {
+void DocumentSession::open_copy(const QString& file, const QString& path) {
+  try_open(file, path, password_candidates({}), 0);
+}
+
+void DocumentSession::try_open(const QString& file, const QString& path,
+                               const QStringList& candidates, int index) {
   const QString password = candidates.at(index);
   pending_open_.cancel();
   const std::uint64_t gen = ++open_generation_;
@@ -45,14 +50,14 @@ void DocumentSession::try_open(const QString& path, const QStringList& candidate
   QPointer<DocumentSession> self(this);
 
   pending_open_ = engine::DocumentHandle::open(
-      worker_, onpdf::path_from_utf8(path.toUtf8().toStdString()), password.toStdString(),
+      worker_, onpdf::path_from_utf8(file.toUtf8().toStdString()), password.toStdString(),
       engine::Priority::kHigh,
       // 워커 스레드: 결과를 메인 스레드로 넘기기만 한다.
-      [dispatcher, self, gen, path, password, candidates,
+      [dispatcher, self, gen, file, path, password, candidates,
        index](onpdf::Result<engine::DocumentHandle> result) {
         auto shared = std::make_shared<onpdf::Result<engine::DocumentHandle>>(std::move(result));
         dispatcher->post_to(
-            self, [gen, path, password, candidates, index, shared](DocumentSession* s) {
+            self, [gen, file, path, password, candidates, index, shared](DocumentSession* s) {
               if (gen != s->open_generation_) return;  // 늦게 도착한 이전 요청
               onpdf::Result<engine::DocumentHandle>& r = *shared;
               if (r) {
@@ -65,7 +70,7 @@ void DocumentSession::try_open(const QString& path, const QStringList& candidate
                 s->password_ = password;
                 if (s->render_process_) {  // 렌더는 자식 프로세스로 (#137)
                   s->handle_.attach_render_process(
-                      s->render_process_, onpdf::path_from_utf8(path.toUtf8().toStdString()),
+                      s->render_process_, onpdf::path_from_utf8(file.toUtf8().toStdString()),
                       password.toStdString());
                 }
                 emit s->opened(path, s->handle_.info().page_count);
@@ -74,7 +79,7 @@ void DocumentSession::try_open(const QString& path, const QStringList& candidate
               switch (r.error().code) {
                 case onpdf::ErrorCode::kPasswordRequired:
                   if (index + 1 < candidates.size()) {  // 다음 후보(원문)로 한 번 더 (#204)
-                    s->try_open(path, candidates, index + 1);
+                    s->try_open(file, path, candidates, index + 1);
                     break;
                   }
                   emit s->password_required(path);

@@ -510,5 +510,136 @@ TEST(MoveAnnotationCommand, ExecuteUndoRedoOnPdfium) {
   EXPECT_NEAR(r.h, rect0.h, 0.01);
 }
 
+// ---------------------------------------------------------------- 답글·검토 상태 (#389)
+
+TEST(AddReplyCommand, ExecuteUndoRedoOnFake) {
+  FakeDocument doc({{612, 792}});
+  AnnotationSpec note;
+  note.kind = AnnotationKind::kText;
+  note.rect = {50, 50, 20, 20};
+  note.contents = "메모";
+  ASSERT_TRUE(doc.add_annotation(0, note));
+  AddReplyCommand cmd(0, "#0", "답글", "나");  // NM 없는 부모
+  EXPECT_EQ(cmd.id(), "add_reply");
+  auto change = cmd.execute(doc);
+  ASSERT_TRUE(change) << change.error().message;
+  EXPECT_EQ(change->pages, std::vector<int>{0});
+  EXPECT_FALSE(change->structural);
+  EXPECT_EQ(doc.annotation_count(0), 2);
+  EXPECT_NE(cmd.parent_id(), "#0") << "부모가 NM 을 받았다";
+  const std::string reply_id = cmd.reply_id();
+  EXPECT_FALSE(reply_id.empty());
+  const auto* reply = doc.annotation(0, reply_id);
+  ASSERT_NE(reply, nullptr);
+  EXPECT_EQ(reply->snap.in_reply_to, cmd.parent_id());
+  EXPECT_EQ(reply->snap.contents, "답글");
+  EXPECT_EQ(reply->snap.author, "나");
+  EXPECT_EQ(reply->snap.flags, engine::kReplyFlags);
+  EXPECT_TRUE(reply->has_ap) << "빈 AP";
+  EXPECT_EQ(doc.reply_links().at(reply_id), cmd.parent_id());
+  ASSERT_TRUE(cmd.undo(doc));
+  EXPECT_EQ(doc.annotation_count(0), 1);
+  EXPECT_TRUE(doc.reply_links().empty());
+  ASSERT_TRUE(cmd.execute(doc));  // 다시 실행: 같은 NM
+  EXPECT_EQ(cmd.reply_id(), reply_id);
+  EXPECT_NE(doc.annotation(0, reply_id), nullptr);
+  AddReplyCommand empty(0, "#0", "", "나");
+  EXPECT_FALSE(empty.execute(doc));
+  AddReplyCommand missing(0, "nope", "답글", "나");
+  EXPECT_FALSE(missing.execute(doc));
+}
+
+TEST(SetReviewStateCommand, ExecuteUndoRedoOnFake) {
+  FakeDocument doc({{612, 792}});
+  AnnotationSpec note;
+  note.kind = AnnotationKind::kText;
+  note.rect = {50, 50, 20, 20};
+  ASSERT_TRUE(doc.add_annotation(0, note));
+  SetReviewStateCommand cmd(0, "#0", engine::ReviewState::kAccepted, "검토자");
+  EXPECT_EQ(cmd.id(), "set_review_state");
+  EXPECT_EQ(cmd.state(), engine::ReviewState::kAccepted);
+  ASSERT_TRUE(cmd.execute(doc));
+  const auto* state = doc.annotation(0, cmd.reply_id());
+  ASSERT_NE(state, nullptr);
+  EXPECT_EQ(state->snap.state, "Accepted");
+  EXPECT_EQ(state->snap.state_model, "Review");
+  EXPECT_EQ(state->snap.contents, "Accepted set by 검토자");
+  EXPECT_EQ(state->snap.in_reply_to, cmd.parent_id());
+  ASSERT_TRUE(cmd.undo(doc));
+  EXPECT_EQ(doc.annotation_count(0), 1);
+  ASSERT_TRUE(cmd.execute(doc));
+  EXPECT_NE(doc.annotation(0, cmd.reply_id()), nullptr);
+  SetReviewStateCommand anonymous(0, cmd.parent_id(), engine::ReviewState::kRejected, "");
+  ASSERT_TRUE(anonymous.execute(doc));
+  EXPECT_EQ(doc.annotation(0, anonymous.reply_id())->snap.contents, "Rejected");
+}
+
+TEST(RemoveAnnotationCommand, ParentUndoRestoresRepliesOnFake) {
+  FakeDocument doc({{612, 792}});
+  AnnotationSpec note;
+  note.kind = AnnotationKind::kText;
+  note.rect = {50, 50, 20, 20};
+  ASSERT_TRUE(doc.add_annotation(0, note));
+  AddReplyCommand reply(0, "#0", "답글", "나");
+  ASSERT_TRUE(reply.execute(doc));
+  AddReplyCommand nested(0, reply.reply_id(), "답글의 답글", "너");
+  ASSERT_TRUE(nested.execute(doc));
+  ASSERT_EQ(doc.annotation_count(0), 3);
+  RemoveAnnotationCommand remove(0, reply.parent_id());
+  ASSERT_TRUE(remove.execute(doc));
+  EXPECT_EQ(doc.annotation_count(0), 0) << "후손이 함께 지워진다";
+  ASSERT_TRUE(remove.undo(doc));
+  ASSERT_EQ(doc.annotation_count(0), 3);
+  EXPECT_EQ(doc.annotation(0, reply.reply_id())->snap.in_reply_to, reply.parent_id());
+  EXPECT_EQ(doc.annotation(0, nested.reply_id())->snap.in_reply_to, reply.reply_id());
+}
+
+TEST(AddReplyCommand, ExecuteUndoRedoOnPdfium) {
+  auto doc = engine::PdfiumDocument::open(testdata("annotation-replies.pdf"));
+  ASSERT_TRUE(doc);
+  const std::size_t before = doc->annotations(0)->size();
+  AddReplyCommand cmd(0, "#3", "새 답글", "나");  // NM 없는 메모
+  ASSERT_TRUE(cmd.execute(*doc));
+  EXPECT_EQ(cmd.parent_id().rfind("onpdf-", 0), 0u);
+  EXPECT_EQ(doc->annotations(0)->size(), before + 1);
+  SetReviewStateCommand state(0, cmd.parent_id(), engine::ReviewState::kCompleted, "나");
+  ASSERT_TRUE(state.execute(*doc));
+  EXPECT_EQ(doc->annotations(0)->size(), before + 2);
+  ASSERT_TRUE(state.undo(*doc));
+  ASSERT_TRUE(cmd.undo(*doc));
+  EXPECT_EQ(doc->annotations(0)->size(), before);
+  ASSERT_TRUE(cmd.execute(*doc));
+  ASSERT_TRUE(state.execute(*doc));
+  const auto list = *doc->annotations(0);
+  bool found_reply = false, found_state = false;
+  for (const auto& a : list) {
+    if (a.id == cmd.reply_id()) {
+      found_reply = true;
+      EXPECT_EQ(a.in_reply_to, cmd.parent_id());
+      EXPECT_EQ(a.contents, "새 답글");
+    }
+    if (a.id == state.reply_id()) {
+      found_state = true;
+      EXPECT_EQ(a.state, "Completed");
+      EXPECT_EQ(a.state_model, "Review");
+      EXPECT_EQ(a.contents, "Completed set by 나");
+    }
+  }
+  EXPECT_TRUE(found_reply);
+  EXPECT_TRUE(found_state);
+  // 부모 삭제 취소가 답글·상태를 되살린다
+  RemoveAnnotationCommand remove(0, cmd.parent_id());
+  ASSERT_TRUE(remove.execute(*doc));
+  EXPECT_EQ(doc->annotations(0)->size(), 3u)
+      << "메모 + 픽스처 답글 3 + Popup + 새 답글 2 가 사라진다";
+  ASSERT_TRUE(remove.undo(*doc));
+  EXPECT_EQ(doc->annotations(0)->size(), before + 1) << "Popup 은 되살리지 않는다";
+  const auto restored = *doc->annotations(0);
+  bool nested_ok = false;
+  for (const auto& a : restored)
+    if (a.id == cmd.reply_id()) nested_ok = a.in_reply_to == cmd.parent_id();
+  EXPECT_TRUE(nested_ok);
+}
+
 }  // namespace
 }  // namespace onpdf::edit

@@ -30,6 +30,8 @@ enum class MenuItem {
   kStrikeOut,
   kAddNote,
   kEditNote,
+  kReply,        // 답글 달기 (#389)
+  kReviewState,  // 검토 상태 ▸
   kColor,
   kOpacity,
   kWidth,

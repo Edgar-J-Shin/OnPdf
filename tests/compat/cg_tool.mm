@@ -7,6 +7,9 @@
 //   onpdf_cg_tool render <pdf> <page(1부터)> <dpi> <out.png> [--password P]
 //   onpdf_cg_tool text <pdf> <page(1부터)> [--password P]          (UTF-8 표준 출력)
 //   onpdf_cg_tool info <pdf> [--password P]    (encrypted= locked= copy= print= — #191)
+//   onpdf_cg_tool outline <pdf> [--password P]  (깊이|제목|쪽 — #256)
+//   onpdf_cg_tool annots <pdf> [--password P]   (쪽|Subtype|NM|부모 NM|State|StateModel|Contents —
+//   #389)
 //
 // 종료 코드: 0 성공, 1 사용법, 2 열기 실패(풀지 못한 암호 포함), 3 쪽 없음, 4 PNG 쓰기 실패.
 // PDFKit 은 ASCII 가 아닌 열기 암호(한글 등)를 풀지 못한다 (#191, macOS 26.6 실측 — Apple 한계)
@@ -36,7 +39,8 @@ using CFPtr = std::unique_ptr<std::remove_pointer_t<T>, CFDeleter>;
 
 int usage() {
   std::fprintf(stderr, "usage: onpdf_cg_tool --version | render <pdf> <page> <dpi> <out.png> | "
-                       "text <pdf> <page> | info <pdf> | outline <pdf>  [--password P]\n");
+                       "text <pdf> <page> | info <pdf> | outline <pdf> | annots <pdf>  "
+                       "[--password P]\n");
   return 1;
 }
 
@@ -147,6 +151,82 @@ int outline_command(const char* pdf, const char* password) {
   return 0;
 }
 
+// 주석 목록 (#389): 쪽(1부터)|Subtype|NM|답글이면 부모(/IRT)의 NM|State|StateModel|Contents 한
+// 줄씩. PDFKit 의 valueForAnnotationKey: 는 사전 값(/IRT)을 돌려주지 않아(nil, macOS 26.7 실측)
+// CoreGraphics 파서(CGPDFDocument — 미리보기·PDFKit 이 쓰는 같은 파서)로 주석 사전을 직접 읽는다.
+// 개행·탭은 공백으로
+std::string one_line(std::string out) {
+  for (char& c : out)
+    if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+  return out;
+}
+
+std::string cf_utf8(CFStringRef s) {
+  if (s == nullptr) return {};
+  const CFIndex length =
+      CFStringGetMaximumSizeForEncoding(CFStringGetLength(s), kCFStringEncodingUTF8) + 1;
+  std::string out(static_cast<size_t>(length), '\0');
+  if (!CFStringGetCString(s, out.data(), length, kCFStringEncodingUTF8)) return {};
+  out.resize(std::strlen(out.c_str()));
+  return out;
+}
+
+// 문자열 값(PDFDocEncoding·UTF-16 BOM 모두 CGPDFStringCopyTextString 이 푼다)
+std::string dict_string(CGPDFDictionaryRef dict, const char* key) {
+  CGPDFStringRef value = nullptr;
+  if (dict == nullptr || !CGPDFDictionaryGetString(dict, key, &value)) return {};
+  CFPtr<CFStringRef> text(CGPDFStringCopyTextString(value));
+  return one_line(cf_utf8(text.get()));
+}
+
+// 이름 값("/Text" 의 "Text"); 상태(/State)는 규격상 문자열이지만 이름으로 쓴 파일도 받는다
+std::string dict_name(CGPDFDictionaryRef dict, const char* key) {
+  const char* name = nullptr;
+  if (dict == nullptr || !CGPDFDictionaryGetName(dict, key, &name) || name == nullptr) return {};
+  return name;
+}
+
+std::string dict_text(CGPDFDictionaryRef dict, const char* key) {
+  std::string s = dict_string(dict, key);
+  return s.empty() ? dict_name(dict, key) : s;
+}
+
+int annots_command(const char* pdf, const char* password) {
+  CFPtr<CGPDFDocumentRef> doc(CGPDFDocumentCreateWithURL((__bridge CFURLRef)file_url(pdf)));
+  if (!doc) {
+    std::fprintf(stderr, "cannot open %s\n", pdf);
+    return 2;
+  }
+  if (CGPDFDocumentIsEncrypted(doc.get()) && !CGPDFDocumentIsUnlocked(doc.get()) &&
+      password != nullptr)
+    (void)CGPDFDocumentUnlockWithPassword(doc.get(), password);
+  if (!CGPDFDocumentIsUnlocked(doc.get())) {
+    std::fprintf(stderr, "cannot unlock %s\n", pdf);
+    return 2;
+  }
+  const size_t pages = CGPDFDocumentGetNumberOfPages(doc.get());
+  for (size_t p = 1; p <= pages; ++p) {
+    CGPDFPageRef page = CGPDFDocumentGetPage(doc.get(), p);
+    CGPDFDictionaryRef page_dict = page != nullptr ? CGPDFPageGetDictionary(page) : nullptr;
+    CGPDFArrayRef annots = nullptr;
+    if (page_dict == nullptr || !CGPDFDictionaryGetArray(page_dict, "Annots", &annots)) continue;
+    const size_t count = CGPDFArrayGetCount(annots);
+    for (size_t i = 0; i < count; ++i) {
+      CGPDFDictionaryRef annot = nullptr;
+      if (!CGPDFArrayGetDictionary(annots, i, &annot)) continue;
+      CGPDFDictionaryRef parent = nullptr;
+      std::string parent_nm;
+      if (CGPDFDictionaryGetDictionary(annot, "IRT", &parent))
+        parent_nm = dict_string(parent, "NM");
+      std::printf("%zu|%s|%s|%s|%s|%s|%s\n", p, dict_name(annot, "Subtype").c_str(),
+                  dict_string(annot, "NM").c_str(), parent_nm.c_str(),
+                  dict_text(annot, "State").c_str(), dict_text(annot, "StateModel").c_str(),
+                  dict_string(annot, "Contents").c_str());
+    }
+  }
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -169,6 +249,7 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::strcmp(argv[1], "info") == 0) return info(argv[2], password);
     if (argc == 3 && std::strcmp(argv[1], "outline") == 0)
       return outline_command(argv[2], password);
+    if (argc == 3 && std::strcmp(argv[1], "annots") == 0) return annots_command(argv[2], password);
     return usage();
   }
 }

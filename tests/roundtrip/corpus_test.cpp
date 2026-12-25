@@ -25,6 +25,7 @@
 namespace onpdf::engine {
 namespace {
 
+using onpdf::test::every_page;
 using onpdf::test::parse_number;
 using onpdf::test::split_tabs;
 using onpdf::test::testdata;
@@ -168,7 +169,7 @@ TEST_P(CorpusRoundtrip, OutlineEditSurvivesSave) {
   ASSERT_TRUE(expected);
   onpdf::test::ScopedTempDir dir;
   const auto out = dir / "outline.pdf";
-  auto saved = save_document_safely(*doc, out, {});
+  auto saved = save_document_safely(*doc, out, every_page());
   ASSERT_TRUE(saved) << e.name << ": " << saved.error().message;
   EXPECT_TRUE(saved->outline_written);
   auto reopened = PdfiumDocument::open(out, e.password);

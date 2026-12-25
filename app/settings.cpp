@@ -59,6 +59,7 @@ constexpr const char* kKeyBookmarks = "files/bookmarks";
 constexpr const char* kKeyStartView = "shell/start_view";
 constexpr const char* kKeyCompareView = "shell/compare_view";
 constexpr const char* kKeyNewDocument = "files/new_document";
+constexpr const char* kKeyPageImages = "files/page_images";
 
 struct RecentMeta {
   QDateTime opened;
@@ -800,6 +801,28 @@ void Settings::set_new_document_defaults(const NewDocumentDefaults& defaults) {
             .arg(defaults.landscape ? 1 : 0)
             .arg(defaults.fit == edit::ImageFit::kNatural ? QStringLiteral("natural")
                                                           : QStringLiteral("paper")));
+}
+
+PageImageOptions Settings::page_image_options() const {
+  PageImageOptions out;
+  for (const QString& part : read_string(kKeyPageImages, QString()).split(QLatin1Char(';'))) {
+    const QString key = part.section(QLatin1Char('='), 0, 0).trimmed();
+    const QString value = part.section(QLatin1Char('='), 1).trimmed().toLower();
+    if (key == QLatin1String("format")) {
+      out.format = value == QLatin1String("jpeg") ? PageImageFormat::kJpeg : PageImageFormat::kPng;
+    } else if (key == QLatin1String("dpi")) {
+      const int dpi = value.toInt();
+      if (std::ranges::find(kPageImageDpis, dpi) != std::end(kPageImageDpis)) out.dpi = dpi;
+    }
+  }
+  return out;
+}
+
+void Settings::set_page_image_options(const PageImageOptions& options) {
+  write(kKeyPageImages, QStringLiteral("format=%1;dpi=%2")
+                            .arg(options.format == PageImageFormat::kJpeg ? QStringLiteral("jpeg")
+                                                                          : QStringLiteral("png"))
+                            .arg(options.dpi));
 }
 
 void Settings::forget_recent_meta(const QString& path) {

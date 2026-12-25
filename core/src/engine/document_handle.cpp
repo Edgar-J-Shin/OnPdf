@@ -81,7 +81,8 @@ struct DocumentHandleAccess {
     info.security = doc->security_info();   // (#181) 문서 보안 대화상자·권한 암호 안내
     info.qpdf_health = doc->qpdf_health();  // (#281) 서명 판정의 같은 파싱 — 복구 저장 안내
     info.qpdf_warnings = doc->qpdf_warnings();
-    info.metadata = doc->metadata();  // (#334) 부가 정보: 실패한 값은 비어 있다
+    info.metadata = doc->metadata();        // (#334) 부가 정보: 실패한 값은 비어 있다
+    info.reply_block = doc->reply_block();  // (#389) 서명·qpdf 판정은 이미 캐시 — 추가 비용 없음
 
     std::shared_ptr<State> state(new State(), [](State* s) {
       s->request_close();
