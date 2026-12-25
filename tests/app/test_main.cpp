@@ -9,6 +9,7 @@
 #include "settings.h"
 #include <QApplication>
 #include <QDialog>
+#include <QDir>
 #include <QMetaObject>
 #include <QSettings>
 #include <QTemporaryDir>
@@ -25,12 +26,17 @@
 
 namespace {
 
-// 테스트마다 새 INI — 어떤 테스트가 툴바 기본값·창 상태를 저장해도 다음 테스트로 새지 않는다 (#129)
+// 테스트마다 새 INI — 어떤 테스트가 툴바 기본값·창 상태를 저장해도 다음 테스트로 새지 않는다 (#129).
+// INI 는 테스트마다 **하위 폴더**에 둔다: 복구 저장(#379)·백업·최근 썸네일의 뿌리가 "설정 INI 옆"
+// 이라, 한 폴더에 INI 만 바꿔 두면 프로세스 전체가 복구 폴더 하나를 공유해 편집 뒤 3초를 넘긴
+// 테스트가 남긴 복구 항목이 뒤의 충돌 안내 테스트에 `recovery_question` 모달로 나타났다 (#402)
 class FreshSettingsPerTest : public ::testing::EmptyTestEventListener {
  public:
   explicit FreshSettingsPerTest(QString dir) : dir_(std::move(dir)) {}
   void OnTestStart(const ::testing::TestInfo&) override {
-    const QString path = dir_ + QStringLiteral("/settings-%1.ini").arg(++serial_);
+    const QString folder = dir_ + QStringLiteral("/%1").arg(++serial_);
+    QDir().mkpath(folder);
+    const QString path = folder + QStringLiteral("/settings.ini");
     onpdf::app::Settings::set_default_path(path);
     // 기본 탭(보기)은 왼쪽 패널이 접혀 시작한다 (#326). 기존 테스트는 사이드바가 보인다고
     // 가정하므로 "시작할 때 사이드바 = 보임" 으로 둔다 — 접힌 기본값을 보는 테스트는 이 키를 지우고
