@@ -6,6 +6,7 @@
 
 #include "onpdf/core/engine/document_security.h"
 #include "onpdf/core/engine/form_appearance.h"
+#include "onpdf/core/engine/object_map.h"
 #include "onpdf/core/engine/outline_edit.h"
 #include "onpdf/core/engine/qpdf_health.h"
 #include "onpdf/core/engine/render_hazard.h"
@@ -197,6 +198,7 @@ struct ShowOpSurgery {
       form_ordinals;  // 쪽의 Form Do 순번(이미지 Do 제외) → 그 Form 안 순번
   std::vector<ShowOpFit> fits;
   std::optional<ContentShift> shift;  // 쪽 콘텐츠만 (#252)
+  std::map<int, ExpectedPlaces> expected;  // container → 고칠 순번의 PDFium 위치 (#393)
 };
 struct SurgeryReport {
   std::vector<std::uint8_t> bytes;
@@ -214,6 +216,8 @@ struct SurgeryReport {
   // "missing"(요청한 순번이 없다)
   std::string shift_refusal;
   int shifted = 0;  // 감싼 연산자(묶음) 수
+  // 위치 대조(#393)에서 처음 어긋난 순번 — 비면 전부 제자리. 개수 비교(page_show_ops)를 먼저 본다
+  std::string place_mismatch;
 };
 
 // ---- 리댁션 수술 (#207) ----
@@ -238,12 +242,14 @@ struct RedactionSurgery {
   std::map<int, std::set<int>> image_ordinals;  // container → 지울 이미지 순번 (Do 이미지 + 인라인)
   std::map<int, int> image_counts;              // container → PDFium 이미지 객체 수 (검증)
   std::map<int, int> text_counts;               // container → PDFium 텍스트 객체 수 (검증)
+  std::map<int, ExpectedPlaces> expected;  // container → 고칠 순번의 PDFium 위치 (#393)
 };
 struct RedactionReport {
   std::vector<std::uint8_t> bytes;  // dry_run 이면 비어 있다
-  std::string refusal;    // 비면 성공. "shared-form" | "shared-content" | "unsupported-encoding" |
-                          // "glyph-mismatch" | "image-mismatch" | "content-mismatch" |
-                          // "displacement" | "dangling" | "alternate-text"
+  std::string refusal;  // 비면 성공. "shared-form" | "shared-content" | "unsupported-encoding" |
+                        // "glyph-mismatch" | "image-mismatch" | "content-mismatch" |
+                        // "displacement" | "dangling" | "alternate-text" |
+                        // "object-map-mismatch"(순번의 위치가 다르다, #393)
   int refused_page = -1;  // refusal 이 난 쪽
   int refused_container = -1;  // 그 컨테이너
   int refused_ordinal = -1;    // 그 연산자(텍스트) 또는 이미지 순번
@@ -315,6 +321,9 @@ class QpdfTools {
   // 쪽 콘텐츠(배열이면 이어 붙여, 필터 해제)를 돌려준다 — 진단·테스트용 (Form 안은 포함하지 않는다)
   [[nodiscard]] static Result<std::string> page_content(const std::vector<std::uint8_t>& in,
                                                         std::string_view password, int page_index);
+  // 쪽(-1)과 그 쪽이 그리는 Form(Do 순번)의 연산자 위치 (#393) — 진단·테스트용
+  [[nodiscard]] static Result<std::map<int, ContentPlaces>> content_places(
+      const std::vector<std::uint8_t>& in, std::string_view password, int page_index);
   [[nodiscard]] static Result<int> page_count(const std::filesystem::path& file,
                                               std::string_view password = {});
   [[nodiscard]] static Result<bool> allows_extraction(const std::filesystem::path& file,

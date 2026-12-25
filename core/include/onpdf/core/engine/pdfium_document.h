@@ -171,6 +171,16 @@ class PdfiumDocument final : public EditableDocument {
   [[nodiscard]] Result<std::vector<TextLineInfo>> text_lines(int page_index) const override;
   // 테스트용 (#252): 쪽의 텍스트 객체 가운데 한 번 훑기 글이 FPDFTextObj_GetText 와 다른 객체 수
   [[nodiscard]] Result<int> debug_check_object_texts(int page_index) const;
+  // 테스트·측정용 (#393): 쪽의 모든 객체(Form 1단계 포함)를 qpdf 가 계산한 위치와 대조한다
+  struct ObjectMapCheck {
+    int checked = 0;           // 대조한 객체 수 (개수가 다른 컨테이너는 빼고)
+    int count_mismatches = 0;  // 종류별 개수가 달라 원래도 거절하는 컨테이너 수
+    int mismatches = 0;        // 허용 오차 밖
+    double worst = 0.0;        // 가장 큰 어긋남 ÷ 허용 오차
+    std::string first;         // 처음 어긋난 것
+  };
+  [[nodiscard]] Result<ObjectMapCheck> debug_check_object_map(
+      int page_index, const std::vector<std::uint8_t>& bytes) const;
   [[nodiscard]] Result<bool> line_font_covers(int page_index, std::string_view line_id,
                                               std::string_view utf8) const override;
   [[nodiscard]] Result<TextParagraphInfo> text_paragraph(int page_index,
