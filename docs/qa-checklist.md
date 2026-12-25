@@ -199,6 +199,18 @@ DMG 판과 같은 기능 스모크(C 절)를 하되, 샌드박스 때문에 다�
 
 ### 진행 기록
 
+#### develop(0.21.0+) — 2026-12-25, macOS 26.7.3 Apple Silicon — E-14 주석 답글·검토 상태 (#389, 기록 #400)
+
+앱은 배포물이 아니라 **develop 59f5db2(#397 머지 직후)의 dev-app 빌드**. 저장본 `e14.pdf` 는 앱 카드 대신 **같은 Command·저장 경로**로 만들었다 — `ONPDF_COMPAT_KEEP=<폴더> onpdf_compat_tests --gtest_filter='*AnnotationReplies*'`(`AddReplyCommand`(하이라이트 스레드, 한글 "세 번째 답글 — OnPdf")·`SetReviewStateCommand`(메모 → Completed, 작성자 "검토자") → `save_document_safely`). 카드·작성칸·상태 콤보 흐름은 앱 테스트 `tests/app/annotation_reply_test.cpp` 7개가 다룬다. QA 폴더는 `/Users/Shared/`(Claude Code 셸에서 `open` 으로 띄운 앱은 바탕 화면·다운로드 파일의 `open()` 이 권한 창 없이 영영 막힌다 — 앱 문제 아님, 열기 작업이 멈춤 감시 대상이 아니라 조용히 멈추는 것은 개선 후보).
+
+| ID | macOS Apple Silicon | 비고 |
+|---|---|---|
+| E-14 구조 | 통과 | `onpdf_cg_tool annots e14.pdf`(CoreGraphics 파서): 새 답글의 /IRT = 하이라이트 `hl`, 상태 주석의 /IRT = 메모 NM · /State Completed · /StateModel Review · 내용 "Completed set by 검토자", 원본 답글 r1→hl·r2→r1·r3→메모·Accepted·Marked 그대로. `onpdf_cli check` 경고 0 |
+| E-14 미리보기 | 통과 | 쪽 위에 하이라이트 + 메모 아이콘 하나 — 답글·상태 아이콘 없음(창 캡처). PDFKit 렌더·추출 비교는 compat `AnnotationReplies/coregraphics` 통과(Poppler 는 미설치 SKIP) |
+| E-14 Chrome | 생략 | 엔진이 OnPdf 와 같은 PDFium — compat 의 저장본 렌더 비교(`expect_same_rendering`)로 대신 |
+| E-14 Reader | 보류(수동) | Acrobat Reader 26.003.22210 이 설치돼 있으나 셸에서 문서 열기를 자동화하지 못함(첫 실행 "기본 앱으로 설정" 모달, `open -a` 가 홈 화면에서 문서를 열지 않음). 사용자가 Reader 에서 `e14.pdf` 를 열어 댓글 패널의 두 스레드(들여쓰기·한글)·메모 "완료" 상태·쪽 위 아이콘 없음을 확인하고, 답글 하나 더 달아 저장 → OnPdf 로 다시 열기까지 본 뒤 이 줄을 고친다 |
+| 발견(미리보기) | 참고 | 미리보기에서 열린 `e14.pdf` 에 조작이 들어가 자동 저장되자(`e14-preview-autosave.pdf`) 마지막 답글(Completed 상태 주석)의 `/NM`·`/IRT` 가 빠지고 `0 0 R` 참조가 생겼다(qpdf 경고 2, 오류 0). Apple 쪽 동작 — 미리보기가 저장한 문서는 그 답글이 스레드에서 떨어져 최상위로 보일 수 있다. 체크리스트의 "미리보기는 아이콘 없음과 내용만 본다" 와 같은 결 |
+
 #### develop(0.19.0+) — 2026-12-15, macOS 13.7.8 Intel (x86_64) 실기기 4차 (#321)
 
 앱은 배포물이 아니라 **현재 develop HEAD(4644e91, #320 머지 직후)의 dev-app 빌드**(이 기기의 LLVM 20 레시피, `--self-test` ok) — v0.19.0 이후 들어간 UI 신기능을 배포 전에 실기기에서 미리 확인했다. 조작 방법은 3차(#291)와 같다(접근성 메뉴 + CGEvent 클릭 + 전체 화면 캡처). 문서 전환은 실행 중인 앱에 `open -a` 로 파일을 넘겨(파일 열기 이벤트) 확인했다.
