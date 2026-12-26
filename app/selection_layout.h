@@ -18,8 +18,9 @@ enum class SelectionTarget {
   kMarkup,       // 두께가 없는 주석 (형광펜·밑줄·취소선·메모)
   kShape,        // 두께가 있는 주석 (사각형·원·펜)
   kFreeText,     // 텍스트 상자 (#390): 글자 크기·글자색·채움·테두리·불투명도
+  kLine,         // 선·화살표 (#391): 색·굵기·불투명도·끝 모양·점선
 };
-inline constexpr int kSelectionTargetCount = 8;
+inline constexpr int kSelectionTargetCount = 9;
 
 enum class SelectionItem {
   kHighlight,
@@ -39,8 +40,10 @@ enum class SelectionItem {
   kExportImage,
   kWidth,
   kOpacity,
-  kFill,   // 텍스트 상자 채움 (#390)
-  kReply,  // 답글 (#389)
+  kFill,        // 텍스트 상자 채움 (#390)
+  kLineEnding,  // 선 끝 모양 ▾ (#391)
+  kDash,        // 실선·점선 ▾ (#391)
+  kReply,       // 답글 (#389)
   kDelete,
 };
 

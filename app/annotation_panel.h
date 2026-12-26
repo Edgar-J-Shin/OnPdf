@@ -17,6 +17,8 @@ namespace onpdf::app {
 
 // 주석 종류의 이름 (주석 메뉴와 같은 번역). 속성 패널도 쓴다
 [[nodiscard]] QString annotation_kind_text(engine::AnnotationKind kind);
+// 선 끝 모양 이름 (#391, MainWindow 번역 문맥 — 메뉴·속성 패널 공용)
+[[nodiscard]] QString line_ending_text(engine::LineEnding ending);
 
 class AnnotationIndex;
 

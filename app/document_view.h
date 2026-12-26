@@ -63,12 +63,17 @@ enum class AnnotationTool {
   kImage,
   kRedact,     // 리댁션 표시 (#207): 사각형 드래그 또는 글자 드래그 → 줄별 사각형
   kEraser,     // 지우개 (#330): 누른 주석 하나를 지운다
-  kFreeText,   // 텍스트 상자 (#390): 사각형 드래그(클릭이면 기본 크기) → 문서 위 편집기
-  kTypewriter  // 타자기 (#390): 클릭 자리에서 한 줄, 테두리·채움 없음
+  kFreeText,    // 텍스트 상자 (#390): 사각형 드래그(클릭이면 기본 크기) → 문서 위 편집기
+  kTypewriter,  // 타자기 (#390): 클릭 자리에서 한 줄, 테두리·채움 없음
+  kLine,        // 선 (#391): 끌어 긋기 (Shift = 45° 단위), 4pt 미만은 무시
+  kArrow        // 화살표 (#391): 선과 같되 끝 모양이 설정의 화살표 머리
 };
-constexpr int kAnnotationToolCount = 14;
-static_assert(kAnnotationToolCount == static_cast<int>(AnnotationTool::kTypewriter) + 1,
+constexpr int kAnnotationToolCount = 16;
+static_assert(kAnnotationToolCount == static_cast<int>(AnnotationTool::kArrow) + 1,
               "도구를 추가하면 수를 맞춘다");
+[[nodiscard]] constexpr bool is_line_tool(AnnotationTool tool) noexcept {
+  return tool == AnnotationTool::kLine || tool == AnnotationTool::kArrow;
+}
 // 마크업 요청: (쪽, 줄별 사각형(쪽 포인트))
 using MarkupItems = std::vector<std::pair<int, std::vector<onpdf::Rect>>>;
 
@@ -224,6 +229,9 @@ class DocumentView : public QAbstractScrollArea {
   void set_annotation_nudge_enabled(bool enabled) { annotation_nudge_enabled_ = enabled; }
   // 텍스트 상자(#390) 모서리 핸들·Enter 수정: 주석 권한 ∧ 글꼴 ∧ 바쁘지 않음
   void set_freetext_editable(bool editable);
+  // 선(#391) 끝점 핸들: 주석 권한 ∧ 저장이 /Subtype 을 쓸 수 있음(서명·qpdf 불가 아님) ∧ 바쁘지 않음
+  void set_line_editable(bool editable);
+  [[nodiscard]] bool line_editable() const noexcept { return line_editable_; }
   // 편집 뒤 그 주석을 다시 고른다 (첫 편집에서 NM 이 붙은 "#index" 주석 — 새 목록이 오면 고른다)
   void reselect_annotation(int page, const std::string& id);
 
@@ -327,6 +335,11 @@ class DocumentView : public QAbstractScrollArea {
   void freetext_requested(int page, onpdf::Rect rect, bool typewriter);
   // 선택한 텍스트 상자의 모서리 핸들을 놓았다 (쪽 포인트, 새 사각형)
   void annotation_resize_requested(int page, const QString& id, onpdf::Rect rect);
+  // 선·화살표 (#391): 끌어 그은 선분 (쪽 포인트, 4pt 이상), arrow 면 화살표 도구
+  void line_requested(int page, onpdf::Point from, onpdf::Point to, bool arrow);
+  // 선택한 선의 끝점 핸들을 놓았다 (쪽 포인트, 점 전부 — 옮긴 점만 다르다)
+  void line_endpoints_requested(int page, const QString& id,
+                                const std::vector<onpdf::Point>& points);
   void annotation_selected(bool has, const onpdf::engine::AnnotationInfo& info);
   // 편집 뒤 같은 NM 을 다시 골랐다 (사용자 조작이 아니므로 상태 표시줄 안내를 덮지 않는다)
   void annotation_reselected(const onpdf::engine::AnnotationInfo& info);
@@ -495,6 +508,8 @@ class DocumentView : public QAbstractScrollArea {
     kMoveAnnotation,  // 선택한 주석 끌기 (#217) — move_start_pt_·move_delta_ 를 텍스트 상자와 같이
                       // 쓴다
     kResizeAnnotation,  // 선택한 텍스트 상자의 모서리 핸들 (#390)
+    kLine,              // 선·화살표 긋기 (#391) — shape_page_·anchor_·corner_ 를 쓴다
+    kLineEndpoint,      // 선택한 선의 끝점 핸들 (#391)
     kPan  // 화면 끌기 (#384): 스페이스 + 왼쪽 단추, 휠 단추
   } drag_ = Drag::kNone;
   bool begin_pan(QMouseEvent* event);  // 끌기를 시작했으면 true
@@ -512,6 +527,17 @@ class DocumentView : public QAbstractScrollArea {
   [[nodiscard]] bool freetext_resizable() const noexcept;
   [[nodiscard]] int annotation_handle_at(QPointF viewport_pos) const;  // 없으면 -1
   [[nodiscard]] onpdf::Rect resized_annotation_rect(onpdf::Point pt) const;
+  // 선·화살표 (#391): 선택한 선의 끝점 핸들(점 순서)과 끌기 중인 점 목록
+  bool line_editable_ = false;
+  int line_handle_ = -1;
+  std::vector<onpdf::Point> line_drag_points_;  // 쪽 포인트
+  [[nodiscard]] bool line_handles_shown() const noexcept;
+  [[nodiscard]] int line_handle_at(QPointF viewport_pos) const;  // 없으면 -1
+  // 선 주석이 그 지점에 닿는가: 선분 거리 ≤ max(6px, 굵기/2 + 2pt), 끝 모양이 있는 끝점은 머리 길이
+  [[nodiscard]] bool line_hit(const engine::AnnotationInfo& info, onpdf::Point pt) const;
+  // 긋는 중인 선분 (Shift 면 45° 단위로 맞춘 끝점)
+  [[nodiscard]] onpdf::Point snapped_line_end() const noexcept;
+  bool line_snap_ = false;
   // 주석 (메인 스레드 전용)
   AnnotationTool tool_ = AnnotationTool::kSelect;
   std::unordered_map<int, std::shared_ptr<const std::vector<engine::AnnotationInfo>>> annot_cache_;

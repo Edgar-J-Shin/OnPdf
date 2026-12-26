@@ -233,6 +233,13 @@ void paint_glyph(QPainter& painter, const QRectF& rect, Glyph glyph, const QColo
       painter.drawLine(QPointF(9.5, 15), QPointF(14.5, 15));
       painter.drawLine(QPointF(4, 20), QPointF(20, 20));
       break;
+    case Glyph::kLine:  // 왼쪽 아래 → 오른쪽 위 대각선 (#391)
+      painter.drawLine(QPointF(4.5, 19.5), QPointF(19.5, 4.5));
+      break;
+    case Glyph::kArrow:  // 대각선 + 오른쪽 위 열린 머리 (#391)
+      painter.drawLine(QPointF(4.5, 19.5), QPointF(19.5, 4.5));
+      painter.drawPath(polygon_path({{11.5, 4.5}, {19.5, 4.5}, {19.5, 12.5}}, false));
+      break;
     case Glyph::kZoomOut:  // 돋보기 + 빼기
     case Glyph::kZoomIn:   // 돋보기 + 더하기
       painter.drawEllipse(QRectF(4, 4, 12, 12));

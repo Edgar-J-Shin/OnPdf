@@ -118,6 +118,12 @@ class Settings : public QObject {
   void set_freetext_fill(std::optional<engine::Color> fill);
   [[nodiscard]] int freetext_opacity_percent() const;  // 1~100
   void set_freetext_opacity_percent(int percent);
+  // 선·화살표(#391) 기본값: 화살표 도구의 끝 모양(이름 문자열, 깨진 값 → OpenArrow)·점선 여부. 색·
+  // 굵기·불투명도는 도형·펜과 같은 값을 쓴다
+  [[nodiscard]] engine::LineEnding arrow_end() const;
+  void set_arrow_end(engine::LineEnding ending);
+  [[nodiscard]] bool line_dashed() const;
+  void set_line_dashed(bool dashed);
   [[nodiscard]] QString author() const;  // 앞뒤 공백 제거, 256자
   void set_author(const QString& author);
   [[nodiscard]] engine::Color redaction_color() const;  // 리댁션 덮개 색 (#207)

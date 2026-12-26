@@ -196,6 +196,7 @@ if(ONPDF_BUILD_APP)
     app/page_image_test.cpp
     app/inline_editor_test.cpp
     app/freetext_test.cpp
+    app/line_test.cpp
   app/page_tab_test.cpp
   app/recent_documents_test.cpp
     app/file_access_test.cpp
