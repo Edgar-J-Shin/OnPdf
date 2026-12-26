@@ -2427,6 +2427,10 @@ No file was created or changed.</source>
         <translation>텍스트 상자의 테두리를 바꿨습니다</translation>
     </message>
     <message>
+        <source>Give the text box a fill first; opacity applies to the fill</source>
+        <translation>먼저 텍스트 상자에 채움을 주세요. 불투명도는 채움에 적용됩니다</translation>
+    </message>
+    <message>
         <source>Changed the opacity of the text box</source>
         <translation>텍스트 상자의 불투명도를 바꿨습니다</translation>
     </message>

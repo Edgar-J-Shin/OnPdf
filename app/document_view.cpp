@@ -2351,7 +2351,7 @@ void DocumentView::update_hover(QPointF viewport_pos) {
       if (const int corner = annotation_handle_at(viewport_pos); corner >= 0) {  // #390
         cursor = (corner == 0 || corner == 3) ? Qt::SizeFDiagCursor : Qt::SizeBDiagCursor;
       } else if (const engine::AnnotationInfo* a = annotation_at(page, pt)) {
-        cursor = annotation_movable_ && a->editable && engine::annotation_movable(a->kind)
+        cursor = annotation_movable_ && a->editable && engine::annotation_movable(*a)
                      ? Qt::SizeAllCursor  // 끌어 옮길 수 있다 (#217)
                      : Qt::PointingHandCursor;
         if (a->kind == engine::AnnotationKind::kText && !a->contents.empty())
@@ -2526,7 +2526,7 @@ void DocumentView::keyPressEvent(QKeyEvent* event) {
   }
   // 화살표: 선택한 펜·도형·메모를 1pt(Shift 10pt) 옮긴다 (#217)
   if (selected_annot_ && annotation_nudge_enabled_ && selected_annot_->info.editable &&
-      engine::annotation_movable(selected_annot_->info.kind) &&
+      engine::annotation_movable(selected_annot_->info) &&
       (event->key() == Qt::Key_Left || event->key() == Qt::Key_Right ||
        event->key() == Qt::Key_Up || event->key() == Qt::Key_Down)) {
     const double step = (event->modifiers() & Qt::ShiftModifier) ? 10.0 : 1.0;
@@ -2864,7 +2864,7 @@ void DocumentView::mousePressEvent(QMouseEvent* event) {
         }
         // 펜·도형·메모는 누른 채 끌면 옮긴다 (#217). 문턱 전에 놓으면 선택만
         if (click_count_ == 1 && annotation_movable_ && info.editable &&
-            engine::annotation_movable(info.kind)) {
+            engine::annotation_movable(info)) {  // 말풍선 상자는 안 옮긴다 (#390)
           move_start_pt_ = pt;
           move_delta_ = {};
           drag_ = Drag::kMoveAnnotation;

@@ -226,7 +226,7 @@ class SetAnnotationOpacityCommand final : public Command {
 // 이동 (#217): 펜·사각형·원·메모·텍스트 상자 (engine::annotation_movable). 쪽 포인트 Δ, 취소는
 // 반대 Δ. 첫 실행에서 NM 없는 주석("#index")에 NM 이 붙고 그 뒤로는 그 id 를 쓴다. 화살표
 // 연타(keyboard)는 같은 주석이면 한 단계로 합친다 (MoveObjectsCommand 와 같은 규칙). 텍스트
-// 상자(#390)는 face 로 AP 본문을 다시 만들어 넘긴다(말풍선 상자는 엔진의 옛 경로 — face 불필요)
+// 상자(#390)는 face 로 AP 본문을 다시 만들어 넘긴다(말풍선 상자는 엔진이 거절 — 앱이 미리 거른다)
 class MoveAnnotationCommand final : public Command {
  public:
   MoveAnnotationCommand(int page, std::string id, Point delta, bool keyboard = false,

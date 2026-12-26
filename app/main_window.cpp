@@ -2851,6 +2851,13 @@ void MainWindow::set_annotation_border_width(double width) {
 }
 
 void MainWindow::set_annotation_opacity(std::uint8_t alpha) {
+  // 텍스트 상자(#390)의 불투명도는 채움(/C)과 함께 /CA 로만 써진다 — 채움 없는 상자는 안내만
+  if (const auto selected = view_->selected_annotation();
+      selected && selected->freetext && !selected->freetext->fill && alpha < 255) {
+    show_transient(tr("Give the text box a fill first; opacity applies to the fill"));
+    update_property_buttons();
+    return;
+  }
   if (set_selected_freetext_style([alpha](engine::FreeTextStyle& s) { s.opacity = alpha; },
                                   tr("Changed the opacity of the text box")))
     return;  // (#390)
@@ -3504,13 +3511,14 @@ void MainWindow::on_freetext_requested(int page, onpdf::Rect rect, bool typewrit
 
 void MainWindow::on_annotation_resize_requested(int page, const QString& id, onpdf::Rect rect) {
   if (!freetext_allowed_ || rect.w < 1.0 || rect.h < 1.0) return;
-  const engine::AnnotationInfo* info = annotation_info(page, id.toStdString());
+  const std::string annot_id = id.toStdString();
+  const engine::AnnotationInfo* info = annotation_info(page, annot_id);
   if (info == nullptr || info->kind != engine::AnnotationKind::kFreeText) return;
   if (!warn_signature_once()) return;
   auto command = std::make_shared<edit::ResizeAnnotationCommand>(
-      page, id.toStdString(), rect,
-      freetext_face_for(*info, QString::fromStdString(info->contents)));
-  if (edit_->run(command) && info->id.starts_with('#'))
+      page, annot_id, rect, freetext_face_for(*info, QString::fromStdString(info->contents)));
+  // run 뒤에는 뷰 캐시 포인터(info)를 읽지 않는다 (리뷰 I2)
+  if (edit_->run(command) && annot_id.starts_with('#'))
     freetext_reselect_ = ReplyReselect{page, [command] { return command->annotation_id(); }};
 }
 

@@ -131,7 +131,8 @@ class EditableDocument {
   // /Rect·InkList 를 같은 사용자 좌표 Δ 만큼 옮기고(회전 쪽에서도 화면 방향) AP 는 지운다 — PDFium
   // 이 다시 그린다. NM 이 없으면 부여한다: 돌려주는 값이 그 뒤의 id.
   // 텍스트 상자(kFreeText, #390)는 appearance(상자 로컬 좌표 AP 본문)가 필수다 — PDFium 이 다시
-  // 그리지 못하므로 Command 가 edit 에서 만들어 넘긴다. 비어 있으면 kInvalidArgument
+  // 그리지 못하므로 Command 가 edit 에서 만들어 넘긴다. 비어 있으면 kInvalidArgument. 말풍선(/CL)
+  // 상자는 kUnsupported "callout" (/CL 좌표를 옮길 API 가 없다 — annotation_movable(info) 가 거른다)
   [[nodiscard]] virtual Result<std::string> move_annotation(int page_index, std::string_view id,
                                                             Point delta_pt,
                                                             std::string_view appearance = {}) = 0;

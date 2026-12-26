@@ -92,7 +92,8 @@ Result<std::string> build_freetext_appearance(const engine::FreeTextStyle& style
   body.reserve(256 + utf8.size() * 64);
   // 불투명도: 엔진이 SetColor(알파) 뒤 SetAP 를 부르면 PDFium 이 /Resources /ExtGState /GS 에 /CA·/ca
   // 를 넣어 준다(스파이크 E6). 본문이 그 이름을 써야 적용된다
-  if (style.opacity < 255) body += "/GS gs\n";
+  // 채움이 없으면 /CA 가 써지지 않아 /GS 도 불투명이다 — 본문도 쓰지 않는다 (normalized_freetext_style)
+  if (style.opacity < 255 && style.fill) body += "/GS gs\n";
   if (style.fill) {
     body += rgb_operands(*style.fill) + " rg\n";
     body += "0 0 " + pdf_number(w) + " " + pdf_number(h) + " re f\n";

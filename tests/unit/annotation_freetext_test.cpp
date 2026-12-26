@@ -145,6 +145,20 @@ TEST(FreeText, CreateRoundTripsInfoAndRenders) {
   ASSERT_TRUE(add_box(*doc, 0, rect2, half, ""));
   const Bitmap bmp2 = render(*doc);
   EXPECT_GT(count_pixels_near(bmp2, 255, 255, 127, 4), 3000);
+  // 채움 없는 상자의 불투명도는 255 로 정규화된다 (/CA 는 /C 와 함께만 — 리뷰 W1)
+  FreeTextStyle no_fill = box_style();
+  no_fill.fill.reset();
+  no_fill.opacity = 128;
+  const Rect rect3{100, 400, 100, 40};
+  auto plain_id = add_box(*doc, 0, rect3, no_fill, "Solid");
+  ASSERT_TRUE(plain_id);
+  {
+    const auto plain_list = *doc->annotations(0);
+    const AnnotationInfo* p = find_id(plain_list, *plain_id);
+    ASSERT_NE(p, nullptr);
+    EXPECT_EQ(p->freetext->opacity, 255);
+    EXPECT_EQ(p->opacity, 1.0f);
+  }
   // 글 없는 상자도 AP 가 있다 (저장 전 AP 생성 대상이 아니다)
   EXPECT_TRUE(doc->annotations(0)->back().has_appearance);
   // FreeText 에는 옛 setter 를 쓰지 않는다
@@ -367,16 +381,35 @@ TEST(FreeText, FixtureForeignBoxes) {
     EXPECT_TRUE(find_id(back, "ft-ap")->has_appearance);
     EXPECT_EQ(find_id(back, "ft-plain")->freetext->fill, Color({255, 255, 0, 255}));
   }
-  // 말풍선: 글·스타일 수정은 거절, 이동은 옛 경로(/Rect 만)
+  // 말풍선: 글·스타일 수정도, 이동도 거절 (/CL 좌표를 옮길 수 없다 — 리뷰 W2). 삭제는 된다
   auto cl = doc->freetext_info(0, "ft-callout");
   ASSERT_TRUE(cl);
   auto refused = doc->set_freetext(0, "ft-callout", update_for(*cl, std::string("x"), {}, {}));
   ASSERT_FALSE(refused);
   EXPECT_EQ(refused.error().code, ErrorCode::kUnsupported);
-  ASSERT_TRUE(doc->move_annotation(0, "ft-callout", {10, -10}));
+  auto move_refused = doc->move_annotation(0, "ft-callout", {10, -10},
+                                           body_for(cl->info, cl->rect, cl->text));
+  ASSERT_FALSE(move_refused);
+  EXPECT_EQ(move_refused.error().code, ErrorCode::kUnsupported);
+  EXPECT_FALSE(annotation_movable(*callout));
   {
     const auto now = *doc->annotations(0);
-    EXPECT_NEAR(find_id(now, "ft-callout")->rect.x, callout->rect.x + 10, 0.01);
+    EXPECT_NEAR(find_id(now, "ft-callout")->rect.x, callout->rect.x, 0.01);
+  }
+  // /BS 상자(ft-plain, W 2)의 두께를 바꾸면 같은 NM 으로 /BS 없이 다시 만든다 (리뷰 W3)
+  {
+    auto st = doc->freetext_info(0, "ft-plain");
+    ASSERT_TRUE(st);
+    FreeTextStyle thick = st->info;
+    thick.border_width = 4.0;
+    ASSERT_TRUE(doc->set_freetext(0, "ft-plain", update_for(*st, {}, thick, {})));
+    const auto now = *doc->annotations(0);
+    const AnnotationInfo* re = find_id(now, "ft-plain");
+    ASSERT_NE(re, nullptr);
+    EXPECT_EQ(now.back().id, "ft-plain");
+    EXPECT_FALSE(re->freetext->has_bs);
+    EXPECT_DOUBLE_EQ(re->freetext->border_width, 4.0);
+    EXPECT_EQ(re->freetext->fill, Color({255, 255, 0, 255}));  // 채움은 그대로
   }
   // AP 있는 Reader 식 상자를 우리 AP 로 옮긴다 — 그 뒤 채움·글자색이 유지된다
   auto ap_state = doc->freetext_info(0, "ft-ap");

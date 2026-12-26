@@ -46,12 +46,21 @@ struct FreeTextStyle {
   double font_size = 12.0;
   std::optional<Color> fill;         // /C 배경. 없으면 투명
   double border_width = 1.0;         // 0 = 테두리 없음
-  std::uint8_t opacity = 255;        // /CA. 채움이 없는 상자는 255 로만 쓴다 (/CA 는 /C 와 함께 써진다)
+  // /CA. 채움이 없는 상자는 255 — /CA 는 /C 와 함께만 써지므로(PDFium SetColor) 엔진·AP 빌더가
+  // 채움 없는 상자의 값을 255 로 정규화한다 (normalized_freetext_style)
+  std::uint8_t opacity = 255;
   TextAlign align = TextAlign::kLeft;
   bool typewriter = false;           // /IT /FreeTextTypewriter (읽기 전용 — 쓰기는 테두리 0·채움 없음)
   std::string font_name = "Helv";    // /DA 의 글꼴 자원 이름
   friend bool operator==(const FreeTextStyle&, const FreeTextStyle&) = default;
 };
+
+// 파일에 쓸 수 있는 꼴로: 채움이 없으면 불투명도 255 (/CA 를 /C 없이 쓸 수 없다 — 리뷰 W1)
+[[nodiscard]] inline FreeTextStyle normalized_freetext_style(FreeTextStyle style) noexcept {
+  if (!style.fill) style.opacity = 255;
+  if (style.fill) style.fill->a = style.opacity;
+  return style;
+}
 
 // 조회용: 스타일 + 다른 프로그램 상자의 성질
 struct FreeTextInfo : FreeTextStyle {
@@ -155,6 +164,12 @@ struct AnnotationInfo {
   // 텍스트 상자 (#390): kind == kFreeText 일 때만. color 는 글자색(알파 = opacity)
   std::optional<FreeTextInfo> freetext;
 };
+
+// 이 주석을 옮길 수 있나: 종류 + 말풍선(/CL) 텍스트 상자 제외 (#390 리뷰 W2 — /CL 좌표는 PDFium 공개
+// API 로 옮길 수 없어 선이 옛 자리에 남는다)
+[[nodiscard]] inline bool annotation_movable(const AnnotationInfo& info) noexcept {
+  return annotation_movable(info.kind) && !(info.freetext && info.freetext->has_callout);
+}
 
 [[nodiscard]] inline bool is_reply(const AnnotationInfo& info) noexcept {
   return !info.in_reply_to.empty();

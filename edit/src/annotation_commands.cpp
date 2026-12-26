@@ -504,8 +504,8 @@ MoveAnnotationCommand::MoveAnnotationCommand(int page, std::string id, Point del
 
 namespace {
 
-// 텍스트 상자(#390)는 /Rect 를 옮기면 AP 를 다시 만들어야 한다 — 말풍선 상자(글 수정 불가)는 엔진의
-// 옛 경로로 두므로 본문을 만들지 않는다. 텍스트 상자가 아니거나(조회 실패) 찾을 수 없으면 빈 본문 —
+// 텍스트 상자(#390)는 /Rect 를 옮기면 AP 를 다시 만들어야 한다 — 말풍선 상자는 엔진이 kUnsupported
+// 로 거절하므로 본문을 만들지 않는다. 텍스트 상자가 아니거나(조회 실패) 찾을 수 없으면 빈 본문 —
 // 그런 오류는 move_annotation 이 제대로 알린다
 Result<std::string> move_appearance(engine::EditableDocument& doc, int page,
                                     std::string_view id, const FontFace* face) {

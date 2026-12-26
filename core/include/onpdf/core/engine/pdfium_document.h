@@ -392,6 +392,8 @@ class PdfiumDocument final : public EditableDocument {
   // 텍스트 상자 만들기 (add_annotation 의 kFreeText 경로): 사전 + 우리 AP. 실패하면 만든 주석을
   // 지운다
   [[nodiscard]] Result<std::string> add_freetext(FPDF_PAGE page, const AnnotationSpec& spec);
+  // NM 을 막 붙인 외부 상자의 스타일을 표에 둔다 — 스캔 표는 NM 없는 (쪽, index) 로만 찾으므로 (리뷰 W4)
+  void remember_freetext_style(const std::string& nm, const FreeTextStyle& style);
   [[nodiscard]] Result<void> write_freetext(FPDF_PAGE page, FPDF_ANNOTATION annot,
                                             const Rect& rect_pt, const FreeTextStyle& style,
                                             std::string_view text, std::string_view body,

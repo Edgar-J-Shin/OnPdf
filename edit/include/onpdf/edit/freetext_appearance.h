@@ -5,7 +5,8 @@
 // 후처리가 필요 없다. 좌표는 **상자 로컬**(원점 = 화면 기준 상자 왼쪽 아래, y 위, pt): 엔진이
 // `q a b c d e f cm … Q` 로 쪽 사용자 좌표로 옮기므로(`PageSpace::user_matrix_at`) 회전 쪽에서도
 // 화면 기준으로 바로 선다. 본문 순서: [/GS gs](불투명도 < 255) → 채움 `re f` → 테두리 `re S` →
-// 클립 `re W n` → 글 `rg` + 글리프 경로 `f`
+// 클립 `re W n` → 글 `rg` + 글리프 경로 `f`. 불투명도는 채움이 있을 때만 뜻이 있다(/CA 는 /C 와 함께
+// 써진다 — engine::normalized_freetext_style)
 
 #include "onpdf/core/engine/annotation.h"
 #include "onpdf/core/engine/text_object.h"  // ParagraphAlign

@@ -157,6 +157,12 @@ TEST(FreeTextAppearance, OmitsFillBorderAndAlphaWhenNotSet) {
   ASSERT_TRUE(body);
   EXPECT_EQ(body->find("/GS gs"), std::string::npos);
   EXPECT_EQ(body->find(" re f\n"), std::string::npos);
+  // 채움 없는 상자는 불투명도가 있어도 /GS 를 쓰지 않는다 (/CA 가 써지지 않는다 — 리뷰 W1)
+  FreeTextStyle half = plain;
+  half.opacity = 128;
+  auto half_body = build_freetext_appearance(half, 100, 30, "abc", *face);
+  ASSERT_TRUE(half_body);
+  EXPECT_EQ(half_body->find("/GS gs"), std::string::npos);
   EXPECT_EQ(body->find(" re S\n"), std::string::npos);
   EXPECT_NE(body->find("2 2 96 26 re W n\n0 0 0 rg\n"), std::string::npos);
   // 빈 글 + 채움: 채움만
