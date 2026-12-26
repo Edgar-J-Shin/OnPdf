@@ -25,6 +25,8 @@ enum class AnnotationKind {
   kSquare,
   kCircle,
   kFreeText,  // 텍스트 상자·타자기 (#390)
+  kLine,      // 선·화살표 (#391)
+  kPolyLine,  // 폴리라인 (#391, 읽기·이동·삭제·꼭짓점 — 긋기 도구는 P1)
   kLink,
   kOther
 };
@@ -86,6 +88,100 @@ struct FreeTextUpdate {
   std::string appearance;
 };
 
+// ---- 선·화살표 (#391) ----
+// PDFium 은 /Line·/PolyLine 을 만들지도 그리지도 못하고(스파이크 tests/spike/line_spike.cpp) /L·/LE·
+// /Vertices·/BS /D 를 쓸 API 도 없다. 그래서 메모리 문서에는 /Square 운반체 + 우리 AP(경로 연산자,
+// edit 의 build_line_appearance)로 두고, 엔진 표(NM → 기하·스타일)가 진실이며, 비증분 저장의 qpdf
+// 재작성이 /Subtype /Line·/L·/LE·/BS·/IC 를 쓴다(답글 /IRT 와 같은 모델 — 증분 저장은 거절).
+// 선 끝 모양 (PDF 1.7 표 176). 파일에는 영어 이름 그대로 (line_ending_name)
+enum class LineEnding {
+  kNone,
+  kSquare,
+  kCircle,
+  kDiamond,
+  kOpenArrow,
+  kClosedArrow,
+  kButt,
+  kROpenArrow,
+  kRClosedArrow,
+  kSlash
+};
+
+inline constexpr LineEnding kAllLineEndings[] = {
+    LineEnding::kNone,        LineEnding::kSquare, LineEnding::kCircle,     LineEnding::kDiamond,
+    LineEnding::kOpenArrow,   LineEnding::kClosedArrow, LineEnding::kButt, LineEnding::kROpenArrow,
+    LineEnding::kRClosedArrow, LineEnding::kSlash};
+
+[[nodiscard]] constexpr std::string_view line_ending_name(LineEnding e) noexcept {
+  switch (e) {
+    case LineEnding::kSquare:
+      return "Square";
+    case LineEnding::kCircle:
+      return "Circle";
+    case LineEnding::kDiamond:
+      return "Diamond";
+    case LineEnding::kOpenArrow:
+      return "OpenArrow";
+    case LineEnding::kClosedArrow:
+      return "ClosedArrow";
+    case LineEnding::kButt:
+      return "Butt";
+    case LineEnding::kROpenArrow:
+      return "ROpenArrow";
+    case LineEnding::kRClosedArrow:
+      return "RClosedArrow";
+    case LineEnding::kSlash:
+      return "Slash";
+    case LineEnding::kNone:
+      break;
+  }
+  return "None";
+}
+
+[[nodiscard]] constexpr std::optional<LineEnding> line_ending_from_name(
+    std::string_view name) noexcept {
+  for (LineEnding e : kAllLineEndings) {
+    if (line_ending_name(e) == name) return e;
+  }
+  return std::nullopt;
+}
+
+// 선의 스타일 — 색·굵기·불투명도는 AnnotationSpec/AnnotationInfo 의 color(a = /CA)·border_width
+struct LineStyle {
+  LineEnding start = LineEnding::kNone;
+  LineEnding end = LineEnding::kNone;
+  std::vector<double> dash;       // /BS /D (pt). 비어 있으면 실선
+  std::optional<Color> interior;  // /IC — 닫힌 머리·원·사각의 채움. 없으면 선 색으로 채운다
+  friend bool operator==(const LineStyle&, const LineStyle&) = default;
+};
+
+// 조회용: 스타일 + 기하 + 다른 프로그램 선의 성질
+struct LineInfo : LineStyle {
+  std::vector<Point> points;  // 쪽 포인트. 선은 2개, 폴리라인은 2개 이상
+  bool polyline = false;
+  // /LL ≠ 0 또는 /Cap true — 지시선·캡션은 우리 빌더가 그리지 않으므로 수정·이동을 막는다 (삭제만)
+  bool has_leader = false;
+  bool has_bs = false;  // /BS 가 있다 (폭은 /BS /W — 저장 재작성이 우리 값으로 다시 쓴다)
+};
+
+// Command 가 이전 값으로 보관하는 현재 상태
+struct LineState {
+  LineInfo info;
+  Color color;  // a = 불투명도
+  double border_width = 1.0;
+};
+
+// set_line 의 변경 (#391). 있는 것만 바꾼다. rect(점 경계 + 머리 여백, 쪽 포인트)와 appearance(그
+// 상자의 로컬 좌표 AP 본문 — FreeTextUpdate 와 같은 규약)는 언제나 필요하다: 엔진은 선을 그리지 못한다
+struct LineUpdate {
+  std::optional<std::vector<Point>> points;  // 쪽 포인트
+  std::optional<LineStyle> style;
+  std::optional<Color> color;  // a = /CA
+  std::optional<double> border_width;
+  Rect rect;
+  std::string appearance;
+};
+
 // /F 플래그 (PDF 1.7 §12.5.3)
 constexpr int kAnnotFlagHidden = 1 << 1;
 constexpr int kAnnotFlagPrint = 1 << 2;
@@ -132,7 +228,20 @@ inline constexpr std::string_view kStateModelReview = "Review";
 [[nodiscard]] constexpr bool annotation_movable(AnnotationKind kind) noexcept {
   return kind == AnnotationKind::kInk || kind == AnnotationKind::kSquare ||
          kind == AnnotationKind::kCircle || kind == AnnotationKind::kText ||
-         kind == AnnotationKind::kFreeText;
+         kind == AnnotationKind::kFreeText || kind == AnnotationKind::kLine ||
+         kind == AnnotationKind::kPolyLine;
+}
+
+// AP 를 우리가 그리는 종류 (#390 FreeText, #391 Line·PolyLine). 엔진에서 AP 를 지우는 모든 경로
+// (저장 전 AP 확인·스냅샷·색·두께·이동)는 이 종류를 건너뛴다 — 지우면 PDFium 이 못 그리거나(FreeText
+// 한글·Line) 운반체(/Square)의 사각형을 그린다. 새로 AP 를 지우는 경로를 만들면 반드시 이 함수를 본다
+[[nodiscard]] constexpr bool is_custom_appearance_kind(AnnotationKind kind) noexcept {
+  return kind == AnnotationKind::kFreeText || kind == AnnotationKind::kLine ||
+         kind == AnnotationKind::kPolyLine;
+}
+
+[[nodiscard]] constexpr bool is_line_kind(AnnotationKind kind) noexcept {
+  return kind == AnnotationKind::kLine || kind == AnnotationKind::kPolyLine;
 }
 
 // 조회용 스냅샷 한 항목 (뷰 hit-test·상태 표시). 워커에서 만들고 메인에서 읽는다
@@ -163,12 +272,17 @@ struct AnnotationInfo {
   std::string creation_date;  // /CreationDate
   // 텍스트 상자 (#390): kind == kFreeText 일 때만. color 는 글자색(알파 = opacity)
   std::optional<FreeTextInfo> freetext;
+  // 선·폴리라인 (#391): kind 가 kLine·kPolyLine 일 때만. color 는 선 색(알파 = opacity), border_width
+  // 는 굵기(/BS /W 또는 /Border), rect 는 점 경계 + 머리 여백
+  std::optional<LineInfo> line;
 };
 
 // 이 주석을 옮길 수 있나: 종류 + 말풍선(/CL) 텍스트 상자 제외 (#390 리뷰 W2 — /CL 좌표는 PDFium 공개
-// API 로 옮길 수 없어 선이 옛 자리에 남는다)
+// API 로 옮길 수 없어 선이 옛 자리에 남는다) + 지시선·캡션(/LL·/Cap) 선 제외 (#391 — 우리 빌더가
+// 그리지 않는다)
 [[nodiscard]] inline bool annotation_movable(const AnnotationInfo& info) noexcept {
-  return annotation_movable(info.kind) && !(info.freetext && info.freetext->has_callout);
+  return annotation_movable(info.kind) && !(info.freetext && info.freetext->has_callout) &&
+         !(info.line && info.line->has_leader);
 }
 
 [[nodiscard]] inline bool is_reply(const AnnotationInfo& info) noexcept {
@@ -179,7 +293,8 @@ struct AnnotationInfo {
 // 쓴다)
 [[nodiscard]] constexpr bool has_border_width(AnnotationKind kind) noexcept {
   return kind == AnnotationKind::kInk || kind == AnnotationKind::kSquare ||
-         kind == AnnotationKind::kCircle || kind == AnnotationKind::kFreeText;
+         kind == AnnotationKind::kCircle || kind == AnnotationKind::kFreeText ||
+         is_line_kind(kind);
 }
 
 // 생성 명세 (Command 가 값으로 보관). 좌표는 쪽 포인트
@@ -204,6 +319,11 @@ struct AnnotationSpec {
   // 무시(글자색은 freetext->text_color). appearance 는 상자 로컬 좌표의 AP 본문 (FreeTextUpdate 참고)
   std::optional<FreeTextStyle> freetext;
   std::string appearance;
+  // 선·폴리라인 (#391): kind 가 kLine(점 2개)·kPolyLine(2개 이상)이면 line_points·line_style·rect(점
+  // 경계 + 머리 여백 — edit::line_rect)·appearance(그 상자 로컬 좌표의 본문) 필수. color = 선 색(a =
+  // /CA), border_width = 굵기(0 이면 1). interior 는 쓰지 않는다(line_style->interior 가 /IC)
+  std::vector<Point> line_points;
+  std::optional<LineStyle> line_style;
 };
 
 // 답글·상태 주석의 /F: Acrobat 메모와 같다 (빈 AP 라 보이지 않지만 플래그는 규격대로)
@@ -237,6 +357,9 @@ struct AnnotationSnapshot {
   // 없고, PDFium 은 FreeText 의 한글을 다시 그리지 못한다. appearance 는 GetAP 원문(엔진의 cm 포함)
   std::optional<FreeTextStyle> freetext;
   std::string appearance;
+  // 선·폴리라인 (#391)도 AP 본문을 보관한다(우리가 만든 것만 — 다른 프로그램 선은 Command 가 빌더로
+  // 채운다). line->points 는 여기서는 **사용자 좌표**
+  std::optional<LineInfo> line;
 };
 
 }  // namespace onpdf::engine

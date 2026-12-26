@@ -74,6 +74,22 @@ struct JobReport {
   bool security_applied = false;      // rewrite 가 RewriteOptions::security 를 적용했다 (#181)
   int outline_items = -1;             // rewrite 가 다시 쓴 목차 항목 수 (#256), -1 = 하지 않음
   int reply_links = -1;               // rewrite 가 /IRT 를 쓴 답글 수 (#389), -1 = 하지 않음
+  int line_annots = -1;               // rewrite 가 /Line·/PolyLine 키를 쓴 주석 수 (#391), -1 = 하지 않음
+};
+
+// 선 주석 저장 계획 한 항목 (#391): 쪽 page 의 /NM nm 주석(메모리에서는 /Square 운반체)을
+// /Subtype /Line(또는 /PolyLine) 으로 바꾸고 /L(또는 /Vertices)·/LE·/BS << /W /S /D >>·/IC 를 쓴다.
+// /Border 는 지운다. 좌표는 사용자 좌표(x0 y0 x1 y1 …), 끝 모양은 PDF 이름("None"·"OpenArrow"…)
+struct LinePlanEntry {
+  int page = 0;
+  std::string nm;
+  bool polyline = false;
+  std::vector<double> points;
+  std::string le_start = "None", le_end = "None";
+  double width = 1.0;
+  std::vector<double> dash;       // 비면 /S /S
+  std::optional<Color> interior;  // 없으면 /IC 를 지운다
+  friend bool operator==(const LinePlanEntry&, const LinePlanEntry&) = default;
 };
 
 // 답글 연결 (#389): 쪽 page 의 /NM reply_nm 주석에 /IRT = 같은 쪽의 /NM parent_nm 주석, /RT /R 을
@@ -108,6 +124,9 @@ struct RewriteOptions {
   // /RT /R 을 쓴다. 직접 사전인 주석은 먼저 간접 객체로 바꾼다. 둘 중 하나라도 없으면 실패(안전
   // 쪽). 빈 목록은 "쓸 것 없음" — 객체 모델 경로만 탄다
   std::optional<std::vector<ReplyLink>> replies;
+  // 선 주석 (#391): 답글과 같은 규칙 — 쪽에서 /NM 으로 찾아(직접 사전은 간접화) 키를 쓴다. 없는 NM
+  // 은 실패(안전 쪽). 빈 목록은 "쓸 것 없음"
+  std::optional<std::vector<LinePlanEntry>> lines;
   // 복구 저장 (#281): 다른 옵션이 모두 비어도 객체 모델 경로로 간다 — 비ASCII 암호의 PDFDoc
   // 재시도(#264)와 경고 수집이 그 경로에만 있다. security 가 없으면 입력의 암호화를 유지한다
   bool repair = false;
@@ -159,6 +178,22 @@ struct FreeTextScan {
   bool rich_text = false;     // /RC 있음
 };
 
+// Line·PolyLine 주석 사전 가운데 PDFium 공개 API 로 못 읽는 값 (#391): /C(AP 가 있으면 GetColor 실패)
+// ·/CA·/IC·/LE·/BS /W·/BS /D·/LL·/Cap. 점은 FPDFAnnot_GetLine/GetVertices 로 읽으므로 담지 않는다
+struct LineScan {
+  int page = 0;
+  int index = 0;
+  std::string nm;
+  bool polyline = false;
+  std::string le_start = "None", le_end = "None";  // /LE 이름. 없으면 "None"
+  double bs_width = -1.0;                          // /BS /W (없으면 -1)
+  std::vector<double> dash;                        // /BS /D
+  Color color{0, 0, 0, 255};                       // /C (없으면 검정), 알파 = /CA (없으면 255)
+  std::optional<Color> interior;                   // /IC
+  bool has_bs = false;
+  bool has_leader = false;  // /LL ≠ 0 ∨ /Cap true
+};
+
 // 열 때 한 번의 qpdf 파싱으로 여러 검사 (#121·#165·#185·#256·#281·#415). 파싱이 비용의 거의
 // 전부라(코퍼스 최대 1.1초, 디버그) 따로 열지 않는다. 검사는 서로 격리된다 — 한쪽이 구조 오류로
 // 실패해도 다른 쪽은 남는다 (AcroForm 이 깨진 파일이 렌더 위험 거절(#121)을 빼면 안 된다). 실패한
@@ -181,6 +216,8 @@ struct DocumentScan {
   std::optional<MissingAppearances> missing_appearances;
   // FreeText 사전 값 (#390, 같은 순회). 쪽 트리를 못 읽으면 nullopt
   std::optional<std::vector<FreeTextScan>> freetexts;
+  // Line·PolyLine 사전 값 (#391, 같은 순회)
+  std::optional<std::vector<LineScan>> lines;
 };
 
 using ProgressFn = std::function<void(int percent)>;  // 작업 스레드에서 호출된다
