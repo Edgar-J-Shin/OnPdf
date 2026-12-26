@@ -210,6 +210,17 @@ DMG 판과 같은 기능 스모크(C 절)를 하되, 샌드박스 때문에 다�
 | 신기능 탐지 | 통과 | 배포 바이너리에 0.22.0 고유 식별자 전부 있음: 답글 `reply_composer`·`reply_send`·`review_state_menu`·"Reply…"·"Review State", 복구 `recovery_question`, 쪽 이미지 내보내기 `page_image_dialog`·`page_images`·"Export Pages as Images" |
 | C · E 항목 | 보류 | 화면 조작 QA 는 이번에 하지 않았다. 답글 E-14 는 바로 아래 develop 기록(구조·미리보기 통과, Reader 는 2026-12-26 에 통과 — #418)으로 갈음 — 같은 코드가 이 배포본에 들어 있다 |
 
+#### develop(0.22.0+) — 2026-12-26, macOS 26.7.3 Apple Silicon — E-14 Reader 답글 아이콘 숨김 (#417, 기록 #421)
+
+앱은 **develop 0dc559a(#417 머지 직후)의 dev-app 빌드**. 입력은 #418 때 Reader 가 저장한 `e14-reader.pdf`(Reader 답글 "댓글 추가" + 24×24 보라 아이콘 AP) 와 그 사본 `e14-app.pdf`(조작·저장용). QA 폴더는 `/Users/Shared/OnPdf-QA-E14/`.
+
+| ID | macOS Apple Silicon | 비고 |
+|---|---|---|
+| E-14 화면·썸네일·인쇄 미리보기 | 통과 | `e14-reader.pdf`·`e14-app.pdf` 모두 쪽 위에 하이라이트 + 메모 아이콘 하나뿐, Reader 답글의 보라 말풍선 없음(사용자 확인 — 패널 썸네일·⌘P 미리보기도 같음). `onpdf_app --screenshot` 캡처로 `e14-reader.pdf`·`e14-roundtrip.pdf`·`e14-app.pdf` 의 보라(0.6 0.28 0.89) 픽셀 0 (#417 전에는 393) |
+| E-14 쪽 이미지 내보내기 | 통과 | 파일 > 쪽을 이미지로 내보내기 → `e14-app-p1.png`(1275×1650, 150dpi): 보라 픽셀 0, 하이라이트 픽셀 24,858 — 내보내기도 같은 렌더 경로(DocumentHandle)라 숨겨진다 |
+| E-14 카드 조작 | 통과 | 주석 탭 오른쪽 카드에서 메모 스레드를 고르고 작성칸에 "댓글 추" 입력 → ⌘+Enter → ⌘S. 저장본 `e14-app.pdf`(비증분 재작성, `qpdf --check`·`onpdf_cli check` 경고 0): 새 답글 `/IRT` = 메모 · `/RT /R` · `/F 28` · `/T` = 설정 작성자 · `/CreationDate` · 부모 /Rect · 공백 AP, Reader 답글 `9afeebff…`(→ `hl`, `/RT` 없음)과 기존 답글·상태(Accepted·Marked·Completed) 모두 보존(`onpdf_cg_tool annots`). 첫 ⌘S 는 파일에 반영되지 않아(원인 미상 — 수정 표시 상태를 묻기 전이라 창을 잘못 골랐을 가능성) 다시 저장해 확인했다 |
+| E-14 Reader 다시 열기 | 통과 | Adobe Reader 로 `e14-app.pdf`: 하이라이트 스레드에 Reader 자신의 "댓글 추가", 메모 스레드(아이콘)에 OnPdf 가 단 "댓글 추" 가 각각 달려 보임(사용자 확인). 검토 상태 "거절" 변경과 상태 줄 문구 확인은 이번에도 건너뛰었다(이전 기록과 같이 구조만 확인 — `/State`·`/StateModel` 은 Acrobat 값 그대로) |
+
 #### develop(0.21.0+) — 2026-12-25, macOS 26.7.3 Apple Silicon — E-14 주석 답글·검토 상태 (#389, 기록 #400)
 
 앱은 배포물이 아니라 **develop 59f5db2(#397 머지 직후)의 dev-app 빌드**. 저장본 `e14.pdf` 는 앱 카드 대신 **같은 Command·저장 경로**로 만들었다 — `ONPDF_COMPAT_KEEP=<폴더> onpdf_compat_tests --gtest_filter='*AnnotationReplies*'`(`AddReplyCommand`(하이라이트 스레드, 한글 "세 번째 답글 — OnPdf")·`SetReviewStateCommand`(메모 → Completed, 작성자 "검토자") → `save_document_safely`). 카드·작성칸·상태 콤보 흐름은 앱 테스트 `tests/app/annotation_reply_test.cpp` 7개가 다룬다. QA 폴더는 `/Users/Shared/`(Claude Code 셸에서 `open` 으로 띄운 앱은 바탕 화면·다운로드 파일의 `open()` 이 권한 창 없이 영영 막힌다 — 앱 문제 아님, 열기 작업이 멈춤 감시 대상이 아니라 조용히 멈추는 것은 개선 후보).
@@ -220,7 +231,7 @@ DMG 판과 같은 기능 스모크(C 절)를 하되, 샌드박스 때문에 다�
 | E-14 미리보기 | 통과 | 쪽 위에 하이라이트 + 메모 아이콘 하나 — 답글·상태 아이콘 없음(창 캡처). PDFKit 렌더·추출 비교는 compat `AnnotationReplies/coregraphics` 통과(Poppler 는 미설치 SKIP) |
 | E-14 Chrome | 생략 | 엔진이 OnPdf 와 같은 PDFium — compat 의 저장본 렌더 비교(`expect_same_rendering`)로 대신 |
 | E-14 Reader | 통과(2026-12-26, #418) | 2026-12-25 에는 Acrobat Reader 26.003.22210 이 이 머신에서 문서를 열지 못해(Reader 자체 문제) 보류했고, 다음 날 Reader 가 다시 열려 이어서 봤다. **Reader 에서**: `e14.pdf` 의 댓글 패널에 하이라이트 스레드와 메모 스레드가 따로 묶여 보임(사용자 확인). 하이라이트 스레드에 답글 "댓글 추가" 를 게시 → ⌘S 저장(`e14-reader.pdf`, 증분 저장, `onpdf_cli check` 경고 0; 게시 전에 저장하면 답글이 파일에 들어가지 않는다 — 첫 시도에서 확인). Reader 는 Text 주석마다 Popup 을 더하고 선형화 힌트를 다시 썼을 뿐 OnPdf 가 쓴 `/IRT`·`/State`·`/StateModel`·한글 `/T`·`/Contents` 를 그대로 보존했다. **OnPdf 로 다시 열기**(엔진 `annotations`, 임시 gtest): Reader 답글이 `hl` 의 답글(`/RT` 없음 → Reply)로 읽히고 수정 대상이 아니며, 그 답글에 답글 하나 + 메모를 "거절"로 바꿔 저장한 `e14-roundtrip.pdf` 가 다시 열려 모든 연결 유지(CoreGraphics 파서 대조, qpdf 경고 0). **Reader 로 `e14-roundtrip.pdf` 다시 열기**: 본인 답글 아래에 "Reader 답글에 OnPdf 가 답함" 이 보임(사용자 확인). 상태 줄("완료"·"거절")의 Reader 표시 문구와 카드 UI 조작은 이번에 따로 보지 않았다(구조는 위와 같이 확인). 앱 쪽 표시는 `onpdf_app --screenshot` 으로 `e14-reader.pdf` 를 열어 하이라이트 + 메모 아이콘만 그려지는 것을 확인 — 단 Reader 답글을 단 뒤에는 아래 발견 |
-| 발견(Reader 답글 아이콘) | #417 | Reader 가 만든 답글은 24×24 댓글 아이콘 AP(`/C` 보라, Rect 는 부모 왼쪽 위)를 갖고 Print 플래그라 PDFium(OnPdf·Chrome·Edge)·CoreGraphics 가 하이라이트 왼쪽에 보라 아이콘을 그린다. Acrobat 자신은 `/IRT` 주석을 쪽에 그리지 않는다. OnPdf 가 만든 답글은 공백 AP 라 해당 없고, OnPdf 저장은 다른 프로그램 주석의 AP 를 건드리지 않아 `e14-roundtrip.pdf` 에도 그대로 남는다(`onpdf_cli render` 두 파일 모두 같은 자리에 보라 픽셀 393개). #417 로 앱 렌더가 답글을 숨기게 했다(화면·인쇄 모두, 저장본 `/F` 불변 — 단위 테스트 `reply_hiding_test`, 실기기 확인은 다음 E-14) |
+| 발견(Reader 답글 아이콘) | #417 | Reader 가 만든 답글은 24×24 댓글 아이콘 AP(`/C` 보라, Rect 는 부모 왼쪽 위)를 갖고 Print 플래그라 PDFium(OnPdf·Chrome·Edge)·CoreGraphics 가 하이라이트 왼쪽에 보라 아이콘을 그린다. Acrobat 자신은 `/IRT` 주석을 쪽에 그리지 않는다. OnPdf 가 만든 답글은 공백 AP 라 해당 없고, OnPdf 저장은 다른 프로그램 주석의 AP 를 건드리지 않아 `e14-roundtrip.pdf` 에도 그대로 남는다(`onpdf_cli render` 두 파일 모두 같은 자리에 보라 픽셀 393개). #417 로 앱 렌더가 답글을 숨기게 했다(화면·인쇄 모두, 저장본 `/F` 불변 — 단위 테스트 `reply_hiding_test`), 실기기 확인은 위 2026-12-26 기록(#421) |
 | 발견(미리보기) | 참고 | 미리보기에서 열린 `e14.pdf` 에 조작이 들어가 자동 저장되자(`e14-preview-autosave.pdf`) 마지막 답글(Completed 상태 주석)의 `/NM`·`/IRT` 가 빠지고 `0 0 R` 참조가 생겼다(qpdf 경고 2, 오류 0). Apple 쪽 동작 — 미리보기가 저장한 문서는 그 답글이 스레드에서 떨어져 최상위로 보일 수 있다. 체크리스트의 "미리보기는 아이콘 없음과 내용만 본다" 와 같은 결 |
 
 #### develop(0.19.0+) — 2026-12-15, macOS 13.7.8 Intel (x86_64) 실기기 4차 (#321)
