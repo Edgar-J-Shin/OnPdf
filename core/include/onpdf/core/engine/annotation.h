@@ -357,9 +357,12 @@ struct AnnotationSnapshot {
   // 없고, PDFium 은 FreeText 의 한글을 다시 그리지 못한다. appearance 는 GetAP 원문(엔진의 cm 포함)
   std::optional<FreeTextStyle> freetext;
   std::string appearance;
-  // 선·폴리라인 (#391)도 AP 본문을 보관한다(우리가 만든 것만 — 다른 프로그램 선은 Command 가 빌더로
-  // 채운다). line->points 는 여기서는 **사용자 좌표**
+  // 선·폴리라인 (#391): 엔진은 appearance 를 비워 두고 **Command 가 빌더의 상자 로컬 본문**과 그
+  // 본문의 기준 상자 line_rect(쪽 포인트)를 채운다 — 우리 선이든 다른 프로그램 선이든 복원은 운반체
+  // + 우리 AP 다(다른 프로그램 /Rect 는 본문과 맞지 않을 수 있어 rect 대신 line_rect 를 쓴다).
+  // line->points 는 여기서는 **사용자 좌표**
   std::optional<LineInfo> line;
+  Rect line_rect;
 };
 
 }  // namespace onpdf::engine

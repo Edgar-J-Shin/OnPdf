@@ -1894,7 +1894,10 @@ Result<void> PdfiumDocument::restore_one(FPDF_PAGE page, const AnnotationSnapsho
     if (snap.appearance.empty()) return fail("line snapshot needs an appearance");
     if (!snap.line) return fail("line snapshot needs geometry");
     const detail::PageSpace space = detail::PageSpace::of(page);
-    const Rect rect_pt = space.to_rect(snap.rect[0], snap.rect[2], snap.rect[1], snap.rect[3]);
+    // 본문의 기준 상자(Command 가 빌더로 계산) — 없으면 원래 /Rect
+    const Rect rect_pt = !snap.line_rect.empty()
+                             ? snap.line_rect
+                             : space.to_rect(snap.rect[0], snap.rect[2], snap.rect[1], snap.rect[3]);
     std::vector<Point> points_pt;
     points_pt.reserve(snap.line->points.size());
     for (const Point& u : snap.line->points) points_pt.push_back(space.to_pt(u.x, u.y));

@@ -53,6 +53,8 @@ onpdf_add_test(onpdf_unit_tests
   unit/annotation_reply_test.cpp
   unit/annotation_freetext_test.cpp
   unit/freetext_appearance_test.cpp
+  unit/annotation_line_test.cpp
+  unit/line_appearance_test.cpp
   unit/reply_hiding_test.cpp
   unit/font_face_test.cpp
   unit/font_catalog_test.cpp

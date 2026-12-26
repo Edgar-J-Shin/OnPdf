@@ -2,6 +2,7 @@
 #include "onpdf/edit/annotation_commands.h"
 
 #include "onpdf/core/engine/pdfium_document.h"
+#include "onpdf/edit/line_appearance.h"
 
 #include "../fake_document.h"
 #include "../test_support.h"
@@ -821,6 +822,266 @@ TEST(FreeTextCommands, ExecuteUndoRedoOnPdfium) {
       << "/C 는 그대로";
   ASSERT_TRUE(plain.undo(*other));
   EXPECT_EQ(other->freetext_info(0, "ft-plain")->text, "Plain text box");
+}
+
+// ---------------------------------------------------------------- 선·화살표 (#391)
+
+engine::LineStyle arrow() {
+  engine::LineStyle s;
+  s.end = engine::LineEnding::kOpenArrow;
+  return s;
+}
+
+AnnotationSpec line(std::vector<Point> points, engine::LineStyle style = arrow(),
+                    engine::Color color = {255, 0, 0, 255}, double width = 2.0) {
+  AnnotationSpec s;
+  s.kind = points.size() > 2 ? AnnotationKind::kPolyLine : AnnotationKind::kLine;
+  s.line_points = std::move(points);
+  s.line_style = style;
+  s.color = color;
+  s.border_width = width;
+  s.flags = engine::kAnnotFlagPrint;
+  return s;
+}
+
+TEST(LineCommands, ExecuteUndoRedoOnFake) {
+  FakeDocument doc({{612, 792}});
+  AddAnnotationsCommand add({{0, line({{100, 100}, {300, 150}})}});
+  EXPECT_EQ(add.id(), "add_line");
+  ASSERT_TRUE(add.execute(doc));
+  const std::string id = add.items()[0].second.id;
+  const auto* a = doc.annotation(0, id);
+  ASSERT_NE(a, nullptr);
+  const std::string appearance = a->snap.appearance;
+  EXPECT_FALSE(appearance.empty()) << "Command 가 상자·본문을 채운다";
+  EXPECT_EQ(a->rect.w, line_rect(std::vector<Point>{{100, 100}, {300, 150}}, 2.0, arrow()).w);
+  ASSERT_TRUE(a->snap.line);
+  EXPECT_EQ(a->snap.line->end, engine::LineEnding::kOpenArrow);
+  ASSERT_TRUE(add.undo(doc));
+  EXPECT_EQ(doc.annotation_count(0), 0);
+  ASSERT_TRUE(add.execute(doc));
+  EXPECT_EQ(doc.annotation(0, id)->snap.appearance, appearance) << "다시 실행은 같은 본문";
+  AddAnnotationsCommand one_point({{0, line({{1, 1}})}});
+  EXPECT_FALSE(one_point.execute(doc));
+  AddAnnotationsCommand poly({{0, line({{10, 10}, {20, 30}, {30, 10}})}});
+  EXPECT_EQ(poly.id(), "add_polyline");
+  ASSERT_TRUE(poly.execute(doc));
+
+  // 끝점: id set_line_endpoints, 연타 병합, 취소는 처음 점으로
+  engine::LineUpdate p1;
+  p1.points = std::vector<Point>{{100, 100}, {320, 170}};
+  SetLineCommand endpoints(0, id, p1);
+  EXPECT_EQ(endpoints.id(), "set_line_endpoints");
+  ASSERT_TRUE(endpoints.execute(doc));
+  EXPECT_EQ(endpoints.annotation_id(), id);
+  EXPECT_DOUBLE_EQ(doc.annotation(0, id)->snap.line->points[1].x, 320);
+  EXPECT_NE(doc.annotation(0, id)->snap.appearance, appearance);
+  engine::LineUpdate p2;
+  p2.points = std::vector<Point>{{100, 100}, {340, 190}};
+  SetLineCommand next(0, id, p2);
+  ASSERT_TRUE(next.execute(doc));
+  EXPECT_TRUE(endpoints.merge_with(next));
+  ASSERT_TRUE(endpoints.undo(doc));
+  EXPECT_DOUBLE_EQ(doc.annotation(0, id)->snap.line->points[1].x, 300);
+  EXPECT_EQ(doc.annotation(0, id)->snap.appearance, appearance) << "빌더가 결정적";
+  ASSERT_TRUE(endpoints.execute(doc));
+  EXPECT_DOUBLE_EQ(doc.annotation(0, id)->snap.line->points[1].x, 340);
+  engine::LineUpdate wrong_count;
+  wrong_count.points = std::vector<Point>{{1, 1}, {2, 2}, {3, 3}};
+  EXPECT_FALSE(SetLineCommand(0, id, wrong_count).execute(doc)) << "점 수가 다르다";
+
+  // 스타일·색·굵기: id set_line_style, 끝점 Command 와 섞이지 않는다
+  engine::LineUpdate restyle;
+  restyle.style = arrow();
+  restyle.style->start = engine::LineEnding::kCircle;
+  restyle.style->dash = {4, 2};
+  restyle.color = engine::Color{0, 0, 255, 128};
+  restyle.border_width = 4.0;
+  SetLineCommand style(0, id, restyle);
+  EXPECT_EQ(style.id(), "set_line_style");
+  ASSERT_TRUE(style.execute(doc));
+  EXPECT_FALSE(endpoints.merge_with(style));
+  EXPECT_FALSE(style.merge_with(endpoints));
+  {
+    const auto* b = doc.annotation(0, id);
+    EXPECT_EQ(b->snap.line->start, engine::LineEnding::kCircle);
+    EXPECT_EQ(b->snap.color, (engine::Color{0, 0, 255, 128}));
+    EXPECT_FLOAT_EQ(b->snap.border_width, 4.0f);
+  }
+  ASSERT_TRUE(style.undo(doc));
+  {
+    const auto* b = doc.annotation(0, id);
+    EXPECT_EQ(b->snap.line->start, engine::LineEnding::kNone);
+    EXPECT_EQ(b->snap.color, (engine::Color{255, 0, 0, 255}));
+    EXPECT_FLOAT_EQ(b->snap.border_width, 2.0f);
+    EXPECT_DOUBLE_EQ(b->snap.line->points[1].x, 340) << "끝점은 그대로";
+  }
+  ASSERT_TRUE(style.execute(doc));
+  engine::LineUpdate nothing;
+  EXPECT_FALSE(SetLineCommand(0, id, nothing).execute(doc));
+  engine::LineUpdate zero;
+  zero.border_width = 0.0;
+  EXPECT_FALSE(SetLineCommand(0, id, zero).execute(doc));
+
+  // 서식 붙여넣기는 선이면 SetLineCommand 하나로
+  SetAnnotationStyleCommand paste(0, id, engine::Color{0, 128, 0, 255}, std::nullopt, 1.0);
+  ASSERT_TRUE(paste.execute(doc));
+  EXPECT_EQ(doc.annotation(0, id)->snap.color, (engine::Color{0, 128, 0, 255}));
+  EXPECT_FLOAT_EQ(doc.annotation(0, id)->snap.border_width, 1.0f);
+  ASSERT_TRUE(paste.undo(doc));
+  EXPECT_EQ(doc.annotation(0, id)->snap.color, (engine::Color{0, 0, 255, 128}));
+  EXPECT_FLOAT_EQ(doc.annotation(0, id)->snap.border_width, 4.0f);
+  // 옛 색·굵기 Command 는 선에 실패한다 (앱은 쓰지 않는다)
+  EXPECT_FALSE(SetAnnotationColorCommand(0, id, {1, 2, 3, 255}).execute(doc));
+  EXPECT_FALSE(SetAnnotationBorderWidthCommand(0, id, 3.0).execute(doc));
+
+  // 이동: 점 전체 Δ (set_line 경로), 취소는 반대, 키보드 연타 병합
+  MoveAnnotationCommand move(0, id, {10, -20}, true);
+  ASSERT_TRUE(move.execute(doc));
+  EXPECT_DOUBLE_EQ(doc.annotation(0, id)->snap.line->points[0].x, 110);
+  EXPECT_DOUBLE_EQ(doc.annotation(0, id)->snap.line->points[1].y, 170);
+  MoveAnnotationCommand more(0, id, {5, 0}, true);
+  ASSERT_TRUE(more.execute(doc));
+  EXPECT_TRUE(move.merge_with(more));
+  ASSERT_TRUE(move.undo(doc));
+  EXPECT_DOUBLE_EQ(doc.annotation(0, id)->snap.line->points[0].x, 100);
+  EXPECT_DOUBLE_EQ(doc.annotation(0, id)->snap.line->points[1].y, 190);
+  ASSERT_TRUE(move.execute(doc));
+  EXPECT_DOUBLE_EQ(doc.annotation(0, id)->snap.line->points[0].x, 115);
+
+  // 삭제: 스냅샷에 본문·상자를 채워 복원
+  RemoveAnnotationCommand remove(0, id);
+  ASSERT_TRUE(remove.execute(doc));
+  EXPECT_EQ(doc.annotation(0, id), nullptr);
+  ASSERT_TRUE(remove.undo(doc));
+  {
+    const auto* b = doc.annotation(0, id);
+    ASSERT_NE(b, nullptr);
+    EXPECT_FALSE(b->snap.appearance.empty());
+    EXPECT_TRUE(b->has_ap);
+    EXPECT_DOUBLE_EQ(b->snap.line->points[0].x, 115);
+    EXPECT_EQ(b->snap.line->start, engine::LineEnding::kCircle);
+  }
+  ASSERT_TRUE(remove.execute(doc));
+  ASSERT_TRUE(remove.undo(doc));
+}
+
+TEST(LineCommands, ForeignLinesOnFake) {
+  FakeDocument doc({{612, 792}});
+  engine::LineStyle closed;
+  closed.end = engine::LineEnding::kClosedArrow;
+  const std::string plain = doc.add_foreign_line(0, {{72, 142}, {300, 92}}, closed, {255, 0, 0, 255}, 3.0);
+  const std::string leader = doc.add_foreign_line(0, {{72, 242}, {300, 242}}, {}, {0, 0, 0, 255}, 1.0, true);
+  // 다른 프로그램 선 삭제 → 복원: AP 가 없던 스냅샷에 빌더 본문을 채운다
+  RemoveAnnotationCommand remove(0, plain);
+  ASSERT_TRUE(remove.execute(doc));
+  ASSERT_TRUE(remove.undo(doc));
+  {
+    const auto* b = doc.annotation(0, plain);
+    ASSERT_NE(b, nullptr);
+    EXPECT_FALSE(b->snap.appearance.empty());
+    EXPECT_TRUE(b->line_ours);
+    EXPECT_EQ(b->snap.line->end, engine::LineEnding::kClosedArrow);
+    EXPECT_FLOAT_EQ(b->snap.border_width, 3.0f);
+  }
+  // 치수선: 끝점·이동 거절(kUnsupported), 삭제·복원은 된다
+  engine::LineUpdate p;
+  p.points = std::vector<Point>{{72, 242}, {300, 262}};
+  auto refused = SetLineCommand(0, leader, p).execute(doc);
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().code, ErrorCode::kUnsupported);
+  auto move_refused = MoveAnnotationCommand(0, leader, {0, 10}).execute(doc);
+  ASSERT_FALSE(move_refused);
+  EXPECT_EQ(move_refused.error().code, ErrorCode::kUnsupported);
+  RemoveAnnotationCommand remove_leader(0, leader);
+  ASSERT_TRUE(remove_leader.execute(doc));
+  ASSERT_TRUE(remove_leader.undo(doc));
+  EXPECT_TRUE(doc.annotation(0, leader)->snap.line->has_leader);
+}
+
+TEST(LineCommands, ExecuteUndoRedoOnPdfium) {
+  auto doc = engine::PdfiumDocument::open(testdata("simple.pdf"));
+  ASSERT_TRUE(doc);
+  AddAnnotationsCommand add({{0, line({{100, 100}, {300, 150}})}});
+  ASSERT_TRUE(add.execute(*doc));
+  const std::string id = add.items()[0].second.id;
+  ASSERT_TRUE(add.undo(*doc));
+  EXPECT_EQ(doc->annotations(0)->size(), 0u);
+  ASSERT_TRUE(add.execute(*doc));
+  ASSERT_EQ(doc->annotations(0)->size(), 1u);
+  EXPECT_EQ((*doc->annotations(0))[0].kind, AnnotationKind::kLine);
+  auto before = doc->line_info(0, id);
+  ASSERT_TRUE(before);
+  engine::LineUpdate restyle;
+  restyle.points = std::vector<Point>{{100, 100}, {320, 200}};
+  restyle.style = arrow();
+  restyle.style->start = engine::LineEnding::kSquare;
+  restyle.style->dash = {6, 3};
+  restyle.color = engine::Color{0, 0, 255, 255};
+  restyle.border_width = 3.0;
+  SetLineCommand set(0, id, restyle);
+  ASSERT_TRUE(set.execute(*doc));
+  auto after = doc->line_info(0, id);
+  ASSERT_TRUE(after);
+  EXPECT_NEAR(after->info.points[1].y, 200, 0.01);
+  EXPECT_EQ(after->info.start, engine::LineEnding::kSquare);
+  EXPECT_EQ(after->color, (engine::Color{0, 0, 255, 255}));
+  for (int round = 0; round < 2; ++round) {
+    ASSERT_TRUE(set.undo(*doc));
+    auto undone = doc->line_info(0, id);
+    ASSERT_TRUE(undone);
+    EXPECT_NEAR(undone->info.points[1].y, before->info.points[1].y, 0.01);
+    EXPECT_EQ(static_cast<const engine::LineStyle&>(undone->info),
+              static_cast<const engine::LineStyle&>(before->info));
+    EXPECT_EQ(undone->color, before->color);
+    EXPECT_DOUBLE_EQ(undone->border_width, before->border_width);
+    ASSERT_TRUE(set.execute(*doc));
+  }
+  MoveAnnotationCommand move(0, id, {30, -20});
+  ASSERT_TRUE(move.execute(*doc));
+  EXPECT_NEAR(doc->line_info(0, id)->info.points[0].x, 130, 0.01);
+  EXPECT_NEAR(doc->line_info(0, id)->info.points[0].y, 80, 0.01);
+  ASSERT_TRUE(move.undo(*doc));
+  EXPECT_NEAR(doc->line_info(0, id)->info.points[0].x, 100, 0.01);
+  RemoveAnnotationCommand remove(0, id);
+  ASSERT_TRUE(remove.execute(*doc));
+  EXPECT_EQ(doc->annotations(0)->size(), 0u);
+  ASSERT_TRUE(remove.undo(*doc));
+  ASSERT_EQ(doc->annotations(0)->size(), 1u);
+  EXPECT_TRUE((*doc->annotations(0))[0].has_appearance);
+  EXPECT_EQ(doc->line_info(0, id)->info.start, engine::LineEnding::kSquare);
+  // 다른 프로그램 선: 치수선은 거절, 화살표는 끝점이 옮겨지고 삭제 복원이 된다
+  auto other = engine::PdfiumDocument::open(testdata("annotation-lines.pdf"));
+  ASSERT_TRUE(other);
+  engine::LineUpdate p;
+  p.points = std::vector<Point>{{72, 242}, {300, 262}};
+  auto refused = SetLineCommand(0, "ln-leader", p).execute(*other);
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().code, ErrorCode::kUnsupported);
+  auto plain_before = other->line_info(0, "ln-plain");
+  ASSERT_TRUE(plain_before);
+  engine::LineUpdate q;
+  q.points = plain_before->info.points;
+  (*q.points)[1].y += 50;
+  SetLineCommand plain(0, "ln-plain", q);
+  ASSERT_TRUE(plain.execute(*other));
+  EXPECT_NEAR(other->line_info(0, "ln-plain")->info.points[1].y, plain_before->info.points[1].y + 50, 0.01);
+  ASSERT_TRUE(plain.undo(*other));
+  EXPECT_NEAR(other->line_info(0, "ln-plain")->info.points[1].y, plain_before->info.points[1].y, 0.01);
+  RemoveAnnotationCommand remove_foreign(0, "ln-dash");
+  ASSERT_TRUE(remove_foreign.execute(*other));
+  ASSERT_TRUE(remove_foreign.undo(*other));
+  const auto list = *other->annotations(0);
+  bool found = false;
+  for (const auto& a : list) {
+    if (a.id != "ln-dash") continue;
+    found = true;
+    EXPECT_TRUE(a.has_appearance);
+    ASSERT_TRUE(a.line);
+    EXPECT_EQ(a.line->dash, (std::vector<double>{6, 3}));
+    EXPECT_EQ(a.line->start, engine::LineEnding::kCircle);
+  }
+  EXPECT_TRUE(found);
 }
 }  // namespace
 }  // namespace onpdf::edit

@@ -1925,6 +1925,65 @@ def make_deco_pages() -> bytes:
 # ----------------------------------------------------------------- annotation-freetext (#390)
 
 
+def make_annotation_lines() -> bytes:
+    """다른 프로그램이 만든 선·화살표 주석 5종 (#391). ① ln-plain — /Line /LE [/None /ClosedArrow] /BS W 3 빨강
+    + /IC + AP(선 + 삼각형) ② ln-dash — 점선 /BS /S /D /D [6 3] 파랑, /LE [/Circle /Square] + AP ③ ln-leader —
+    지시선 /LL 12 /LLE 4 /Cap true (치수선, 수정 불가) + AP ④ pl-plain — /PolyLine 4점 초록 + AP ⑤ ln-noap —
+    AP 없는 검정 선: PDFium 은 그리지 않는다(기준 PNG 에 없음). 색을 바꾸면 우리 AP 가 생긴다."""
+    w = PdfWriter()
+    pages = w.reserve()
+    helv = g.simple_font(w)
+    page_num = w.reserve()
+    plain, dash, leader, poly, noap = (w.reserve() for _ in range(5))
+    # ① 빨강 선 + 닫힌 화살표 머리 (끝점 300,700 방향 (228,50) 정규화 ≈ (0.977,0.214); 머리 길이 15)
+    ap_plain = w.stream(b"/Type /XObject /Subtype /Form /BBox [56 634 316 716]",
+                        content("1 0 0 RG 1 0 0 rg 3 w 0 J 0 j",
+                                "72 650 m 285.3 696.8 l S",
+                                "300 700 m 283.7 700.9 l 287.0 692.7 l h B"))
+    w.set(plain, b"<< /Type /Annot /Subtype /Line /Rect [56 634 316 716] /F 4 /P %d 0 R /NM (ln-plain) "
+          b"/L [72 650 300 700] /LE [/None /ClosedArrow] /BS << /W 3 >> /C [1 0 0] /IC [1 0 0] "
+          b"/Contents (Red arrow) /T (reviewer) /M (D:20260101090000Z) /AP << /N %d 0 R >> >>" % (page_num, ap_plain))
+    # ② 파랑 점선, 시작 원·끝 사각 (지름 12)
+    ap_dash = w.stream(b"/Type /XObject /Subtype /Form /BBox [58 586 314 614]",
+                       content("0 0 1 RG 0 0 1 rg 2 w 0 J 0 j [6 3] 0 d",
+                               "78 600 m 294 600 l S",
+                               "[] 0 d",
+                               "78 600 m 78 603.3 75.3 606 72 606 c 68.7 606 66 603.3 66 600 c "
+                               "66 596.7 68.7 594 72 594 c 75.3 594 78 596.7 78 600 c B",
+                               "294 594 12 12 re B"))
+    w.set(dash, b"<< /Type /Annot /Subtype /Line /Rect [58 586 314 614] /F 4 /P %d 0 R /NM (ln-dash) "
+          b"/L [72 600 300 600] /LE [/Circle /Square] /BS << /W 2 /S /D /D [6 3] >> /C [0 0 1] "
+          b"/Contents (Blue dashed) /AP << /N %d 0 R >> >>" % (page_num, ap_dash))
+    # ③ 치수선: 지시선 /LL 12 (위로), /LLE 4, 캡션 — 우리 빌더가 못 그리므로 수정 불가
+    ap_leader = w.stream(b"/Type /XObject /Subtype /Form /BBox [66 544 306 572] /Resources << /Font << /Helv %d 0 R >> >>" % helv,
+                         content("0 0 0 RG 1 w 0 J 0 j",
+                                 "72 562 m 300 562 l S",
+                                 "72 550 m 72 566 l S 300 550 m 300 566 l S",
+                                 "BT 0 0 0 rg /Helv 9 Tf 168 565 Td (12.3 cm) Tj ET"))
+    w.set(leader, b"<< /Type /Annot /Subtype /Line /Rect [66 544 306 572] /F 4 /P %d 0 R /NM (ln-leader) "
+          b"/L [72 550 300 550] /LL 12 /LLE 4 /Cap true /C [0 0 0] /BS << /W 1 >> "
+          b"/Contents (12.3 cm) /AP << /N %d 0 R >> >>" % (page_num, ap_leader))
+    # ④ 초록 폴리라인 4점
+    ap_poly = w.stream(b"/Type /XObject /Subtype /Form /BBox [346 646 564 704]",
+                       content("0 0.5 0 RG 2 w 0 J 0 j",
+                               "350 650 m 420 700 l 490 650 l 560 700 l S"))
+    w.set(poly, b"<< /Type /Annot /Subtype /PolyLine /Rect [346 646 564 704] /F 4 /P %d 0 R /NM (pl-plain) "
+          b"/Vertices [350 650 420 700 490 650 560 700] /BS << /W 2 >> /C [0 0.5 0] "
+          b"/Contents (Green polyline) /AP << /N %d 0 R >> >>" % (page_num, ap_poly))
+    # ⑤ AP 없는 검정 선 — PDFium 이 그리지 않는다
+    w.set(noap, b"<< /Type /Annot /Subtype /Line /Rect [346 596 564 604] /F 4 /P %d 0 R /NM (ln-noap) "
+          b"/L [350 600 560 600] /C [0 0 0] /Contents (No appearance) >>" % page_num)
+    c = w.stream(b"", content(
+        _label(72, 740, 18, "Line annotations test"),
+        _label(72, 710, 11, "Five lines made by other programs: arrow, dashed, dimension, polyline, no appearance."),
+    ))
+    g.page(w, pages, g.LETTER, c, _helv_resources(helv), annots=[plain, dash, leader, poly, noap], num=page_num)
+    g.pages_tree(w, pages, [page_num])
+    root = g.catalog(w, pages)
+    info = g.info_dict(w, "Line annotations")
+    return w.write(root=root, info=info, file_id=g.file_id_for("annotation-lines.pdf"))
+
+
 def make_annotation_freetext() -> bytes:
     """다른 프로그램이 만든 FreeText(텍스트 상자) 4종 (#390). ① AP 없는 보통 상자(NM ft-plain — /DA 빨강,
     /C 노랑, /BS W 2, /Q 1 가운데) ② 말풍선(ft-callout — /IT /FreeTextCallout + /CL, AP 없음) ③ 리치 텍스트

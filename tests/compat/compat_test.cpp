@@ -10,6 +10,7 @@
 #include "onpdf/core/platform/path.h"
 #include "onpdf/edit/add_text_command.h"
 #include "onpdf/edit/annotation_commands.h"
+#include "onpdf/edit/line_appearance.h"
 #include "onpdf/edit/delete_pages.h"
 #include "onpdf/edit/form_appearance.h"
 #include "onpdf/edit/form_commands.h"
@@ -674,6 +675,127 @@ TEST_P(CompatTest, FreeTextBoxes) {
   EXPECT_TRUE(has_contents("Text box by OnPdf")) << engine().name();
   EXPECT_TRUE(has_contents("한글 텍스트 둘째 줄")) << engine().name();  // 도구가 개행을 공백으로
   EXPECT_TRUE(has_contents("Box with appearance")) << engine().name();
+}
+
+// E-16: 선·화살표 주석(#391) — 우리가 만든 선(열린 화살표·점선 반투명 닫힌 화살표·폴리라인)과
+// 끝점을 옮긴 다른 프로그램 화살표(ln-plain)를 저장하면 /Square 운반체가 /Line·/PolyLine 으로
+// 재작성되고, Poppler·CoreGraphics 가 우리 AP 를 PDFium 과 같게 그린다. 선 영역별 블록 비교 + 주석
+// 목록(쪽|Subtype|NM)에 /Line·/PolyLine 로 보인다
+TEST_P(CompatTest, LineAnnotations) {
+  auto doc = PdfiumDocument::open(testdata("annotation-lines.pdf"));
+  ASSERT_TRUE(doc);
+  const auto line_spec = [](std::vector<Point> points, engine::LineStyle style, Color color,
+                            double width) {
+    AnnotationSpec spec;
+    spec.kind = points.size() > 2 ? AnnotationKind::kPolyLine : AnnotationKind::kLine;
+    spec.line_points = std::move(points);
+    spec.line_style = std::move(style);
+    spec.color = color;
+    spec.border_width = width;
+    spec.flags = kAnnotFlagPrint;
+    spec.contents = "OnPdf line";
+    return spec;
+  };
+  engine::LineStyle arrow;
+  arrow.end = engine::LineEnding::kOpenArrow;
+  engine::LineStyle dashed;
+  dashed.start = engine::LineEnding::kCircle;
+  dashed.end = engine::LineEnding::kClosedArrow;
+  dashed.dash = {6, 3};
+  dashed.interior = Color{255, 255, 0, 255};
+  const std::vector<std::vector<Point>> points = {
+      {{72, 380}, {300, 420}}, {{72, 470}, {300, 470}}, {{350, 380}, {420, 430}, {490, 380}, {560, 430}}};
+  edit::AddAnnotationsCommand add({{0, line_spec(points[0], arrow, {200, 0, 0, 255}, 2.0)},
+                                   {0, line_spec(points[1], dashed, {0, 0, 200, 128}, 4.0)},
+                                   {0, line_spec(points[2], {}, {0, 120, 0, 255}, 1.5)}});
+  ASSERT_TRUE(add.execute(*doc));
+  auto plain = doc->line_info(0, "ln-plain");
+  ASSERT_TRUE(plain);
+  engine::LineUpdate update;
+  update.points = plain->info.points;
+  (*update.points)[1].y += 40;
+  edit::SetLineCommand move_end(0, "ln-plain", update);
+  ASSERT_TRUE(move_end.execute(*doc));
+  const auto saved = out("lines.pdf");
+  auto result = save_document_safely(*doc, saved, {});
+  ASSERT_TRUE(result) << result.error().message;
+  EXPECT_TRUE(result->lines_written);
+  expect_no_new_syntax_problems(testdata("annotation-lines.pdf"), saved);
+  // AP 없는 외부 선(ln-noap)은 엔진마다 다르게(또는 안) 그릴 수 있다 — 쪽 전체는 "원본보다 나빠지지
+  // 않음", 우리가 AP 를 쓴 선 네 개의 영역은 엔진 한도로 본다
+  {
+    const cx::Limits limits = engine().limits();
+    auto diff_of = [&](const std::filesystem::path& pdf) {
+      auto d = PdfiumDocument::open(pdf);
+      EXPECT_TRUE(d);
+      RenderOptions o;
+      o.scale = 1.0f;
+      auto ours = d->render_page(0, o);
+      EXPECT_TRUE(ours);
+      const Bitmap theirs = render_of(pdf, 1);
+      EXPECT_FALSE(theirs.empty());
+      return std::tuple{std::move(*ours), theirs, pp::block_diff(*ours, theirs)};
+    };
+    const auto [before_ours, before_theirs, before] = diff_of(testdata("annotation-lines.pdf"));
+    const auto [ours, theirs, after] = diff_of(saved);
+    std::cout << "[compat:" << engine().name() << "] lines p0 mean " << after.mean << " max "
+              << after.max << " (original " << before.mean << " / " << before.max << ")\n";
+    EXPECT_LE(std::abs(after.width_delta), 2);
+    EXPECT_LE(std::abs(after.height_delta), 2);
+    EXPECT_LE(after.mean, std::max(limits.mean, before.mean + 0.2));
+    EXPECT_LE(after.max, std::max(limits.max, before.max + 2.0));
+    const auto region_max = [&](const Rect& r) {
+      double worst = 0.0;
+      for (int by = static_cast<int>(r.y); by + 8 <= static_cast<int>(r.bottom()); by += 8)
+        for (int bx = static_cast<int>(r.x); bx + 8 <= static_cast<int>(r.right()); bx += 8) {
+          long sa = 0, sb = 0;
+          for (int y = by; y < by + 8; ++y)
+            for (int x = bx; x < bx + 8; ++x) {
+              sa += pp::gray_at(ours, x, y);
+              sb += pp::gray_at(theirs, x, y);
+            }
+          worst = std::max(worst, std::abs(static_cast<double>(sa - sb)) / 64.0);
+        }
+      return worst;
+    };
+    std::vector<Rect> regions;
+    regions.push_back(edit::line_rect(points[0], 2.0, arrow));
+    regions.push_back(edit::line_rect(points[1], 4.0, dashed));
+    regions.push_back(edit::line_rect(points[2], 1.5, {}));
+    regions.push_back(edit::line_rect(*update.points, plain->border_width,
+                                      static_cast<const engine::LineStyle&>(plain->info)));
+    for (const Rect& r : regions) {
+      const int ink = pp::ink(theirs, static_cast<int>(r.x), static_cast<int>(r.y),
+                              static_cast<int>(r.right()), static_cast<int>(r.bottom()));
+      EXPECT_GT(ink, 20) << engine().name() << " draws nothing at " << r.x << "," << r.y;
+      EXPECT_LE(region_max(r), limits.max) << engine().name() << " line at " << r.x << "," << r.y;
+    }
+  }
+  if (lists_fonts()) {
+    for (const auto& f : fonts_of(saved))
+      EXPECT_FALSE(f.embedded) << "선은 글꼴을 넣지 않는다: " << f.name;
+  }
+  pp::Result annots_result;
+  bool supported = false;
+  auto actual = engine().annots(saved, scratch_.path(), &annots_result, &supported);
+  if (!supported) return;
+  ASSERT_TRUE(annots_result.ok) << engine().name() << ": " << annots_result.stderr_text;
+  int lines = 0, polylines = 0, squares = 0;
+  for (const std::string& row : actual) {
+    if (row.starts_with("1|Line|")) ++lines;
+    if (row.starts_with("1|PolyLine|")) ++polylines;
+    if (row.starts_with("1|Square|")) ++squares;
+  }
+  EXPECT_EQ(lines, 4 + 2) << engine().name();  // 픽스처 4 + 우리 선 2
+  EXPECT_EQ(polylines, 1 + 1) << engine().name();
+  EXPECT_EQ(squares, 0) << engine().name() << ": 운반체가 남았다";
+  const auto has_nm = [&](std::string_view nm) {
+    return std::any_of(actual.begin(), actual.end(), [&](const std::string& row) {
+      return row.find("|" + std::string(nm) + "|") != std::string::npos;
+    });
+  };
+  EXPECT_TRUE(has_nm("ln-plain")) << engine().name();
+  EXPECT_TRUE(has_nm(add.items()[0].second.id)) << engine().name();
 }
 
 // E-4: 대체 글꼴이 OTF(CFF) — 저장 후처리가 FontFile3/OpenType + CIDFontType0 으로 바꾼다(#71).

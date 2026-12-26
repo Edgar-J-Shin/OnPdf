@@ -61,6 +61,9 @@ class FakeDocument final : public engine::EditableDocument {
     bool has_ap = false;  // 렌더로 생긴 AP (색 변경·스냅샷이 지운다)
     // 텍스트 상자 (#390): 스타일은 snap.freetext, 우리 AP 본문(상자 로컬 좌표)은 snap.appearance
     bool has_callout = false, has_rich_text = false;  // 다른 프로그램 상자 흉내 (테스트가 켠다)
+    // 선 (#391): 기하·스타일은 snap.line(여기서는 쪽 포인트 == 사용자 좌표), 색·굵기는 snap.color·
+    // snap.border_width, 우리 AP 본문은 snap.appearance. ours 는 엔진 표의 ours 에 해당
+    bool line_ours = false;
   };
   int fail_add_on_page = -1;  // 이 쪽에 add_annotation 을 하면 실패 (보상 삭제 테스트)
   int fail_restores = 0;      // 다음 n 번의 restore_annotation 이 실패 (재생성 보상 테스트)
@@ -844,6 +847,12 @@ class FakeDocument final : public engine::EditableDocument {
       info.opacity = a.snap.color.a / 255.0f;
       info.has_bs = a.snap.has_bs;
       info.has_appearance = a.has_ap || !a.snap.appearance.empty();
+      if (a.snap.line) {  // (#391)
+        info.line = a.snap.line;
+        info.has_color = true;
+        info.has_border = true;
+        info.editable = info.in_reply_to.empty();
+      }
       if (a.snap.kind == engine::AnnotationKind::kFreeText) {  // (#390)
         info.freetext = freetext_info_of(a);
         info.color = info.freetext->text_color;
@@ -909,6 +918,70 @@ class FakeDocument final : public engine::EditableDocument {
     }
     return nm;
   }
+  // ---- 선·화살표 (#391) ----
+  [[nodiscard]] Result<engine::LineState> line_info(int page, std::string_view id) const override {
+    const FakeAnnot* a = annotation(page, id);
+    if (a == nullptr) return make_error(ErrorCode::kInvalidArgument, "annotation not found");
+    if (!a->snap.line) return make_error(ErrorCode::kInvalidArgument, "not a line");
+    engine::LineState state;
+    state.info = *a->snap.line;
+    state.color = a->snap.color;
+    state.border_width = a->snap.has_border && a->snap.border_width > 0 ? a->snap.border_width : 1.0;
+    return state;
+  }
+  [[nodiscard]] Result<std::string> set_line(int page, std::string_view id,
+                                             const engine::LineUpdate& update) override {
+    if (update.appearance.empty())
+      return make_error(ErrorCode::kInvalidArgument, "line needs an appearance");
+    if (update.rect.empty()) return make_error(ErrorCode::kInvalidArgument, "line needs rect");
+    FakeAnnot* a = find_mutable(page, id);
+    if (a == nullptr) return make_error(ErrorCode::kInvalidArgument, "annotation not found");
+    if (!a->snap.line) return make_error(ErrorCode::kInvalidArgument, "not a line");
+    if (a->snap.line->has_leader) return make_error(ErrorCode::kUnsupported, "leader");
+    if (a->snap.id.empty()) a->snap.id = "fake-" + std::to_string(next_nm_++);
+    if (update.points) a->snap.line->points = *update.points;
+    if (update.style) static_cast<engine::LineStyle&>(*a->snap.line) = *update.style;
+    if (update.color) a->snap.color = *update.color;
+    if (update.border_width) {
+      if (!(*update.border_width > 0)) return make_error(ErrorCode::kInvalidArgument, "width");
+      a->snap.border_width = static_cast<float>(*update.border_width);
+      a->snap.has_border = true;
+    }
+    a->rect = update.rect;
+    a->snap.rect = {a->rect.x, a->rect.y, a->rect.right(), a->rect.bottom()};
+    a->snap.appearance = update.appearance;
+    a->has_ap = true;
+    a->line_ours = true;
+    return a->snap.id;
+  }
+  // 테스트용: 다른 프로그램 선을 흉내 낸다 (AP 는 있지만 우리 것이 아니다, 점은 쪽 포인트)
+  std::string add_foreign_line(int page, std::vector<Point> points, engine::LineStyle style,
+                               engine::Color color, double width, bool has_leader = false) {
+    FakeAnnot a;
+    a.snap.kind = points.size() > 2 ? engine::AnnotationKind::kPolyLine
+                                    : engine::AnnotationKind::kLine;
+    a.snap.id = "foreign-" + std::to_string(next_nm_++);
+    a.snap.line = engine::LineInfo{};
+    static_cast<engine::LineStyle&>(*a.snap.line) = std::move(style);
+    a.snap.line->polyline = points.size() > 2;
+    a.snap.line->has_leader = has_leader;
+    a.snap.line->points = std::move(points);
+    a.snap.color = color;
+    a.snap.has_color = true;
+    a.snap.border_width = static_cast<float>(width);
+    a.snap.has_border = true;
+    a.snap.flags = engine::kAnnotFlagPrint;
+    double x0 = a.snap.line->points[0].x, y0 = a.snap.line->points[0].y, x1 = x0, y1 = y0;
+    for (const Point& p : a.snap.line->points) {
+      x0 = std::min(x0, p.x), y0 = std::min(y0, p.y);
+      x1 = std::max(x1, p.x), y1 = std::max(y1, p.y);
+    }
+    a.rect = {x0 - width, y0 - width, (x1 - x0) + 2 * width, (y1 - y0) + 2 * width};
+    a.snap.rect = {a.rect.x, a.rect.y, a.rect.right(), a.rect.bottom()};
+    a.has_ap = true;
+    annots_[page].push_back(std::move(a));
+    return annots_[page].back().snap.id;
+  }
   [[nodiscard]] Result<std::string> add_annotation(int page,
                                                    const engine::AnnotationSpec& spec) override {
     if (!valid(page)) return make_error(ErrorCode::kPageNotFound, "page");
@@ -946,6 +1019,21 @@ class FakeDocument final : public engine::EditableDocument {
       a.snap.appearance = spec.appearance;
       a.has_ap = true;
     }
+    if (engine::is_line_kind(spec.kind)) {  // (#391) 점 ≥ 2·AP·rect 필수
+      const bool polyline = spec.kind == engine::AnnotationKind::kPolyLine;
+      if (spec.line_points.size() < 2 || (!polyline && spec.line_points.size() != 2))
+        return make_error(ErrorCode::kInvalidArgument, "line needs two points");
+      if (spec.appearance.empty())
+        return make_error(ErrorCode::kInvalidArgument, "line needs an appearance");
+      if (spec.rect.empty()) return make_error(ErrorCode::kInvalidArgument, "line needs rect");
+      a.snap.line = engine::LineInfo{};
+      static_cast<engine::LineStyle&>(*a.snap.line) = spec.line_style.value_or(engine::LineStyle{});
+      a.snap.line->points = spec.line_points;
+      a.snap.line->polyline = polyline;
+      a.snap.appearance = spec.appearance;
+      a.has_ap = true;
+      a.line_ours = true;
+    }
     a.snap.kind = spec.kind;
     a.snap.id = spec.id.empty() ? "fake-" + std::to_string(next_nm_++) : spec.id;
     a.snap.color = spec.color;
@@ -981,10 +1069,12 @@ class FakeDocument final : public engine::EditableDocument {
     if (a->snap.id.empty()) a->snap.id = "fake-" + std::to_string(next_nm_++);
     // 실제 엔진처럼 AP 를 지우고 읽는다 — 답글의 빈 AP 는 겉모양이라 남긴다 (#389). 텍스트
     // 상자의 AP 는 우리가 쓴 것이라 지우지 않고 보관한다 (#390)
-    if (a->snap.in_reply_to.empty() && a->snap.kind != engine::AnnotationKind::kFreeText)
+    if (a->snap.in_reply_to.empty() && a->snap.kind != engine::AnnotationKind::kFreeText &&
+        !a->snap.line)
       a->has_ap = false;
     engine::AnnotationSnapshot snap = a->snap;
     snap.replies.clear();
+    if (snap.line) snap.appearance.clear();  // (#391) 엔진처럼 비운다 — Command 가 빌더로 채운다
     for (const std::string& d : descendants(page, snap.id)) {  // 후손 전위 순서 (#389)
       const FakeAnnot* child = annotation(page, d);
       if (child == nullptr) continue;
@@ -1020,13 +1110,21 @@ class FakeDocument final : public engine::EditableDocument {
       --fail_restores;
       return make_error(ErrorCode::kInvalidState, "injected restore failure");
     }
+    if (engine::is_line_kind(snap.kind) && (snap.appearance.empty() || !snap.line))  // (#391)
+      return make_error(ErrorCode::kInvalidState, "line snapshot needs an appearance");
     const auto push = [&](const engine::AnnotationSnapshot& s) {
       FakeAnnot a;
       a.snap = s;
       a.snap.replies.clear();
       a.rect = {s.rect[0], s.rect[1], s.rect[2] - s.rect[0], s.rect[3] - s.rect[1]};
+      if (s.line && !s.line_rect.empty()) {  // (#391) 본문의 기준 상자
+        a.rect = s.line_rect;
+        a.snap.rect = {a.rect.x, a.rect.y, a.rect.right(), a.rect.bottom()};
+        a.line_ours = true;
+      }
       a.has_ap = (!s.in_reply_to.empty() && s.kind == engine::AnnotationKind::kText) ||  // 빈 AP
-                 (s.kind == engine::AnnotationKind::kFreeText && !s.appearance.empty());  // (#390)
+                 (s.kind == engine::AnnotationKind::kFreeText && !s.appearance.empty()) ||  // (#390)
+                 (s.line.has_value() && !s.appearance.empty());  // (#391)
       annots_[page].push_back(std::move(a));
     };
     push(snap);
@@ -1059,6 +1157,7 @@ class FakeDocument final : public engine::EditableDocument {
     if (a == nullptr) return make_error(ErrorCode::kInvalidArgument, "annotation not found");
     if (a->snap.kind == engine::AnnotationKind::kFreeText)
       return make_error(ErrorCode::kUnsupported, "use set_freetext");
+    if (a->snap.line) return make_error(ErrorCode::kUnsupported, "use set_line");  // (#391)
     a->has_ap = false;
     a->snap.color = color;
     return {};
@@ -1078,6 +1177,7 @@ class FakeDocument final : public engine::EditableDocument {
     if (a == nullptr) return make_error(ErrorCode::kInvalidArgument, "annotation not found");
     if (a->snap.kind == engine::AnnotationKind::kFreeText)
       return make_error(ErrorCode::kUnsupported, "use set_freetext");
+    if (a->snap.line) return make_error(ErrorCode::kUnsupported, "use set_line");  // (#391)
     if (a->snap.has_bs)
       return make_error(ErrorCode::kInvalidArgument, "border width is fixed by /BS");
     if (!(width > 0)) return make_error(ErrorCode::kInvalidArgument, "width");
@@ -1092,6 +1192,7 @@ class FakeDocument final : public engine::EditableDocument {
     if (a == nullptr) return make_error(ErrorCode::kInvalidArgument, "annotation not found");
     if (!engine::annotation_movable(a->snap.kind))
       return make_error(ErrorCode::kUnsupported, "annotation kind cannot be moved");
+    if (a->snap.line) return make_error(ErrorCode::kUnsupported, "use set_line");  // (#391)
     if (a->snap.id.empty()) a->snap.id = "fake-" + std::to_string(next_nm_++);
     if (a->snap.kind == engine::AnnotationKind::kFreeText && !a->has_callout) {  // (#390)
       if (appearance.empty())

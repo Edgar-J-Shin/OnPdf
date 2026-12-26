@@ -1,6 +1,7 @@
 #include "onpdf/edit/annotation_commands.h"
 
 #include "onpdf/edit/freetext_appearance.h"
+#include "onpdf/edit/line_appearance.h"
 
 #include <algorithm>
 #include <utility>
@@ -14,6 +15,45 @@ engine::ChangeSet page_change(std::vector<int> pages) {
   engine::ChangeSet change;
   change.pages = std::move(pages);
   return change;
+}
+
+// 선 (#391): 점·스타일·색·굵기로 상자(쪽 포인트)와 상자 로컬 본문을 만든다
+struct LineGeometry {
+  Rect rect;
+  std::string appearance;
+};
+
+LineGeometry line_geometry(const std::vector<Point>& points, const engine::LineStyle& style,
+                           engine::Color color, double width) {
+  LineGeometry out;
+  out.rect = line_rect(points, width, style);
+  out.appearance = build_line_appearance({points, out.rect, style, color, width});
+  return out;
+}
+
+// 이전 상태 + 변경 → 엔진에 넘길 완전한 LineUpdate (rect·appearance 포함)
+engine::LineUpdate compose_line_update(const engine::LineState& base,
+                                       const engine::LineUpdate& partial) {
+  engine::LineUpdate full = partial;
+  const std::vector<Point>& points = partial.points ? *partial.points : base.info.points;
+  const engine::LineStyle style =
+      partial.style ? *partial.style : static_cast<const engine::LineStyle&>(base.info);
+  const engine::Color color = partial.color.value_or(base.color);
+  const double width = partial.border_width.value_or(base.border_width);
+  auto geometry = line_geometry(points, style, color, width);
+  full.rect = geometry.rect;
+  full.appearance = std::move(geometry.appearance);
+  return full;
+}
+
+// 이전 상태 전체를 되돌리는 LineUpdate
+engine::LineUpdate revert_line_update(const engine::LineState& base) {
+  engine::LineUpdate revert;
+  revert.points = base.info.points;
+  revert.style = static_cast<const engine::LineStyle&>(base.info);
+  revert.color = base.color;
+  revert.border_width = base.border_width;
+  return compose_line_update(base, revert);
 }
 
 // 텍스트 상자 AP 본문 (#390): 상자 크기(쪽 포인트)·스타일·글로 글리프 외곽선 본문을 만든다
@@ -46,6 +86,10 @@ std::string_view add_command_id(engine::AnnotationKind kind) noexcept {
       return "add_circle";
     case engine::AnnotationKind::kFreeText:
       return "add_freetext";
+    case engine::AnnotationKind::kLine:
+      return "add_line";
+    case engine::AnnotationKind::kPolyLine:
+      return "add_polyline";
     default:
       return "add_annotation";
   }
@@ -76,6 +120,18 @@ Result<engine::ChangeSet> AddAnnotationsCommand::execute(engine::EditableDocumen
         return std::unexpected(body.error());
       }
       spec.appearance = std::move(*body);
+    }
+    if (engine::is_line_kind(spec.kind) && spec.appearance.empty()) {
+      // 선 (#391): 상자와 본문을 점·스타일에서 만든다 (다시 실행은 같은 본문)
+      if (spec.line_points.size() < 2) {
+        for (std::size_t k = 0; k < i; ++k)
+          (void)doc.remove_annotation(items_[k].first, items_[k].second.id);
+        return make_error(ErrorCode::kInvalidArgument, "line needs two points");
+      }
+      auto geometry = line_geometry(spec.line_points, spec.line_style.value_or({}), spec.color,
+                                    spec.border_width);
+      spec.rect = geometry.rect;
+      spec.appearance = std::move(geometry.appearance);
     }
     auto added = doc.add_annotation(page, spec);
     if (!added) {
@@ -108,9 +164,20 @@ RemoveAnnotationCommand::RemoveAnnotationCommand(int page, std::string id)
     : page_(page), annotation_id_(std::move(id)) {}
 
 Result<engine::ChangeSet> RemoveAnnotationCommand::execute(engine::EditableDocument& doc) {
+  // 선 (#391): 복원은 운반체 + 우리 AP 라 스냅샷을 뜨기 전에 현재 기하(쪽 포인트)로 본문을 만든다
+  // (다른 프로그램 선도 같다 — 지시선이 있는 선은 모양을 잃지만 삭제 취소는 가능해야 한다)
+  std::optional<LineGeometry> line;
+  if (auto state = doc.line_info(page_, annotation_id_); state && state->info.points.size() >= 2) {
+    line = line_geometry(state->info.points, static_cast<const engine::LineStyle&>(state->info),
+                         state->color, state->border_width);
+  }
   auto snap = doc.snapshot_annotation(page_, annotation_id_);
   if (!snap) return std::unexpected(snap.error());
   snapshot_ = std::move(*snap);
+  if (line && snapshot_.line) {
+    snapshot_.appearance = std::move(line->appearance);
+    snapshot_.line_rect = line->rect;
+  }
   annotation_id_ = snapshot_.id;  // "#n" 이었다면 이제 NM
   if (auto removed = doc.remove_annotation(page_, annotation_id_); !removed)
     return std::unexpected(removed.error());
@@ -358,6 +425,26 @@ SetAnnotationStyleCommand::~SetAnnotationStyleCommand() = default;
 Result<engine::ChangeSet> SetAnnotationStyleCommand::execute(engine::EditableDocument& doc) {
   if (!color_ && !alpha_ && !width_)
     return make_error(ErrorCode::kInvalidArgument, "nothing to apply");
+  // 선 (#391): 색·굵기 setter 는 선에 kUnsupported 라 SetLineCommand 하나로 (첫 실행에서 판정)
+  if (!executed_ && !line_command_) {
+    if (auto state = doc.line_info(page_, annotation_id_)) {
+      engine::LineUpdate update;
+      if (color_) {
+        update.color = *color_;
+      } else if (alpha_) {
+        update.color = state->color;
+        update.color->a = *alpha_;
+      }
+      update.border_width = width_;
+      line_command_ = std::make_unique<SetLineCommand>(page_, annotation_id_, std::move(update));
+    }
+  }
+  if (line_command_) {
+    if (auto done = line_command_->execute(doc); !done) return std::unexpected(done.error());
+    annotation_id_ = line_command_->annotation_id();
+    executed_ = true;
+    return page_change({page_});
+  }
   std::string id = annotation_id_;
   if (width_) {
     if (!width_command_)
@@ -386,6 +473,10 @@ Result<engine::ChangeSet> SetAnnotationStyleCommand::execute(engine::EditableDoc
 
 Result<engine::ChangeSet> SetAnnotationStyleCommand::undo(engine::EditableDocument& doc) {
   if (!executed_) return make_error(ErrorCode::kInvalidState, "undo before execute");
+  if (line_command_) {
+    if (auto done = line_command_->undo(doc); !done) return std::unexpected(done.error());
+    return page_change({page_});
+  }
   if (color_command_) {
     if (auto done = color_command_->undo(doc); !done) return std::unexpected(done.error());
   }
@@ -516,7 +607,33 @@ Result<std::string> move_appearance(engine::EditableDocument& doc, int page,
 
 }  // namespace
 
+namespace {
+
+// 선 (#391): 엔진의 move_annotation 은 선을 거절한다 — 점 전체를 Δ 옮긴 set_line 으로. 선이 아니면
+// nullopt (일반 경로). 지시선이 있는 선은 set_line 이 kUnsupported 로 알린다
+std::optional<Result<std::string>> move_line(engine::EditableDocument& doc, int page,
+                                             std::string_view id, Point delta) {
+  auto state = doc.line_info(page, id);
+  if (!state) return std::nullopt;
+  if (state->info.points.size() < 2) return std::nullopt;
+  engine::LineUpdate update;
+  update.points = state->info.points;
+  for (Point& p : *update.points) {
+    p.x += delta.x;
+    p.y += delta.y;
+  }
+  return doc.set_line(page, id, compose_line_update(*state, update));
+}
+
+}  // namespace
+
 Result<engine::ChangeSet> MoveAnnotationCommand::execute(engine::EditableDocument& doc) {
+  if (auto line = move_line(doc, page_, annotation_id_, delta_)) {
+    if (!*line) return std::unexpected(line->error());
+    annotation_id_ = std::move(**line);
+    executed_ = true;
+    return page_change({page_});
+  }
   auto body = move_appearance(doc, page_, annotation_id_, face_.get());
   if (!body) return std::unexpected(body.error());
   auto moved = doc.move_annotation(page_, annotation_id_, delta_, *body);
@@ -528,9 +645,14 @@ Result<engine::ChangeSet> MoveAnnotationCommand::execute(engine::EditableDocumen
 
 Result<engine::ChangeSet> MoveAnnotationCommand::undo(engine::EditableDocument& doc) {
   if (!executed_) return make_error(ErrorCode::kInvalidState, "undo before execute");
+  const Point back{-delta_.x, -delta_.y};
+  if (auto line = move_line(doc, page_, annotation_id_, back)) {
+    if (!*line) return std::unexpected(line->error());
+    return page_change({page_});
+  }
   auto body = move_appearance(doc, page_, annotation_id_, face_.get());
   if (!body) return std::unexpected(body.error());
-  auto moved = doc.move_annotation(page_, annotation_id_, {-delta_.x, -delta_.y}, *body);
+  auto moved = doc.move_annotation(page_, annotation_id_, back, *body);
   if (!moved) return std::unexpected(moved.error());
   return page_change({page_});
 }
@@ -542,6 +664,58 @@ bool MoveAnnotationCommand::merge_with(const Command& next) {
     return false;
   delta_.x += other->delta_.x;
   delta_.y += other->delta_.y;
+  return true;
+}
+
+// ---------------------------------------------------------------- 선·화살표 (#391)
+
+SetLineCommand::SetLineCommand(int page, std::string id, engine::LineUpdate update)
+    : page_(page), annotation_id_(std::move(id)), update_(std::move(update)) {}
+
+bool SetLineCommand::endpoints_only() const noexcept {
+  return update_.points && !update_.style && !update_.color && !update_.border_width;
+}
+
+std::string_view SetLineCommand::id() const noexcept {
+  return endpoints_only() ? "set_line_endpoints" : "set_line_style";
+}
+
+Result<engine::ChangeSet> SetLineCommand::execute(engine::EditableDocument& doc) {
+  if (!update_.points && !update_.style && !update_.color && !update_.border_width)
+    return make_error(ErrorCode::kInvalidArgument, "nothing to change");
+  if (update_.points && update_.points->size() < 2)
+    return make_error(ErrorCode::kInvalidArgument, "line needs two points");
+  if (update_.border_width && !(*update_.border_width > 0.0))
+    return make_error(ErrorCode::kInvalidArgument, "border width must be positive");
+  if (!executed_) {
+    auto before = doc.line_info(page_, annotation_id_);
+    if (!before) return std::unexpected(before.error());
+    if (update_.points && before->info.points.size() != update_.points->size())
+      return make_error(ErrorCode::kInvalidArgument, "point count differs");
+    before_ = std::move(*before);
+  }
+  auto nm = doc.set_line(page_, annotation_id_, compose_line_update(before_, update_));
+  if (!nm) return std::unexpected(nm.error());
+  annotation_id_ = std::move(*nm);  // "#index" 였으면 부여된 NM
+  executed_ = true;
+  return page_change({page_});
+}
+
+Result<engine::ChangeSet> SetLineCommand::undo(engine::EditableDocument& doc) {
+  if (!executed_) return make_error(ErrorCode::kInvalidState, "undo before execute");
+  if (auto done = doc.set_line(page_, annotation_id_, revert_line_update(before_)); !done)
+    return std::unexpected(done.error());
+  return page_change({page_});
+}
+
+bool SetLineCommand::merge_with(const Command& next) {
+  const auto* other = dynamic_cast<const SetLineCommand*>(&next);
+  if (other == nullptr || other->page_ != page_ || other->annotation_id_ != annotation_id_)
+    return false;
+  // 끝점 끌기 연타만 한 단계로 (스타일 변경은 이력에 따로 남긴다)
+  if (!endpoints_only() || !other->endpoints_only()) return false;
+  if (other->update_.points->size() != update_.points->size()) return false;
+  update_.points = other->update_.points;
   return true;
 }
 
