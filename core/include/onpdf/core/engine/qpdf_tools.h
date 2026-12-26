@@ -4,6 +4,7 @@
 // PDFium 과 무관하므로 어느 스레드에서든 부를 수 있다 (한 번에 하나씩 — 호출자가 직렬화).
 // 출력은 호출자가 write_files_safely 의 임시 파일을 넘겨 "임시 → 검증 → 교체" 를 지킨다
 
+#include "onpdf/core/engine/annotation.h"
 #include "onpdf/core/engine/document_security.h"
 #include "onpdf/core/engine/form_appearance.h"
 #include "onpdf/core/engine/object_map.h"
@@ -145,6 +146,19 @@ struct MissingAppearances {
   int page_count = 0;
 };
 
+// FreeText 주석 사전 가운데 PDFium 공개 API 로 못 읽는 값 (#390): /C(AP 가 있으면 GetColor 가
+// 실패한다)·/BS /W·/IT·/CL·/RC. 쪽·NM(없으면 index) 로 엔진이 찾는다
+struct FreeTextScan {
+  int page = 0;
+  int index = 0;  // 그 쪽 /Annots 의 index (NM 이 없을 때의 열쇠)
+  std::string nm;
+  std::optional<Color> fill;  // /C (알파 = /CA, 없으면 255). 빈 배열 = 없음
+  double bs_width = -1.0;     // /BS /W (없으면 -1)
+  bool typewriter = false;    // /IT /FreeTextTypewriter
+  bool callout = false;       // /CL 있음
+  bool rich_text = false;     // /RC 있음
+};
+
 // 열 때 한 번의 qpdf 파싱으로 여러 검사 (#121·#165·#185·#256·#281·#415). 파싱이 비용의 거의
 // 전부라(코퍼스 최대 1.1초, 디버그) 따로 열지 않는다. 검사는 서로 격리된다 — 한쪽이 구조 오류로
 // 실패해도 다른 쪽은 남는다 (AcroForm 이 깨진 파일이 렌더 위험 거절(#121)을 빼면 안 된다). 실패한
@@ -165,6 +179,8 @@ struct DocumentScan {
   // 저장 전 AP 확인(#53)이 볼 쪽 (#376·#415, scan_missing_appearances 와 같은 순회). 첫 저장이
   // 같은 바이트를 다시 파싱하지 않게 열 때 함께 읽는다. 쪽 트리를 못 읽으면 nullopt
   std::optional<MissingAppearances> missing_appearances;
+  // FreeText 사전 값 (#390, 같은 순회). 쪽 트리를 못 읽으면 nullopt
+  std::optional<std::vector<FreeTextScan>> freetexts;
 };
 
 using ProgressFn = std::function<void(int percent)>;  // 작업 스레드에서 호출된다

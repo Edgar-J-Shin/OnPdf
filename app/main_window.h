@@ -229,6 +229,12 @@ class MainWindow : public QMainWindow {
   void edit_reply(int page, const std::string& reply_id);
   bool delete_reply(int page, const std::string& reply_id);
   [[nodiscard]] bool reply_allowed() const noexcept { return reply_allowed_; }
+  // 텍스트 상자 (#390): 주석 권한 ∧ 번들 글꼴 ∧ idle. 새 상자의 기본 스타일과 채움 ▾ 메뉴
+  [[nodiscard]] bool freetext_allowed() const noexcept { return freetext_allowed_; }
+  [[nodiscard]] const engine::FreeTextStyle& freetext_style() const noexcept {
+    return freetext_style_;
+  }
+  [[nodiscard]] QMenu* fill_menu() const noexcept { return fill_menu_; }
   [[nodiscard]] ToolStrip* tool_strip() const noexcept { return tool_strip_; }
   [[nodiscard]] engine::Color annotation_color() const noexcept { return annotation_color_; }
   [[nodiscard]] double shape_border_width() const noexcept {
@@ -540,6 +546,21 @@ class MainWindow : public QMainWindow {
   void on_annotation_move_requested(int page, const QString& id, onpdf::Point delta);
   void on_annotation_nudge_requested(int page, const QString& id, onpdf::Point delta);
   void run_annotation_move(int page, const std::string& id, onpdf::Point delta, bool keyboard);
+  // 텍스트 상자 (#390)
+  void on_freetext_requested(int page, onpdf::Rect rect, bool typewriter);
+  void on_annotation_resize_requested(int page, const QString& id, onpdf::Rect rect);
+  // 상자의 AP 를 그릴 글꼴: 우리 상자(onpdf- NM)는 번들 글꼴, 다른 프로그램 상자는 /DA 글꼴 이름의
+  // 대체 글꼴(없으면 번들)
+  [[nodiscard]] std::shared_ptr<const edit::FontFace> freetext_face_for(
+      const engine::AnnotationInfo& info, const QString& text);
+  [[nodiscard]] std::shared_ptr<const edit::FontFace> freetext_face_for(
+      const std::string& id, const engine::FreeTextStyle& style, const QString& text);
+  // 선택한 텍스트 상자의 스타일을 한 항목 바꾼다 (SetFreeTextCommand). 선택이 상자가 아니면 false
+  bool set_selected_freetext_style(const std::function<void(engine::FreeTextStyle&)>& change,
+                                   const QString& message);
+  void set_annotation_fill(std::optional<engine::Color> fill);
+  [[nodiscard]] bool freetext_tool_active() const noexcept;
+  [[nodiscard]] const engine::AnnotationInfo* annotation_info(int page, const std::string& id) const;
   void explain_locked_object();  // 기존 이미지 편집을 막은 이유 (#57)
   void on_form_field_clicked(int page, const onpdf::engine::FormWidgetInfo& widget);
   void on_form_text_committed(int page, const onpdf::engine::FormWidgetInfo& widget,
@@ -869,6 +890,10 @@ class MainWindow : public QMainWindow {
     std::function<std::string()> parent_id;  // 실행 뒤의 부모 id (Command 가 안다)
   };
   std::optional<ReplyReselect> reply_reselect_;
+  std::optional<ReplyReselect> freetext_reselect_;  // 새 텍스트 상자·NM 을 받은 상자 (#390)
+  bool freetext_allowed_ = false;                   // annotation_edits_allowed_ ∧ 번들 글꼴
+  engine::FreeTextStyle freetext_style_;            // 새 상자의 기본값 (설정 edit/freetext_*)
+  QMenu* fill_menu_ = nullptr;                      // 채움 ▾ (없음·팔레트·다른 색…)
   UndoNotice* undo_notice_ = nullptr;  // 지운 뒤 5초 "실행 취소" 안내 (UX 5단계)
   std::weak_ptr<const edit::Command> undo_notice_command_;  // 안내가 되돌릴 Command
   SelectionToolbar* selection_toolbar_ = nullptr;           // 선택 옆 도구 막대 (UX 4단계)

@@ -80,6 +80,7 @@ constexpr RenderCase kReferenceCases[] = {
     {"annotation-replies.pdf", 0, 1.0f, "annotation-replies-p0.png"},  // 답글 아이콘 없음 (#389)
     {"annotation-reply-icons.pdf", 0, 1.0f,
      "annotation-reply-icons-p0.png"},  // 기본은 그린다 (#417)
+    {"annotation-freetext.pdf", 0, 1.0f, "annotation-freetext-p0.png"},  // 외부 상자 4종 (#390)
     {"mixed-sizes.pdf", 5, 0.5f, "mixed-sizes-p5.png"},
     {"print-flags.pdf", 0, 0.5f, "print-flags-p0-screen.png"},
     {"print-flags.pdf", 0, 0.5f, "print-flags-p0-print.png", true},
@@ -144,6 +145,12 @@ TEST(RenderRegression, Annotations) {
 // 답글·검토 상태 주석(#389): 빈 AP 라 부모 주석만 보이고 답글 아이콘은 그려지지 않는다
 TEST(RenderRegression, AnnotationReplies) {
   expect_matches_reference({"annotation-replies.pdf", 0, 1.0f, "annotation-replies-p0.png"});
+}
+
+// 다른 프로그램의 FreeText 상자 4종(#390): AP 없는 상자는 PDFium 의 /Helv 자동 AP(배경 /C·테두리
+// /BS·글자 /DA), AP 있는 상자는 그 AP 그대로
+TEST(RenderRegression, FreeTextBoxes) {
+  expect_matches_reference({"annotation-freetext.pdf", 0, 1.0f, "annotation-freetext-p0.png"});
 }
 
 // Reader 가 붙인 답글 아이콘 AP(#417): hide_replies 를 끈 기본 렌더(CLI·기준 이미지)는 PDFium

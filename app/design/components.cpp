@@ -222,6 +222,17 @@ void paint_glyph(QPainter& painter, const QRectF& rect, Glyph glyph, const QColo
       painter.drawLine(QPointF(8, 9), QPointF(16, 9));
       painter.drawLine(QPointF(8, 12), QPointF(13, 12));
       break;
+    case Glyph::kTextBox:  // 사각형 안의 T (#390)
+      painter.drawRoundedRect(QRectF(3.5, 5, 17, 14), 2, 2);
+      painter.drawLine(QPointF(8.5, 9), QPointF(15.5, 9));
+      painter.drawLine(QPointF(12, 9), QPointF(12, 15.5));
+      break;
+    case Glyph::kTypewriter:  // T + 아래 밑줄 커서 (#390)
+      painter.drawLine(QPointF(6.5, 4.5), QPointF(17.5, 4.5));
+      painter.drawLine(QPointF(12, 4.5), QPointF(12, 15));
+      painter.drawLine(QPointF(9.5, 15), QPointF(14.5, 15));
+      painter.drawLine(QPointF(4, 20), QPointF(20, 20));
+      break;
     case Glyph::kZoomOut:  // 돋보기 + 빼기
     case Glyph::kZoomIn:   // 돋보기 + 더하기
       painter.drawEllipse(QRectF(4, 4, 12, 12));

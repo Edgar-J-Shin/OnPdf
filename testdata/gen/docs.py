@@ -1920,3 +1920,45 @@ def make_deco_pages() -> bytes:
     root = g.catalog(w, pages)
     info = g.info_dict(w, "Page decorations test")
     return w.write(root=root, info=info, file_id=g.file_id_for("deco-pages.pdf"))
+
+
+# ----------------------------------------------------------------- annotation-freetext (#390)
+
+
+def make_annotation_freetext() -> bytes:
+    """다른 프로그램이 만든 FreeText(텍스트 상자) 4종 (#390). ① AP 없는 보통 상자(NM ft-plain — /DA 빨강,
+    /C 노랑, /BS W 2, /Q 1 가운데) ② 말풍선(ft-callout — /IT /FreeTextCallout + /CL, AP 없음) ③ 리치 텍스트
+    (ft-rich — /RC + /DS, AP 없음) ④ Reader 식 AP 있는 상자(ft-ap — /BBox = /Rect, 채움 + Helv 글).
+    PDFium 은 AP 없는 상자에 /Helv 자동 AP 를 만든다(스파이크 E1)."""
+    w = PdfWriter()
+    pages = w.reserve()
+    helv = g.simple_font(w)
+    page_num = w.reserve()
+    plain, callout, rich, with_ap = (w.reserve() for _ in range(4))
+    w.set(plain, b"<< /Type /Annot /Subtype /FreeText /Rect [72 600 300 650] /F 4 /P %d 0 R /NM (ft-plain) "
+          b"/DA (1 0 0 rg /Helv 12 Tf) /C [1 1 0] /BS << /W 2 >> /Q 1 /CA 1 "
+          b"/Contents (Plain text box) /T (reviewer) /M (D:20260101090000Z) >>" % page_num)
+    w.set(callout, b"<< /Type /Annot /Subtype /FreeText /Rect [72 480 250 540] /F 4 /P %d 0 R /NM (ft-callout) "
+          b"/DA (0 0 0 rg /Helv 11 Tf) /C [0.9 0.9 1] /IT /FreeTextCallout /CL [40 440 60 470 72 500] /LE /OpenArrow "
+          b"/Contents (Callout box) >>" % page_num)
+    w.set(rich, b"<< /Type /Annot /Subtype /FreeText /Rect [320 600 540 650] /F 4 /P %d 0 R /NM (ft-rich) "
+          b"/DA (0 0 1 rg /Helv 12 Tf) /DS (font: Helvetica 12pt; color:#0000FF) "
+          b"/RC (<?xml version=\"1.0\"?><body xmlns=\"http://www.w3.org/1999/xhtml\"><p>Rich text box</p></body>) "
+          b"/Contents (Rich text box) >>" % page_num)
+    # Reader 식: AP 가 쪽 좌표(/BBox = /Rect)로 채움 + 테두리 + Helv 글
+    ap = w.stream(b"/Type /XObject /Subtype /Form /BBox [320 480 540 540] /Resources << /Font << /Helv %d 0 R >> >>" % helv,
+                  content("0.85 1 0.85 rg 320 480 220 60 re f",
+                          "0 0.5 0 RG 1 w 320.5 480.5 219 59 re S",
+                          "BT 0 0.4 0 rg /Helv 12 Tf 324 523 Td (Box with appearance) Tj ET"))
+    w.set(with_ap, b"<< /Type /Annot /Subtype /FreeText /Rect [320 480 540 540] /F 4 /P %d 0 R /NM (ft-ap) "
+          b"/DA (0 0.4 0 rg /Helv 12 Tf) /C [0.85 1 0.85] /Contents (Box with appearance) "
+          b"/AP << /N %d 0 R >> >>" % (page_num, ap))
+    c = w.stream(b"", content(
+        _label(72, 740, 18, "FreeText annotations test"),
+        _label(72, 710, 11, "Four text boxes made by other programs: plain, callout, rich text, with appearance."),
+    ))
+    g.page(w, pages, g.LETTER, c, _helv_resources(helv), annots=[plain, callout, rich, with_ap], num=page_num)
+    g.pages_tree(w, pages, [page_num])
+    root = g.catalog(w, pages)
+    info = g.info_dict(w, "FreeText annotations")
+    return w.write(root=root, info=info, file_id=g.file_id_for("annotation-freetext.pdf"))

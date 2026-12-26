@@ -113,7 +113,19 @@ class PdfiumDocument final : public EditableDocument {
   [[nodiscard]] Result<void> set_annotation_border_width(int page_index, std::string_view id,
                                                          double width) override;
   [[nodiscard]] Result<std::string> move_annotation(int page_index, std::string_view id,
-                                                    Point delta_pt) override;
+                                                    Point delta_pt,
+                                                    std::string_view appearance = {}) override;
+  // ---- 텍스트 상자 (FreeText, #390) ----
+  [[nodiscard]] Result<FreeTextState> freetext_info(int page_index,
+                                                    std::string_view id) const override;
+  [[nodiscard]] Result<std::string> set_freetext(int page_index, std::string_view id,
+                                          const FreeTextUpdate& update) override;
+  // 저장 뒤 비증분 정리 재작성이 필요한가 (#61·#390): 미참조 서브셋 글꼴, 또는 FPDFAnnot_SetAP 가
+  // 남긴 고아 AP 스트림(부를 때마다 새 스트림 객체를 만들고 옛 것은 그대로 써진다)
+  [[nodiscard]] bool needs_cleanup_rewrite() const {
+    return appearance_rewrites_ > 0 || has_unreferenced_fonts();
+  }
+  [[nodiscard]] int appearance_rewrites() const noexcept { return appearance_rewrites_; }  // 테스트용
   [[nodiscard]] Result<TextObjectsResult> add_text_objects(int page_index,
                                                            const TextObjectsSpec& spec) override;
   [[nodiscard]] Result<void> remove_text_objects(int page_index,
@@ -372,6 +384,24 @@ class PdfiumDocument final : public EditableDocument {
   // 스냅샷 하나를 주석으로 되살린다 (후손은 restore_annotation 이 차례로). 실패하면 반만 만든
   // 주석을 지운다
   [[nodiscard]] Result<void> restore_one(FPDF_PAGE page, const AnnotationSnapshot& snap);
+  // ---- FreeText (#390) ----
+  // 상자 사전 + AP 를 한 번에 쓴다: SetAP(nullptr) → SetRect → SetBorder → (채움이면 SetColor =
+  // /C + /CA) → /Contents·/DA·/DS·/M → SetAP(cm 으로 감싼 body). body 는 상자 로컬 좌표(원점 =
+  // 상자 왼쪽 아래, y 위). rect_pt 는 쪽 포인트. 실패하면 상자가 반만 바뀐 채 남을 수 있어 호출자가
+  // 되돌린다
+  // 텍스트 상자 만들기 (add_annotation 의 kFreeText 경로): 사전 + 우리 AP. 실패하면 만든 주석을
+  // 지운다
+  [[nodiscard]] Result<std::string> add_freetext(FPDF_PAGE page, const AnnotationSpec& spec);
+  // NM 을 막 붙인 외부 상자의 스타일을 표에 둔다 — 스캔 표는 NM 없는 (쪽, index) 로만 찾으므로 (리뷰 W4)
+  void remember_freetext_style(const std::string& nm, const FreeTextStyle& style);
+  [[nodiscard]] Result<void> write_freetext(FPDF_PAGE page, FPDF_ANNOTATION annot,
+                                            const Rect& rect_pt, const FreeTextStyle& style,
+                                            std::string_view text, std::string_view body,
+                                            bool set_rect);
+  // 상자의 현재 스타일·성질: /DA(글자색·크기·글꼴 이름)·/Q 는 PDFium 으로, 채움·/BS W·/IT·/CL·/RC
+  // 는 freetext_styles_(이번 세션에 쓴 값) → 열 때 qpdf 스캔(scanned_freetexts_) → HasKey 순
+  [[nodiscard]] FreeTextInfo freetext_info_of(int page_index, FPDF_ANNOTATION annot,
+                                              int index) const;
   // 줄 삭제·교체 공용 (replacement == nullptr 이면 삭제)
   [[nodiscard]] Result<LineEditResult> edit_line(int page_index, std::string_view line_id,
                                                  const LineReplacement* replacement,
@@ -441,6 +471,19 @@ class PdfiumDocument final : public EditableDocument {
   // 항목은 reply_plan 이 정리한다
   mutable std::map<std::string, std::string>
       reply_links_;                              // reply_plan(const 저장 경로)이 정리한다
+  // 텍스트 상자 스타일 표 (#390): NM → 이번 세션에 쓴(또는 열 때 qpdf 가 읽은) 채움·테두리·타자기.
+  // /C 는 AP 가 있으면 PDFium 으로 못 읽고 /BS W·/IT 는 아예 못 읽어서 메모리 진실은 여기다.
+  // 바이트 교체 뒤 재스캔은 아는 NM 을 덮지 않는다
+  struct FreeTextEntry {
+    FreeTextStyle style;
+    bool ours = false;  // 이번 세션에 우리 AP(외곽선 본문)를 썼다 → 스냅샷이 AP 를 보관한다
+  };
+  mutable std::map<std::string, FreeTextEntry> freetext_styles_;
+  // 열 때 qpdf 가 읽은 FreeText 사전 값 (#390). NM 없는 다른 프로그램 상자는 (쪽, index) 로
+  // 찾는다 — 쪽 구조 편집 뒤(ap_unknown_ == kAll)에는 쪽 번호가 바이트와 달라 쓰지 않는다
+  mutable std::optional<std::vector<FreeTextScan>> scanned_freetexts_;
+  // FPDFAnnot_SetAP 로 AP 를 쓴 횟수 (#390). > 0 이면 저장 뒤 고아 스트림 정리 재작성(#61)
+  int appearance_rewrites_ = 0;
   mutable std::vector<std::uint64_t> page_ids_;  // 쪽 순서대로 (비면 처음 쓸 때 1..N)
   mutable std::uint64_t next_page_id_ = 1;
   // 연 뒤 건드린 쪽의 쪽 id (#376). 줄지 않는다 — 저장 검증이 이 쪽들을 자세히 본다

@@ -905,6 +905,10 @@
         <translation>글꼴에 없는 글자가 있습니다: %1</translation>
     </message>
     <message>
+        <source>Text Box</source>
+        <translation>텍스트 상자</translation>
+    </message>
+    <message>
         <source>Edit Text</source>
         <translation>텍스트 수정</translation>
     </message>
@@ -2188,6 +2192,18 @@ No files were created.</source>
         <source>Change Image Order</source>
         <translation>이미지 순서 변경</translation>
     </message>
+    <message>
+        <source>Add Text Box</source>
+        <translation>텍스트 상자 추가</translation>
+    </message>
+    <message>
+        <source>Edit Text Box</source>
+        <translation>텍스트 상자 편집</translation>
+    </message>
+    <message>
+        <source>Resize Annotation</source>
+        <translation>주석 크기 변경</translation>
+    </message>
     <message numerus="yes">
         <source>Font substituted: %n character(s)</source>
         <translation>
@@ -2205,6 +2221,10 @@ No files were created.</source>
     <message>
         <source>Reply to the selected annotation</source>
         <translation>선택한 주석에 답글을 답니다</translation>
+    </message>
+    <message>
+        <source>The bundled font is missing, so text boxes cannot be made</source>
+        <translation>번들 글꼴이 없어 텍스트 상자를 만들 수 없습니다</translation>
     </message>
     <message numerus="yes">
         <source>Duplicated %n page(s)</source>
@@ -2311,8 +2331,40 @@ No file was created or changed.</source>
         <translation>지우개(&amp;A)</translation>
     </message>
     <message>
+        <source>Text &amp;Box</source>
+        <translation>텍스트 상자(&amp;B)</translation>
+    </message>
+    <message>
+        <source>Type&amp;writer</source>
+        <translation>타자기(&amp;W)</translation>
+    </message>
+    <message>
         <source>Delete the annotation you click</source>
         <translation>누른 주석을 지웁니다</translation>
+    </message>
+    <message>
+        <source>Text box annotation in the dragged area (other viewers show it the same way)</source>
+        <translation>끈 영역에 텍스트 상자 주석을 넣습니다 (다른 뷰어에서도 같은 모양)</translation>
+    </message>
+    <message>
+        <source>Single line of text at the clicked spot, without a border</source>
+        <translation>누른 자리에 테두리 없는 한 줄 글을 넣습니다</translation>
+    </message>
+    <message>
+        <source>&amp;Fill</source>
+        <translation>채움(&amp;F)</translation>
+    </message>
+    <message>
+        <source>No Fill</source>
+        <translation>채움 없음</translation>
+    </message>
+    <message>
+        <source>Choose Color…</source>
+        <translation>다른 색…</translation>
+    </message>
+    <message>
+        <source>Fill Color</source>
+        <translation>채움 색</translation>
     </message>
     <message>
         <source>Copy the style of the selected annotation or text</source>
@@ -2363,8 +2415,40 @@ No file was created or changed.</source>
         <translation>전후 비교</translation>
     </message>
     <message>
+        <source>Fill</source>
+        <translation>채움</translation>
+    </message>
+    <message>
         <source>Reply</source>
         <translation>답글</translation>
+    </message>
+    <message>
+        <source>Changed the border of the text box</source>
+        <translation>텍스트 상자의 테두리를 바꿨습니다</translation>
+    </message>
+    <message>
+        <source>Give the text box a fill first; opacity applies to the fill</source>
+        <translation>먼저 텍스트 상자에 채움을 주세요. 불투명도는 채움에 적용됩니다</translation>
+    </message>
+    <message>
+        <source>Changed the opacity of the text box</source>
+        <translation>텍스트 상자의 불투명도를 바꿨습니다</translation>
+    </message>
+    <message>
+        <source>Changed the text color of the text box</source>
+        <translation>텍스트 상자의 글자 색을 바꿨습니다</translation>
+    </message>
+    <message>
+        <source>Changed the text size of the text box</source>
+        <translation>텍스트 상자의 글자 크기를 바꿨습니다</translation>
+    </message>
+    <message>
+        <source>Changed the fill of the text box</source>
+        <translation>텍스트 상자의 채움을 바꿨습니다</translation>
+    </message>
+    <message>
+        <source>Removed the fill of the text box</source>
+        <translation>텍스트 상자의 채움을 없앴습니다</translation>
     </message>
     <message>
         <source>There is no text or image on the clipboard to paste</source>
@@ -2385,6 +2469,14 @@ No file was created or changed.</source>
     <message>
         <source>Changed the font to %1</source>
         <translation>글꼴을 %1(으)로 바꿨습니다</translation>
+    </message>
+    <message>
+        <source>Pasted the style</source>
+        <translation>서식을 붙여넣었습니다</translation>
+    </message>
+    <message>
+        <source>Text boxes with a callout line cannot be edited here</source>
+        <translation>말풍선 선이 있는 텍스트 상자는 여기서 고칠 수 없습니다</translation>
     </message>
     <message>
         <source>Edit Reply</source>
@@ -4072,6 +4164,10 @@ The current file was not changed.</source>
         <translation>내용</translation>
     </message>
     <message>
+        <source>Style</source>
+        <translation>스타일</translation>
+    </message>
+    <message>
         <source>Replies</source>
         <translation>답글</translation>
     </message>
@@ -4118,6 +4214,14 @@ The current file was not changed.</source>
     <message>
         <source>Page %1</source>
         <translation>%1쪽</translation>
+    </message>
+    <message>
+        <source>no fill</source>
+        <translation>채움 없음</translation>
+    </message>
+    <message>
+        <source>%1 pt · border %2 pt · %3 · %4%</source>
+        <translation>%1 pt · 테두리 %2 pt · %3 · %4%</translation>
     </message>
     <message>
         <source>File</source>
@@ -4838,6 +4942,14 @@ The current file was not changed.</source>
     <message>
         <source>Tools</source>
         <translation>도구</translation>
+    </message>
+    <message>
+        <source>Text</source>
+        <translation>텍스트</translation>
+    </message>
+    <message>
+        <source>Text box</source>
+        <translation>텍스트 상자</translation>
     </message>
     <message>
         <source>Shapes</source>

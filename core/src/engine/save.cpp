@@ -204,6 +204,29 @@ Result<int> verify_saved(const PdfiumDocument& source, const std::filesystem::pa
     if (!expected || !actual) return std::unexpected(verify_error("cannot read the outline"));
     if (!same_outline(*expected, *actual)) return std::unexpected(verify_error("outline differs"));
   }
+  // 텍스트 상자(#390): 우리가 AP 를 쓴 상자는 저장본에도 같은 NM 으로 있고 AP 가 남아 있어야 한다
+  // (PDFium 이 FreeText AP 를 다시 만들면 한글이 비므로 빠지면 안 된다)
+  for (int i = 0; i < count; ++i) {
+    if (!source.page_touched(i)) continue;
+    auto before = source.annotations(i);
+    auto after = reopened->annotations(i);
+    if (!before || !after) return std::unexpected(verify_error("cannot read annotations"));
+    std::set<std::string> expected;
+    for (const AnnotationInfo& a : *before)
+      if (a.kind == AnnotationKind::kFreeText && a.has_appearance &&
+          a.id.starts_with("onpdf-")) {
+        expected.insert(a.id);
+      }
+    if (expected.empty()) continue;
+    std::set<std::string> found;
+    for (const AnnotationInfo& a : *after)
+      if (a.kind == AnnotationKind::kFreeText && a.has_appearance) found.insert(a.id);
+    for (const std::string& id : expected) {
+      if (!found.contains(id))
+        return std::unexpected(verify_error("text box appearance lost on page " +
+                                            std::to_string(i + 1)));
+    }
+  }
   // 답글 연결(#389): 다시 연 문서에는 연결표가 없으므로 /IRT 만으로 부모를 찾아야 한다
   if (reply_plan) {
     std::map<int, std::vector<AnnotationInfo>> lists;
@@ -442,8 +465,9 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
     RewriteOptions rewrite_options;
     if (!options.incremental && options.convert_cff_fonts)
       rewrite_options.convert_cff_keys = doc.cff_font_keys();
+    // 텍스트 상자(#390)의 FPDFAnnot_SetAP 가 남긴 고아 AP 스트림도 같은 재작성이 떨어뜨린다
     const bool clean =
-        !options.incremental && options.clean_unreferenced_fonts && doc.has_unreferenced_fonts();
+        !options.incremental && options.clean_unreferenced_fonts && doc.needs_cleanup_rewrite();
     // 값을 바꾼 폼 칸의 비임베딩 CJK AP 를 임베딩 서브셋으로 (#163) — 같은 재작성 한 번에
     if (!options.incremental && options.form_appearances != nullptr) {
       const auto& touched = doc.touched_form_fields();

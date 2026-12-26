@@ -24,6 +24,7 @@ enum class AnnotationKind {
   kInk,
   kSquare,
   kCircle,
+  kFreeText,  // 텍스트 상자·타자기 (#390)
   kLink,
   kOther
 };
@@ -31,6 +32,58 @@ enum class AnnotationKind {
 struct Color {
   std::uint8_t r = 0, g = 0, b = 0, a = 255;
   friend bool operator==(const Color&, const Color&) = default;
+};
+
+// FreeText 글 정렬 (/Q 0·1·2)
+enum class TextAlign { kLeft, kCenter, kRight };
+
+// FreeText 상자의 모양 (#390). 파일에는 표준 키로만 쓴다: 글자색·크기 = /DA, 정렬 = /Q(쓰기는
+// 못 하므로 /DS text-align 과 AP 에만), 채움 = /C(+알파 /CA), 테두리 = /Border [0 0 w], 글꼴 이름 =
+// /DA 의 Tf 이름(우리 상자는 "Helv" — 다른 뷰어가 AP 를 다시 만들 때 쓰는 이름일 뿐, 모양은 우리 AP).
+// 겉모양(AP)은 글리프 외곽선 경로라 글꼴 자원이 없다 — 설계 02-design.md
+struct FreeTextStyle {
+  Color text_color{0, 0, 0, 255};  // 알파는 쓰지 않는다 (opacity 가 /CA)
+  double font_size = 12.0;
+  std::optional<Color> fill;         // /C 배경. 없으면 투명
+  double border_width = 1.0;         // 0 = 테두리 없음
+  // /CA. 채움이 없는 상자는 255 — /CA 는 /C 와 함께만 써지므로(PDFium SetColor) 엔진·AP 빌더가
+  // 채움 없는 상자의 값을 255 로 정규화한다 (normalized_freetext_style)
+  std::uint8_t opacity = 255;
+  TextAlign align = TextAlign::kLeft;
+  bool typewriter = false;           // /IT /FreeTextTypewriter (읽기 전용 — 쓰기는 테두리 0·채움 없음)
+  std::string font_name = "Helv";    // /DA 의 글꼴 자원 이름
+  friend bool operator==(const FreeTextStyle&, const FreeTextStyle&) = default;
+};
+
+// 파일에 쓸 수 있는 꼴로: 채움이 없으면 불투명도 255 (/CA 를 /C 없이 쓸 수 없다 — 리뷰 W1)
+[[nodiscard]] inline FreeTextStyle normalized_freetext_style(FreeTextStyle style) noexcept {
+  if (!style.fill) style.opacity = 255;
+  if (style.fill) style.fill->a = style.opacity;
+  return style;
+}
+
+// 조회용: 스타일 + 다른 프로그램 상자의 성질
+struct FreeTextInfo : FreeTextStyle {
+  bool has_bs = false;         // /BS 가 있다 (두께는 /BS /W)
+  bool has_callout = false;    // /CL — 말풍선 선. 글·크기 수정을 막는다 (AP 를 다시 만들면 선을 잃는다)
+  bool has_rich_text = false;  // /RC — 글을 바꾸면 같은 NM 으로 다시 만들어 /RC 를 뗀다
+  std::string ds;              // /DS 원문
+};
+
+// Command 가 계획을 만들 때 읽는 현재 값
+struct FreeTextState {
+  Rect rect;  // 쪽 포인트
+  std::string text;
+  FreeTextInfo info;
+};
+
+// set_freetext 의 변경 (#390). 있는 것만 바꾼다. appearance 는 새 AP 본문(상자 로컬 좌표 — 원점 =
+// 상자 왼쪽 아래, y 위, 단위 pt; 엔진이 쪽 회전을 흡수하는 cm 으로 감싼다) — 언제나 필요하다
+struct FreeTextUpdate {
+  std::optional<std::string> text;
+  std::optional<FreeTextStyle> style;
+  std::optional<Rect> rect;  // 쪽 포인트
+  std::string appearance;
 };
 
 // /F 플래그 (PDF 1.7 §12.5.3)
@@ -78,7 +131,8 @@ inline constexpr std::string_view kStateModelReview = "Review";
 // 옮기지 않는다 (Acrobat 과 같다). 넷 다 PDFium 이 모양(AP)을 다시 만들 수 있는 종류다
 [[nodiscard]] constexpr bool annotation_movable(AnnotationKind kind) noexcept {
   return kind == AnnotationKind::kInk || kind == AnnotationKind::kSquare ||
-         kind == AnnotationKind::kCircle || kind == AnnotationKind::kText;
+         kind == AnnotationKind::kCircle || kind == AnnotationKind::kText ||
+         kind == AnnotationKind::kFreeText;
 }
 
 // 조회용 스냅샷 한 항목 (뷰 hit-test·상태 표시). 워커에서 만들고 메인에서 읽는다
@@ -107,7 +161,15 @@ struct AnnotationInfo {
   std::string state;          // /State 원문 ("Accepted" …). 비어 있으면 상태 주석이 아니다
   std::string state_model;    // /StateModel 원문 ("Review"·"Marked")
   std::string creation_date;  // /CreationDate
+  // 텍스트 상자 (#390): kind == kFreeText 일 때만. color 는 글자색(알파 = opacity)
+  std::optional<FreeTextInfo> freetext;
 };
+
+// 이 주석을 옮길 수 있나: 종류 + 말풍선(/CL) 텍스트 상자 제외 (#390 리뷰 W2 — /CL 좌표는 PDFium 공개
+// API 로 옮길 수 없어 선이 옛 자리에 남는다)
+[[nodiscard]] inline bool annotation_movable(const AnnotationInfo& info) noexcept {
+  return annotation_movable(info.kind) && !(info.freetext && info.freetext->has_callout);
+}
 
 [[nodiscard]] inline bool is_reply(const AnnotationInfo& info) noexcept {
   return !info.in_reply_to.empty();
@@ -117,7 +179,7 @@ struct AnnotationInfo {
 // 쓴다)
 [[nodiscard]] constexpr bool has_border_width(AnnotationKind kind) noexcept {
   return kind == AnnotationKind::kInk || kind == AnnotationKind::kSquare ||
-         kind == AnnotationKind::kCircle;
+         kind == AnnotationKind::kCircle || kind == AnnotationKind::kFreeText;
 }
 
 // 생성 명세 (Command 가 값으로 보관). 좌표는 쪽 포인트
@@ -138,6 +200,10 @@ struct AnnotationSpec {
   // 때 qpdf 가 쓴다(PDFium 공개 API 로는 간접 참조를 못 쓴다)
   std::string in_reply_to;
   std::string state, state_model;  // 상태 주석이면 "Accepted"·"Review" 처럼 (/State·/StateModel)
+  // 텍스트 상자 (#390): kind == kFreeText 면 둘 다 필수. rect 가 상자, contents 가 글, color 는
+  // 무시(글자색은 freetext->text_color). appearance 는 상자 로컬 좌표의 AP 본문 (FreeTextUpdate 참고)
+  std::optional<FreeTextStyle> freetext;
+  std::string appearance;
 };
 
 // 답글·상태 주석의 /F: Acrobat 메모와 같다 (빈 AP 라 보이지 않지만 플래그는 규격대로)
@@ -167,6 +233,10 @@ struct AnnotationSnapshot {
   // replies 는 비어 있다)
   std::string in_reply_to, state, state_model, creation_date;
   std::vector<AnnotationSnapshot> replies;
+  // 텍스트 상자 (#390)는 예외로 AP 본문을 보관한다 — 우리가 만든 외곽선 경로라 /Resources 가 필요
+  // 없고, PDFium 은 FreeText 의 한글을 다시 그리지 못한다. appearance 는 GetAP 원문(엔진의 cm 포함)
+  std::optional<FreeTextStyle> freetext;
+  std::string appearance;
 };
 
 }  // namespace onpdf::engine

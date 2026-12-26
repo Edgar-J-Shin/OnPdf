@@ -20,6 +20,9 @@ std::vector<SelectionEntry> selection_layout(SelectionTarget target) {
       return {{kColor, 0, 0}, {kOpacity, 0, 1}, {kReply, 0, 2}, {kDelete, 1, 0}};
     case SelectionTarget::kShape:
       return {{kColor, 0, 0}, {kWidth, 0, 2}, {kOpacity, 0, 1}, {kReply, 0, 3}, {kDelete, 1, 0}};
+    case SelectionTarget::kFreeText:  // (#390)
+      return {{kTextSize, 0, 3}, {kColor, 0, 0},  {kFill, 0, 1},
+              {kWidth, 0, 4},    {kOpacity, 0, 2}, {kDelete, 1, 0}};
     case SelectionTarget::kLockedImage:
       return {{kExportImage, 0, 0}};  // 바꿀 수는 없어도 꺼낼 수는 있다
     case SelectionTarget::kNone:

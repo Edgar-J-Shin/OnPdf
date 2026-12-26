@@ -641,5 +641,186 @@ TEST(AddReplyCommand, ExecuteUndoRedoOnPdfium) {
   EXPECT_TRUE(nested_ok);
 }
 
+
+// ---------------------------------------------------------------- 텍스트 상자 (#390)
+
+std::shared_ptr<const FontFace> box_font() {
+  static const auto face = [] {
+    auto loaded = FontFace::load(testdata("fonts") / "NotoSansKR-subset.ttf");
+    EXPECT_TRUE(loaded);
+    return loaded ? *loaded : nullptr;
+  }();
+  return face;
+}
+
+engine::FreeTextStyle box_style() {
+  engine::FreeTextStyle s;
+  s.text_color = {255, 0, 0, 255};
+  s.font_size = 14.0;
+  s.fill = engine::Color{255, 255, 0, 255};
+  s.border_width = 2.0;
+  return s;
+}
+
+AnnotationSpec freetext(onpdf::Rect rect, std::string text) {
+  AnnotationSpec s;
+  s.kind = AnnotationKind::kFreeText;
+  s.rect = rect;
+  s.contents = std::move(text);
+  s.flags = engine::kAnnotFlagPrint;
+  s.freetext = box_style();
+  return s;
+}
+
+TEST(FreeTextCommands, ExecuteUndoRedoOnFake) {
+  FakeDocument doc({{612, 792}});
+  AddAnnotationsCommand no_face({{0, freetext({100, 100, 200, 60}, "Hello")}});
+  EXPECT_FALSE(no_face.execute(doc)) << "글꼴 없이는 AP 를 못 만든다";
+  EXPECT_EQ(doc.annotation_count(0), 0);
+  AddAnnotationsCommand add({{0, freetext({100, 100, 200, 60}, "Hello")}}, box_font());
+  EXPECT_EQ(add.id(), "add_freetext");
+  ASSERT_TRUE(add.execute(doc));
+  const std::string id = add.items()[0].second.id;
+  const std::string appearance = doc.annotation(0, id)->snap.appearance;
+  EXPECT_FALSE(appearance.empty());
+  EXPECT_TRUE(doc.annotation(0, id)->has_ap);
+  ASSERT_TRUE(add.undo(doc));
+  EXPECT_EQ(doc.annotation_count(0), 0);
+  ASSERT_TRUE(add.execute(doc));
+  EXPECT_EQ(doc.annotation(0, id)->snap.appearance, appearance) << "다시 실행은 같은 본문";
+
+  // 글 바꾸기 → 취소는 글·AP 둘 다 원래대로 (빌더가 결정적이라 바이트가 같다)
+  engine::FreeTextUpdate text_update;
+  text_update.text = "Changed";
+  SetFreeTextCommand set_text(0, id, text_update, box_font());
+  EXPECT_EQ(set_text.id(), "set_freetext");
+  ASSERT_TRUE(set_text.execute(doc));
+  EXPECT_EQ(set_text.annotation_id(), id);
+  EXPECT_EQ(doc.annotation(0, id)->snap.contents, "Changed");
+  EXPECT_NE(doc.annotation(0, id)->snap.appearance, appearance);
+  ASSERT_TRUE(set_text.undo(doc));
+  EXPECT_EQ(doc.annotation(0, id)->snap.contents, "Hello");
+  EXPECT_EQ(doc.annotation(0, id)->snap.appearance, appearance);
+  ASSERT_TRUE(set_text.execute(doc));
+  EXPECT_EQ(doc.annotation(0, id)->snap.contents, "Changed");
+
+  // 스타일 연타는 한 단계로 합쳐지고 취소는 처음 값으로
+  engine::FreeTextUpdate bigger;
+  bigger.style = box_style();
+  bigger.style->font_size = 20.0;
+  SetFreeTextCommand set_style(0, id, bigger, box_font());
+  ASSERT_TRUE(set_style.execute(doc));
+  EXPECT_DOUBLE_EQ(doc.annotation(0, id)->snap.freetext->font_size, 20.0);
+  engine::FreeTextUpdate biggest = bigger;
+  biggest.style->font_size = 24.0;
+  SetFreeTextCommand next(0, id, biggest, box_font());
+  ASSERT_TRUE(next.execute(doc));
+  EXPECT_TRUE(set_style.merge_with(next));
+  EXPECT_FALSE(set_style.merge_with(set_text)) << "글 변경과는 합치지 않는다";
+  ASSERT_TRUE(set_style.undo(doc));
+  EXPECT_DOUBLE_EQ(doc.annotation(0, id)->snap.freetext->font_size, 14.0);
+  ASSERT_TRUE(set_style.execute(doc));
+  EXPECT_DOUBLE_EQ(doc.annotation(0, id)->snap.freetext->font_size, 24.0);
+  engine::FreeTextUpdate nothing;
+  EXPECT_FALSE(SetFreeTextCommand(0, id, nothing, box_font()).execute(doc));
+
+  // 크기
+  ResizeAnnotationCommand resize(0, id, {100, 100, 80, 30}, box_font());
+  EXPECT_EQ(resize.id(), "resize_annotation");
+  ASSERT_TRUE(resize.execute(doc));
+  EXPECT_DOUBLE_EQ(doc.annotation(0, id)->rect.w, 80.0);
+  ASSERT_TRUE(resize.undo(doc));
+  EXPECT_DOUBLE_EQ(doc.annotation(0, id)->rect.w, 200.0);
+  ASSERT_TRUE(resize.execute(doc));
+  EXPECT_DOUBLE_EQ(doc.annotation(0, id)->rect.w, 80.0);
+  EXPECT_FALSE(ResizeAnnotationCommand(0, id, {0, 0, 0, 0}, box_font()).execute(doc));
+
+  // 이동: 글꼴이 있어야 AP 를 다시 만든다
+  EXPECT_FALSE(MoveAnnotationCommand(0, id, {5, 5}).execute(doc));
+  MoveAnnotationCommand move(0, id, {5, 7}, false, box_font());
+  ASSERT_TRUE(move.execute(doc));
+  EXPECT_DOUBLE_EQ(doc.annotation(0, id)->rect.x, 105.0);
+  EXPECT_DOUBLE_EQ(doc.annotation(0, id)->rect.y, 107.0);
+  EXPECT_TRUE(doc.annotation(0, id)->has_ap);
+  ASSERT_TRUE(move.undo(doc));
+  EXPECT_DOUBLE_EQ(doc.annotation(0, id)->rect.x, 100.0);
+  ASSERT_TRUE(move.execute(doc));
+  EXPECT_DOUBLE_EQ(doc.annotation(0, id)->rect.x, 105.0);
+  // 다른 종류의 이동은 글꼴과 무관
+  auto note_id = doc.add_annotation(0, [] {
+    AnnotationSpec n;
+    n.kind = AnnotationKind::kText;
+    n.rect = {10, 10, 20, 20};
+    return n;
+  }());
+  ASSERT_TRUE(note_id);
+  EXPECT_TRUE(MoveAnnotationCommand(0, *note_id, {5, 5}, false, box_font()).execute(doc));
+  EXPECT_FALSE(ResizeAnnotationCommand(0, *note_id, {0, 0, 10, 10}, box_font()).execute(doc));
+}
+
+TEST(FreeTextCommands, ExecuteUndoRedoOnPdfium) {
+  auto doc = engine::PdfiumDocument::open(testdata("simple.pdf"));
+  ASSERT_TRUE(doc);
+  AddAnnotationsCommand add({{0, freetext({100, 100, 200, 60}, "Hello box")}}, box_font());
+  ASSERT_TRUE(add.execute(*doc));
+  const std::string id = add.items()[0].second.id;
+  ASSERT_TRUE(add.undo(*doc));
+  EXPECT_EQ(doc->annotations(0)->size(), 0u);
+  ASSERT_TRUE(add.execute(*doc));
+  ASSERT_EQ(doc->annotations(0)->size(), 1u);
+  EXPECT_EQ((*doc->annotations(0))[0].id, id);
+  auto before = doc->freetext_info(0, id);
+  ASSERT_TRUE(before);
+  engine::FreeTextUpdate update;
+  update.text = "파랑 글";
+  update.style = box_style();
+  update.style->text_color = {0, 0, 255, 255};
+  update.style->fill.reset();  // 채움 끄기 → 엔진이 같은 NM 으로 다시 만든다
+  SetFreeTextCommand set(0, id, update, box_font());
+  ASSERT_TRUE(set.execute(*doc));
+  auto after = doc->freetext_info(0, id);
+  ASSERT_TRUE(after);
+  EXPECT_EQ(after->text, "파랑 글");
+  EXPECT_EQ(after->info.text_color, (engine::Color{0, 0, 255, 255}));
+  EXPECT_FALSE(after->info.fill.has_value());
+  for (int round = 0; round < 2; ++round) {
+    ASSERT_TRUE(set.undo(*doc));
+    auto undone = doc->freetext_info(0, id);
+    ASSERT_TRUE(undone);
+    EXPECT_EQ(undone->text, before->text);
+    EXPECT_EQ(static_cast<const engine::FreeTextStyle&>(undone->info),
+              static_cast<const engine::FreeTextStyle&>(before->info));
+    EXPECT_NEAR(undone->rect.x, before->rect.x, 0.01);
+    ASSERT_TRUE(set.execute(*doc));
+  }
+  ResizeAnnotationCommand resize(0, id, {100, 100, 120, 40}, box_font());
+  ASSERT_TRUE(resize.execute(*doc));
+  EXPECT_NEAR(doc->freetext_info(0, id)->rect.w, 120, 0.01);
+  ASSERT_TRUE(resize.undo(*doc));
+  EXPECT_NEAR(doc->freetext_info(0, id)->rect.w, 200, 0.01);
+  ASSERT_TRUE(resize.execute(*doc));
+  MoveAnnotationCommand move(0, id, {30, -20}, false, box_font());
+  ASSERT_TRUE(move.execute(*doc));
+  EXPECT_NEAR(doc->freetext_info(0, id)->rect.x, 130, 0.01);
+  EXPECT_NEAR(doc->freetext_info(0, id)->rect.y, 80, 0.01);
+  ASSERT_TRUE(move.undo(*doc));
+  EXPECT_NEAR(doc->freetext_info(0, id)->rect.x, 100, 0.01);
+  // 다른 프로그램 상자: 말풍선은 수정 거절, 보통 상자는 수정된다
+  auto other = engine::PdfiumDocument::open(testdata("annotation-freetext.pdf"));
+  ASSERT_TRUE(other);
+  engine::FreeTextUpdate text_only;
+  text_only.text = "edited";
+  SetFreeTextCommand callout(0, "ft-callout", text_only, box_font());
+  auto refused = callout.execute(*other);
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().code, ErrorCode::kUnsupported);
+  SetFreeTextCommand plain(0, "ft-plain", text_only, box_font());
+  ASSERT_TRUE(plain.execute(*other));
+  EXPECT_EQ(other->freetext_info(0, "ft-plain")->text, "edited");
+  EXPECT_EQ(other->freetext_info(0, "ft-plain")->info.fill, engine::Color({255, 255, 0, 255}))
+      << "/C 는 그대로";
+  ASSERT_TRUE(plain.undo(*other));
+  EXPECT_EQ(other->freetext_info(0, "ft-plain")->text, "Plain text box");
+}
 }  // namespace
 }  // namespace onpdf::edit

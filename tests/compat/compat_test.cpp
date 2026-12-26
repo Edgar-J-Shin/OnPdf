@@ -28,6 +28,7 @@
 #include <iostream>
 #include <set>
 #include <string>
+#include <tuple>
 
 namespace onpdf::engine {
 namespace {
@@ -571,6 +572,108 @@ TEST_P(CompatTest, AnnotationReplies) {
   std::sort(expected.begin(), expected.end());
   std::sort(actual.begin(), actual.end());
   EXPECT_EQ(actual, expected) << engine().name();
+}
+
+// E-15: 텍스트 상자(#390). 다른 프로그램 상자 4종이 든 픽스처에 OnPdf 상자 둘(채움·테두리·가운데 라틴,
+// 50% 채움 한글)을 더하고 Reader 식 AP 상자를 옮겨 저장 → 세 엔진이 글리프 외곽선 AP 를 같은 그림으로
+// 그리고(글꼴 자원 없음), PDFKit 이 /Contents 를 읽는다. 저장본엔 우리 글꼴이 들어가지 않는다
+TEST_P(CompatTest, FreeTextBoxes) {
+  auto doc = PdfiumDocument::open(testdata("annotation-freetext.pdf"));
+  ASSERT_TRUE(doc);
+  FreeTextStyle latin;
+  latin.text_color = {180, 0, 0, 255};
+  latin.font_size = 14.0;
+  latin.fill = Color{255, 250, 200, 255};
+  latin.border_width = 2.0;
+  latin.align = TextAlign::kCenter;
+  FreeTextStyle korean;
+  korean.text_color = {0, 0, 160, 255};
+  korean.font_size = 16.0;
+  korean.fill = Color{200, 230, 255, 255};
+  korean.border_width = 0.0;
+  korean.opacity = 128;
+  std::vector<std::pair<int, AnnotationSpec>> items;
+  for (const auto& [style, rect, text] :
+       {std::tuple{latin, Rect{72, 380, 240, 50}, std::string("Text box by OnPdf")},
+        std::tuple{korean, Rect{320, 380, 220, 60}, std::string("한글 텍스트\n둘째 줄")}}) {
+    AnnotationSpec spec;
+    spec.kind = AnnotationKind::kFreeText;
+    spec.rect = rect;
+    spec.contents = text;
+    spec.flags = kAnnotFlagPrint;
+    spec.freetext = style;
+    items.emplace_back(0, spec);
+  }
+  edit::AddAnnotationsCommand add(items, korean_font());
+  ASSERT_TRUE(add.execute(*doc));
+  edit::MoveAnnotationCommand move(0, "ft-ap", {0, 200}, false, korean_font());  // 쪽 포인트(아래로)
+  ASSERT_TRUE(move.execute(*doc));
+  const auto saved = out("freetext.pdf");
+  auto result = save_document_safely(*doc, saved, {});
+  ASSERT_TRUE(result) << result.error().message;
+  expect_no_new_syntax_problems(testdata("annotation-freetext.pdf"), saved);
+  // AP 없는 외부 상자(ft-plain·ft-callout·ft-rich)는 엔진마다 제 방식으로 그려 원본부터 블록 차이가
+  // 한도를 넘는다(CoreGraphics 94.7) — 쪽 전체는 "원본보다 나빠지지 않음", 우리가 AP 를 쓴 상자
+  // 세 개의 영역은 엔진 한도로 본다
+  {
+    const cx::Limits limits = engine().limits();
+    auto diff_of = [&](const std::filesystem::path& pdf) {
+      auto d = PdfiumDocument::open(pdf);
+      EXPECT_TRUE(d);
+      RenderOptions o;
+      o.scale = 1.0f;
+      auto ours = d->render_page(0, o);
+      EXPECT_TRUE(ours);
+      const Bitmap theirs = render_of(pdf, 1);
+      EXPECT_FALSE(theirs.empty());
+      return std::tuple{std::move(*ours), theirs, pp::block_diff(*ours, theirs)};
+    };
+    const auto [before_ours, before_theirs, before] = diff_of(testdata("annotation-freetext.pdf"));
+    const auto [ours, theirs, after] = diff_of(saved);
+    std::cout << "[compat:" << engine().name() << "] freetext p0 mean " << after.mean << " max "
+              << after.max << " (original " << before.mean << " / " << before.max << ")\n";
+    EXPECT_LE(std::abs(after.width_delta), 2);
+    EXPECT_LE(std::abs(after.height_delta), 2);
+    EXPECT_LE(after.mean, std::max(limits.mean, before.mean + 0.2));
+    EXPECT_LE(after.max, std::max(limits.max, before.max + 2.0));
+    // 우리 상자 영역: 8×8 블록 평균 차
+    const auto region_max = [&](const Rect& r) {
+      double worst = 0.0;
+      for (int by = static_cast<int>(r.y); by + 8 <= static_cast<int>(r.bottom()); by += 8)
+        for (int bx = static_cast<int>(r.x); bx + 8 <= static_cast<int>(r.right()); bx += 8) {
+          long sa = 0, sb = 0;
+          for (int y = by; y < by + 8; ++y)
+            for (int x = bx; x < bx + 8; ++x) {
+              sa += pp::gray_at(ours, x, y);
+              sb += pp::gray_at(theirs, x, y);
+            }
+          worst = std::max(worst, std::abs(static_cast<double>(sa - sb)) / 64.0);
+        }
+      return worst;
+    };
+    for (const Rect& r : {Rect{72, 380, 240, 50}, Rect{320, 380, 220, 60},
+                          Rect{320, 792 - 540 + 200, 220, 60}})  // 새 상자 둘 + 옮긴 ft-ap
+      EXPECT_LE(region_max(r), limits.max) << engine().name() << " box at " << r.x << "," << r.y;
+  }
+  if (lists_fonts()) {
+    for (const auto& f : fonts_of(saved))
+      EXPECT_FALSE(f.embedded) << "텍스트 상자는 글꼴을 넣지 않는다: " << f.name;
+  }
+  pp::Result annots_result;
+  bool supported = false;
+  auto actual = engine().annots(saved, scratch_.path(), &annots_result, &supported);
+  if (!supported) return;
+  ASSERT_TRUE(annots_result.ok) << engine().name() << ": " << annots_result.stderr_text;
+  std::erase_if(actual, [](const std::string& line) { return !line.starts_with("1|FreeText|"); });
+  EXPECT_EQ(actual.size(), 6u) << engine().name();
+  const auto has_contents = [&](std::string_view contents) {
+    return std::any_of(actual.begin(), actual.end(), [&](const std::string& line) {
+      return line.ends_with(std::string("|") + std::string(contents));
+    });
+  };
+  EXPECT_TRUE(has_contents("Text box by OnPdf")) << engine().name();
+  EXPECT_TRUE(has_contents("한글 텍스트 둘째 줄")) << engine().name();  // 도구가 개행을 공백으로
+  EXPECT_TRUE(has_contents("Box with appearance")) << engine().name();
 }
 
 // E-4: 대체 글꼴이 OTF(CFF) — 저장 후처리가 FontFile3/OpenType + CIDFontType0 으로 바꾼다(#71).

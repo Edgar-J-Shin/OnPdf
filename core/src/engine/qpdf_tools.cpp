@@ -3074,6 +3074,62 @@ MissingAppearances missing_appearances_of(QPDF& q) {
   return out;
 }
 
+// /C·/IC 배열 → 색 (#390): 0개 = 없음(투명), 1 = 회색, 3 = RGB, 4 = CMYK → RGB
+std::optional<Color> color_of_array(QPDFObjectHandle array, std::uint8_t alpha) {
+  if (!array.isArray()) return std::nullopt;
+  std::vector<double> v;
+  for (auto& item : array.getArrayAsVector()) v.push_back(number_or(item, 0.0));
+  const auto to_byte = [](double x) {
+    return static_cast<std::uint8_t>(std::lround(std::clamp(x, 0.0, 1.0) * 255.0));
+  };
+  Color c;
+  c.a = alpha;
+  if (v.size() == 1) {
+    c.r = c.g = c.b = to_byte(v[0]);
+  } else if (v.size() == 3) {
+    c.r = to_byte(v[0]);
+    c.g = to_byte(v[1]);
+    c.b = to_byte(v[2]);
+  } else if (v.size() == 4) {
+    c.r = to_byte((1.0 - v[0]) * (1.0 - v[3]));
+    c.g = to_byte((1.0 - v[1]) * (1.0 - v[3]));
+    c.b = to_byte((1.0 - v[2]) * (1.0 - v[3]));
+  } else {
+    return std::nullopt;
+  }
+  return c;
+}
+
+std::vector<FreeTextScan> freetexts_of(QPDF& q) {
+  std::vector<FreeTextScan> out;
+  int page_index = 0;
+  for (auto& page : QPDFPageDocumentHelper(q).getAllPages()) {
+    const int index = page_index++;
+    QPDFObjectHandle annots = page.getObjectHandle().getKey("/Annots");
+    if (!annots.isArray()) continue;
+    int annot_index = 0;
+    for (auto& annot : annots.getArrayAsVector()) {
+      const int at = annot_index++;
+      if (!annot.isDictionary() || !annot.getKey("/Subtype").isNameAndEquals("/FreeText"))
+        continue;
+      FreeTextScan scan;
+      scan.page = index;
+      scan.index = at;
+      if (QPDFObjectHandle nm = annot.getKey("/NM"); nm.isString()) scan.nm = nm.getUTF8Value();
+      const double ca = number_or(annot.getKey("/CA"), 1.0);
+      scan.fill = color_of_array(
+          annot.getKey("/C"), static_cast<std::uint8_t>(std::lround(std::clamp(ca, 0.0, 1.0) * 255.0)));
+      if (QPDFObjectHandle bs = annot.getKey("/BS"); bs.isDictionary() && bs.getKey("/W").isNumber())
+        scan.bs_width = bs.getKey("/W").getNumericValue();
+      scan.typewriter = annot.getKey("/IT").isNameAndEquals("/FreeTextTypewriter");
+      scan.callout = annot.hasKey("/CL");
+      scan.rich_text = annot.hasKey("/RC");
+      out.push_back(std::move(scan));
+    }
+  }
+  return out;
+}
+
 }  // namespace
 
 Result<MissingAppearances> QpdfTools::scan_missing_appearances(
@@ -3095,6 +3151,10 @@ Result<DocumentScan> QpdfTools::scan_document(const std::vector<std::uint8_t>& b
     }
     try {  // (#415) 같은 파싱 — 못 읽으면 첫 저장이 모든 쪽을 연다 (#376 이전 동작)
       out.missing_appearances = missing_appearances_of(q);
+    } catch (const std::exception&) {
+    }
+    try {  // (#390) 같은 파싱 — 못 읽으면 FreeText 의 /C·/BS 를 모른 채 둔다
+      out.freetexts = freetexts_of(q);
     } catch (const std::exception&) {
     }
     out.owner_password_matched = q.ownerPasswordMatched();  // (#185) 같은 파싱

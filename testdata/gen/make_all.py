@@ -42,6 +42,7 @@ GENERATED = {
     "annotation-replies.pdf": docs.make_annotation_replies,
     "annotation-reply-icons.pdf": docs.make_annotation_reply_icons,
     "annotation-popup.pdf": docs.make_annotation_popup,
+    "annotation-freetext.pdf": docs.make_annotation_freetext,
     "empty-page.pdf": docs.make_empty_page,
     "unicode-metadata.pdf": docs.make_unicode_metadata,
     "transparency.pdf": docs.make_transparency,

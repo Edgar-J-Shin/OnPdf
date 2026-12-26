@@ -1,5 +1,7 @@
 #include "onpdf/edit/annotation_commands.h"
 
+#include "onpdf/edit/freetext_appearance.h"
+
 #include <algorithm>
 #include <utility>
 
@@ -12,6 +14,14 @@ engine::ChangeSet page_change(std::vector<int> pages) {
   engine::ChangeSet change;
   change.pages = std::move(pages);
   return change;
+}
+
+// 텍스트 상자 AP 본문 (#390): 상자 크기(쪽 포인트)·스타일·글로 글리프 외곽선 본문을 만든다
+Result<std::string> freetext_body(const FontFace* face, const engine::FreeTextStyle& style,
+                                  const Rect& rect_pt, std::string_view text) {
+  if (face == nullptr)
+    return make_error(ErrorCode::kInvalidArgument, "text box needs a font face");
+  return build_freetext_appearance(style, rect_pt.w, rect_pt.h, text, *face);
 }
 
 }  // namespace
@@ -34,6 +44,8 @@ std::string_view add_command_id(engine::AnnotationKind kind) noexcept {
       return "add_square";
     case engine::AnnotationKind::kCircle:
       return "add_circle";
+    case engine::AnnotationKind::kFreeText:
+      return "add_freetext";
     default:
       return "add_annotation";
   }
@@ -42,8 +54,10 @@ std::string_view add_command_id(engine::AnnotationKind kind) noexcept {
 // ---------------------------------------------------------------- Add
 
 AddAnnotationsCommand::AddAnnotationsCommand(
-    std::vector<std::pair<int, engine::AnnotationSpec>> items)
+    std::vector<std::pair<int, engine::AnnotationSpec>> items,
+    std::shared_ptr<const FontFace> face)
     : items_(std::move(items)),
+      face_(std::move(face)),
       id_(items_.empty() ? "add_annotation" : add_command_id(items_.front().second.kind)) {}
 
 Result<engine::ChangeSet> AddAnnotationsCommand::execute(engine::EditableDocument& doc) {
@@ -51,6 +65,18 @@ Result<engine::ChangeSet> AddAnnotationsCommand::execute(engine::EditableDocumen
   std::vector<int> pages;
   for (std::size_t i = 0; i < items_.size(); ++i) {
     auto& [page, spec] = items_[i];
+    if (spec.kind == engine::AnnotationKind::kFreeText && spec.appearance.empty()) {
+      // 첫 실행: AP 본문을 여기서(워커) 만든다. 다시 실행은 같은 본문
+      if (!spec.freetext || spec.rect.empty())
+        return make_error(ErrorCode::kInvalidArgument, "text box needs style and rect");
+      auto body = freetext_body(face_.get(), *spec.freetext, spec.rect, spec.contents);
+      if (!body) {
+        for (std::size_t k = 0; k < i; ++k)
+          (void)doc.remove_annotation(items_[k].first, items_[k].second.id);
+        return std::unexpected(body.error());
+      }
+      spec.appearance = std::move(*body);
+    }
     auto added = doc.add_annotation(page, spec);
     if (!added) {
       // 보상: 이 실행에서 만든 것을 지운다 (다중 쪽 마크업이 중간에 실패해도 반만 남지 않게)
@@ -372,13 +398,128 @@ Result<engine::ChangeSet> SetAnnotationStyleCommand::undo(engine::EditableDocume
   return page_change({page_});
 }
 
+// ---------------------------------------------------------------- 텍스트 상자 (#390)
+
+SetFreeTextCommand::SetFreeTextCommand(int page, std::string id, engine::FreeTextUpdate update,
+                                       std::shared_ptr<const FontFace> face)
+    : page_(page),
+      annotation_id_(std::move(id)),
+      update_(std::move(update)),
+      face_(std::move(face)) {}
+
+Result<engine::ChangeSet> SetFreeTextCommand::execute(engine::EditableDocument& doc) {
+  if (!update_.text && !update_.style && !update_.rect)
+    return make_error(ErrorCode::kInvalidArgument, "nothing to change");
+  if (!executed_) {
+    auto before = doc.freetext_info(page_, annotation_id_);
+    if (!before) return std::unexpected(before.error());
+    before_ = std::move(*before);
+  }
+  const engine::FreeTextStyle style = update_.style ? *update_.style : before_.info;
+  const std::string& text = update_.text ? *update_.text : before_.text;
+  const Rect rect = update_.rect ? *update_.rect : before_.rect;
+  auto body = freetext_body(face_.get(), style, rect, text);
+  if (!body) return std::unexpected(body.error());
+  engine::FreeTextUpdate update = update_;
+  update.appearance = std::move(*body);
+  auto nm = doc.set_freetext(page_, annotation_id_, update);
+  if (!nm) return std::unexpected(nm.error());
+  annotation_id_ = std::move(*nm);  // "#index" 였으면 부여된 NM
+  executed_ = true;
+  return page_change({page_});
+}
+
+Result<engine::ChangeSet> SetFreeTextCommand::undo(engine::EditableDocument& doc) {
+  if (!executed_) return make_error(ErrorCode::kInvalidState, "undo before execute");
+  auto body = freetext_body(face_.get(), before_.info, before_.rect, before_.text);
+  if (!body) return std::unexpected(body.error());
+  engine::FreeTextUpdate revert;
+  revert.text = before_.text;
+  revert.style = before_.info;
+  if (update_.rect) revert.rect = before_.rect;
+  revert.appearance = std::move(*body);
+  if (auto done = doc.set_freetext(page_, annotation_id_, revert); !done)
+    return std::unexpected(done.error());
+  return page_change({page_});
+}
+
+bool SetFreeTextCommand::merge_with(const Command& next) {
+  const auto* other = dynamic_cast<const SetFreeTextCommand*>(&next);
+  if (other == nullptr || other->page_ != page_ || other->annotation_id_ != annotation_id_)
+    return false;
+  // 같은 종류의 변경끼리만 (글은 글, 스타일은 스타일) — 섞이면 이력 한 줄의 뜻이 흐려진다
+  const bool same_shape = other->update_.text.has_value() == update_.text.has_value() &&
+                          other->update_.style.has_value() == update_.style.has_value() &&
+                          other->update_.rect.has_value() == update_.rect.has_value();
+  if (!same_shape || update_.rect) return false;
+  if (other->update_.text) update_.text = other->update_.text;
+  if (other->update_.style) update_.style = other->update_.style;
+  return true;
+}
+
+ResizeAnnotationCommand::ResizeAnnotationCommand(int page, std::string id, Rect rect,
+                                                 std::shared_ptr<const FontFace> face)
+    : page_(page), annotation_id_(std::move(id)), rect_(rect), face_(std::move(face)) {}
+
+Result<engine::ChangeSet> ResizeAnnotationCommand::execute(engine::EditableDocument& doc) {
+  if (rect_.empty()) return make_error(ErrorCode::kInvalidArgument, "empty rect");
+  auto state = doc.freetext_info(page_, annotation_id_);
+  if (!state) return std::unexpected(state.error());  // 텍스트 상자가 아니면 엔진이 거절한다
+  if (!executed_) before_ = state->rect;
+  auto body = freetext_body(face_.get(), state->info, rect_, state->text);
+  if (!body) return std::unexpected(body.error());
+  engine::FreeTextUpdate update;
+  update.rect = rect_;
+  update.appearance = std::move(*body);
+  auto nm = doc.set_freetext(page_, annotation_id_, update);
+  if (!nm) return std::unexpected(nm.error());
+  annotation_id_ = std::move(*nm);  // "#index" 였으면 부여된 NM
+  executed_ = true;
+  return page_change({page_});
+}
+
+Result<engine::ChangeSet> ResizeAnnotationCommand::undo(engine::EditableDocument& doc) {
+  if (!executed_) return make_error(ErrorCode::kInvalidState, "undo before execute");
+  auto state = doc.freetext_info(page_, annotation_id_);
+  if (!state) return std::unexpected(state.error());
+  auto body = freetext_body(face_.get(), state->info, before_, state->text);
+  if (!body) return std::unexpected(body.error());
+  engine::FreeTextUpdate update;
+  update.rect = before_;
+  update.appearance = std::move(*body);
+  if (auto done = doc.set_freetext(page_, annotation_id_, update); !done)
+    return std::unexpected(done.error());
+  return page_change({page_});
+}
+
 // ---------------------------------------------------------------- 이동 (#217)
 
-MoveAnnotationCommand::MoveAnnotationCommand(int page, std::string id, Point delta, bool keyboard)
-    : page_(page), annotation_id_(std::move(id)), delta_(delta), keyboard_(keyboard) {}
+MoveAnnotationCommand::MoveAnnotationCommand(int page, std::string id, Point delta, bool keyboard,
+                                             std::shared_ptr<const FontFace> face)
+    : page_(page),
+      annotation_id_(std::move(id)),
+      delta_(delta),
+      keyboard_(keyboard),
+      face_(std::move(face)) {}
+
+namespace {
+
+// 텍스트 상자(#390)는 /Rect 를 옮기면 AP 를 다시 만들어야 한다 — 말풍선 상자는 엔진이 kUnsupported
+// 로 거절하므로 본문을 만들지 않는다. 텍스트 상자가 아니거나(조회 실패) 찾을 수 없으면 빈 본문 —
+// 그런 오류는 move_annotation 이 제대로 알린다
+Result<std::string> move_appearance(engine::EditableDocument& doc, int page,
+                                    std::string_view id, const FontFace* face) {
+  auto state = doc.freetext_info(page, id);
+  if (!state || state->info.has_callout) return std::string{};
+  return freetext_body(face, state->info, state->rect, state->text);
+}
+
+}  // namespace
 
 Result<engine::ChangeSet> MoveAnnotationCommand::execute(engine::EditableDocument& doc) {
-  auto moved = doc.move_annotation(page_, annotation_id_, delta_);
+  auto body = move_appearance(doc, page_, annotation_id_, face_.get());
+  if (!body) return std::unexpected(body.error());
+  auto moved = doc.move_annotation(page_, annotation_id_, delta_, *body);
   if (!moved) return std::unexpected(moved.error());
   annotation_id_ = std::move(*moved);  // "#index" 였으면 부여된 NM
   executed_ = true;
@@ -387,7 +528,9 @@ Result<engine::ChangeSet> MoveAnnotationCommand::execute(engine::EditableDocumen
 
 Result<engine::ChangeSet> MoveAnnotationCommand::undo(engine::EditableDocument& doc) {
   if (!executed_) return make_error(ErrorCode::kInvalidState, "undo before execute");
-  auto moved = doc.move_annotation(page_, annotation_id_, {-delta_.x, -delta_.y});
+  auto body = move_appearance(doc, page_, annotation_id_, face_.get());
+  if (!body) return std::unexpected(body.error());
+  auto moved = doc.move_annotation(page_, annotation_id_, {-delta_.x, -delta_.y}, *body);
   if (!moved) return std::unexpected(moved.error());
   return page_change({page_});
 }

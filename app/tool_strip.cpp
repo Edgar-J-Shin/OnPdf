@@ -43,6 +43,10 @@ design::Glyph tool_glyph(AnnotationTool tool) {
       return Glyph::kRedact;
     case AnnotationTool::kEraser:
       return Glyph::kEraser;
+    case AnnotationTool::kFreeText:
+      return Glyph::kTextBox;
+    case AnnotationTool::kTypewriter:
+      return Glyph::kTypewriter;
   }
   return Glyph::kSelect;
 }
@@ -67,6 +71,22 @@ ToolStrip::ToolStrip(const ToolStripActions& actions, QWidget* viewport)
   add_tool(AnnotationTool::kUnderline, 5);
   add_tool(AnnotationTool::kStrikeOut, 5);
   add_tool(AnnotationTool::kNote);
+  // 텍스트 ▾: 텍스트 상자·타자기 (#390)
+  auto* texts = new QMenu(tr("Text"), this);
+  for (AnnotationTool tool : {AnnotationTool::kFreeText, AnnotationTool::kTypewriter})
+    texts->addAction(actions.tools[index_of(tool)]);
+  freetext_button_ = new design::ShellButton(Variant::kTool, tr("Text"), this);
+  freetext_button_->setObjectName(QStringLiteral("freetext_button"));
+  freetext_button_->setToolTip(tr("Text box"));
+  freetext_button_->setAccessibleName(tr("Text box"));
+  freetext_button_->setCheckable(true);
+  freetext_button_->set_menu(texts);
+  connect(freetext_button_, &QAbstractButton::clicked, this, [this] { refresh_items(); });
+  connect(actions.tools[index_of(AnnotationTool::kFreeText)], &QAction::changed, this,
+          &ToolStrip::refresh_items);
+  tool_buttons_[index_of(AnnotationTool::kFreeText)] = freetext_button_;
+  tool_buttons_[index_of(AnnotationTool::kTypewriter)] = freetext_button_;
+  add_item(freetext_button_, 0, 4, texts->menuAction());
   // 도형 ▾: 사각형·원
   auto* shapes = new QMenu(tr("Shapes"), this);
   for (AnnotationTool tool : {AnnotationTool::kSquare, AnnotationTool::kCircle})
@@ -171,11 +191,17 @@ void ToolStrip::refresh_items() {
   for (design::ShellButton* b : swatches_) set_present(b, annotate);
   set_present(width_button_, annotate);
   set_present(opacity_button_, annotate);
-  set_present(text_size_combo_, mode_ == Mode::kEdit && tool_ == AnnotationTool::kText);
+  const bool freetext = tool_ == AnnotationTool::kFreeText || tool_ == AnnotationTool::kTypewriter;
+  set_present(text_size_combo_, (mode_ == Mode::kEdit && tool_ == AnnotationTool::kText) ||
+                                    (annotate && freetext));
   const bool shape = tool_ == AnnotationTool::kSquare || tool_ == AnnotationTool::kCircle;
   shape_button_->setChecked(shape);
   if (level() >= 1) shape_button_->set_glyph(tool_glyph(shape ? tool_ : AnnotationTool::kSquare));
   shape_button_->setEnabled(shape_button_->menu()->actions().first()->isEnabled());
+  freetext_button_->setChecked(freetext);
+  if (level() >= 1)
+    freetext_button_->set_glyph(tool_glyph(freetext ? tool_ : AnnotationTool::kFreeText));
+  freetext_button_->setEnabled(freetext_button_->menu()->actions().first()->isEnabled());
 }
 
 void ToolStrip::set_colors(engine::Color annotation, engine::Color text) {
@@ -219,6 +245,8 @@ void ToolStrip::level_changed(int level) {
     show(tool_buttons_[static_cast<std::size_t>(i)], tool_glyph(static_cast<AnnotationTool>(i)));
   show(shape_button_,
        tool_glyph(tool_ == AnnotationTool::kCircle ? tool_ : AnnotationTool::kSquare));
+  show(freetext_button_,
+       tool_glyph(tool_ == AnnotationTool::kTypewriter ? tool_ : AnnotationTool::kFreeText));
   show(apply_button_, design::Glyph::kApplyRedaction);
   refresh_colors();
 }

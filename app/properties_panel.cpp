@@ -205,6 +205,10 @@ PropertiesPanel::PropertiesPanel(QWidget* parent) : QWidget(parent) {
   form->addRow(tr("Author"), author_);
   form->addRow(tr("Modified"), modified_);
   form->addRow(tr("Contents"), contents_);
+  freetext_style_ = selectable_label(annotation);  // 텍스트 상자 (#390)
+  freetext_style_->setObjectName(QStringLiteral("properties_freetext_style"));
+  form->addRow(tr("Style"), freetext_style_);
+  annotation_form_ = form;
   // 답글·검토 상태 (#389)
   replies_ = new QLabel(annotation);
   replies_->setObjectName(QStringLiteral("properties_replies"));
@@ -428,6 +432,17 @@ void PropertiesPanel::show_annotation(int page, const engine::AnnotationInfo& in
   author_->setText(or_dash(QString::fromStdString(info.author)));
   modified_->setText(or_dash(format_pdf_date(info.modified)));
   contents_->setText(or_dash(QString::fromStdString(info.contents)));
+  if (info.freetext) {  // (#390)
+    const engine::FreeTextStyle& s = *info.freetext;
+    const QString fill = s.fill ? QColor(s.fill->r, s.fill->g, s.fill->b).name(QColor::HexRgb)
+                                : tr("no fill");
+    freetext_style_->setText(tr("%1 pt · border %2 pt · %3 · %4%")
+                                 .arg(QString::number(s.font_size, 'g', 4))
+                                 .arg(QString::number(s.border_width, 'g', 3))
+                                 .arg(fill)
+                                 .arg(std::lround(s.opacity * 100.0 / 255.0)));
+  }
+  annotation_form_->setRowVisible(freetext_style_, info.freetext.has_value());
   shown_state_ = thread != nullptr ? thread->state : engine::ReviewState::kNone;
   replies_->setText(thread != nullptr ? QString::number(thread->reply_count())
                                       : or_dash(QString()));
