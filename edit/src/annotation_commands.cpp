@@ -135,8 +135,9 @@ Result<engine::ChangeSet> AddAnnotationsCommand::execute(engine::EditableDocumen
           (void)doc.remove_annotation(items_[k].first, items_[k].second.id);
         return make_error(ErrorCode::kInvalidArgument, "line needs two points");
       }
-      auto geometry = line_geometry(spec.line_points, spec.line_style.value_or({}), spec.color,
-                                    spec.border_width);
+      // value_or({}) 는 libc++(Xcode 26.6)가 템플릿 인자를 추론하지 못한다 — 타입을 적는다
+      auto geometry = line_geometry(spec.line_points, spec.line_style.value_or(engine::LineStyle{}),
+                                    spec.color, spec.border_width);
       spec.rect = geometry.rect;
       spec.appearance = std::move(geometry.appearance);
     }
