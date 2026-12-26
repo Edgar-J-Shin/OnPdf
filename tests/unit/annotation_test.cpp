@@ -657,8 +657,10 @@ TEST(Annotations, AppearanceCheckOpensOnlyTouchedPages) {
   ASSERT_GE(n, 3);
   ASSERT_TRUE(doc->ensure_annotation_appearances());
   EXPECT_EQ(doc->appearance_pages_checked(), 0) << "AP 없는 OnPdf 주석이 없는 파일";
+  EXPECT_EQ(doc->qpdf_scans(), 1) << "바이트를 qpdf 로 한 번 훑는다 (#415)";
   ASSERT_TRUE(doc->ensure_annotation_appearances());
   EXPECT_EQ(doc->appearance_pages_checked(), 0) << "바뀐 것이 없으면 열지 않는다";
+  EXPECT_EQ(doc->qpdf_scans(), 1);
   AnnotationSpec sq;
   sq.kind = AnnotationKind::kSquare;
   sq.rect = {100, 100, 60, 40};
@@ -679,11 +681,47 @@ TEST(Annotations, AppearanceCheckOpensOnlyTouchedPages) {
   ASSERT_TRUE(doc->delete_pages({0}));
   ASSERT_TRUE(doc->ensure_annotation_appearances());
   EXPECT_EQ(doc->appearance_pages_checked(), n - 1);
+  EXPECT_EQ(doc->qpdf_scans(), 1) << "쪽 구조 편집은 바이트를 다시 훑지 않는다";
   // 바이트 교체(줄 수정·리댁션·상태 복원) 뒤에는 새 바이트를 훑는다 — 빈 영역 리댁션도 교체한다
   auto redacted = doc->redact({RedactionMark{0, Rect{400, 700, 30, 20}}}, {});
   ASSERT_TRUE(redacted) << redacted.error().message;
+  const int scans_after_redact = doc->qpdf_scans();  // 리댁션 자체가 새 바이트를 훑을 수 있다
   ASSERT_TRUE(doc->ensure_annotation_appearances());
   EXPECT_EQ(doc->appearance_pages_checked(), 0);
+  EXPECT_LE(doc->qpdf_scans(), scans_after_redact + 1) << "새 바이트는 한 번만";
+}
+
+// 열기(서명·렌더 위험·보안·건강)와 첫 저장의 AP 확인이 같은 바이트를 qpdf 로 한 번만 파싱한다
+// (#415) — 65k 객체 문서(pdfjs/bug1978317.pdf)에서 파싱 한 번이 디버그 1초다
+TEST(Annotations, OpenAndFirstSaveParseBytesOnce) {
+  struct Case {
+    const char* file;
+    const char* password;
+  };
+  for (const Case c : {Case{"text-lines-form.pdf", ""}, Case{"encrypted-aes256.pdf", "owner"}}) {
+    auto doc = PdfiumDocument::open(testdata(c.file), c.password);
+    ASSERT_TRUE(doc) << c.file;
+    // open_on_worker 의 순서: 서명 → 렌더 위험 → 보안 → 건강
+    (void)doc->signature_count();
+    (void)doc->render_hazards();
+    (void)doc->security_info();
+    (void)doc->qpdf_health();
+    EXPECT_EQ(doc->qpdf_scans(), 1) << c.file;
+    AnnotationSpec sq;
+    sq.kind = AnnotationKind::kSquare;
+    sq.rect = {100, 100, 60, 40};
+    ASSERT_TRUE(doc->add_annotation(0, sq));
+    ASSERT_TRUE(doc->ensure_annotation_appearances());
+    EXPECT_EQ(doc->appearance_pages_checked(), 1) << c.file;
+    EXPECT_EQ(doc->qpdf_scans(), 1) << c.file << ": 첫 저장의 AP 확인은 열 때의 파싱을 쓴다";
+  }
+  // 반대 순서(렌더 먼저 — CLI·테스트)도 한 번
+  auto doc = PdfiumDocument::open(testdata("text-lines-form.pdf"));
+  ASSERT_TRUE(doc);
+  (void)doc->render_hazards();
+  (void)doc->signature_count();
+  ASSERT_TRUE(doc->ensure_annotation_appearances());
+  EXPECT_EQ(doc->qpdf_scans(), 1);
 }
 
 // AP 없이 저장된 OnPdf 주석이 있는 파일을 열면 그 쪽만 연다 (#376). 연 뒤 만든 주석도 함께 본다
@@ -697,6 +735,15 @@ TEST(Annotations, AppearanceCheckFindsMissingOnesInOpenedBytes) {
   ASSERT_TRUE(doc->add_annotation(1, sq));
   auto bytes = doc->render_snapshot();  // 저장 전처리 없는 직렬화 = AP 없음
   ASSERT_TRUE(bytes);
+  // 열 때의 한 파싱(scan_document)이 같은 쪽 목록을 준다 (#415)
+  auto scan = QpdfTools::scan_document(*bytes, "");
+  ASSERT_TRUE(scan);
+  ASSERT_TRUE(scan->missing_appearances);
+  EXPECT_EQ(scan->missing_appearances->pages, std::vector<int>{1});
+  EXPECT_EQ(scan->missing_appearances->page_count, doc->page_count());
+  auto only = QpdfTools::scan_missing_appearances(*bytes, "");
+  ASSERT_TRUE(only);
+  EXPECT_EQ(only->pages, scan->missing_appearances->pages);
   auto reopened = PdfiumDocument::open_from_memory(std::move(*bytes), "");
   ASSERT_TRUE(reopened);
   ASSERT_TRUE(reopened->add_annotation(2, sq));

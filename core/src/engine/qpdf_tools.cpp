@@ -3053,26 +3053,32 @@ Result<std::vector<std::string>> QpdfTools::outline_titles(const std::vector<std
   });
 }
 
-Result<QpdfTools::MissingAppearances> QpdfTools::scan_missing_appearances(
-    const std::vector<std::uint8_t>& bytes, std::string_view password) {
-  return with_memory_document(bytes, password, [](QPDF& q) {
-    MissingAppearances out;
-    for (auto& page : QPDFPageDocumentHelper(q).getAllPages()) {
-      const int index = out.page_count++;
-      QPDFObjectHandle annots = page.getObjectHandle().getKey("/Annots");
-      if (!annots.isArray()) continue;
-      for (auto& annot : annots.getArrayAsVector()) {
-        if (!annot.isDictionary()) continue;
-        QPDFObjectHandle name = annot.getKey("/NM");
-        if (!name.isString() || !name.getUTF8Value().starts_with("onpdf-")) continue;
-        QPDFObjectHandle ap = annot.getKey("/AP");
-        if (ap.isDictionary() && ap.getKey("/N").isStream()) continue;
-        out.pages.push_back(index);
-        break;
-      }
+namespace {
+
+MissingAppearances missing_appearances_of(QPDF& q) {
+  MissingAppearances out;
+  for (auto& page : QPDFPageDocumentHelper(q).getAllPages()) {
+    const int index = out.page_count++;
+    QPDFObjectHandle annots = page.getObjectHandle().getKey("/Annots");
+    if (!annots.isArray()) continue;
+    for (auto& annot : annots.getArrayAsVector()) {
+      if (!annot.isDictionary()) continue;
+      QPDFObjectHandle name = annot.getKey("/NM");
+      if (!name.isString() || !name.getUTF8Value().starts_with("onpdf-")) continue;
+      QPDFObjectHandle ap = annot.getKey("/AP");
+      if (ap.isDictionary() && ap.getKey("/N").isStream()) continue;
+      out.pages.push_back(index);
+      break;
     }
-    return out;
-  });
+  }
+  return out;
+}
+
+}  // namespace
+
+Result<MissingAppearances> QpdfTools::scan_missing_appearances(
+    const std::vector<std::uint8_t>& bytes, std::string_view password) {
+  return with_memory_document(bytes, password, missing_appearances_of);
 }
 
 Result<DocumentScan> QpdfTools::scan_document(const std::vector<std::uint8_t>& bytes,
@@ -3086,6 +3092,10 @@ Result<DocumentScan> QpdfTools::scan_document(const std::vector<std::uint8_t>& b
     try {
       out.signatures = signatures_of(q);
     } catch (const std::exception&) {  // 호출자가 보수적으로(PDFium 원시 개수)
+    }
+    try {  // (#415) 같은 파싱 — 못 읽으면 첫 저장이 모든 쪽을 연다 (#376 이전 동작)
+      out.missing_appearances = missing_appearances_of(q);
+    } catch (const std::exception&) {
     }
     out.owner_password_matched = q.ownerPasswordMatched();  // (#185) 같은 파싱
     try {  // (#256) 같은 파싱 — 못 읽으면 목차를 다시 쓸 수 없다
