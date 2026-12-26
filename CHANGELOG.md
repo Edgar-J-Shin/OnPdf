@@ -19,6 +19,7 @@
 - **코퍼스 테스트 ctest 샤드**(#413): 병렬이 돼도 `onpdf_corpus_tests` 한 항목(260개 × 5 테스트, Windows 266초)이 테스트 단계 전체 시간이었다 → 앱 테스트와 같은 gtest 샤딩으로 `onpdf_corpus_tests_0`~`_2` 세 항목(각 600초, 라벨 `corpus` 유지). 긴 항목(앱 샤드·코퍼스 샤드·단위)에 `COST` 를 둬 비용 기록이 없는 CI 첫 실행에서도 먼저 시작한다
 
 ### 문서
+- **E-14 답글 아이콘 숨김 실기기 확인 기록**(#421): #417 머지 뒤 develop 빌드로 Reader 저장본을 열어 화면·썸네일·인쇄 미리보기·쪽 이미지 내보내기에 Reader 답글 아이콘이 없는 것, 카드 작성칸으로 단 답글이 저장돼 Reader 가 두 스레드를 맞게 보여 주는 것을 `docs/qa-checklist.md` 에 기록
 - **E-14 Adobe Reader 확인 기록**(#418): #400 에서 Reader 가 열리지 않아 보류했던 답글 왕복(Reader 답글 → OnPdf 로 읽기·답글·상태 추가 → Reader 로 다시 열기)을 `docs/qa-checklist.md` 에 통과로 기록. 발견: Reader 가 만든 답글의 아이콘 AP 를 PDFium 이 쪽 위에 그린다(#417)
 - **0.22.0 배포본 QA 기록**(#406): macOS 26.7.3 Apple Silicon 에서 `OnPdf-0.22.0-macos-arm64.dmg` 체크섬·번들(0.22.0, minos 13.0, Developer ID 서명·공증 accepted)·한글 경로 self-test·신기능 식별자 탐지를 `docs/qa-checklist.md` 진행 기록에 남겼다
 
