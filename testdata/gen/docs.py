@@ -778,6 +778,58 @@ def make_annotation_replies() -> bytes:
     return w.write(root=root, info=info, file_id=g.file_id_for("annotation-replies.pdf"))
 
 
+def make_annotation_reply_icons() -> bytes:
+    """Adobe Reader 가 단 답글 (#417): 답글마다 부모 왼쪽 위에 24×24 아이콘 AP(보라)·/F 28·/Popup, /RT 는
+    없다(Reader 실측). 검토 상태도 같은 아이콘. Acrobat 은 /IRT 주석을 쪽에 그리지 않지만 PDFium·PDFKit 은
+    그린다 → 뷰어는 답글(Text ∧ /IRT ∧ /RT ≠ Group)을 숨긴다. 그대로 보여야 하는 것: 최상위 메모(주황),
+    /RT /Group 멤버(주황)."""
+    w = PdfWriter()
+    pages = w.reserve()
+    helv = g.simple_font(w)
+    page_num = w.reserve()
+    hl_num, reply_num, popup_num, state_num, note_num, group_num = (w.reserve() for _ in range(6))
+    gs = w.add(b"<< /Type /ExtGState /BM /Multiply >>")
+    hl_ap = w.stream(b"/Type /XObject /Subtype /Form /BBox [70 696 330 722] /Resources << /ExtGState << /GS0 %d 0 R >> >>" % gs,
+                     content("/GS0 gs 1 1 0 rg 70 696 260 26 re f"))
+    # Reader 의 답글 아이콘(말풍선)을 단색 사각형으로 — 픽셀 세기 쉽게
+    purple_ap = w.stream(b"/Type /XObject /Subtype /Form /BBox [0 0 24 24]", content("0.6 0.28 0.89 rg 2 2 20 20 re f"))
+    orange_ap = w.stream(b"/Type /XObject /Subtype /Form /BBox [0 0 24 24]", content("1 0.5 0 rg 2 2 20 20 re f"))
+
+    def text_annot(num: int, rect: bytes, nm: bytes, author: str, text: str, date: str, ap: int, extra: bytes = b"") -> None:
+        w.set(num, b"<< /Type /Annot /Subtype /Text /Rect " + rect + b" /F 28 /P %d 0 R /NM (" % page_num + nm
+              + b") /T " + text_string(author) + b" /Contents " + text_string(text)
+              + b" /M (D:" + date.encode() + b") /CreationDate (D:" + date.encode() + b") /AP << /N %d 0 R >> " % ap
+              + extra + b">>")
+
+    w.set(hl_num, b"<< /Type /Annot /Subtype /Highlight /Rect [70 696 330 722] /QuadPoints [70 722 330 722 70 696 330 696] "
+          b"/C [1 1 0] /CA 1 /F 4 /P %d 0 R /NM (hl) /T " % page_num + text_string("검토자")
+          + b" /Contents " + text_string("이 문장을 확인해 주세요") + b" /M (D:20260101090000Z) /CreationDate (D:20260101090000Z) /AP << /N %d 0 R >> >>" % hl_ap)
+    # Reader 답글: /RT 없음, 부모 왼쪽 위 24×24, /C 보라, Popup 딸림
+    text_annot(reply_num, b"[70 698 94 722]", b"reader-reply", "edgar", "댓글 추가", "20260226120000Z", purple_ap,
+               b"/IRT %d 0 R /C [0.6 0.28 0.89] /Popup %d 0 R " % (hl_num, popup_num))
+    w.set(popup_num, b"<< /Type /Annot /Subtype /Popup /Rect [370 500 560 600] /Open false /F 28 /P %d 0 R /Parent %d 0 R >>"
+          % (page_num, reply_num))
+    # 검토 상태(Review/Completed) — Acrobat 은 /RT /R 을 쓴다
+    text_annot(state_num, b"[70 698 94 722]", b"reader-state", "edgar", "Completed set by edgar", "20260226120100Z", purple_ap,
+               b"/IRT %d 0 R /RT /R /State (Completed) /StateModel (Review) /C [0.6 0.28 0.89] " % hl_num)
+    # 최상위 메모(주황) 와 그 묶음(/RT /Group) 멤버(주황) — 숨기면 안 된다
+    text_annot(note_num, b"[340 580 364 604]", b"note", "작성자", "메모 주석입니다", "20260101120000Z", orange_ap,
+               b"/C [1 0.5 0] /Name /Comment /Open false ")
+    text_annot(group_num, b"[400 580 424 604]", b"group-member", "작성자", "묶음 멤버", "20260101120100Z", orange_ap,
+               b"/IRT %d 0 R /RT /Group /C [1 0.5 0] " % note_num)
+    c = w.stream(b"", content(
+        _label(72, 740, 18, "Annotation reply icons test"),
+        _label(72, 702, 14, "This sentence is highlighted; Reader added a reply."),
+        _label(72, 560, 11, "The orange note and its group member must stay visible."),
+    ))
+    g.page(w, pages, g.LETTER, c, _helv_resources(helv),
+           annots=[hl_num, reply_num, popup_num, state_num, note_num, group_num], num=page_num)
+    g.pages_tree(w, pages, [page_num])
+    root = g.catalog(w, pages)
+    info = g.info_dict(w, "Annotation reply icons")
+    return w.write(root=root, info=info, file_id=g.file_id_for("annotation-reply-icons.pdf"))
+
+
 # ----------------------------------------------------------------- 18~20
 
 

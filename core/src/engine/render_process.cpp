@@ -400,7 +400,8 @@ struct RenderProcessImpl {
     r.flags = (e.options.render_annotations ? proto::kFlagAnnotations : 0u) |
               (e.options.lcd_text ? proto::kFlagLcdText : 0u) |
               (e.options.printing ? proto::kFlagPrinting : 0u) |
-              (e.options.grayscale ? proto::kFlagGrayscale : 0u);
+              (e.options.grayscale ? proto::kFlagGrayscale : 0u) |
+              (e.options.hide_replies ? proto::kFlagHideReplies : 0u);
     if (e.region) {
       r.has_region = true;
       r.x = static_cast<int>(std::floor(e.region->x));

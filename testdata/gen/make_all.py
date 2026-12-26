@@ -40,6 +40,7 @@ GENERATED = {
     "incremental-update.pdf": docs.make_incremental_update,
     "annotations.pdf": docs.make_annotations,
     "annotation-replies.pdf": docs.make_annotation_replies,
+    "annotation-reply-icons.pdf": docs.make_annotation_reply_icons,
     "annotation-popup.pdf": docs.make_annotation_popup,
     "empty-page.pdf": docs.make_empty_page,
     "unicode-metadata.pdf": docs.make_unicode_metadata,

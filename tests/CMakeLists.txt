@@ -51,6 +51,7 @@ onpdf_add_test(onpdf_unit_tests
   unit/annotation_test.cpp
   unit/annotation_commands_test.cpp
   unit/annotation_reply_test.cpp
+  unit/reply_hiding_test.cpp
   unit/font_face_test.cpp
   unit/font_catalog_test.cpp
   unit/cff_charset_test.cpp

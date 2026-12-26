@@ -55,6 +55,7 @@ RenderOptions to_options(const proto::Render& r) {
   o.lcd_text = (r.flags & proto::kFlagLcdText) != 0;
   o.printing = (r.flags & proto::kFlagPrinting) != 0;
   o.grayscale = (r.flags & proto::kFlagGrayscale) != 0;
+  o.hide_replies = (r.flags & proto::kFlagHideReplies) != 0;
   return o;
 }
 
@@ -110,6 +111,7 @@ class Child {
     }
     document_.emplace(std::move(*doc));
     document_->set_render_page_cache(kRenderPageCache);  // 자식의 문서는 편집하지 않는다
+    document_->set_render_only();                        // 답글 Hidden 을 영구로 (#417)
     reply(id, proto::Ok{});
   }
 
@@ -133,6 +135,7 @@ class Child {
     document_.reset();
     document_.emplace(std::move(*doc));
     document_->set_render_page_cache(kRenderPageCache);  // 자식의 문서는 편집하지 않는다
+    document_->set_render_only();                        // 답글 Hidden 을 영구로 (#417)
     generation_ = m.generation;
     reply(id, proto::Ok{});
   }

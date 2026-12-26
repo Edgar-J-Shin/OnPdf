@@ -29,6 +29,20 @@ inline std::filesystem::path testdata(const char* name) {
 constexpr int kChannelTolerance = 8;
 constexpr double kMaxDifferentFraction = 0.002;
 
+// 색(RGB)이 tolerance 안에 드는 픽셀 수 — 단색 아이콘·덮개가 그려졌는지 셀 때 (#417)
+inline int count_pixels_near(const Bitmap& bitmap, int r, int g, int b, int tolerance = 12) {
+  int count = 0;
+  for (int y = 0; y < bitmap.height; ++y) {
+    const std::uint8_t* px = bitmap.row(y);  // BGRA
+    for (int x = 0; x < bitmap.width; ++x, px += 4) {
+      if (std::abs(int(px[2]) - r) <= tolerance && std::abs(int(px[1]) - g) <= tolerance &&
+          std::abs(int(px[0]) - b) <= tolerance)
+        ++count;
+    }
+  }
+  return count;
+}
+
 // 비트맵이 기준 PNG 와 허용치 안에서 일치하는지 검사한다.
 // 실패 시 실제 결과를 임시 디렉터리에 저장해 경로를 알려 준다.
 inline void expect_bitmap_matches_png(const Bitmap& actual,

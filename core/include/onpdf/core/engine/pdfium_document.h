@@ -71,6 +71,10 @@ class PdfiumDocument final : public EditableDocument {
   // 쪽을 다시 해석하지 않아 도면처럼 무거운 쪽이 몇 배 빠르다. 기본 0 = 끔. 보관한 핸들은 편집을
   // 모르므로 편집하지 않는 문서(렌더 자식·CLI 측정)에서만 켠다
   void set_render_page_cache(int capacity);
+  // 렌더 전용 문서(렌더 자식, #417): 저장·편집하지 않으므로 RenderOptions::hide_replies 의 Hidden
+  // 을 쪽 핸들을 만들 때 답글 /F 에 영구로 건다 — 타일마다 주석을 걷지 않는다. 끄면(기본, 워커
+  // 문서) 렌더 동안만 걸고 원래 플래그로 되돌려 저장본의 /F 가 바뀌지 않는다
+  void set_render_only(bool on = true) noexcept { render_only_ = on; }
 
   [[nodiscard]] int page_count() const noexcept override;
   [[nodiscard]] Result<PageSize> page_size(int page_index) const override;
@@ -342,7 +346,10 @@ class PdfiumDocument final : public EditableDocument {
   Result<ScopedPage> load_page(int page_index);
   void note_touched(int page_index) const;
   // 렌더할 쪽: 보관한 핸들이 있으면 그것을, 없으면 연다. 보관을 껐으면 owned 가 소유한다 (#375)
-  [[nodiscard]] Result<FPDF_PAGE> page_for_render(int page_index, ScopedPage& owned) const;
+  // hide_replies 면 답글을 Hidden 으로 — 렌더 전용 문서는 영구(핸들에 표시), 아니면 호출자가 RAII
+  // 로 걸고 되돌린다 (#417)
+  [[nodiscard]] Result<FPDF_PAGE> page_for_render(int page_index, ScopedPage& owned,
+                                                  bool hide_replies) const;
   [[nodiscard]] static EditPermissions permissions_of(FPDF_DOCUMENT doc);
   [[nodiscard]] FPDF_FORMHANDLE form_handle() const noexcept;
   // 구조 편집(쪽 삭제·이동·삽입) 뒤 필드·페이지 뷰를 다시 맞춘다
@@ -538,10 +545,12 @@ class PdfiumDocument final : public EditableDocument {
   struct RenderPage {
     int index = -1;
     int objects = 0;
+    bool replies_hidden = false;  // 렌더 전용 문서에서 답글 Hidden 을 걸었다 (#417)
     ScopedPage page;
   };
   mutable std::vector<RenderPage> render_pages_;
   std::size_t render_page_capacity_ = 0;
+  bool render_only_ = false;
   mutable std::unordered_map<std::string, std::vector<int>> field_pages_;
   mutable bool field_pages_ready_ = false;
 };
