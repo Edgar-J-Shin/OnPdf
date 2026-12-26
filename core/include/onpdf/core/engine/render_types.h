@@ -25,6 +25,11 @@ struct RenderOptions {
   bool printing = false;
   // 회색조 렌더 (FPDF_GRAYSCALE)
   bool grayscale = false;
+  // 답글을 그리지 않는다 (#417): Text 주석이면서 /IRT 가 있고 /RT 가 Group 이 아닌 것(검토 상태
+  // 포함). Acrobat 은 답글을 쪽에 그리지 않지만 PDFium·CoreGraphics 는 다른 프로그램이 붙인 아이콘
+  // AP 를 그린다. 앱(DocumentHandle)은 늘 켜고, CLI·렌더 기준 이미지는 끔(기본). 화면·인쇄 모두
+  // 숨긴다
+  bool hide_replies = false;
 };
 
 }  // namespace onpdf::engine

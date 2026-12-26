@@ -90,6 +90,7 @@ class DocumentHandle {
   [[nodiscard]] const DocumentInfo& info() const;
 
   // 콜백 방식. on_done 은 정확히 한 번 호출된다 (취소·실패·예외 포함). 호출 스레드는 위 설명 참고.
+  // 앱의 렌더는 늘 답글을 숨긴다(RenderOptions::hide_replies 를 켠다, #417) — 렌더 자식·워커 모두
   TaskHandle render_page(int page_index, const RenderOptions& options, Priority priority,
                          std::function<void(Result<Bitmap>)> on_done) const;
 

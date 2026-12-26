@@ -205,6 +205,7 @@ PdfiumDocument& PdfiumDocument::operator=(PdfiumDocument&& other) noexcept {
   next_page_id_ = other.next_page_id_;
   render_pages_ = std::move(other.render_pages_);
   render_page_capacity_ = other.render_page_capacity_;
+  render_only_ = other.render_only_;
   return *this;
 }
 
@@ -1042,6 +1043,58 @@ bool set_empty_appearance(FPDF_ANNOTATION annot) {
 bool keeps_empty_appearance(AnnotationKind kind, std::string_view parent_id) {
   return kind == AnnotationKind::kText && !parent_id.empty();
 }
+
+// ---- 답글 숨기기 (#417) ----
+
+// 렌더에서 숨길 답글: Text 주석 ∧ 부모가 있음(/IRT, 또는 이번 세션 연결표) ∧ /RT 가 Group 이 아님.
+// 검토 상태(/StateModel) 도 답글이다. Acrobat 은 이런 주석을 쪽에 그리지 않지만 PDFium 은 플래그만
+// 보므로 다른 프로그램이 붙인 아이콘 AP 가 그려진다
+bool is_hidden_reply(FPDF_ANNOTATION annot, const std::map<std::string, std::string>& links) {
+  if (FPDFAnnot_GetSubtype(annot) != FPDF_ANNOT_TEXT) return false;
+  if (annot_string(annot, "RT") == "Group") return false;
+  if (FPDFAnnot_HasKey(annot, "IRT")) return true;
+  if (links.empty()) return false;
+  const std::string nm = annot_string(annot, "NM");
+  return !nm.empty() && links.contains(nm);
+}
+
+// 쪽의 답글에 Hidden 을 건다. 돌려주는 목록 = 바꾼 주석과 원래 /F (되돌리기용). Hidden 이면 PDFium
+// 이 화면·인쇄 모두 그리지 않고 딸린 Popup 도 만들지 않는다 (실측 — NoView 는 인쇄에 남는다)
+struct HiddenReply {
+  ScopedAnnotation annot;
+  int original_flags = 0;
+};
+
+std::vector<HiddenReply> hide_replies_on(FPDF_PAGE page,
+                                         const std::map<std::string, std::string>& links) {
+  std::vector<HiddenReply> hidden;
+  const int count = std::max(0, FPDFPage_GetAnnotCount(page));
+  for (int i = 0; i < count; ++i) {
+    ScopedAnnotation annot(FPDFPage_GetAnnot(page, i));
+    if (!annot || !is_hidden_reply(annot.get(), links)) continue;
+    const int flags = FPDFAnnot_GetFlags(annot.get());
+    if (flags & FPDF_ANNOT_FLAG_HIDDEN) continue;  // 이미 숨김
+    if (!FPDFAnnot_SetFlags(annot.get(), flags | FPDF_ANNOT_FLAG_HIDDEN)) continue;
+    hidden.push_back({std::move(annot), flags});
+  }
+  return hidden;
+}
+
+// 렌더 동안만 답글을 숨긴다 (워커 문서 — 저장본의 /F 를 바꾸지 않는다). 워커 한 스레드에서 렌더와
+// 저장이 직렬이라 되돌리기 전에 저장이 끼어들지 않는다
+class ScopedHiddenReplies {
+ public:
+  ScopedHiddenReplies(FPDF_PAGE page, const std::map<std::string, std::string>& links)
+      : hidden_(hide_replies_on(page, links)) {}
+  ~ScopedHiddenReplies() {
+    for (HiddenReply& h : hidden_) FPDFAnnot_SetFlags(h.annot.get(), h.original_flags);
+  }
+  ScopedHiddenReplies(const ScopedHiddenReplies&) = delete;
+  ScopedHiddenReplies& operator=(const ScopedHiddenReplies&) = delete;
+
+ private:
+  std::vector<HiddenReply> hidden_;
+};
 
 // 쪽 안 답글 트리 한 번 훑기
 struct AnnotNode {
@@ -2851,15 +2904,25 @@ void PdfiumDocument::set_render_page_cache(int capacity) {
   if (render_pages_.size() > render_page_capacity_) render_pages_.resize(render_page_capacity_);
 }
 
-Result<FPDF_PAGE> PdfiumDocument::page_for_render(int page_index, ScopedPage& owned) const {
+Result<FPDF_PAGE> PdfiumDocument::page_for_render(int page_index, ScopedPage& owned,
+                                                  bool hide_replies) const {
+  // 렌더 전용 문서(#417): 답글 Hidden 을 영구로 — 저장하지 않으므로 되돌릴 필요가 없고, 핸들마다 한
+  // 번만
+  const bool hide_permanently = hide_replies && render_only_;
   const auto it = std::find_if(render_pages_.begin(), render_pages_.end(),
                                [&](const RenderPage& p) { return p.index == page_index; });
   if (it != render_pages_.end()) {
     std::rotate(render_pages_.begin(), it, it + 1);  // 방금 쓴 쪽을 맨 앞으로
-    return render_pages_.front().page.get();
+    RenderPage& front = render_pages_.front();
+    if (hide_permanently && !front.replies_hidden) {
+      (void)hide_replies_on(front.page.get(), reply_links_);
+      front.replies_hidden = true;
+    }
+    return front.page.get();
   }
   auto page = load_page(page_index);
   if (!page) return std::unexpected(page.error());
+  if (hide_permanently) (void)hide_replies_on(page->get(), reply_links_);
   if (render_page_capacity_ == 0) {
     owned = std::move(*page);
     return owned.get();
@@ -2867,7 +2930,8 @@ Result<FPDF_PAGE> PdfiumDocument::page_for_render(int page_index, ScopedPage& ow
   if (render_pages_.size() >= render_page_capacity_)
     render_pages_.resize(render_page_capacity_ - 1);  // 가장 오래 안 쓴 쪽을 닫는다
   const int objects = std::max(0, FPDFPage_CountObjects(page->get()));
-  render_pages_.insert(render_pages_.begin(), RenderPage{page_index, objects, std::move(*page)});
+  render_pages_.insert(render_pages_.begin(),
+                       RenderPage{page_index, objects, hide_permanently, std::move(*page)});
   // 해석한 쪽은 객체 수만큼 메모리를 쓴다 (6만 개에 약 15MB). 무거운 쪽이 이어지면 덜 보관한다 —
   // 방금 연 쪽은 늘 남긴다
   std::int64_t total = 0;
@@ -2920,8 +2984,11 @@ Result<Bitmap> PdfiumDocument::render_page(int page_index, const RenderOptions& 
   }
 
   ScopedPage owned;  // 핸들 보관을 껐을 때만 쓴다 (#375)
-  auto page = page_for_render(page_index, owned);
+  auto page = page_for_render(page_index, owned, options.hide_replies);
   if (!page) return std::unexpected(page.error());
+  // 워커 문서는 렌더 동안만 답글을 숨긴다 (#417). 렌더 전용 문서는 page_for_render 가 영구로 걸었다
+  std::optional<ScopedHiddenReplies> hidden_replies;
+  if (options.hide_replies && !render_only_) hidden_replies.emplace(*page, reply_links_);
 
   double page_w = FPDF_GetPageWidthF(*page);
   double page_h = FPDF_GetPageHeightF(*page);
@@ -2982,8 +3049,11 @@ Result<Bitmap> PdfiumDocument::render_region(int page_index, const RenderOptions
       return make_error(ErrorCode::kRenderRefused, h->detail);  // (#121)
   }
   ScopedPage owned;  // 핸들 보관을 껐을 때만 쓴다 (#375)
-  auto page = page_for_render(page_index, owned);
+  auto page = page_for_render(page_index, owned, options.hide_replies);
   if (!page) return std::unexpected(page.error());
+  // 워커 문서는 렌더 동안만 답글을 숨긴다 (#417). 렌더 전용 문서는 page_for_render 가 영구로 걸었다
+  std::optional<ScopedHiddenReplies> hidden_replies;
+  if (options.hide_replies && !render_only_) hidden_replies.emplace(*page, reply_links_);
 
   ScopedBitmap bitmap(FPDFBitmap_CreateEx(width, height, FPDFBitmap_BGRA, nullptr, 0));
   if (!bitmap) return make_error(ErrorCode::kRenderFailed, "FPDFBitmap_CreateEx failed");

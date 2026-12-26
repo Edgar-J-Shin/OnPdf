@@ -21,6 +21,7 @@ incremental-update.pdf	ok			3	612	792	0	gen	Apache-2.0	증분 갱신으로 3쪽 
 annotations.pdf	ok			2	612	792	1	gen	Apache-2.0	Highlight(AP, BM Multiply)·Square·Text(PDFium 생성 AP)·Link 3종(URI, 내부 GoTo, 차단 스킴)	222
 annotation-popup.pdf	ok			1	612	792	0	gen	Apache-2.0	Text 메모 + 연결된 /Popup — 메모 삭제 시 Popup 도 함께 지우는지 (I8)	73
 annotation-replies.pdf	ok			1	612	792	1	gen	Apache-2.0	답글·검토 상태(#389): 하이라이트(NM hl) ← r1 ← r2, NM 없는 메모 ← r3(Popup)·Review/Accepted·Marked — 답글은 부모 /Rect·빈 AP·/RT /R, 렌더에 답글 아이콘 없음	151
+annotation-reply-icons.pdf	ok			1	612	792	1	gen	Apache-2.0	Reader 답글 아이콘(#417): 하이라이트(NM hl) ← Reader 답글(/RT 없음·보라 24×24 AP·Popup)·Review/Completed, 최상위 메모·/RT /Group 멤버(주황) — 뷰어는 답글만 숨긴다	133
 empty-page.pdf	ok			1	612	792	0	gen	Apache-2.0	내용 없는 1쪽	0
 unicode-metadata.pdf	ok			1	612	792	0	gen	Apache-2.0	Info 한글 제목·작성자(UTF-16BE)	47
 transparency.pdf	ok			1	612	792	0	gen	Apache-2.0	ExtGState ca/CA 0.5 겹친 원	28

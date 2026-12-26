@@ -78,6 +78,8 @@ constexpr RenderCase kReferenceCases[] = {
     {"form-acro.pdf", 0, 1.0f, "form-acro-p0.png"},
     {"annotations.pdf", 0, 1.0f, "annotations-p0.png"},
     {"annotation-replies.pdf", 0, 1.0f, "annotation-replies-p0.png"},  // 답글 아이콘 없음 (#389)
+    {"annotation-reply-icons.pdf", 0, 1.0f,
+     "annotation-reply-icons-p0.png"},  // 기본은 그린다 (#417)
     {"mixed-sizes.pdf", 5, 0.5f, "mixed-sizes-p5.png"},
     {"print-flags.pdf", 0, 0.5f, "print-flags-p0-screen.png"},
     {"print-flags.pdf", 0, 0.5f, "print-flags-p0-print.png", true},
@@ -142,6 +144,13 @@ TEST(RenderRegression, Annotations) {
 // 답글·검토 상태 주석(#389): 빈 AP 라 부모 주석만 보이고 답글 아이콘은 그려지지 않는다
 TEST(RenderRegression, AnnotationReplies) {
   expect_matches_reference({"annotation-replies.pdf", 0, 1.0f, "annotation-replies-p0.png"});
+}
+
+// Reader 가 붙인 답글 아이콘 AP(#417): hide_replies 를 끈 기본 렌더(CLI·기준 이미지)는 PDFium
+// 그대로 그린다 — 숨기는 쪽은 reply_hiding_test 가 본다
+TEST(RenderRegression, AnnotationReplyIconsDrawnByDefault) {
+  expect_matches_reference(
+      {"annotation-reply-icons.pdf", 0, 1.0f, "annotation-reply-icons-p0.png"});
 }
 
 // /Rotate 90 쪽: 가로·세로가 바뀐 비트맵

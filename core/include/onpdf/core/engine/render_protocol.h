@@ -38,6 +38,7 @@ constexpr std::uint32_t kFlagAnnotations = 1u << 0;
 constexpr std::uint32_t kFlagLcdText = 1u << 1;
 constexpr std::uint32_t kFlagPrinting = 1u << 2;
 constexpr std::uint32_t kFlagGrayscale = 1u << 3;
+constexpr std::uint32_t kFlagHideReplies = 1u << 4;  // #417
 
 struct Header {
   std::uint32_t magic = kMagic;
