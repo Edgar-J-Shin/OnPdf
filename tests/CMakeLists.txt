@@ -51,6 +51,8 @@ onpdf_add_test(onpdf_unit_tests
   unit/annotation_test.cpp
   unit/annotation_commands_test.cpp
   unit/annotation_reply_test.cpp
+  unit/annotation_freetext_test.cpp
+  unit/freetext_appearance_test.cpp
   unit/reply_hiding_test.cpp
   unit/font_face_test.cpp
   unit/font_catalog_test.cpp
@@ -191,6 +193,7 @@ if(ONPDF_BUILD_APP)
     app/new_document_test.cpp
     app/page_image_test.cpp
     app/inline_editor_test.cpp
+    app/freetext_test.cpp
   app/page_tab_test.cpp
   app/recent_documents_test.cpp
     app/file_access_test.cpp
@@ -314,6 +317,12 @@ if(ONPDF_BUILD_SPIKES)
   target_link_libraries(onpdf_spike_image_watermark PRIVATE pdfium)
   onpdf_set_warnings(onpdf_spike_image_watermark)
   onpdf_set_runtime_rpath(onpdf_spike_image_watermark)
+  # Spike (#390): FreeText AP 전략 — SetAP 글꼴 자원·SetRect·글리프 외곽선 AP (PDFium·HarfBuzz 직접)
+  add_executable(onpdf_spike_freetext spike/freetext_spike.cpp)
+  target_link_libraries(onpdf_spike_freetext PRIVATE pdfium harfbuzz::harfbuzz)
+  target_compile_definitions(onpdf_spike_freetext PRIVATE ONPDF_TESTDATA_DIR="${ONPDF_TESTDATA_DIR}")
+  onpdf_set_warnings(onpdf_spike_freetext)
+  onpdf_set_runtime_rpath(onpdf_spike_freetext)
   # Spike (#340): 문서 위 텍스트 편집기 오버레이 — Qt 줄바꿈·글리프 판정 비용·한글 조합
   if(ONPDF_BUILD_APP)
     find_package(Qt6 REQUIRED COMPONENTS Widgets)

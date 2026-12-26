@@ -129,9 +129,32 @@ class EditableDocument {
                                                                  double width) = 0;
   // 주석을 쪽 포인트 delta 만큼 옮긴다 (#217, annotation_movable 종류만 — 그 밖은 kUnsupported).
   // /Rect·InkList 를 같은 사용자 좌표 Δ 만큼 옮기고(회전 쪽에서도 화면 방향) AP 는 지운다 — PDFium
-  // 이 다시 그린다. NM 이 없으면 부여한다: 돌려주는 값이 그 뒤의 id
+  // 이 다시 그린다. NM 이 없으면 부여한다: 돌려주는 값이 그 뒤의 id.
+  // 텍스트 상자(kFreeText, #390)는 appearance(상자 로컬 좌표 AP 본문)가 필수다 — PDFium 이 다시
+  // 그리지 못하므로 Command 가 edit 에서 만들어 넘긴다. 비어 있으면 kInvalidArgument
   [[nodiscard]] virtual Result<std::string> move_annotation(int page_index, std::string_view id,
-                                                            Point delta_pt) = 0;
+                                                            Point delta_pt,
+                                                            std::string_view appearance = {}) = 0;
+
+  // ---- 텍스트 상자 (FreeText, #390) ----
+  // 현재 상자·글·스타일 (Command 가 새 AP 계획을 만들 때 읽는다). kFreeText 가 아니면
+  // kInvalidArgument
+  [[nodiscard]] virtual Result<FreeTextState> freetext_info(int page_index,
+                                                            std::string_view id) const {
+    (void)page_index;
+    (void)id;
+    return std::unexpected(Error{ErrorCode::kUnsupported, "freetext_info"});
+  }
+  // 글·스타일·상자를 바꾸고 AP 를 update.appearance 로 다시 쓴다. 말풍선(/CL) 상자는 kUnsupported.
+  // 채움을 끄거나 /RC 가 있으면 같은 NM 으로 다시 만든다(/Annots 끝으로 간다). 돌려주는 값 = 그
+  // 상자의 /NM ("#index" 였으면 여기서 붙는다 — Command 가 이후 이 id 를 쓴다)
+  [[nodiscard]] virtual Result<std::string> set_freetext(int page_index, std::string_view id,
+                                                         const FreeTextUpdate& update) {
+    (void)page_index;
+    (void)id;
+    (void)update;
+    return std::unexpected(Error{ErrorCode::kUnsupported, "set_freetext"});
+  }
 
   // ---- 텍스트 객체 (쪽 콘텐츠, #45). 정체성은 마크 콘텐츠 "OnPdf" 의 id 파라미터 ----
   // 줄마다 텍스트 객체를 만들고 쪽 콘텐츠를 다시 생성한다. 폰트는 spec.font.key 로 문서가 캐시해

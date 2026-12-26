@@ -59,6 +59,8 @@ class FakeDocument final : public engine::EditableDocument {
     engine::AnnotationSnapshot snap;
     onpdf::Rect rect;     // 쪽 포인트
     bool has_ap = false;  // 렌더로 생긴 AP (색 변경·스냅샷이 지운다)
+    // 텍스트 상자 (#390): 스타일은 snap.freetext, 우리 AP 본문(상자 로컬 좌표)은 snap.appearance
+    bool has_callout = false, has_rich_text = false;  // 다른 프로그램 상자 흉내 (테스트가 켠다)
   };
   int fail_add_on_page = -1;  // 이 쪽에 add_annotation 을 하면 실패 (보상 삭제 테스트)
   int fail_restores = 0;      // 다음 n 번의 restore_annotation 이 실패 (재생성 보상 테스트)
@@ -841,9 +843,71 @@ class FakeDocument final : public engine::EditableDocument {
       info.has_border = a.snap.has_border;
       info.opacity = a.snap.color.a / 255.0f;
       info.has_bs = a.snap.has_bs;
+      info.has_appearance = a.has_ap || !a.snap.appearance.empty();
+      if (a.snap.kind == engine::AnnotationKind::kFreeText) {  // (#390)
+        info.freetext = freetext_info_of(a);
+        info.color = info.freetext->text_color;
+        info.has_color = true;
+        info.border_width = static_cast<float>(info.freetext->border_width);
+        info.has_border = true;
+        info.opacity = info.freetext->opacity / 255.0f;
+      }
       out.push_back(std::move(info));
     }
     return out;
+  }
+  [[nodiscard]] static engine::FreeTextInfo freetext_info_of(const FakeAnnot& a) {
+    engine::FreeTextInfo info;
+    static_cast<engine::FreeTextStyle&>(info) = a.snap.freetext.value_or(engine::FreeTextStyle{});
+    info.has_bs = a.snap.has_bs;
+    info.has_callout = a.has_callout;
+    info.has_rich_text = a.has_rich_text;
+    return info;
+  }
+  // ---- 텍스트 상자 (#390) ----
+  [[nodiscard]] Result<engine::FreeTextState> freetext_info(int page,
+                                                            std::string_view id) const override {
+    const FakeAnnot* a = annotation(page, id);
+    if (a == nullptr) return make_error(ErrorCode::kInvalidArgument, "annotation not found");
+    if (a->snap.kind != engine::AnnotationKind::kFreeText)
+      return make_error(ErrorCode::kInvalidArgument, "not a text box");
+    engine::FreeTextState state;
+    state.rect = a->rect;
+    state.text = a->snap.contents;
+    state.info = freetext_info_of(*a);
+    return state;
+  }
+  [[nodiscard]] Result<std::string> set_freetext(int page, std::string_view id,
+                                                 const engine::FreeTextUpdate& update) override {
+    if (update.appearance.empty())
+      return make_error(ErrorCode::kInvalidArgument, "freetext needs an appearance");
+    FakeAnnot* a = find_mutable(page, id);
+    if (a == nullptr) return make_error(ErrorCode::kInvalidArgument, "annotation not found");
+    if (a->snap.kind != engine::AnnotationKind::kFreeText)
+      return make_error(ErrorCode::kInvalidArgument, "not a text box");
+    if (a->has_callout) return make_error(ErrorCode::kUnsupported, "callout");
+    if (a->snap.id.empty()) a->snap.id = "fake-" + std::to_string(next_nm_++);
+    const engine::FreeTextStyle before = a->snap.freetext.value_or(engine::FreeTextStyle{});
+    if (update.style) a->snap.freetext = *update.style;
+    if (update.text) a->snap.contents = *update.text;
+    if (update.rect) {
+      a->rect = *update.rect;
+      a->snap.rect = {a->rect.x, a->rect.y, a->rect.right(), a->rect.bottom()};
+    }
+    a->snap.appearance = update.appearance;
+    a->has_ap = true;
+    // 채움을 끄거나 /RC 가 있으면 엔진은 같은 NM 으로 다시 만든다 (/Annots 끝으로) — 흉내 낸다
+    const std::string nm = a->snap.id;
+    const bool recreate =
+        (before.fill.has_value() && !a->snap.freetext->fill.has_value()) || a->has_rich_text;
+    if (recreate) {
+      FakeAnnot moved = *a;
+      moved.has_rich_text = false;
+      auto& list = annots_[page];
+      list.erase(list.begin() + (a - list.data()));
+      list.push_back(std::move(moved));
+    }
+    return nm;
   }
   [[nodiscard]] Result<std::string> add_annotation(int page,
                                                    const engine::AnnotationSpec& spec) override {
@@ -872,6 +936,15 @@ class FakeDocument final : public engine::EditableDocument {
       a.has_ap = true;
       annots_[page].push_back(std::move(a));
       return annots_[page].back().snap.id;
+    }
+    if (spec.kind == engine::AnnotationKind::kFreeText) {  // (#390) 스타일·AP 필수
+      if (!spec.freetext) return make_error(ErrorCode::kInvalidArgument, "freetext needs a style");
+      if (spec.appearance.empty())
+        return make_error(ErrorCode::kInvalidArgument, "freetext needs an appearance");
+      if (spec.rect.empty()) return make_error(ErrorCode::kInvalidArgument, "freetext needs rect");
+      a.snap.freetext = spec.freetext;
+      a.snap.appearance = spec.appearance;
+      a.has_ap = true;
     }
     a.snap.kind = spec.kind;
     a.snap.id = spec.id.empty() ? "fake-" + std::to_string(next_nm_++) : spec.id;
@@ -906,8 +979,10 @@ class FakeDocument final : public engine::EditableDocument {
     FakeAnnot* a = find_mutable(page, id);
     if (a == nullptr) return make_error(ErrorCode::kInvalidArgument, "annotation not found");
     if (a->snap.id.empty()) a->snap.id = "fake-" + std::to_string(next_nm_++);
-    // 실제 엔진처럼 AP 를 지우고 읽는다 — 답글의 빈 AP 는 겉모양이라 남긴다 (#389)
-    if (a->snap.in_reply_to.empty()) a->has_ap = false;
+    // 실제 엔진처럼 AP 를 지우고 읽는다 — 답글의 빈 AP 는 겉모양이라 남긴다 (#389). 텍스트
+    // 상자의 AP 는 우리가 쓴 것이라 지우지 않고 보관한다 (#390)
+    if (a->snap.in_reply_to.empty() && a->snap.kind != engine::AnnotationKind::kFreeText)
+      a->has_ap = false;
     engine::AnnotationSnapshot snap = a->snap;
     snap.replies.clear();
     for (const std::string& d : descendants(page, snap.id)) {  // 후손 전위 순서 (#389)
@@ -950,7 +1025,8 @@ class FakeDocument final : public engine::EditableDocument {
       a.snap = s;
       a.snap.replies.clear();
       a.rect = {s.rect[0], s.rect[1], s.rect[2] - s.rect[0], s.rect[3] - s.rect[1]};
-      a.has_ap = !s.in_reply_to.empty() && s.kind == engine::AnnotationKind::kText;  // 빈 AP
+      a.has_ap = (!s.in_reply_to.empty() && s.kind == engine::AnnotationKind::kText) ||  // 빈 AP
+                 (s.kind == engine::AnnotationKind::kFreeText && !s.appearance.empty());  // (#390)
       annots_[page].push_back(std::move(a));
     };
     push(snap);
@@ -981,6 +1057,8 @@ class FakeDocument final : public engine::EditableDocument {
                                                   engine::Color color) override {
     FakeAnnot* a = find_mutable(page, id);
     if (a == nullptr) return make_error(ErrorCode::kInvalidArgument, "annotation not found");
+    if (a->snap.kind == engine::AnnotationKind::kFreeText)
+      return make_error(ErrorCode::kUnsupported, "use set_freetext");
     a->has_ap = false;
     a->snap.color = color;
     return {};
@@ -989,6 +1067,8 @@ class FakeDocument final : public engine::EditableDocument {
                                                      std::string_view utf8) override {
     FakeAnnot* a = find_mutable(page, id);
     if (a == nullptr) return make_error(ErrorCode::kInvalidArgument, "annotation not found");
+    if (a->snap.kind == engine::AnnotationKind::kFreeText)
+      return make_error(ErrorCode::kUnsupported, "use set_freetext");
     a->snap.contents = std::string(utf8);
     return {};
   }
@@ -996,6 +1076,8 @@ class FakeDocument final : public engine::EditableDocument {
                                                          double width) override {
     FakeAnnot* a = find_mutable(page, id);
     if (a == nullptr) return make_error(ErrorCode::kInvalidArgument, "annotation not found");
+    if (a->snap.kind == engine::AnnotationKind::kFreeText)
+      return make_error(ErrorCode::kUnsupported, "use set_freetext");
     if (a->snap.has_bs)
       return make_error(ErrorCode::kInvalidArgument, "border width is fixed by /BS");
     if (!(width > 0)) return make_error(ErrorCode::kInvalidArgument, "width");
@@ -1004,14 +1086,21 @@ class FakeDocument final : public engine::EditableDocument {
     a->snap.has_border = true;
     return {};
   }
-  [[nodiscard]] Result<std::string> move_annotation(int page, std::string_view id,
-                                                    Point delta) override {
+  [[nodiscard]] Result<std::string> move_annotation(int page, std::string_view id, Point delta,
+                                                    std::string_view appearance = {}) override {
     FakeAnnot* a = find_mutable(page, id);
     if (a == nullptr) return make_error(ErrorCode::kInvalidArgument, "annotation not found");
     if (!engine::annotation_movable(a->snap.kind))
       return make_error(ErrorCode::kUnsupported, "annotation kind cannot be moved");
     if (a->snap.id.empty()) a->snap.id = "fake-" + std::to_string(next_nm_++);
-    a->has_ap = false;
+    if (a->snap.kind == engine::AnnotationKind::kFreeText && !a->has_callout) {  // (#390)
+      if (appearance.empty())
+        return make_error(ErrorCode::kInvalidArgument, "freetext move needs an appearance");
+      a->snap.appearance = std::string(appearance);
+      a->has_ap = true;
+    } else {
+      a->has_ap = false;
+    }
     a->rect.x += delta.x;  // 가짜 문서는 쪽 포인트만 쓴다 (회전 없음)
     a->rect.y += delta.y;
     a->snap.rect = {a->rect.x, a->rect.y, a->rect.right(), a->rect.bottom()};

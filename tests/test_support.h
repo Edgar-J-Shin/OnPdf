@@ -5,7 +5,9 @@
 #include "onpdf/core/image/png_io.h"
 #include "onpdf/core/platform/path.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -41,6 +43,42 @@ inline int count_pixels_near(const Bitmap& bitmap, int r, int g, int b, int tole
     }
   }
   return count;
+}
+
+// 블록(기본 8×8) 평균 회색의 절대 차 — 평균과 최대 (0~255). 같은 문서를 두 경로(오버레이 ↔ 저장본,
+// 자식 ↔ 워커)로 그린 결과가 안티에일리어싱 차이 안에서 같은지 볼 때 (#390). 크기가 다르면 겹치는
+// 부분만 비교한다
+struct BlockMeanDiff {
+  double mean = 0.0;
+  double max = 0.0;
+};
+inline BlockMeanDiff block_mean_diff(const Bitmap& a, const Bitmap& b, int block = 8) {
+  BlockMeanDiff d;
+  const int w = std::min(a.width, b.width), h = std::min(a.height, b.height);
+  if (w <= 0 || h <= 0 || block <= 0) return d;
+  const auto gray = [](const Bitmap& bmp, int x, int y) {
+    const std::uint8_t* px = bmp.row(y) + static_cast<std::size_t>(x) * 4;  // BGRA
+    return (int(px[0]) + int(px[1]) + int(px[2])) / 3.0;
+  };
+  double sum = 0.0;
+  int blocks = 0;
+  for (int by = 0; by < h; by += block) {
+    for (int bx = 0; bx < w; bx += block) {
+      double ga = 0.0, gb = 0.0;
+      int n = 0;
+      for (int y = by; y < std::min(h, by + block); ++y)
+        for (int x = bx; x < std::min(w, bx + block); ++x, ++n) {
+          ga += gray(a, x, y);
+          gb += gray(b, x, y);
+        }
+      const double diff = std::abs(ga - gb) / n;
+      sum += diff;
+      d.max = std::max(d.max, diff);
+      ++blocks;
+    }
+  }
+  d.mean = sum / blocks;
+  return d;
 }
 
 // 비트맵이 기준 PNG 와 허용치 안에서 일치하는지 검사한다.

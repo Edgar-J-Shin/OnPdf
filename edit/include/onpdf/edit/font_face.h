@@ -48,6 +48,15 @@ struct FontSubset {
 // 서브셋 태그 (대문자 6자, 규격 9.6.4): 16진 키의 앞 6자리를 A~P 로. 짧으면 '0'(=A)으로 채운다
 [[nodiscard]] std::string subset_tag(std::string_view hex_key);
 
+// 글리프 외곽선 한 조각 (폰트 단위 = upem, y 위로). kMove·kLine 은 (x[0], y[0]), kCubic 은 제어점
+// 둘 + 끝점, kClose 는 좌표 없음. 2차 곡선은 HarfBuzz 가 3차로 바꿔 준다 (#390 — 글꼴 자원 없는 AP)
+struct OutlineOp {
+  enum class Kind { kMove, kLine, kCubic, kClose };
+  Kind kind = Kind::kMove;
+  std::array<double, 3> x{};
+  std::array<double, 3> y{};
+};
+
 // 글꼴 지표 (1000 단위, 변형 폰트는 wght 400 — subset 과 같은 인스턴스). PDF FontDescriptor 용
 // (#163)
 struct FontMetrics {
@@ -83,6 +92,9 @@ class FontFace {
   // 임베딩 본문은 이 폭으로 글자를 놓는다 (#163)
   [[nodiscard]] int advance_1000(std::uint32_t gid) const;
   [[nodiscard]] FontMetrics metrics(const std::vector<std::uint32_t>& gids) const;
+  // 글리프 외곽선 (폰트 단위, 변형 폰트는 wght 400 인스턴스). 없는 GID·빈 글리프(공백)는 빈 벡터.
+  // 결과는 Impl 에 캐시한다 (불변 객체의 내부 캐시 — mutex 로 보호, 여러 스레드 안전)
+  [[nodiscard]] const std::vector<OutlineOp>& glyph_outline(std::uint32_t gid) const;
   [[nodiscard]] bool has_weight_axis() const noexcept;
   [[nodiscard]] std::string family_name() const;
   [[nodiscard]] std::string style_name() const;  // name ID 2 ("Regular", "Bold"…)

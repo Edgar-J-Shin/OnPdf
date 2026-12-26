@@ -1,10 +1,11 @@
 #pragma once
 
-// 주석 Command 7종. 모두 비구조 변경(ChangeSet.pages 만). 문서 안 정체성은 /NM 이라 Command 는 id
-// 와 값만 쥔다
+// 주석 Command. 모두 비구조 변경(ChangeSet.pages 만). 문서 안 정체성은 /NM 이라 Command 는 id
+// 와 값만 쥔다. 텍스트 상자(#390)의 AP 본문은 edit 가 글꼴(FontFace)로 만들어 엔진에 넘긴다
 
 #include "onpdf/core/engine/annotation.h"
 #include "onpdf/edit/command.h"
+#include "onpdf/edit/font_face.h"
 
 #include <cstdint>
 #include <memory>
@@ -18,10 +19,13 @@ namespace onpdf::edit {
 // 종류별 명령 id ("add_highlight" …). 앱이 tr() 라벨로 바꾼다
 [[nodiscard]] std::string_view add_command_id(engine::AnnotationKind kind) noexcept;
 
-// 주석 추가 (여러 쪽에 걸친 마크업도 한 단위). 실패하면 그때까지 만든 것을 지운다(보상)
+// 주석 추가 (여러 쪽에 걸친 마크업도 한 단위). 실패하면 그때까지 만든 것을 지운다(보상).
+// 텍스트 상자(kFreeText, #390)는 face 가 있어야 한다 — 첫 실행에서 spec.appearance(AP 본문)를
+// 글리프 외곽선으로 만든다 (워커 스레드에서, 메인은 글꼴을 만지지 않는다)
 class AddAnnotationsCommand final : public Command {
  public:
-  explicit AddAnnotationsCommand(std::vector<std::pair<int, engine::AnnotationSpec>> items);
+  explicit AddAnnotationsCommand(std::vector<std::pair<int, engine::AnnotationSpec>> items,
+                                 std::shared_ptr<const FontFace> face = nullptr);
   [[nodiscard]] std::string_view id() const noexcept override { return id_; }
   Result<engine::ChangeSet> execute(engine::EditableDocument& doc) override;
   Result<engine::ChangeSet> undo(engine::EditableDocument& doc) override;
@@ -32,7 +36,55 @@ class AddAnnotationsCommand final : public Command {
  private:
   std::vector<std::pair<int, engine::AnnotationSpec>>
       items_;  // spec.id 는 첫 실행 뒤 NM 으로 채워져 재실행에 쓰인다
+  std::shared_ptr<const FontFace> face_;
   std::string_view id_;
+  bool executed_ = false;
+};
+
+// 텍스트 상자 수정 (#390): 글·스타일(크기·글자색·채움·테두리·정렬·불투명도)을 한 Command 로. 첫
+// 실행에서 이전 상태(FreeTextState) 전체를 보관하고 취소는 그 상태로 되돌린다(AP 도 다시 만든다).
+// 같은 상자의 연타(크기 콤보·색 팔레트)는 merge_with 로 한 단계 — 이전 값은 처음 것을 유지한다.
+// 말풍선(/CL) 상자는 엔진이 kUnsupported
+class SetFreeTextCommand final : public Command {
+ public:
+  SetFreeTextCommand(int page, std::string id, engine::FreeTextUpdate update,
+                     std::shared_ptr<const FontFace> face);
+  [[nodiscard]] std::string_view id() const noexcept override { return "set_freetext"; }
+  Result<engine::ChangeSet> execute(engine::EditableDocument& doc) override;
+  Result<engine::ChangeSet> undo(engine::EditableDocument& doc) override;
+  bool merge_with(const Command& next) override;
+  [[nodiscard]] int page() const noexcept { return page_; }
+  // 실행 뒤 이 상자를 가리키는 id ("#index" 는 첫 실행에서 NM 이 붙는다)
+  [[nodiscard]] const std::string& annotation_id() const noexcept { return annotation_id_; }
+  [[nodiscard]] const engine::FreeTextUpdate& update() const noexcept { return update_; }
+
+ private:
+  int page_;
+  std::string annotation_id_;
+  engine::FreeTextUpdate update_;  // appearance 는 실행 때 채운다
+  std::shared_ptr<const FontFace> face_;
+  engine::FreeTextState before_;
+  bool executed_ = false;
+};
+
+// 주석 크기 변경 (#390): 쪽 포인트 사각형. 지금은 텍스트 상자만(AP 를 face 로 다시 만든다) — 다른
+// 종류는 kUnsupported. 취소 = 이전 사각형
+class ResizeAnnotationCommand final : public Command {
+ public:
+  ResizeAnnotationCommand(int page, std::string id, Rect rect, std::shared_ptr<const FontFace> face);
+  [[nodiscard]] std::string_view id() const noexcept override { return "resize_annotation"; }
+  Result<engine::ChangeSet> execute(engine::EditableDocument& doc) override;
+  Result<engine::ChangeSet> undo(engine::EditableDocument& doc) override;
+  [[nodiscard]] int page() const noexcept { return page_; }
+  [[nodiscard]] const std::string& annotation_id() const noexcept { return annotation_id_; }
+  [[nodiscard]] Rect rect() const noexcept { return rect_; }
+
+ private:
+  int page_;
+  std::string annotation_id_;
+  Rect rect_;
+  Rect before_{};
+  std::shared_ptr<const FontFace> face_;
   bool executed_ = false;
 };
 
@@ -171,12 +223,14 @@ class SetAnnotationOpacityCommand final : public Command {
   bool executed_ = false;
 };
 
-// 이동 (#217): 펜·사각형·원·메모 (engine::annotation_movable). 쪽 포인트 Δ, 취소는 반대 Δ.
-// 첫 실행에서 NM 없는 주석("#index")에 NM 이 붙고 그 뒤로는 그 id 를 쓴다. 화살표 연타(keyboard)는
-// 같은 주석이면 한 단계로 합친다 (MoveObjectsCommand 와 같은 규칙)
+// 이동 (#217): 펜·사각형·원·메모·텍스트 상자 (engine::annotation_movable). 쪽 포인트 Δ, 취소는
+// 반대 Δ. 첫 실행에서 NM 없는 주석("#index")에 NM 이 붙고 그 뒤로는 그 id 를 쓴다. 화살표
+// 연타(keyboard)는 같은 주석이면 한 단계로 합친다 (MoveObjectsCommand 와 같은 규칙). 텍스트
+// 상자(#390)는 face 로 AP 본문을 다시 만들어 넘긴다(말풍선 상자는 엔진의 옛 경로 — face 불필요)
 class MoveAnnotationCommand final : public Command {
  public:
-  MoveAnnotationCommand(int page, std::string id, Point delta, bool keyboard = false);
+  MoveAnnotationCommand(int page, std::string id, Point delta, bool keyboard = false,
+                        std::shared_ptr<const FontFace> face = nullptr);
   [[nodiscard]] std::string_view id() const noexcept override { return "move_annotation"; }
   Result<engine::ChangeSet> execute(engine::EditableDocument& doc) override;
   Result<engine::ChangeSet> undo(engine::EditableDocument& doc) override;
@@ -189,6 +243,7 @@ class MoveAnnotationCommand final : public Command {
   std::string annotation_id_;
   Point delta_;
   bool keyboard_;
+  std::shared_ptr<const FontFace> face_;
   bool executed_ = false;
 };
 
