@@ -1,7 +1,8 @@
 #pragma once
 
 // 탭별 도구 줄 (#330, Figma 시안 주석 탭): 문서 위쪽 가운데에 떠 있는 밝은 막대.
-//   주석: 선택·형광펜·밑줄·취소선·메모·도형 ▾·펜·지우개 │ 색 4개·나머지 색 ▾·두께 ▾·투명도 ▾
+//   주석: 선택·형광펜·밑줄·취소선·메모·텍스트 ▾·도형 ▾·펜·지우개 │ 색 4개·나머지 색 ▾·두께 ▾·투명도 ▾
+//         (+ 텍스트 상자·타자기 도구면 글자 크기, #390)
 //   편집: 선택·텍스트·이미지·가리기·가리기 적용 │ 색 ▾ (+ 텍스트 도구면 글자 크기)
 // 보기·페이지 탭과 읽기 모드에는 없다. 버튼은 주석 메뉴의 QAction 을 따르고, 켜진 도구를 다시
 // 누르면 선택 도구로 돌아간다. 좁으면 이름 → 아이콘 → "⋯" 순으로 줄인다.
@@ -66,6 +67,7 @@ class ToolStrip : public FloatingBar {
 
   std::array<design::ShellButton*, kAnnotationToolCount> tool_buttons_{};  // 도형 둘은 같은 버튼
   design::ShellButton* shape_button_ = nullptr;
+  design::ShellButton* freetext_button_ = nullptr;  // 텍스트 상자·타자기 ▾ (#390)
   design::ShellButton* apply_button_ = nullptr;
   std::array<design::ShellButton*, kSwatchCount> swatches_{};
   design::ShellButton* color_button_ = nullptr;

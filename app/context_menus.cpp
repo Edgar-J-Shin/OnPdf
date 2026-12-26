@@ -23,9 +23,10 @@ MenuLayout menu_layout(MenuTarget target) {
           {kSelectAll, kZoomIn, kZoomOut, kFitWidth, kFitPage, kSeparator, kFullScreen, kPrint}};
     case MenuTarget::kAnnotation:
       // 답글·검토 상태(#389)가 앞자리를 차지해 서식 복사·붙여넣기는 "더 보기" 로
-      return {{kEditNote, kReply, kReviewState, kColor, kOpacity, kWidth, kSeparator, kDelete},
-              {kCopyStyle, kPasteStyle, kSeparator, kSelectAll, kZoomIn, kZoomOut, kFitWidth,
-               kFitPage}};
+      // 텍스트 상자(#390)는 kEditText 가 앞에 (다른 주석에서는 MainWindow 가 뺀다)
+      return {{kEditText, kEditNote, kReply, kReviewState, kColor, kOpacity, kSeparator, kDelete},
+              {kWidth, kCopyStyle, kPasteStyle, kSeparator, kSelectAll, kZoomIn, kZoomOut,
+               kFitWidth, kFitPage}};
     case MenuTarget::kPage:
       return {{kPaste, kEditText, kAddNote, kSeparator, kRotateRight, kRotateLeft, kSeparator,
                kSelectAll},

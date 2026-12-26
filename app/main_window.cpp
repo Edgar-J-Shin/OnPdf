@@ -72,6 +72,7 @@
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
+#include <QColorDialog>
 #include <QCheckBox>
 #include <QClipboard>
 #include <QCloseEvent>
@@ -425,6 +426,10 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   connect(view_, &DocumentView::form_text_committed, this, &MainWindow::on_form_text_committed);
   connect(view_, &DocumentView::ink_requested, this, &MainWindow::on_ink_requested);
   connect(view_, &DocumentView::shape_requested, this, &MainWindow::on_shape_requested);
+  connect(view_, &DocumentView::freetext_requested, this,
+          &MainWindow::on_freetext_requested);  // (#390)
+  connect(view_, &DocumentView::annotation_resize_requested, this,
+          &MainWindow::on_annotation_resize_requested);
   connect(view_, &DocumentView::annotation_selected, this, &MainWindow::on_annotation_selected);
   connect(view_, &DocumentView::tool_changed, this, &MainWindow::update_tool_state);
   connect(view_, &DocumentView::select_tool_requested, this, [this] {
@@ -467,6 +472,12 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
       const auto selected = view_->selected_annotation();
       if (!parent.empty() && (!selected || selected->id != parent))
         view_->reselect_annotation(r.page, parent);
+    }
+    if (freetext_reselect_ && !edit_->busy()) {  // (#390): 새 상자 / NM 을 받은 상자를 고른다
+      const ReplyReselect r = std::exchange(freetext_reselect_, std::nullopt).value();
+      const std::string id = r.parent_id();
+      const auto selected = view_->selected_annotation();
+      if (!id.empty() && (!selected || selected->id != id)) view_->reselect_annotation(r.page, id);
     }
     flush_pending_nudge();
     if (!edit_->busy()) form_in_flight_ = false;
@@ -1228,6 +1239,9 @@ QString MainWindow::command_label(std::string_view id) const {
   if (id == "set_annotation_opacity") return tr("Change Opacity");
   if (id == "set_annotation_style") return tr("Paste Style");
   if (id == "remove_annotation") return tr("Delete Annotation");
+  if (id == "add_freetext") return tr("Add Text Box");  // (#390)
+  if (id == "set_freetext") return tr("Edit Text Box");
+  if (id == "resize_annotation") return tr("Resize Annotation");
   if (id == "move_annotation") return tr("Move Annotation");
   if (id == "set_annotation_color") return tr("Change Annotation Color");
   if (id == "set_annotation_contents") return tr("Edit Note");
@@ -1405,6 +1419,25 @@ void MainWindow::update_edit_actions() {
     const bool select = action == tool_actions_[0];
     action->setEnabled(select || can_annotate);
     action->setStatusTip(select ? QString() : annotate_tip);
+  }
+  {  // 텍스트 상자·타자기 (#390): 주석 권한 + 번들 글꼴 (AP 의 글리프 외곽선을 그린다)
+    const bool freetext_ok = can_annotate && text_font_ != nullptr;
+    freetext_allowed_ = annotation_edits_allowed_ && text_font_ != nullptr;
+    const QString tip = has_pages && can_annotate && text_font_ == nullptr
+                            ? tr("The bundled font is missing, so text boxes cannot be made")
+                            : annotate_tip;
+    for (AnnotationTool tool : {AnnotationTool::kFreeText, AnnotationTool::kTypewriter}) {
+      if (QAction* action = tool_actions_[static_cast<int>(tool)]; action != nullptr) {
+        action->setEnabled(freetext_ok);
+        action->setStatusTip(tip);
+      }
+    }
+    if (fill_menu_ != nullptr) fill_menu_->menuAction()->setEnabled(freetext_ok);
+    view_->set_freetext_editable(freetext_allowed_);
+    if (!freetext_ok && freetext_tool_active()) {
+      tool_actions_[0]->setChecked(true);
+      view_->set_tool(AnnotationTool::kSelect);
+    }
   }
   if (const AnnotationTool tool = view_->tool();
       !can_annotate && tool != AnnotationTool::kSelect && tool != AnnotationTool::kText &&
@@ -2189,6 +2222,8 @@ QString kind_name(engine::AnnotationKind kind) {
       return MainWindow::tr("Ellipse");
     case engine::AnnotationKind::kLink:
       return MainWindow::tr("Link");
+    case engine::AnnotationKind::kFreeText:
+      return MainWindow::tr("Text Box");
     case engine::AnnotationKind::kOther:
       break;
   }
@@ -2209,10 +2244,10 @@ void MainWindow::build_annotation_ui() {
   QMenu* menu = menuBar()->addMenu(tr("A&nnotate"));
   tool_group_ = new QActionGroup(this);
   tool_group_->setExclusive(true);
-  const QString names[kAnnotationToolCount] = {tr("&Select"),    tr("&Highlight"), tr("&Underline"),
-                                               tr("Stri&keout"), tr("&Note"),      tr("&Pen"),
-                                               tr("&Rectangle"), tr("&Ellipse"),   tr("&Text"),
-                                               tr("Ima&ge"),     tr("Re&dact"),    tr("Er&aser")};
+  const QString names[kAnnotationToolCount] = {
+      tr("&Select"),    tr("&Highlight"), tr("&Underline"), tr("Stri&keout"), tr("&Note"),
+      tr("&Pen"),       tr("&Rectangle"), tr("&Ellipse"),   tr("&Text"),      tr("Ima&ge"),
+      tr("Re&dact"),    tr("Er&aser"),    tr("Text &Box"),  tr("Type&writer")};
   const QString tips[kAnnotationToolCount] = {
       tr("Select text or pick an annotation"),
       tr("Highlight the dragged text"),
@@ -2225,11 +2260,13 @@ void MainWindow::build_annotation_ui() {
       tr("Text box at the clicked spot (becomes page content)"),
       tr("Choose a file and place the image at the clicked spot"),
       tr("Mark text or an area to remove from the document (Apply Redactions removes it)"),
-      tr("Delete the annotation you click")};
+      tr("Delete the annotation you click"),
+      tr("Text box annotation in the dragged area (other viewers show it the same way)"),
+      tr("Single line of text at the clicked spot, without a border")};
   const char* tool_ids[kAnnotationToolCount] = {
-      "tool_select", "tool_highlight", "tool_underline", "tool_strikeout",
-      "tool_note",   "tool_pen",       "tool_rectangle", "tool_ellipse",
-      "tool_text",   "tool_image",     "tool_redact",    "tool_eraser"};
+      "tool_select", "tool_highlight", "tool_underline", "tool_strikeout", "tool_note",
+      "tool_pen",    "tool_rectangle", "tool_ellipse",   "tool_text",      "tool_image",
+      "tool_redact", "tool_eraser",    "tool_freetext",  "tool_typewriter"};
   for (int i = 0; i < kAnnotationToolCount; ++i) {
     QAction* action = tool_group_->addAction(
         design::glyph_icon(tool_glyph(static_cast<AnnotationTool>(i))), names[i]);
@@ -2275,6 +2312,33 @@ void MainWindow::build_annotation_ui() {
     a->setData(percent);
     a->setObjectName(QStringLiteral("opacity_%1").arg(percent));
     connect(a, &QAction::triggered, this, [this, alpha] { set_annotation_opacity(alpha); });
+  }
+  // 채움 (#390): 텍스트 상자의 배경 — 선택한 상자, 없으면 새 상자의 기본값
+  fill_menu_ = menu->addMenu(tr("&Fill"));
+  fill_menu_->menuAction()->setObjectName(QStringLiteral("annotation_fill"));
+  {
+    QAction* none = fill_menu_->addAction(tr("No Fill"));
+    none->setObjectName(QStringLiteral("fill_none"));
+    connect(none, &QAction::triggered, this, [this] { set_annotation_fill(std::nullopt); });
+    for (int i = 0; i < kPaletteSize; ++i) {
+      const engine::Color c = kPalette[i];
+      QAction* a = fill_menu_->addAction(color_icon(c), tr(kPaletteNames[i]));
+      a->setObjectName(QStringLiteral("fill_%1").arg(i));
+      connect(a, &QAction::triggered, this, [this, c] { set_annotation_fill(c); });
+    }
+    QAction* custom = fill_menu_->addAction(tr("Choose Color…"));
+    custom->setObjectName(QStringLiteral("fill_custom"));
+    connect(custom, &QAction::triggered, this, [this] {
+      const auto selected = view_->selected_annotation();
+      const std::optional<engine::Color> current =
+          selected && selected->freetext ? selected->freetext->fill : freetext_style_.fill;
+      const QColor start = current ? QColor(current->r, current->g, current->b) : Qt::white;
+      const QColor picked = QColorDialog::getColor(start, this, tr("Fill Color"));
+      if (!picked.isValid()) return;
+      set_annotation_fill(engine::Color{static_cast<std::uint8_t>(picked.red()),
+                                        static_cast<std::uint8_t>(picked.green()),
+                                        static_cast<std::uint8_t>(picked.blue()), 255});
+    });
   }
   delete_annotation_action_ =
       menu->addAction(design::glyph_icon(design::Glyph::kDelete), tr("Delete Annotation"), this,
@@ -2439,7 +2503,9 @@ void MainWindow::build_tool_strip() {
           [this](const engine::Color& color) { set_annotation_color(color); });
   connect(view_, &DocumentView::tool_changed, this, [this](AnnotationTool tool) {
     tool_strip_->set_tool(tool);
-    place_tool_strip();  // 텍스트 도구면 글자 크기 칸이 더해진다
+    update_color_icon();        // 텍스트 상자 도구는 글자 색을 보인다 (#390)
+    update_property_buttons();  // 두께·불투명도·크기도 그 도구의 기본값
+    place_tool_strip();         // 텍스트 도구면 글자 크기 칸이 더해진다
   });
   update_color_icon();
   // 텍스트 크기 (텍스트 도구 전용)
@@ -2564,9 +2630,15 @@ void MainWindow::update_selection_toolbar() {
     for (const auto& [page, rects] : view_->selection_markup_items())
       for (const onpdf::Rect& r : rects) add_rect(page, r);
   } else if (const auto annot = view_->selected_annotation()) {
-    target = has_border_width(annot->kind) ? SelectionTarget::kShape : SelectionTarget::kMarkup;
+    if (annot->kind == engine::AnnotationKind::kFreeText && annot->freetext) {  // (#390)
+      target = SelectionTarget::kFreeText;
+      color = annot->freetext->text_color;
+      text_size = annot->freetext->font_size;
+    } else {
+      target = has_border_width(annot->kind) ? SelectionTarget::kShape : SelectionTarget::kMarkup;
+      if (annot->has_color) color = annot->color;
+    }
     add_rect(view_->selected_annotation_page(), annot->rect);
-    if (annot->has_color) color = annot->color;
   } else if (const auto line = view_->selected_line();
              line && line->info.editable && session_.handle().info().signature_count == 0) {
     target = SelectionTarget::kText;
@@ -2586,9 +2658,11 @@ void MainWindow::update_selection_toolbar() {
     }
   }
   const bool text_target = target == SelectionTarget::kText;
-  selection_color_action_->setEnabled(text_target ? content_edits_allowed_
-                                                  : annotation_edits_allowed_);
-  selection_size_action_->setEnabled(content_edits_allowed_);
+  const bool freetext_target = target == SelectionTarget::kFreeText;
+  selection_color_action_->setEnabled(text_target       ? content_edits_allowed_
+                                      : freetext_target ? freetext_allowed_
+                                                        : annotation_edits_allowed_);
+  selection_size_action_->setEnabled(freetext_target ? freetext_allowed_ : content_edits_allowed_);
   update_object_actions();
   const std::optional<TextTarget> text =
       target == SelectionTarget::kText ? this->text_target() : std::nullopt;
@@ -2666,6 +2740,12 @@ void MainWindow::update_selection_toolbar() {
         b.action = opacity_menu_->menuAction();
         b.text = tr("Opacity");
         break;
+      case SelectionItem::kFill:  // (#390)
+        b.action = fill_menu_->menuAction();
+        b.text = tr("Fill");
+        if (const auto annot = view_->selected_annotation(); annot && annot->freetext)
+          b.swatch = annot->freetext->fill;
+        break;
       case SelectionItem::kReply:  // (#389)
         b.action = reply_annotation_action_;
         b.text = tr("Reply");
@@ -2690,7 +2770,23 @@ QAction* MainWindow::tool_action(AnnotationTool tool) const {
 }
 
 void MainWindow::update_color_icon() {
-  if (tool_strip_ != nullptr) tool_strip_->set_colors(annotation_color_, text_color_);
+  // 텍스트 상자 도구(#390)에서는 팔레트가 새 상자의 글자 색을 보인다
+  if (tool_strip_ != nullptr)
+    tool_strip_->set_colors(
+        freetext_tool_active() ? freetext_style_.text_color : annotation_color_, text_color_);
+}
+
+bool MainWindow::freetext_tool_active() const noexcept {
+  return view_ != nullptr && (view_->tool() == AnnotationTool::kFreeText ||
+                              view_->tool() == AnnotationTool::kTypewriter);
+}
+
+const engine::AnnotationInfo* MainWindow::annotation_info(int page, const std::string& id) const {
+  const auto* list = view_->annotations(page);
+  if (list == nullptr) return nullptr;
+  for (const engine::AnnotationInfo& a : *list)
+    if (a.id == id) return &a;
+  return nullptr;
 }
 
 void MainWindow::update_property_buttons() {
@@ -2698,19 +2794,28 @@ void MainWindow::update_property_buttons() {
     // 선택한 텍스트 상자의 크기를 콤보에 비춘다 (선택이 없으면 기본값)
     const auto selected = view_->selected_text_box();
     const auto line = view_->selected_line();
-    const double shown = line ? line->info.font_size : selected ? selected->font_size : text_size_;
+    const auto annot = view_->selected_annotation();
+    const double shown = annot && annot->freetext ? annot->freetext->font_size  // (#390)
+                         : line                   ? line->info.font_size
+                         : selected               ? selected->font_size
+                         : freetext_tool_active() ? freetext_style_.font_size
+                                                  : text_size_;
     show_text_size(shown);
   }
   if (tool_strip_ == nullptr) return;
   design::ShellButton* const width = tool_strip_->width_button();
   design::ShellButton* const opacity = tool_strip_->opacity_button();
-  // 선택이 있으면 그 주석의 값, 없으면 새 도형·펜의 기본값
+  // 선택이 있으면 그 주석의 값, 없으면 새 도형·펜(텍스트 상자 도구면 새 상자)의 기본값
   if (auto selected = view_->selected_annotation(); selected) {
     const bool unknown = selected->has_bs && !selected->has_border;  // /BS /W 는 읽을 수 없다
-    width->setText(has_border_width(selected->kind) && !unknown
+    width->setText(selected->freetext ? width_text(selected->freetext->border_width)
+                   : has_border_width(selected->kind) && !unknown
                        ? width_text(selected->has_border ? selected->border_width : 1.0)
                        : tr("Width"));
     opacity->setText(opacity_text(selected->opacity));
+  } else if (freetext_tool_active()) {
+    width->setText(width_text(freetext_style_.border_width));
+    opacity->setText(opacity_text(freetext_style_.opacity / 255.0));
   } else {
     width->setText(width_text(shape_border_width_));
     opacity->setText(opacity_text(shape_alpha_ / 255.0));
@@ -2719,6 +2824,15 @@ void MainWindow::update_property_buttons() {
 }
 
 void MainWindow::set_annotation_border_width(double width) {
+  if (set_selected_freetext_style([width](engine::FreeTextStyle& s) { s.border_width = width; },
+                                  tr("Changed the border of the text box")))
+    return;  // (#390)
+  if (!view_->selected_annotation() && freetext_tool_active()) {  // 새 상자의 기본값
+    freetext_style_.border_width = width;
+    settings_->set_freetext_border_width(width);
+    update_property_buttons();
+    return;
+  }
   if (auto selected = view_->selected_annotation(); selected) {
     if (!annotation_edits_allowed_ || !has_border_width(selected->kind) || !warn_signature_once())
       return;
@@ -2737,6 +2851,15 @@ void MainWindow::set_annotation_border_width(double width) {
 }
 
 void MainWindow::set_annotation_opacity(std::uint8_t alpha) {
+  if (set_selected_freetext_style([alpha](engine::FreeTextStyle& s) { s.opacity = alpha; },
+                                  tr("Changed the opacity of the text box")))
+    return;  // (#390)
+  if (!view_->selected_annotation() && freetext_tool_active()) {
+    freetext_style_.opacity = alpha;
+    settings_->set_freetext_opacity_percent((alpha * 100 + 127) / 255);
+    update_property_buttons();
+    return;
+  }
   if (auto selected = view_->selected_annotation(); selected) {
     if (!annotation_edits_allowed_ || !warn_signature_once()) return;
     if (edit_->run(std::make_shared<edit::SetAnnotationOpacityCommand>(
@@ -2758,6 +2881,21 @@ std::string MainWindow::annotation_author() const {
 void MainWindow::set_annotation_color(engine::Color color) {
   // 주석이 선택돼 있으면 그 주석의 색만 바꾼다 (다음 주석의 기본 색은 그대로). 선택이 없을 때만
   // 기본 색을 바꾼다
+  if (set_selected_freetext_style(
+          [color](engine::FreeTextStyle& s) {
+            s.text_color = color;
+            s.text_color.a = 255;
+          },
+          tr("Changed the text color of the text box")))
+    return;  // (#390)
+  if (!view_->selected_annotation() && !view_->selected_line() && !view_->selected_text_box() &&
+      freetext_tool_active()) {  // 새 상자의 글자 색
+    freetext_style_.text_color = color;
+    freetext_style_.text_color.a = 255;
+    settings_->set_freetext_text_color(freetext_style_.text_color);
+    update_color_icon();
+    return;
+  }
   if (auto selected = view_->selected_annotation(); selected) {
     if (!annotation_edits_allowed_ || !warn_signature_once()) return;
     if (edit_->run(std::make_shared<edit::SetAnnotationColorCommand>(
@@ -3014,6 +3152,21 @@ bool MainWindow::set_text_font(const QString& path) {
 }
 
 void MainWindow::set_text_size(double size) {
+  // 텍스트 상자 주석 (#390): 그 상자의 글자 크기
+  if (set_selected_freetext_style([size](engine::FreeTextStyle& s) { s.font_size = size; },
+                                  tr("Changed the text size of the text box"))) {
+    return;
+  }
+  if (view_->selected_annotation() && view_->selected_annotation()->freetext) {
+    update_property_buttons();  // 거절(권한·바쁨): 콤보를 되돌린다
+    return;
+  }
+  if (!view_->selected_line() && !view_->selected_text_box() && freetext_tool_active()) {
+    freetext_style_.font_size = size;  // 새 상자의 기본값
+    settings_->set_freetext_size(size);
+    update_property_buttons();
+    return;
+  }
   // 기존 줄(텍스트 도구)이 선택돼 있으면 그 줄의 크기만 (#69)
   if (auto line = view_->selected_line(); line) {
     if (!line->info.editable) {  // 불가 줄은 안내만 (기본값도 그대로, 콤보는 되돌린다)
@@ -3265,9 +3418,100 @@ void MainWindow::on_annotation_nudge_requested(int page, const QString& id, onpd
 void MainWindow::run_annotation_move(int page, const std::string& id, onpdf::Point delta,
                                      bool keyboard) {
   if (!warn_signature_once()) return;
-  auto command = std::make_shared<edit::MoveAnnotationCommand>(page, id, delta, keyboard);
+  // 텍스트 상자(#390)는 옮기면서 AP 를 다시 그리므로 글꼴이 필요하다
+  std::shared_ptr<const edit::FontFace> face;
+  if (const engine::AnnotationInfo* info = annotation_info(page, id);
+      info != nullptr && info->kind == engine::AnnotationKind::kFreeText) {
+    if (!freetext_allowed_) return;
+    face = freetext_face_for(*info, QString::fromStdString(info->contents));
+  }
+  auto command = std::make_shared<edit::MoveAnnotationCommand>(page, id, delta, keyboard, face);
   if (edit_->run(command) && id.starts_with('#'))
     annotation_move_reselect_ = AnnotationMoveReselect{page, std::move(command)};
+}
+
+// ---------------------------------------------------------------- 텍스트 상자 (#390)
+
+std::shared_ptr<const edit::FontFace> MainWindow::freetext_face_for(
+    const engine::AnnotationInfo& info, const QString& text) {
+  if (!info.freetext) return text_font_;
+  return freetext_face_for(info.id, *info.freetext, text);
+}
+
+std::shared_ptr<const edit::FontFace> MainWindow::freetext_face_for(
+    const std::string& id, const engine::FreeTextStyle& style, const QString& text) {
+  // 다른 프로그램 상자("#index")는 /DA 글꼴 이름과 같은 계열을 찾아 본다. 우리 상자(NM onpdf-…)는
+  // 번들 글꼴 — 다시 열어도 같은 모양으로 고친다
+  if (id.starts_with('#')) {
+    if (auto face = fallback_font_for(style.font_name, text); face != nullptr) return face;
+  }
+  return text_font_;
+}
+
+bool MainWindow::set_selected_freetext_style(
+    const std::function<void(engine::FreeTextStyle&)>& change, const QString& message) {
+  const auto selected = view_->selected_annotation();
+  if (!selected || selected->kind != engine::AnnotationKind::kFreeText || !selected->freetext)
+    return false;
+  if (!freetext_allowed_ || !warn_signature_once()) return true;  // 상자는 맞지만 지금은 못 한다
+  engine::FreeTextStyle style = *selected->freetext;
+  change(style);
+  if (style == static_cast<const engine::FreeTextStyle&>(*selected->freetext)) return true;
+  engine::FreeTextUpdate update;
+  update.style = style;
+  auto command = std::make_shared<edit::SetFreeTextCommand>(
+      view_->selected_annotation_page(), selected->id, std::move(update),
+      freetext_face_for(*selected, QString::fromStdString(selected->contents)));
+  if (edit_->run(command)) {
+    if (selected->id.starts_with('#'))
+      freetext_reselect_ = ReplyReselect{view_->selected_annotation_page(),
+                                         [command] { return command->annotation_id(); }};
+    show_transient(message);
+  }
+  return true;
+}
+
+void MainWindow::set_annotation_fill(std::optional<engine::Color> fill) {
+  if (fill) fill->a = 255;
+  if (set_selected_freetext_style([fill](engine::FreeTextStyle& s) { s.fill = fill; },
+                                  fill ? tr("Changed the fill of the text box")
+                                       : tr("Removed the fill of the text box")))
+    return;
+  if (view_->selected_annotation()) return;  // 다른 주석에는 채움이 없다
+  freetext_style_.fill = fill;  // 새 상자의 기본값
+  settings_->set_freetext_fill(fill);
+  update_property_buttons();
+}
+
+void MainWindow::on_freetext_requested(int page, onpdf::Rect rect, bool typewriter) {
+  if (!freetext_allowed_ || text_font_ == nullptr) return;
+  if (!warn_signature_once()) return;
+  TextEditTarget target;
+  target.kind = TextEditTarget::Kind::kFreeText;
+  target.page = page;
+  target.bbox = rect;
+  target.typewriter = typewriter;
+  engine::FreeTextStyle style = freetext_style_;
+  if (typewriter) {  // 타자기: 테두리·채움 없이 한 줄
+    style.border_width = 0.0;
+    style.fill.reset();
+    style.opacity = 255;
+    style.typewriter = true;
+  }
+  target.freetext = style;
+  begin_text_edit(std::move(target));
+}
+
+void MainWindow::on_annotation_resize_requested(int page, const QString& id, onpdf::Rect rect) {
+  if (!freetext_allowed_ || rect.w < 1.0 || rect.h < 1.0) return;
+  const engine::AnnotationInfo* info = annotation_info(page, id.toStdString());
+  if (info == nullptr || info->kind != engine::AnnotationKind::kFreeText) return;
+  if (!warn_signature_once()) return;
+  auto command = std::make_shared<edit::ResizeAnnotationCommand>(
+      page, id.toStdString(), rect,
+      freetext_face_for(*info, QString::fromStdString(info->contents)));
+  if (edit_->run(command) && info->id.starts_with('#'))
+    freetext_reselect_ = ReplyReselect{page, [command] { return command->annotation_id(); }};
 }
 
 void MainWindow::on_object_nudge_requested(int page, const std::vector<std::string>& ids,
@@ -4191,6 +4435,18 @@ bool MainWindow::paste_annotation_style() {
   if (!selected || !copied_style_ || !paste_style_action_->isEnabled()) return false;
   if (!warn_signature_once()) return false;
   const CopiedStyle& style = *copied_style_;
+  if (selected->kind == engine::AnnotationKind::kFreeText) {  // (#390) 글자색·불투명도·테두리
+    return set_selected_freetext_style(
+        [style](engine::FreeTextStyle& s) {
+          if (style.color) {
+            s.text_color = *style.color;
+            s.text_color.a = 255;
+          }
+          s.opacity = style.alpha;
+          if (style.border_width) s.border_width = *style.border_width;
+        },
+        tr("Pasted the style"));
+  }
   std::optional<double> width;
   if (style.border_width && engine::has_border_width(selected->kind) &&
       !(selected->has_border && std::abs(selected->border_width - *style.border_width) < 0.01))
@@ -4201,6 +4457,24 @@ bool MainWindow::paste_annotation_style() {
 }
 
 void MainWindow::on_annotation_edit_requested(int page, const engine::AnnotationInfo& info) {
+  if (info.kind == engine::AnnotationKind::kFreeText) {  // 텍스트 상자 (#390): 문서 위 편집기
+    if (!freetext_allowed_ || !info.freetext) return;
+    if (info.freetext->has_callout) {
+      show_transient(tr("Text boxes with a callout line cannot be edited here"));
+      return;
+    }
+    TextEditTarget target;
+    target.kind = TextEditTarget::Kind::kFreeText;
+    target.page = page;
+    target.id = info.id;
+    target.text = info.contents;
+    target.font_name = info.freetext->font_name;
+    target.bbox = info.rect;
+    target.freetext = *info.freetext;
+    target.typewriter = info.freetext->typewriter;
+    begin_text_edit(std::move(target));
+    return;
+  }
   if (!annotation_edits_allowed_ || info.kind != engine::AnnotationKind::kText) return;
   AnnotationDialog dialog(tr("Edit Note"), QString::fromStdString(info.contents), this);
   if (dialog.exec() != QDialog::Accepted) return;
@@ -4956,6 +5230,20 @@ void MainWindow::populate_view_menu(QMenu* menu,
       }
       case MenuItem::kEditText: {
         QAction* a = nullptr;
+        if (target == MenuTarget::kAnnotation) {  // 텍스트 상자 (#390)만
+          if (!annotation || annotation->kind != engine::AnnotationKind::kFreeText ||
+              !annotation->freetext)
+            return false;
+          const bool callout = annotation->freetext->has_callout;
+          a = to->addAction(tr("Edit Text..."), this, [this] {
+            if (const auto annot = view_->selected_annotation())
+              on_annotation_edit_requested(view_->selected_annotation_page(), *annot);
+          });
+          a->setObjectName(QStringLiteral("menu_edit_text"));
+          a->setEnabled(freetext_allowed_ && !refused && !callout);
+          if (callout) a->setStatusTip(tr("Text boxes with a callout line cannot be edited here"));
+          return true;
+        }
         if (target == MenuTarget::kTextBox) {
           a = to->addAction(tr("Edit Text..."), this, [this] {
             if (work_tab_ != WorkTab::kEdit) set_work_tab(WorkTab::kEdit);  // (#342)
@@ -6826,6 +7114,21 @@ void MainWindow::apply_settings() {
   if (const double size = settings_->text_size(); size != text_size_) {
     text_size_ = size;
     properties_changed = true;
+  }
+  {  // 텍스트 상자 기본값 (#390)
+    engine::FreeTextStyle style = freetext_style_;
+    style.font_size = settings_->freetext_size();
+    style.text_color = settings_->freetext_text_color();
+    style.text_color.a = 255;
+    style.border_width = settings_->freetext_border_width();
+    style.fill = settings_->freetext_fill();
+    if (style.fill) style.fill->a = 255;
+    style.opacity = static_cast<std::uint8_t>((settings_->freetext_opacity_percent() * 255 + 50) /
+                                              100);
+    if (style != freetext_style_) {
+      freetext_style_ = style;
+      properties_changed = true;
+    }
   }
   if (properties_changed) {
     sync_text_size_combo();

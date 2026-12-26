@@ -17,8 +17,9 @@ enum class SelectionTarget {
   kLockedImage,  // 원래 문서에 있던 이미지 (#57)
   kMarkup,       // 두께가 없는 주석 (형광펜·밑줄·취소선·메모)
   kShape,        // 두께가 있는 주석 (사각형·원·펜)
+  kFreeText,     // 텍스트 상자 (#390): 글자 크기·글자색·채움·테두리·불투명도
 };
-inline constexpr int kSelectionTargetCount = 7;
+inline constexpr int kSelectionTargetCount = 8;
 
 enum class SelectionItem {
   kHighlight,
@@ -38,6 +39,7 @@ enum class SelectionItem {
   kExportImage,
   kWidth,
   kOpacity,
+  kFill,   // 텍스트 상자 채움 (#390)
   kReply,  // 답글 (#389)
   kDelete,
 };
