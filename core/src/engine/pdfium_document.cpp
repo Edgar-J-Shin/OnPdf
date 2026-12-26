@@ -182,8 +182,12 @@ PdfiumDocument& PdfiumDocument::operator=(PdfiumDocument&& other) noexcept {
   state_byte_limit_ = other.state_byte_limit_;
   next_state_ = other.next_state_;
   dropped_marks_ = std::move(other.dropped_marks_);
+  bytes_scanned_ = other.bytes_scanned_;
+  qpdf_scans_ = other.qpdf_scans_;
   hazards_ = std::move(other.hazards_);
   signature_count_ = other.signature_count_;
+  signature_scan_ = other.signature_scan_;
+  scanned_missing_ap_ = std::move(other.scanned_missing_ap_);
   owner_matched_ = other.owner_matched_;
   owner_checked_ = other.owner_checked_;
   qpdf_health_ = other.qpdf_health_;
@@ -204,16 +208,42 @@ PdfiumDocument& PdfiumDocument::operator=(PdfiumDocument&& other) noexcept {
   return *this;
 }
 
+// ---------------------------------------------------------------- qpdf 한 파싱 (#415)
+
+void PdfiumDocument::scan_bytes() const {
+  if (bytes_scanned_) return;
+  bytes_scanned_ = true;
+  ++qpdf_scans_;
+  std::unordered_map<int, RenderHazard> map;
+  // qpdf 가 못 열면(손상·암호 설정 차이) 위험 없음으로 두고 PDFium 에 맡긴다 — 기존 동작. 서명은
+  // 호출자가 보수적으로(PDFium 원시 개수), AP 확인은 모든 쪽
+  if (auto found = QpdfTools::scan_document(data_, password_)) {
+    if (found->hazards)
+      for (auto& h : *found->hazards) map.emplace(h.page, std::move(h));
+    signature_scan_ = found->signatures;
+    if (!owner_checked_) owner_matched_ = found->owner_password_matched;                // (#185)
+    if (!outline_scanned_) scanned_outline_titles_ = std::move(found->outline_titles);  // (#256)
+    if (!qpdf_health_) {  // (#281) 열 때 스냅샷 — 바이트 교체 뒤의 재파싱이 덮지 않는다
+      qpdf_health_ = found->qpdf_health;
+      qpdf_warnings_ = std::move(found->qpdf_warnings);
+    }
+    // 바이트의 주석을 아직 안 봤을 때만 뜻이 있다 (kAll 이면 쪽 번호가 바이트와 다르다)
+    if (ap_unknown_ == ApUnknown::kBytes)
+      scanned_missing_ap_ = std::move(found->missing_appearances);
+  } else if (!qpdf_health_) {
+    qpdf_health_ = QpdfHealth::kUnreadable;  // (#281) qpdf 가 복구로도 못 열었다
+  }
+  outline_scanned_ = true;  // qpdf 가 못 열었으면 값 없음 = unwritable
+  owner_checked_ = true;    // qpdf 가 못 열었어도 다시 시도하지 않는다
+  if (!hazards_) hazards_ = std::move(map);
+}
+
 // ---------------------------------------------------------------- 렌더 위험 (#121)
 
 void PdfiumDocument::ensure_hazards() const {
   if (hazards_) return;
-  std::unordered_map<int, RenderHazard> map;
-  // qpdf 가 못 열면(손상·암호 설정 차이) 위험 없음으로 두고 PDFium 에 맡긴다 — 기존 동작
-  if (auto found = QpdfTools::scan_render_hazards(data_, password_)) {
-    for (auto& h : *found) map.emplace(h.page, std::move(h));
-  }
-  hazards_ = std::move(map);
+  scan_bytes();  // 같은 파싱으로 서명·AP 쪽도 채운다 (#415)
+  if (!hazards_) hazards_.emplace();
 }
 
 const RenderHazard* PdfiumDocument::hazard_for(int page_index) const {
@@ -1231,13 +1261,15 @@ Result<int> PdfiumDocument::ensure_annotation_appearances() const {
   // 여는 비용이 커서(352쪽 75ms) 매번 훑지 않는다
   if (ap_unknown_ == ApUnknown::kBytes) {
     // 연 뒤(바이트 교체 뒤) 쪽 구조가 그대로다: 바이트를 qpdf 로 훑어 AP 없는 OnPdf 주석이 있는
-    // 쪽만 고른다 — 도면은 쪽을 여는 것만 수십 ms 다 (#376). qpdf 가 못 읽으면 모든 쪽
-    const auto found = QpdfTools::scan_missing_appearances(data_, password_);
-    if (found && found->page_count == page_count()) {
-      ap_pending_.insert(found->pages.begin(), found->pages.end());
+    // 쪽만 고른다 — 도면은 쪽을 여는 것만 수십 ms 다 (#376). 열 때의 한 파싱(scan_bytes)이 이미
+    // 골라 두었으면 다시 열지 않는다 (#415). qpdf 가 못 읽으면 모든 쪽
+    scan_bytes();
+    if (scanned_missing_ap_ && scanned_missing_ap_->page_count == page_count()) {
+      ap_pending_.insert(scanned_missing_ap_->pages.begin(), scanned_missing_ap_->pages.end());
     } else {
       ap_unknown_ = ApUnknown::kAll;
     }
+    scanned_missing_ap_.reset();
   }
   std::vector<int> pages;
   if (ap_unknown_ != ApUnknown::kAll) {
@@ -2564,7 +2596,8 @@ void PdfiumDocument::remap_detached_pages(const std::vector<int>& new_index_of_o
   // 쪽 번호가 바뀌고 삽입한 쪽의 주석은 모른다 → 다음 AP 확인은 전부 (#223)
   ap_pending_.clear();
   ap_unknown_ = ApUnknown::kAll;
-  spacing_pending_.clear();  // 쪽 번호가 바뀐다 — 구조 편집은 콘텐츠를 재생성하지 않는다 (#87)
+  scanned_missing_ap_.reset();  // 바이트의 쪽 번호와 다르다 (#415)
+  spacing_pending_.clear();     // 쪽 번호가 바뀐다 — 구조 편집은 콘텐츠를 재생성하지 않는다 (#87)
   spacing_widths_.clear();
   spacing_failed_pages_.clear();
   const auto remap = [&](int old) -> int {
@@ -2709,31 +2742,10 @@ int PdfiumDocument::signature_count() const {
       ++with_value;
   }
   // qpdf: 중첩 필드·/Perms 까지 본다. 못 열면 원시 개수 — 서명 문서를 놓치면 비증분 저장이
-  // 서명을 깨뜨리므로 보수적으로. 열기(open_on_worker)는 이것을 렌더 위험보다 먼저 부르므로 한
-  // 파싱으로 렌더 위험 캐시도 채운다
-  std::optional<SignatureScan> scan;
-  if (!hazards_) {
-    std::unordered_map<int, RenderHazard> map;  // qpdf 실패 = 위험 없음 (ensure_hazards 와 같다)
-    if (auto both = QpdfTools::scan_document(data_, password_)) {
-      if (both->hazards)
-        for (auto& h : *both->hazards) map.emplace(h.page, std::move(h));
-      scan = both->signatures;
-      owner_matched_ = both->owner_password_matched;              // (#185) 같은 파싱
-      scanned_outline_titles_ = std::move(both->outline_titles);  // (#256) 같은 파싱
-      if (!qpdf_health_) {                                        // (#281) 같은 파싱 — 열 때 스냅샷
-        qpdf_health_ = both->qpdf_health;
-        qpdf_warnings_ = std::move(both->qpdf_warnings);
-      }
-    } else if (!qpdf_health_) {
-      qpdf_health_ = QpdfHealth::kUnreadable;  // (#281) qpdf 가 복구로도 못 열었다
-    }
-    outline_scanned_ = true;  // qpdf 가 못 열었으면 값 없음 = unwritable
-    owner_checked_ = true;    // qpdf 가 못 열었어도 다시 시도하지 않는다
-    hazards_ = std::move(map);
-  } else if (auto only = QpdfTools::scan_signatures(data_, password_)) {
-    scan = *only;
-  }
-  signature_count_ = scan ? std::max(scan->preserved(), with_value) : raw;
+  // 서명을 깨뜨리므로 보수적으로. 열기(open_on_worker)는 이것을 맨 먼저 부르므로 그 한 파싱이
+  // 렌더 위험·소유자 암호·목차·건강·AP 쪽 캐시도 채운다 (#415)
+  scan_bytes();
+  signature_count_ = signature_scan_ ? std::max(signature_scan_->preserved(), with_value) : raw;
   return *signature_count_;
 }
 
@@ -2773,12 +2785,9 @@ SecurityInfo PdfiumDocument::security_info() const {
   if (!info.encrypted) return info;
   // 소유자 판정은 qpdf(#185): PDFium 은 소유자로 열면 모든 권한 비트(0xFFFFFFFC)를 주지만, 권한을
   // 전부 허용한 문서를 사용자 암호로 열어도 같은 값이라 권한 암호가 따로 있어도 구별하지 못한다.
-  // 열 때는 서명 판정의 파싱이 채워 두고, 없으면 한 번 판정한다. qpdf 가 못 열면 PDFium 폴백
-  if (!owner_matched_ && !owner_checked_) {
-    owner_checked_ = true;
-    if (auto matched = QpdfTools::owner_password_matches(data_, password_))
-      owner_matched_ = *matched;
-  }
+  // 열 때는 서명 판정의 파싱이 채워 두고, 없으면 그 한 파싱을 지금 한다 (#415). qpdf 가 못 열면
+  // PDFium 폴백
+  if (!owner_checked_) scan_bytes();
   const auto granted = SecurityPermissions::from_bits(
       static_cast<std::uint32_t>(FPDF_GetDocPermissions(doc_.get())));
   info.owner_access = owner_matched_ ? *owner_matched_ : granted.all();
@@ -7089,9 +7098,13 @@ Result<void> PdfiumDocument::replace_bytes(std::vector<std::uint8_t> bytes) {
   field_pages_.clear();
   spacing_widths_.clear();  // 새 바이트의 폭은 정산이 다시 잰다 (#94)
   spacing_failed_pages_.clear();
-  // 새 바이트의 주석 AP 는 모른다 (#223) → 다음 AP 확인이 바이트를 훑는다
+  // 새 바이트의 주석 AP 는 모른다 (#223) → 다음 AP 확인이 바이트를 훑는다 (scan_bytes 를 다시,
+  // #415 — 아는 값은 덮지 않는다)
   ap_pending_.clear();
   ap_unknown_ = ApUnknown::kBytes;
+  scanned_missing_ap_.reset();
+  bytes_scanned_ = false;
+  signature_scan_.reset();  // signature_count_ 캐시는 그대로 (줄 수정은 서명 문서에서 거절된다)
   field_pages_ready_ = false;
   for (auto& [id, d] : detached_) d.objects.clear();  // 혹시 남은 것은 옛 문서와 함께 버린다
   // 렌더 위험 캐시(#121): OnPdf 는 패턴을 만들지 않으므로 쪽 수가 같으면 유지, 다르면 다시 검사

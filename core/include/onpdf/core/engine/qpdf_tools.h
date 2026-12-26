@@ -138,9 +138,17 @@ struct SignatureScan {
   }
 };
 
-// 열 때 한 번의 qpdf 파싱으로 두 검사 (#121·#165). 파싱이 비용의 거의 전부라(코퍼스 최대 1.1초,
-// 디버그) 따로 열지 않는다. 두 검사는 서로 격리된다 — 한쪽이 구조 오류로 실패해도 다른 쪽은 남는다
-// (AcroForm 이 깨진 파일이 렌더 위험 거절(#121)을 빼면 안 된다). 실패한 쪽은 nullopt
+// OnPdf 주석(/NM onpdf-…) 가운데 모양(/AP /N)이 없는 것이 있는 쪽 (#376, 0 기준 오름차순). 쪽
+// 콘텐츠는 해석하지 않는다. page_count 는 qpdf 가 센 쪽 수 — PDFium 과 다르면 쓰지 않는다
+struct MissingAppearances {
+  std::vector<int> pages;
+  int page_count = 0;
+};
+
+// 열 때 한 번의 qpdf 파싱으로 여러 검사 (#121·#165·#185·#256·#281·#415). 파싱이 비용의 거의
+// 전부라(코퍼스 최대 1.1초, 디버그) 따로 열지 않는다. 검사는 서로 격리된다 — 한쪽이 구조 오류로
+// 실패해도 다른 쪽은 남는다 (AcroForm 이 깨진 파일이 렌더 위험 거절(#121)을 빼면 안 된다). 실패한
+// 쪽은 nullopt
 struct DocumentScan {
   std::optional<std::vector<RenderHazard>> hazards;
   std::optional<SignatureScan> signatures;
@@ -154,6 +162,9 @@ struct DocumentScan {
   // 은 "스캔 자체가 실패한 경로" 와 안전하게 맞는 값 (그때는 scan_document 가 오류를 돌려준다)
   QpdfHealth qpdf_health = QpdfHealth::kUnreadable;
   std::vector<std::string> qpdf_warnings;  // kWarned 일 때 qpdf 경고 원문
+  // 저장 전 AP 확인(#53)이 볼 쪽 (#376·#415, scan_missing_appearances 와 같은 순회). 첫 저장이
+  // 같은 바이트를 다시 파싱하지 않게 열 때 함께 읽는다. 쪽 트리를 못 읽으면 nullopt
+  std::optional<MissingAppearances> missing_appearances;
 };
 
 using ProgressFn = std::function<void(int percent)>;  // 작업 스레드에서 호출된다
@@ -197,7 +208,7 @@ struct ShowOpSurgery {
   std::map<int, std::set<int>>
       form_ordinals;  // 쪽의 Form Do 순번(이미지 Do 제외) → 그 Form 안 순번
   std::vector<ShowOpFit> fits;
-  std::optional<ContentShift> shift;  // 쪽 콘텐츠만 (#252)
+  std::optional<ContentShift> shift;       // 쪽 콘텐츠만 (#252)
   std::map<int, ExpectedPlaces> expected;  // container → 고칠 순번의 PDFium 위치 (#393)
 };
 struct SurgeryReport {
@@ -265,14 +276,14 @@ struct RedactionSurgery {
   std::map<int, std::set<int>> image_ordinals;  // container → 지울 이미지 순번 (Do 이미지 + 인라인)
   std::map<int, int> image_counts;              // container → PDFium 이미지 객체 수 (검증)
   std::map<int, int> text_counts;               // container → PDFium 텍스트 객체 수 (검증)
-  std::map<int, ExpectedPlaces> expected;  // container → 고칠 순번의 PDFium 위치 (#393)
+  std::map<int, ExpectedPlaces> expected;       // container → 고칠 순번의 PDFium 위치 (#393)
 };
 struct RedactionReport {
   std::vector<std::uint8_t> bytes;  // dry_run 이면 비어 있다
-  std::string refusal;  // 비면 성공. "shared-form" | "shared-content" | "unsupported-encoding" |
-                        // "glyph-mismatch" | "image-mismatch" | "content-mismatch" |
-                        // "displacement" | "dangling" | "alternate-text" |
-                        // "object-map-mismatch"(순번의 위치가 다르다, #393)
+  std::string refusal;    // 비면 성공. "shared-form" | "shared-content" | "unsupported-encoding" |
+                          // "glyph-mismatch" | "image-mismatch" | "content-mismatch" |
+                          // "displacement" | "dangling" | "alternate-text" |
+                          // "object-map-mismatch"(순번의 위치가 다르다, #393)
   int refused_page = -1;  // refusal 이 난 쪽
   int refused_container = -1;  // 그 컨테이너
   int refused_ordinal = -1;    // 그 연산자(텍스트) 또는 이미지 순번
@@ -382,15 +393,12 @@ class QpdfTools {
   // 대상의 쪽을 찾을 수 있는지). 열지 못하면 kPasswordRequired/kInvalidFormat
   [[nodiscard]] static Result<std::vector<std::string>> outline_titles(
       const std::vector<std::uint8_t>& bytes, std::string_view password = {});
-  // OnPdf 주석(/NM onpdf-…) 가운데 모양(/AP /N)이 없는 것이 있는 쪽 (#376, 0 기준 오름차순). 쪽
-  // 콘텐츠는 해석하지 않는다. page_count 는 qpdf 가 센 쪽 수 — PDFium 과 다르면 쓰지 않는다
-  struct MissingAppearances {
-    std::vector<int> pages;
-    int page_count = 0;
-  };
+  // AP 없는 OnPdf 주석이 있는 쪽만 (#376). 엔진은 열 때의 scan_document 결과를 쓰고 이것은 그
+  // 값만 필요할 때(테스트·대조)
   [[nodiscard]] static Result<MissingAppearances> scan_missing_appearances(
       const std::vector<std::uint8_t>& bytes, std::string_view password);
-  // scan_render_hazards + scan_signatures 를 한 번 열어서
+  // scan_render_hazards + scan_signatures + 소유자 암호 + 목차 제목 + 건강 + AP 없는 쪽을 한 번
+  // 열어서 (DocumentScan)
   [[nodiscard]] static Result<DocumentScan> scan_document(const std::vector<std::uint8_t>& bytes,
                                                           std::string_view password = {});
 };

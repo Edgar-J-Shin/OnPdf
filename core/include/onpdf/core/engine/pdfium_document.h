@@ -64,6 +64,8 @@ class PdfiumDocument final : public EditableDocument {
   [[nodiscard]] Result<int> ensure_annotation_appearances() const;
   // 테스트용 (#223): 마지막 ensure_annotation_appearances 가 연 쪽 수
   [[nodiscard]] int appearance_pages_checked() const noexcept { return ap_pages_checked_; }
+  // 테스트용 (#415): 이 문서가 자기 바이트를 qpdf 로 파싱한 횟수 — 연 뒤 첫 저장까지 1이어야 한다
+  [[nodiscard]] int qpdf_scans() const noexcept { return qpdf_scans_; }
 
   // 렌더(render_page·render_region)가 최근 쪽 핸들을 capacity 개까지 다시 쓴다 (#375). 타일마다
   // 쪽을 다시 해석하지 않아 도면처럼 무거운 쪽이 몇 배 빠르다. 기본 0 = 끔. 보관한 핸들은 편집을
@@ -442,11 +444,20 @@ class PdfiumDocument final : public EditableDocument {
   mutable std::unordered_set<std::uint64_t> touched_pages_;
   bool all_touched_ = false;  // 쪽 정체성을 잃었다 (방어)
 
+  // 현재 바이트(data_)의 qpdf 한 파싱 (#415): 렌더 위험(#121)·서명(#165)·소유자 암호(#185)·목차
+  // 제목(#256)·건강(#281)·AP 없는 OnPdf 주석 쪽(#376)을 QpdfTools::scan_document 한 번으로 채운다
+  // — 어느 값이 먼저 필요하든 같은 바이트를 두 번 열지 않는다(파싱이 비용의 전부: 65k 객체 문서가
+  // 디버그 1초). 이미 아는 값은 덮지 않는다. replace_bytes 가 bytes_scanned_ 를 되돌린다
+  void scan_bytes() const;
+  mutable bool bytes_scanned_ = false;
+  mutable int qpdf_scans_ = 0;  // 테스트용 계수
   // 렌더 위험 캐시 (#121). nullopt = 아직 검사 안 함. 렌더는 const 라 mutable
   void ensure_hazards() const;
   [[nodiscard]] const RenderHazard* hazard_for(int page_index) const;
   mutable std::optional<std::unordered_map<int, RenderHazard>> hazards_;
   mutable std::optional<int> signature_count_;  // 서명 판정 캐시 (#165)
+  mutable std::optional<SignatureScan>
+      signature_scan_;  // scan_bytes 의 qpdf 서명 판정 (실패면 없음)
   // qpdf 소유자(권한) 암호 판정 캐시 (#185) — 열 때 서명 판정과 같은 파싱으로 채운다. 같은
   // 암호·같은 보안이라 줄 수술의 replace_bytes 뒤에도 유효
   mutable std::optional<bool> owner_matched_;
@@ -461,6 +472,9 @@ class PdfiumDocument final : public EditableDocument {
   // 또는 모든 쪽(쪽 구조 편집 — 쪽 번호가 바이트와 다르다)
   enum class ApUnknown { kNone, kBytes, kAll };
   mutable ApUnknown ap_unknown_ = ApUnknown::kBytes;
+  // scan_bytes 가 kBytes 일 때 읽어 둔 "AP 없는 OnPdf 주석이 있는 쪽" (#415). 첫 AP 확인이
+  // 쓰고 비운다. 없으면(qpdf 가 못 읽음) 모든 쪽
+  mutable std::optional<MissingAppearances> scanned_missing_ap_;
   mutable int ap_pages_checked_ = 0;
   void note_appearance_pending(int page_index) const { ap_pending_.insert(page_index); }
   mutable bool owner_checked_ = false;  // qpdf 판정을 이미 시도했다 (실패해도 — 같은 바이트면 같다)
