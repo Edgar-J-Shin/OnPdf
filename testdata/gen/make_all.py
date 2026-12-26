@@ -58,6 +58,7 @@ GENERATED = {
     "text-lines-basic.pdf": docs.make_text_lines_basic,
     "text-lines-basic-enc.pdf": docs.make_text_lines_basic_enc,
     "text-lines-shifted.pdf": docs.make_text_lines_shifted,
+    "text-lines-cells.pdf": docs.make_text_lines_cells,
     "text-lines-kern.pdf": docs.make_text_lines_kern,
     "text-lines-split.pdf": docs.make_text_lines_split,
     "text-lines-color.pdf": docs.make_text_lines_color,

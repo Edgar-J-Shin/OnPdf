@@ -369,6 +369,10 @@ class PdfiumDocument final : public EditableDocument {
   [[nodiscard]] Result<LineEditResult> edit_line(int page_index, std::string_view line_id,
                                                  const LineReplacement* replacement,
                                                  const ParagraphReplacement* paragraph = nullptr);
+  // 글자 수가 같은 줄 수정을 코드 치환으로 (#394). nullopt 면 문서는 그대로 — edit_line 의 수술로
+  [[nodiscard]] Result<std::optional<LineEditResult>> swap_line_codes(int page_index,
+                                                                      std::string_view line_id,
+                                                                      const std::string& utf8);
   // 문서를 새 바이트로 다시 연다 (같은 객체 안에서). 실패하면 옛 문서 유지. 폼 환경·폰트 캐시·필드
   // 지도는 재설정
   [[nodiscard]] Result<void> replace_bytes(std::vector<std::uint8_t> bytes);

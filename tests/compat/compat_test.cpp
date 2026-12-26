@@ -242,6 +242,35 @@ TEST_P(CompatTest, EditedLines) {
   }
 }
 
+// E-1: 글자 수가 같은 수정 (#394) — 문자열 안의 코드만 바꾼 줄도 다른 엔진이 새 글로 읽는다
+TEST_P(CompatTest, SwappedLineCodes) {
+  auto doc = PdfiumDocument::open(testdata("text-lines-cells.pdf"));
+  ASSERT_TRUE(doc);
+  for (const auto& [from, to] : {std::pair<std::string, std::string>{"Item (1)", "Item (7)"},
+                                 std::pair<std::string, std::string>{"640", "840"}}) {
+    auto lines = doc->text_lines(0);
+    ASSERT_TRUE(lines);
+    const auto line = std::find_if(lines->begin(), lines->end(), [&](const auto& l) {
+      return l.text.find(from) != std::string::npos;
+    });
+    ASSERT_NE(line, lines->end()) << from;
+    engine::LineReplacement r;
+    r.utf8 = line->text;
+    r.utf8.replace(r.utf8.find(from), from.size(), to);
+    auto result = doc->replace_text_line(0, line->id, r);
+    ASSERT_TRUE(result) << result.error().message;
+    EXPECT_TRUE(result->box.empty()) << "코드 치환 경로가 아니다";
+  }
+  const auto saved = out("swapped.pdf");
+  ASSERT_TRUE(save_document_safely(*doc, saved, {}));
+  const std::string text = text_of(saved, 1);
+  for (const char* now : {"Item (7)", "840", "1200", "900"})
+    EXPECT_TRUE(contains(text, now)) << now << ":\n" << text;
+  for (const char* gone : {"Item (1)", "640"}) EXPECT_FALSE(contains(text, gone)) << gone;
+  expect_no_new_syntax_problems(testdata("text-lines-cells.pdf"), saved);
+  expect_same_rendering(saved, "swapped");
+}
+
 // 서식 구간 보존 (#239): 굵게·보통 두 임베딩 글꼴 구간을 고친 줄 — 구간마다 자기 글꼴, 추출 문장
 // 그대로
 TEST_P(CompatTest, PreservedRuns) {

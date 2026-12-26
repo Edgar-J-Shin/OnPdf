@@ -54,6 +54,7 @@ onpdf_add_test(onpdf_unit_tests
   unit/font_face_test.cpp
   unit/font_catalog_test.cpp
   unit/cff_charset_test.cpp
+  unit/code_swap_test.cpp
   unit/sfnt_name_test.cpp
   unit/text_layout_test.cpp
   unit/add_text_command_test.cpp
