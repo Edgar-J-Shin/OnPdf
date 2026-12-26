@@ -926,7 +926,8 @@ class FakeDocument final : public engine::EditableDocument {
     engine::LineState state;
     state.info = *a->snap.line;
     state.color = a->snap.color;
-    state.border_width = a->snap.has_border && a->snap.border_width > 0 ? a->snap.border_width : 1.0;
+    // 엔진처럼 /BS /W·/Border 의 값을 그대로(0 포함) 돌려준다 — 정규화는 Command 몫
+    state.border_width = a->snap.has_border ? a->snap.border_width : 1.0;
     return state;
   }
   [[nodiscard]] Result<std::string> set_line(int page, std::string_view id,
@@ -942,8 +943,11 @@ class FakeDocument final : public engine::EditableDocument {
     if (update.points) a->snap.line->points = *update.points;
     if (update.style) static_cast<engine::LineStyle&>(*a->snap.line) = *update.style;
     if (update.color) a->snap.color = *update.color;
+    // 엔진과 같다: 유효 폭(새 값 또는 지금 값)이 양수여야 한다 — 폭 0 인 다른 프로그램 선에
+    // 폭 없이 set_line 하면 거절된다(리뷰 W2 — Command 가 1 로 정규화해 넘겨야 한다)
+    const double width = update.border_width.value_or(a->snap.border_width);
+    if (!(width > 0)) return make_error(ErrorCode::kInvalidArgument, "width");
     if (update.border_width) {
-      if (!(*update.border_width > 0)) return make_error(ErrorCode::kInvalidArgument, "width");
       a->snap.border_width = static_cast<float>(*update.border_width);
       a->snap.has_border = true;
     }

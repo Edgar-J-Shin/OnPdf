@@ -999,6 +999,32 @@ TEST(LineCommands, ForeignLinesOnFake) {
   EXPECT_TRUE(doc.annotation(0, leader)->snap.line->has_leader);
 }
 
+// 폭 0 으로 읽히는 다른 프로그램 선(/BS /W 0·/Border [0 0 0]): 옮기기·서식 변경·그 취소가 모두
+// 된다 — Command 가 폭을 1 로 정규화해 엔진(양수만)에 넘긴다 (리뷰 W2)
+TEST(LineCommands, ZeroWidthForeignLineMovesAndUndoes) {
+  FakeDocument doc({{612, 792}});
+  const std::string id = doc.add_foreign_line(0, {{72, 142}, {300, 92}}, {}, {0, 0, 0, 255}, 0.0);
+  MoveAnnotationCommand move(0, id, {10, 0});
+  ASSERT_TRUE(move.execute(doc));
+  {
+    const auto* a = doc.annotation(0, id);
+    ASSERT_NE(a, nullptr);
+    EXPECT_NEAR(a->snap.line->points[0].x, 82.0, 1e-9);
+    EXPECT_FLOAT_EQ(a->snap.border_width, 1.0f) << "그린 폭과 같은 1";
+  }
+  ASSERT_TRUE(move.undo(doc));
+  EXPECT_NEAR(doc.annotation(0, id)->snap.line->points[0].x, 72.0, 1e-9);
+  engine::LineUpdate thicker;
+  thicker.border_width = 2.0;
+  SetLineCommand style(0, id, thicker);
+  ASSERT_TRUE(style.execute(doc));
+  EXPECT_FLOAT_EQ(doc.annotation(0, id)->snap.border_width, 2.0f);
+  ASSERT_TRUE(style.undo(doc)) << "이전 폭 0 을 되돌리는 set_line 이 거절되면 이력이 비워진다";
+  EXPECT_FLOAT_EQ(doc.annotation(0, id)->snap.border_width, 1.0f);
+  ASSERT_TRUE(style.execute(doc));
+  EXPECT_FLOAT_EQ(doc.annotation(0, id)->snap.border_width, 2.0f);
+}
+
 TEST(LineCommands, ExecuteUndoRedoOnPdfium) {
   auto doc = engine::PdfiumDocument::open(testdata("simple.pdf"));
   ASSERT_TRUE(doc);

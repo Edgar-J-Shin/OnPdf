@@ -190,6 +190,16 @@ TEST(LineAppearance, DashOpacityInteriorAndPolyline) {
   EXPECT_EQ(count(segment, " l\n"), 2);
 }
 
+// 다른 프로그램 /BS /D 가 전부 0 이면(규격 금지) 실선으로 그린다 — d 연산자를 쓰지 않는다
+TEST(LineAppearance, AllZeroDashIsSolid) {
+  LineStyle style;
+  style.dash = {0, 0};
+  style.end = LineEnding::kOpenArrow;
+  const std::string body =
+      build_line_appearance(input({{10, 10}, {90, 10}}, style, 2.0, Color{0, 0, 0, 255}));
+  EXPECT_EQ(body.find(" d\n"), std::string::npos) << body;
+}
+
 TEST(LineAppearance, OrientationIsSymmetric) {
   // 같은 길이의 수평·수직·대각선은 상자 안 좌표만 다르고 연산자 구조는 같다; 끝점은 상자 모서리에서
   // 여백만큼 안쪽

@@ -39,7 +39,14 @@ engine::LineUpdate compose_line_update(const engine::LineState& base,
   const engine::LineStyle style =
       partial.style ? *partial.style : static_cast<const engine::LineStyle&>(base.info);
   const engine::Color color = partial.color.value_or(base.color);
-  const double width = partial.border_width.value_or(base.border_width);
+  // 다른 프로그램 선의 /BS /W 0·/Border [0 0 0] 은 폭 0 으로 읽힌다 — 빌더는 0 을 1 로 그리고
+  // 엔진 set_line 은 양수만 받으므로, 둘이 어긋나지 않게 여기서 1 로 정규화해 명시한다(리뷰 W2:
+  // 안 하면 그 선은 옮길 수 없고 서식 변경의 취소도 거절돼 이력이 비워진다)
+  double width = partial.border_width.value_or(base.border_width);
+  if (!(width > 0.0)) {
+    width = 1.0;
+    full.border_width = 1.0;
+  }
   auto geometry = line_geometry(points, style, color, width);
   full.rect = geometry.rect;
   full.appearance = std::move(geometry.appearance);

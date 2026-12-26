@@ -579,6 +579,7 @@ class MainWindow : public QMainWindow {
   void sync_line_menus();  // 체크 표시 = 선택한 선(없으면 새 화살표 기본값)
   [[nodiscard]] bool line_tool_active() const noexcept;
   [[nodiscard]] QString line_block_text(const std::string& block) const;
+  void explain_line_block();  // 선을 바꿀 수 없는 이유를 상태 표시줄에
   [[nodiscard]] const engine::AnnotationInfo* annotation_info(int page, const std::string& id) const;
   void explain_locked_object();  // 기존 이미지 편집을 막은 이유 (#57)
   void on_form_field_clicked(int page, const onpdf::engine::FormWidgetInfo& widget);

@@ -1471,6 +1471,8 @@ void MainWindow::update_edit_actions() {
       // 시작 끝은 고른 선에만 — 새 화살표 기본값은 끝 모양 하나다
       line_start_menu_->menuAction()->setEnabled(line_ok && line_selected && !annot->line->has_leader);
       line_dash_menu_->menuAction()->setEnabled(line_ok);
+      // 끝 "없음" 은 고른 선에만 — 새 화살표의 기본값으로는 뜻이 없다
+      if (line_end_actions_[0] != nullptr) line_end_actions_[0]->setEnabled(line_selected);
       sync_line_menus();
     }
     view_->set_line_editable(line_allowed_);
@@ -1496,12 +1498,19 @@ void MainWindow::update_edit_actions() {
     const auto annot = view_->selected_annotation();
     const bool text = !annot && text_target().has_value();  // (#331)
     copy_style_action_->setEnabled(annot.has_value() || text);
-    paste_style_action_->setEnabled(annot ? annotation_edits_allowed_ &&
+    // 선(#391)은 서식·삭제도 저장 재작성이 필요하다 — 막힌 문서(서명)면 꺼진다
+    const bool line_blocked = annot && annot->line && !line_allowed_;
+    paste_style_action_->setEnabled(annot ? annotation_edits_allowed_ && !line_blocked &&
                                                 copied_style_.has_value() && annot->editable
                                           : text && idle && copied_text_style_.has_value());
   }
+  const bool selected_line_blocked = [&] {
+    const auto annot = view_->selected_annotation();
+    return annot && annot->line && !line_allowed_;
+  }();
   delete_annotation_action_->setEnabled(
-      (annotation_edits_allowed_ && view_->selected_annotation().has_value()) ||
+      (annotation_edits_allowed_ && !selected_line_blocked &&
+       view_->selected_annotation().has_value()) ||
       (content_edits_allowed_ && view_->selected_object().has_value() &&
        !view_->selected_object_locked()) ||
       (content_edits_allowed_ && view_->selected_line().has_value() &&
@@ -3564,14 +3573,17 @@ void MainWindow::on_annotation_nudge_requested(int page, const QString& id, onpd
 
 void MainWindow::run_annotation_move(int page, const std::string& id, onpdf::Point delta,
                                      bool keyboard) {
-  if (!warn_signature_once()) return;
-  // 텍스트 상자(#390)는 옮기면서 AP 를 다시 그리므로 글꼴이 필요하다
+  // 텍스트 상자(#390)는 옮기면서 AP 를 다시 그리므로 글꼴이 필요하다. 선(#391)은 set_line 으로 가
+  // 저장 재작성이 필요하다 — 막힌 문서(서명)면 안내만
   std::shared_ptr<const edit::FontFace> face;
-  if (const engine::AnnotationInfo* info = annotation_info(page, id);
-      info != nullptr && info->kind == engine::AnnotationKind::kFreeText) {
-    if (!freetext_allowed_) return;
-    face = freetext_face_for(*info, QString::fromStdString(info->contents));
+  if (const engine::AnnotationInfo* info = annotation_info(page, id); info != nullptr) {
+    if (info->line && !line_allowed_) return explain_line_block();
+    if (info->kind == engine::AnnotationKind::kFreeText) {
+      if (!freetext_allowed_) return;
+      face = freetext_face_for(*info, QString::fromStdString(info->contents));
+    }
   }
+  if (!warn_signature_once()) return;
   auto command = std::make_shared<edit::MoveAnnotationCommand>(page, id, delta, keyboard, face);
   if (edit_->run(command) && id.starts_with('#'))
     annotation_move_reselect_ = AnnotationMoveReselect{page, std::move(command)};
@@ -3671,6 +3683,14 @@ QString MainWindow::line_block_text(const std::string& block) const {
   return QString();
 }
 
+void MainWindow::explain_line_block() {
+  const std::string block =
+      session_.has_document() ? session_.handle().info().reply_block : std::string();
+  const QString reason = line_block_text(block);
+  show_transient(reason.isEmpty() ? tr("Lines cannot be changed in this document right now")
+                                  : reason);
+}
+
 void MainWindow::on_line_requested(int page, onpdf::Point from, onpdf::Point to, bool arrow) {
   if (!line_allowed_) return;
   if (std::hypot(to.x - from.x, to.y - from.y) < 4.0) return;
@@ -3754,7 +3774,9 @@ void MainWindow::set_line_ending(bool start, engine::LineEnding ending) {
           },
           tr("Changed the line ending")))
     return;
-  if (view_->selected_annotation() || start) {  // 다른 주석에는 끝 모양이 없다. 기본값은 끝만
+  // 다른 주석에는 끝 모양이 없다. 기본값은 끝만, "없음" 은 화살표 도구의 기본값이 될 수 없다
+  // (설정 edit/arrow_end 가 None 을 OpenArrow 로 읽어 다음 실행에 되돌아간다)
+  if (view_->selected_annotation() || start || ending == engine::LineEnding::kNone) {
     sync_line_menus();
     return;
   }
@@ -4699,7 +4721,15 @@ bool MainWindow::delete_selected_annotation() {
 }
 
 bool MainWindow::delete_annotation(int page, const std::string& id) {
-  if (!annotation_edits_allowed_ || !warn_signature_once()) return false;
+  if (!annotation_edits_allowed_) return false;
+  // 선(#391)의 삭제 취소는 운반체 + 우리 AP 로 되살려 저장 재작성이 필요하다 — 막힌 문서(서명)면
+  // 지우지 않는다 (지웠다 되살린 채 저장하면 증분 저장이 거절된다)
+  if (const engine::AnnotationInfo* info = annotation_info(page, id);
+      info != nullptr && info->line && !line_allowed_) {
+    explain_line_block();
+    return false;
+  }
+  if (!warn_signature_once()) return false;
   auto command = std::make_shared<edit::RemoveAnnotationCommand>(page, id);
   if (!edit_->run(command)) return false;
   show_undo_notice(tr("Deleted the annotation"), command);
@@ -4727,6 +4757,10 @@ bool MainWindow::copy_annotation_style() {
 bool MainWindow::paste_annotation_style() {
   const auto selected = view_->selected_annotation();
   if (!selected || !copied_style_ || !paste_style_action_->isEnabled()) return false;
+  if (selected->line && !line_allowed_) {  // (#391) 선의 서식은 set_line → 저장 재작성
+    explain_line_block();
+    return false;
+  }
   if (!warn_signature_once()) return false;
   const CopiedStyle& style = *copied_style_;
   if (selected->kind == engine::AnnotationKind::kFreeText) {  // (#390) 글자색·불투명도·테두리

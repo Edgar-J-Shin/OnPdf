@@ -1558,6 +1558,10 @@ void DocumentView::set_line_editable(bool editable) {
   update_hover(viewport()->mapFromGlobal(QCursor::pos()));
 }
 
+bool DocumentView::can_move_annotation(const engine::AnnotationInfo& info) const noexcept {
+  return info.editable && engine::annotation_movable(info) && (!info.line || line_editable_);
+}
+
 bool DocumentView::line_handles_shown() const noexcept {
   // 지시선·캡션이 있는 선(다른 프로그램)은 우리 빌더가 그리지 않으므로 끝점을 옮길 수 없다
   return selected_annot_ && line_editable_ && selected_annot_->info.editable &&
@@ -2493,7 +2497,7 @@ void DocumentView::update_hover(QPointF viewport_pos) {
       } else if (line_handle_at(viewport_pos) >= 0) {  // 선 끝점 (#391)
         cursor = Qt::CrossCursor;
       } else if (const engine::AnnotationInfo* a = annotation_at(page, pt)) {
-        cursor = annotation_movable_ && a->editable && engine::annotation_movable(*a)
+        cursor = annotation_movable_ && can_move_annotation(*a)
                      ? Qt::SizeAllCursor  // 끌어 옮길 수 있다 (#217)
                      : Qt::PointingHandCursor;
         if (a->kind == engine::AnnotationKind::kText && !a->contents.empty())
@@ -2667,8 +2671,7 @@ void DocumentView::keyPressEvent(QKeyEvent* event) {
     return;
   }
   // 화살표: 선택한 펜·도형·메모를 1pt(Shift 10pt) 옮긴다 (#217)
-  if (selected_annot_ && annotation_nudge_enabled_ && selected_annot_->info.editable &&
-      engine::annotation_movable(selected_annot_->info) &&
+  if (selected_annot_ && annotation_nudge_enabled_ && can_move_annotation(selected_annot_->info) &&
       (event->key() == Qt::Key_Left || event->key() == Qt::Key_Right ||
        event->key() == Qt::Key_Up || event->key() == Qt::Key_Down)) {
     const double step = (event->modifiers() & Qt::ShiftModifier) ? 10.0 : 1.0;
@@ -3030,8 +3033,8 @@ void DocumentView::mousePressEvent(QMouseEvent* event) {
           return;
         }
         // 펜·도형·메모는 누른 채 끌면 옮긴다 (#217). 문턱 전에 놓으면 선택만
-        if (click_count_ == 1 && annotation_movable_ && info.editable &&
-            engine::annotation_movable(info)) {  // 말풍선 상자는 안 옮긴다 (#390)
+        if (click_count_ == 1 && annotation_movable_ &&
+            can_move_annotation(info)) {  // 말풍선 상자(#390)·막힌 선(#391)은 안 옮긴다
           move_start_pt_ = pt;
           move_delta_ = {};
           drag_ = Drag::kMoveAnnotation;

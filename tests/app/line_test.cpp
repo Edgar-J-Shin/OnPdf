@@ -410,5 +410,42 @@ TEST_F(LineAnnotationTest, ForeignLinesAreListedAndLeaderLinesCannotBeChanged) {
   }));
 }
 
+// 선 편집이 막힌 문서(서명 — 저장이 /Subtype 을 다시 쓸 수 없다)에서는 다른 프로그램 선을 끌거나
+// 화살표 키로 옮겨도 set_line 으로 가지 않는다 — 옮기면 line_plan 이 생겨 증분 저장이 거절된다
+// (리뷰 W1). 서명 + 선 픽스처가 없어 뷰의 게이트(set_line_editable) 만 직접 끈다
+TEST_F(LineAnnotationTest, BlockedLinesAreSelectableButNotMovable) {
+  open_copy("annotation-lines.pdf");
+  ASSERT_TRUE(wait_annotations(0, 5));
+  const auto plain = annot_with_id("ln-plain");
+  ASSERT_TRUE(plain && plain->line);
+  view()->set_line_editable(false);
+  select_line(*plain, {186, 117});
+  pump_events(300);
+  ASSERT_TRUE(view()->selected_annotation().has_value()) << "고르기는 된다";
+  drag(vp(0, {186, 117}), vp(0, {226, 117}));
+  pump_events(500);
+  ASSERT_TRUE(spin_until([&] { return idle(); }));
+  // MainWindow::update_edit_actions 가 상태 변화마다 set_line_editable(line_allowed_) 로 되돌리므로
+  // (서명 문서라면 늘 false) 다음 동작 전에 다시 끈다
+  view()->set_line_editable(false);
+  key(view(), Qt::Key_Right, Qt::ShiftModifier);
+  pump_events(300);
+  ASSERT_TRUE(spin_until([&] { return idle(); }));
+  const auto still = annot_with_id("ln-plain");
+  ASSERT_TRUE(still && still->line);
+  EXPECT_NEAR(still->line->points[0].x, 72.0, 0.5) << "끌기·화살표 모두 옮기지 않는다";
+  EXPECT_FALSE(window_.edit_controller()->can_undo());
+  // 다시 허용하면 끌기가 옮긴다
+  view()->set_line_editable(true);
+  view()->clear_annotation_selection();
+  select_line(*plain, {186, 117});
+  pump_events(600);  // 연속 클릭 판정(500ms)을 지나서, 선분의 다른 점에서 끈다
+  drag(vp(0, {150, 124.9}), vp(0, {190, 124.9}));
+  ASSERT_TRUE(spin_until([&] {
+    const auto l = annot_with_id("ln-plain");
+    return idle() && l && l->line && std::abs(l->line->points[0].x - 112.0) < 1.0;
+  }));
+}
+
 }  // namespace
 }  // namespace onpdf::app

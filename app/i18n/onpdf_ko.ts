@@ -2539,6 +2539,10 @@ No file was created or changed.</source>
         <translation>문서 구조를 다시 쓸 수 없어 선을 저장할 수 없습니다</translation>
     </message>
     <message>
+        <source>Lines cannot be changed in this document right now</source>
+        <translation>지금은 이 문서의 선을 바꿀 수 없습니다</translation>
+    </message>
+    <message>
         <source>Lines with a leader or caption cannot be changed here</source>
         <translation>지시선이나 캡션이 있는 선은 여기서 바꿀 수 없습니다</translation>
     </message>

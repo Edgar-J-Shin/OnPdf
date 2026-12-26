@@ -532,6 +532,9 @@ class DocumentView : public QAbstractScrollArea {
   int line_handle_ = -1;
   std::vector<onpdf::Point> line_drag_points_;  // 쪽 포인트
   [[nodiscard]] bool line_handles_shown() const noexcept;
+  // 끌기·화살표로 옮길 수 있는 주석: 종류 + 말풍선 아님 + 선이면 line_editable_(서명 문서에서 선을
+  // 옮기면 set_line 이 /Subtype 재작성을 요구해 증분 저장이 막힌다, #391 리뷰)
+  [[nodiscard]] bool can_move_annotation(const engine::AnnotationInfo& info) const noexcept;
   [[nodiscard]] int line_handle_at(QPointF viewport_pos) const;  // 없으면 -1
   // 선 주석이 그 지점에 닿는가: 선분 거리 ≤ max(6px, 굵기/2 + 2pt), 끝 모양이 있는 끝점은 머리 길이
   [[nodiscard]] bool line_hit(const engine::AnnotationInfo& info, onpdf::Point pt) const;

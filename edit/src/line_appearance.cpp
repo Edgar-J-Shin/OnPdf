@@ -177,7 +177,9 @@ std::string build_line_appearance(const LineAppearanceInput& input) {
   s += rgb_operands(input.color) + " RG\n";
   s += rgb_operands(input.style.interior.value_or(input.color)) + " rg\n";
   s += pdf_number(w) + " w 0 J 0 j\n";
-  if (!input.style.dash.empty()) {
+  // 점선: 다른 프로그램의 /BS /D 가 전부 0 이면(규격 8.4.3.6 금지) 실선으로 그린다
+  const bool dashed = std::ranges::any_of(input.style.dash, [](double d) { return d > 0.0; });
+  if (dashed) {
     s += "[";
     for (std::size_t i = 0; i < input.style.dash.size(); ++i) {
       if (i > 0) s += " ";
@@ -190,7 +192,7 @@ std::string build_line_appearance(const LineAppearanceInput& input) {
   for (std::size_t i = 1; i + 1 < local.size(); ++i) s += pt(local[i]) + " l\n";
   s += pt(end.line_end) + " l\nS\n";
   if (!start.path.empty() || !end.path.empty()) {
-    if (!input.style.dash.empty()) s += "[] 0 d\n";  // 머리는 실선
+    if (dashed) s += "[] 0 d\n";  // 머리는 실선
     s += start.path;
     s += end.path;
   }
