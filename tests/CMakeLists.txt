@@ -86,6 +86,7 @@ target_compile_definitions(onpdf_unit_tests PRIVATE ONPDF_TEST_GLOBAL_PDFIUM=1)
 target_link_libraries(onpdf_unit_tests PRIVATE onpdf::edit)
 target_include_directories(onpdf_unit_tests PRIVATE ${CMAKE_SOURCE_DIR}/core/src/engine)  # cff_charset·fnv 내부 헤더 (#73)
 target_include_directories(onpdf_unit_tests PRIVATE ${CMAKE_SOURCE_DIR}/edit/src)  # sfnt_name 내부 헤더 (#175)
+set_tests_properties(onpdf_unit_tests PROPERTIES COST 100)  # 세 번째로 긴 항목(Windows 59초) — 병렬 순서 힌트 (#413)
 
 onpdf_add_test(onpdf_render_tests NO_GTEST_MAIN
   render/render_test_main.cpp
@@ -104,11 +105,23 @@ target_compile_definitions(onpdf_roundtrip_tests PRIVATE ONPDF_TEST_GLOBAL_PDFIU
 target_link_libraries(onpdf_roundtrip_tests PRIVATE onpdf::edit)
 
 # 코퍼스 왕복 (#119): testdata/corpus.tsv 의 공개 PDF — 파일은 fetch_corpus.py 로 받고 없으면 SKIP
-onpdf_add_test(onpdf_corpus_tests
+onpdf_add_test(onpdf_corpus_tests NO_CTEST
   roundtrip/corpus_test.cpp
 )
 target_compile_definitions(onpdf_corpus_tests PRIVATE ONPDF_TEST_GLOBAL_PDFIUM=1)
-set_tests_properties(onpdf_corpus_tests PROPERTIES TIMEOUT 900 LABELS corpus)
+# 260개 × 5 테스트를 한 항목으로 돌리면 병렬 ctest(#411)에서도 그 항목(Windows 266초)이 전체 시간이다(#413)
+# → 앱 테스트(#396)처럼 gtest 샤딩으로 ctest 항목 ONPDF_CORPUS_TEST_SHARDS 개(onpdf_corpus_tests_<k>).
+# 샤드는 테스트 순번(파일 순 × 테스트 종류)으로 나뉜다 — 한 파일(pdfjs/bug1978317.pdf)이 코퍼스 시간의
+# 절반이라 그 파일의 테스트가 몰린 샤드가 길다(로컬 6.5·18.7·7.3초). COST 는 비용 기록이 없는 첫 실행(CI)
+# 에서 긴 항목을 먼저 시작시키는 힌트 — 없으면 정의 순서라 앱 샤드가 맨 뒤에 시작한다. 라벨 corpus 유지
+set(ONPDF_CORPUS_TEST_SHARDS 3 CACHE STRING "Number of ctest items the corpus tests are sharded into")
+math(EXPR _last_corpus_shard "${ONPDF_CORPUS_TEST_SHARDS} - 1")
+foreach(_shard RANGE 0 ${_last_corpus_shard})
+  add_test(NAME onpdf_corpus_tests_${_shard} COMMAND onpdf_corpus_tests)
+  set_tests_properties(onpdf_corpus_tests_${_shard} PROPERTIES
+    ENVIRONMENT "GTEST_TOTAL_SHARDS=${ONPDF_CORPUS_TEST_SHARDS};GTEST_SHARD_INDEX=${_shard}"
+    TIMEOUT 600 LABELS corpus COST 200)
+endforeach()
 
 # 독립 엔진 호환 (#173): QA 체크리스트 E 절 저장본을 Poppler(pdftoppm·pdftotext·pdffonts)로 확인.
 # 도구가 없으면 SKIP, ONPDF_POPPLER_REQUIRED=1 이면 실패 (CI linux-x64)
@@ -206,7 +219,7 @@ if(ONPDF_BUILD_APP)
     add_test(NAME onpdf_app_tests_${_shard} COMMAND onpdf_app_tests)
     set_tests_properties(onpdf_app_tests_${_shard} PROPERTIES
       ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GTEST_TOTAL_SHARDS=${ONPDF_APP_TEST_SHARDS};GTEST_SHARD_INDEX=${_shard}"
-      TIMEOUT 300)
+      TIMEOUT 300 COST 300)  # 가장 긴 항목(Windows 82~130초)이라 먼저 시작 (#413)
   endforeach()
   # 번역 누락 검사 (#8): 소스의 tr() 와 app/i18n/*.ts 가 맞는지, 한국어 번역이 다 찼는지
   find_package(Python3 COMPONENTS Interpreter)

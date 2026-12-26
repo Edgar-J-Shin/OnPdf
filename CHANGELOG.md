@@ -10,6 +10,7 @@
 ### 테스트
 - **앱 테스트 ctest 샤드**(#396): 510개 앱 테스트가 Windows 러너에서 165~345초 걸려 한 ctest 항목의 상한에 닿았다 → gtest 샤딩(`GTEST_SHARD_INDEX`)으로 `onpdf_app_tests_0`~`_3` 네 항목(각 300초)으로 나눴다. 렌더 자식 멈춤 테스트는 테스트 전용 렌더 예산(2초)으로 10.9초 → 약 4초
 - **ctest 병렬 실행**(#411): 세 test preset 에 `execution.jobs` 4 — Windows 잡의 테스트 단계가 직렬 486초(corpus 167초 + 앱 샤드 279초 + 단위 28초)에서 가장 긴 항목 수준으로 줄어든다. 인쇄 취소 응답성 테스트는 부하 아래에서 이벤트 간격이 늘어 실패하므로 구조 검사(한 턴 한 장)만 남기고 간격은 기록한다
+- **코퍼스 테스트 ctest 샤드**(#413): 병렬이 돼도 `onpdf_corpus_tests` 한 항목(260개 × 5 테스트, Windows 266초)이 테스트 단계 전체 시간이었다 → 앱 테스트와 같은 gtest 샤딩으로 `onpdf_corpus_tests_0`~`_2` 세 항목(각 600초, 라벨 `corpus` 유지). 긴 항목(앱 샤드·코퍼스 샤드·단위)에 `COST` 를 둬 비용 기록이 없는 CI 첫 실행에서도 먼저 시작한다
 
 ### 문서
 - **0.22.0 배포본 QA 기록**(#406): macOS 26.7.3 Apple Silicon 에서 `OnPdf-0.22.0-macos-arm64.dmg` 체크섬·번들(0.22.0, minos 13.0, Developer ID 서명·공증 accepted)·한글 경로 self-test·신기능 식별자 탐지를 `docs/qa-checklist.md` 진행 기록에 남겼다
