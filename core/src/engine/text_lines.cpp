@@ -421,7 +421,9 @@ Extraction extract(FPDF_TEXTPAGE tp) {
 }
 
 // 줄 멤버 객체의 글자를 추출 순서대로 (객체 사이의 생성 공백 포함)
-std::u32string line_text(const Extraction& ex, const std::set<FPDF_PAGEOBJECT>& members) {
+// source 가 있으면 글자마다 추출 순번(끼운 공백은 -1)을 같은 길이로 적는다 (#394)
+std::u32string line_text(const Extraction& ex, const std::set<FPDF_PAGEOBJECT>& members,
+                         std::vector<int>* source = nullptr) {
   std::u32string out;
   bool pending_space = false;
   const auto [from, to] = char_range(ex, members);
@@ -432,12 +434,23 @@ std::u32string line_text(const Extraction& ex, const std::set<FPDF_PAGEOBJECT>& 
       continue;
     }
     if (ex.char_obj[i] != nullptr && members.count(ex.char_obj[i]) != 0) {
-      if (pending_space && !out.empty() && !is_space(out.back()) && !is_space(c)) out += U' ';
+      if (pending_space && !out.empty() && !is_space(out.back()) && !is_space(c)) {
+        out += U' ';
+        if (source != nullptr) source->push_back(-1);
+      }
       pending_space = false;
       out += c;
+      if (source != nullptr) source->push_back(static_cast<int>(i));
     } else if (!out.empty() && is_space(c)) {
       pending_space = true;
     }
+  }
+  if (source != nullptr) {  // trim 과 같은 만큼 앞뒤를 뺀다
+    std::size_t b = 0, e = out.size();
+    while (b < e && is_space(out[b])) ++b;
+    while (e > b && is_space(out[e - 1])) --e;
+    *source = {source->begin() + static_cast<std::ptrdiff_t>(b),
+               source->begin() + static_cast<std::ptrdiff_t>(e)};
   }
   return trim(out);
 }
@@ -1108,6 +1121,7 @@ std::vector<GlyphInfo> collect_glyphs(FPDF_TEXTPAGE tp, const PageAnalysis& anal
     g.object = it == object_of.end() ? -1 : it->second;
     double ox = 0, oy = 0;
     if (!FPDFText_GetCharOrigin(tp, i, &ox, &oy)) continue;
+    g.char_index = i;
     g.origin_x = ox;
     g.origin_y = oy;
     g.space = c == U' ';
@@ -1139,6 +1153,7 @@ std::vector<GlyphInfo> collect_glyphs(FPDF_TEXTPAGE tp, const PageAnalysis& anal
         out.back().top = std::max(out.back().top, g.top);
       }
       out.back().space = out.back().space && g.space;
+      ++out.back().char_count;
       continue;
     }
     if (g.object >= 0) {
@@ -1151,6 +1166,25 @@ std::vector<GlyphInfo> collect_glyphs(FPDF_TEXTPAGE tp, const PageAnalysis& anal
       g.pos = len2 > 0 ? ((ox - f->second.first) * ax + (oy - f->second.second) * ay) / len2 : 0.0;
     }
     out.push_back(g);
+  }
+  return out;
+}
+
+std::vector<LineChar> line_chars(FPDF_TEXTPAGE text_page, const PageAnalysis& analysis,
+                                 const AnalyzedLine& line, const std::vector<GlyphInfo>& glyphs) {
+  std::set<FPDF_PAGEOBJECT> members;
+  for (const int k : line.members)
+    members.insert(analysis.objects[static_cast<std::size_t>(k)].handle);
+  std::vector<int> source;
+  const std::u32string text = line_text(extract(text_page), members, &source);
+  std::map<int, int> glyph_at;  // 추출 순번 → 글리프
+  for (std::size_t g = 0; g < glyphs.size(); ++g)
+    glyph_at[glyphs[g].char_index] = static_cast<int>(g);
+  std::vector<LineChar> out;
+  out.reserve(text.size());
+  for (std::size_t i = 0; i < text.size(); ++i) {
+    const auto it = source[i] < 0 ? glyph_at.end() : glyph_at.find(source[i]);
+    out.push_back({text[i], it == glyph_at.end() ? -1 : it->second});
   }
   return out;
 }
