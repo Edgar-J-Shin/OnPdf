@@ -1042,6 +1042,38 @@ int rewrite_line_annots(QPDF& q, const std::vector<LinePlanEntry>& entries) {
   return written;
 }
 
+// 도장 /Name (#392): 쪽의 /Annots 에서 /NM 이 같은 /Subtype /Stamp 사전에 /Name /<name> 을 쓴다.
+// 선과 달리 **최선 노력** — 없는 NM·Stamp 아님·쪽 범위 밖은 건너뛴다(/Name 은 모양이 아니라 분류
+// 힌트라 빠져도 저장본이 틀리지 않는다). 직접 사전은 간접 객체로(규격 표 30)
+int rewrite_stamp_names(QPDF& q, const std::vector<StampPlanEntry>& entries) {
+  if (entries.empty()) return 0;
+  const std::vector<QPDFPageObjectHelper> pages = QPDFPageDocumentHelper(q).getAllPages();
+  int written = 0;
+  for (const StampPlanEntry& entry : entries) {
+    if (entry.page < 0 || entry.page >= static_cast<int>(pages.size()) || entry.name.empty())
+      continue;
+    QPDFObjectHandle annots =
+        pages[static_cast<std::size_t>(entry.page)].getObjectHandle().getKey("/Annots");
+    if (!annots.isArray()) continue;
+    for (int i = 0; i < annots.getArrayNItems(); ++i) {
+      QPDFObjectHandle annot = annots.getArrayItem(i);
+      if (!annot.isDictionary()) continue;
+      QPDFObjectHandle nm = annot.getKey("/NM");
+      if (!nm.isString() || nm.getUTF8Value() != entry.nm) continue;
+      QPDFObjectHandle subtype = annot.getKey("/Subtype");
+      if (!subtype.isName() || subtype.getName() != "/Stamp") break;
+      if (!annot.isIndirect()) {
+        annot = q.makeIndirectObject(annot.shallowCopy());
+        annots.setArrayItem(i, annot);
+      }
+      annot.replaceKey("/Name", QPDFObjectHandle::newName("/" + entry.name));
+      ++written;
+      break;
+    }
+  }
+  return written;
+}
+
 }  // namespace
 
 Result<JobReport> QpdfTools::rewrite(const std::filesystem::path& input,
@@ -1055,7 +1087,7 @@ Result<JobReport> QpdfTools::rewrite(const std::filesystem::path& input,
   }
   const bool embed_forms = options.form_builder != nullptr && !options.form_fields.empty();
   if (!options.convert_cff_keys.empty() || embed_forms || options.security || options.outline ||
-      options.replies || options.lines || options.repair) {
+      options.replies || options.lines || options.stamps || options.repair) {
     // 객체 모델 경로: 글꼴 사전을 고친 뒤 쓴다. QPDFWriter 는 트레일러에서 닿는 객체만 쓰므로
     // 미참조 폐기는 같다. repair(#281)도 이 경로 — #264 재시도·경고 수집이 여기에만 있다
     std::unique_ptr<QPDF> owned;
@@ -1079,6 +1111,7 @@ Result<JobReport> QpdfTools::rewrite(const std::filesystem::path& input,
       if (options.outline) report.outline_items = rewrite_outline(q, *options.outline);    // (#256)
       if (options.replies) report.reply_links = rewrite_reply_links(q, *options.replies);  // (#389)
       if (options.lines) report.line_annots = rewrite_line_annots(q, *options.lines);      // (#391)
+      if (options.stamps) report.stamp_names = rewrite_stamp_names(q, *options.stamps);    // (#392)
       const std::string output_utf8 = path_to_utf8(output);  // qpdf 가 포인터를 쓰기 끝까지 쥔다
       QPDFWriter w(q, output_utf8.c_str());
       w.setObjectStreamMode(qpdf_o_preserve);

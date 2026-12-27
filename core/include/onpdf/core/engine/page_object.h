@@ -4,7 +4,8 @@
 // 이미지 디코딩은 앱(Qt)이 하고 core 는 BGRA 픽셀 또는 JPEG 원본 바이트만 받는다 (원칙 1: core 는
 // UI 를 모른다).
 
-#include "onpdf/core/engine/text_line.h"  // DocumentStateId
+#include "onpdf/core/engine/image_source.h"  // ImagePixels·JpegBytes·ImageSource
+#include "onpdf/core/engine/text_line.h"     // DocumentStateId
 #include "onpdf/core/engine/text_object.h"
 #include "onpdf/core/geometry.h"
 
@@ -17,23 +18,6 @@
 namespace onpdf::engine {
 
 enum class ObjectKind { kText, kImage };
-
-// 직선(사전 곱셈 아님) 알파 BGRA, stride = width * 4. 투명도는 PDFium 이 SMask 로 넣는다 (#49
-// 프로브 A)
-struct ImagePixels {
-  int width = 0;
-  int height = 0;
-  std::vector<std::uint8_t> bgra;
-};
-
-// JPEG 원본 바이트: 재압축 없이 /DCTDecode 로 넣는다. 크기는 앱이 헤더에서 읽어 둔다
-struct JpegBytes {
-  std::vector<std::uint8_t> bytes;
-  int width = 0;
-  int height = 0;
-};
-
-using ImageSource = std::variant<ImagePixels, JpegBytes>;
 
 struct ImageSpec {
   ImageSource source;
