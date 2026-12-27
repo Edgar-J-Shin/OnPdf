@@ -47,6 +47,10 @@ design::Glyph tool_glyph(AnnotationTool tool) {
       return Glyph::kTextBox;
     case AnnotationTool::kTypewriter:
       return Glyph::kTypewriter;
+    case AnnotationTool::kLine:
+      return Glyph::kLine;
+    case AnnotationTool::kArrow:
+      return Glyph::kArrow;
   }
   return Glyph::kSelect;
 }
@@ -104,6 +108,22 @@ ToolStrip::ToolStrip(const ToolStripActions& actions, QWidget* viewport)
   tool_buttons_[index_of(AnnotationTool::kSquare)] = shape_button_;
   tool_buttons_[index_of(AnnotationTool::kCircle)] = shape_button_;
   add_item(shape_button_, 0, 5, shapes->menuAction());
+  // 선 ▾: 선·화살표 (#391)
+  auto* lines = new QMenu(tr("Lines"), this);
+  for (AnnotationTool tool : {AnnotationTool::kLine, AnnotationTool::kArrow})
+    lines->addAction(actions.tools[index_of(tool)]);
+  line_button_ = new design::ShellButton(Variant::kTool, tr("Line"), this);
+  line_button_->setObjectName(QStringLiteral("line_button"));
+  line_button_->setToolTip(tr("Line or arrow"));
+  line_button_->setAccessibleName(tr("Line or arrow"));
+  line_button_->setCheckable(true);
+  line_button_->set_menu(lines);
+  connect(line_button_, &QAbstractButton::clicked, this, [this] { refresh_items(); });
+  connect(actions.tools[index_of(AnnotationTool::kLine)], &QAction::changed, this,
+          &ToolStrip::refresh_items);
+  tool_buttons_[index_of(AnnotationTool::kLine)] = line_button_;
+  tool_buttons_[index_of(AnnotationTool::kArrow)] = line_button_;
+  add_item(line_button_, 0, 5, lines->menuAction());
   add_tool(AnnotationTool::kPen);
   add_tool(AnnotationTool::kEraser);
   add_tool(AnnotationTool::kText);
@@ -202,6 +222,10 @@ void ToolStrip::refresh_items() {
   if (level() >= 1)
     freetext_button_->set_glyph(tool_glyph(freetext ? tool_ : AnnotationTool::kFreeText));
   freetext_button_->setEnabled(freetext_button_->menu()->actions().first()->isEnabled());
+  const bool line = is_line_tool(tool_);  // (#391)
+  line_button_->setChecked(line);
+  if (level() >= 1) line_button_->set_glyph(tool_glyph(line ? tool_ : AnnotationTool::kLine));
+  line_button_->setEnabled(line_button_->menu()->actions().first()->isEnabled());
 }
 
 void ToolStrip::set_colors(engine::Color annotation, engine::Color text) {
@@ -247,6 +271,7 @@ void ToolStrip::level_changed(int level) {
        tool_glyph(tool_ == AnnotationTool::kCircle ? tool_ : AnnotationTool::kSquare));
   show(freetext_button_,
        tool_glyph(tool_ == AnnotationTool::kTypewriter ? tool_ : AnnotationTool::kFreeText));
+  show(line_button_, tool_glyph(tool_ == AnnotationTool::kArrow ? tool_ : AnnotationTool::kLine));
   show(apply_button_, design::Glyph::kApplyRedaction);
   refresh_colors();
 }

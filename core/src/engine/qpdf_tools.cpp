@@ -964,6 +964,84 @@ int rewrite_reply_links(QPDF& q, const std::vector<ReplyLink>& links) {
   return written;
 }
 
+// 선 주석 (#391): 메모리 문서의 운반체(/Square — PDFium 은 /Line 을 만들지 못한다)를 저장본에서
+// /Line·/PolyLine 으로 바꾸고 /L(또는 /Vertices)·/LE·/BS·/IC 를 쓴다. 쪽마다 /NM → 사전 지도를
+// 만들고(직접 사전은 간접 객체로), 없는 NM·쪽 범위 밖은 예외 (안전 쪽: 선이 사각형으로 남은 저장본을
+// 만들지 않는다). 숫자는 newReal(로캘 무관)
+int rewrite_line_annots(QPDF& q, const std::vector<LinePlanEntry>& entries) {
+  if (entries.empty()) return 0;
+  const std::vector<QPDFPageObjectHelper> pages = QPDFPageDocumentHelper(q).getAllPages();
+  std::map<int, std::map<std::string, QPDFObjectHandle>> by_page;
+  for (const LinePlanEntry& entry : entries) {
+    if (entry.page < 0 || entry.page >= static_cast<int>(pages.size()))
+      throw std::runtime_error("line annotation page out of range: " + std::to_string(entry.page));
+    if (by_page.contains(entry.page)) continue;
+    QPDFObjectHandle annots =
+        pages[static_cast<std::size_t>(entry.page)].getObjectHandle().getKey("/Annots");
+    std::map<std::string, QPDFObjectHandle>& names = by_page[entry.page];
+    if (!annots.isArray()) continue;
+    for (int i = 0; i < annots.getArrayNItems(); ++i) {
+      QPDFObjectHandle annot = annots.getArrayItem(i);
+      if (!annot.isDictionary()) continue;
+      if (!annot.isIndirect()) {  // 규격 표 30: 주석 사전은 간접 참조
+        annot = q.makeIndirectObject(annot.shallowCopy());
+        annots.setArrayItem(i, annot);
+      }
+      QPDFObjectHandle nm = annot.getKey("/NM");
+      if (nm.isString()) names.emplace(nm.getUTF8Value(), annot);
+    }
+  }
+  const auto real = [](double v) { return QPDFObjectHandle::newReal(v, 4); };
+  int written = 0;
+  for (const LinePlanEntry& entry : entries) {
+    std::map<std::string, QPDFObjectHandle>& names = by_page[entry.page];
+    const auto found = names.find(entry.nm);
+    if (found == names.end()) throw std::runtime_error("line annotation not found: " + entry.nm);
+    if (entry.points.size() < 4 || entry.points.size() % 2 != 0 ||
+        (!entry.polyline && entry.points.size() != 4)) {
+      throw std::runtime_error("line annotation has bad points: " + entry.nm);
+    }
+    QPDFObjectHandle dict = found->second;  // 핸들은 공유 포인터 — 사본으로 고쳐도 같은 객체
+    dict.replaceKey("/Subtype", QPDFObjectHandle::newName(entry.polyline ? "/PolyLine" : "/Line"));
+    QPDFObjectHandle coords = QPDFObjectHandle::newArray();
+    for (const double v : entry.points) coords.appendItem(real(v));
+    if (entry.polyline) {
+      dict.replaceKey("/Vertices", coords);
+      dict.removeKey("/L");
+    } else {
+      dict.replaceKey("/L", coords);
+      dict.removeKey("/Vertices");
+    }
+    QPDFObjectHandle le = QPDFObjectHandle::newArray();
+    le.appendItem(QPDFObjectHandle::newName("/" + entry.le_start));
+    le.appendItem(QPDFObjectHandle::newName("/" + entry.le_end));
+    dict.replaceKey("/LE", le);
+    QPDFObjectHandle bs = QPDFObjectHandle::newDictionary();
+    bs.replaceKey("/W", real(entry.width));
+    if (entry.dash.empty()) {
+      bs.replaceKey("/S", QPDFObjectHandle::newName("/S"));
+    } else {
+      bs.replaceKey("/S", QPDFObjectHandle::newName("/D"));
+      QPDFObjectHandle dash = QPDFObjectHandle::newArray();
+      for (const double v : entry.dash) dash.appendItem(real(v));
+      bs.replaceKey("/D", dash);
+    }
+    dict.replaceKey("/BS", bs);
+    dict.removeKey("/Border");  // /BS 가 있으면 /Border 는 무시되지만 둘이 다르면 뷰어마다 다르다
+    if (entry.interior) {
+      QPDFObjectHandle ic = QPDFObjectHandle::newArray();
+      ic.appendItem(real(entry.interior->r / 255.0));
+      ic.appendItem(real(entry.interior->g / 255.0));
+      ic.appendItem(real(entry.interior->b / 255.0));
+      dict.replaceKey("/IC", ic);
+    } else {
+      dict.removeKey("/IC");
+    }
+    ++written;
+  }
+  return written;
+}
+
 }  // namespace
 
 Result<JobReport> QpdfTools::rewrite(const std::filesystem::path& input,
@@ -977,7 +1055,7 @@ Result<JobReport> QpdfTools::rewrite(const std::filesystem::path& input,
   }
   const bool embed_forms = options.form_builder != nullptr && !options.form_fields.empty();
   if (!options.convert_cff_keys.empty() || embed_forms || options.security || options.outline ||
-      options.replies || options.repair) {
+      options.replies || options.lines || options.repair) {
     // 객체 모델 경로: 글꼴 사전을 고친 뒤 쓴다. QPDFWriter 는 트레일러에서 닿는 객체만 쓰므로
     // 미참조 폐기는 같다. repair(#281)도 이 경로 — #264 재시도·경고 수집이 여기에만 있다
     std::unique_ptr<QPDF> owned;
@@ -1000,6 +1078,7 @@ Result<JobReport> QpdfTools::rewrite(const std::filesystem::path& input,
             embed_form_appearances(q, options.form_fields, *options.form_builder);
       if (options.outline) report.outline_items = rewrite_outline(q, *options.outline);    // (#256)
       if (options.replies) report.reply_links = rewrite_reply_links(q, *options.replies);  // (#389)
+      if (options.lines) report.line_annots = rewrite_line_annots(q, *options.lines);      // (#391)
       const std::string output_utf8 = path_to_utf8(output);  // qpdf 가 포인터를 쓰기 끝까지 쥔다
       QPDFWriter w(q, output_utf8.c_str());
       w.setObjectStreamMode(qpdf_o_preserve);
@@ -3130,6 +3209,57 @@ std::vector<FreeTextScan> freetexts_of(QPDF& q) {
   return out;
 }
 
+// /Line·/PolyLine 사전 가운데 PDFium 공개 API 로 못 읽는 값 (#391). 점은 PDFium 이 읽는다
+std::vector<LineScan> lines_of(QPDF& q) {
+  std::vector<LineScan> out;
+  int page_index = 0;
+  for (auto& page : QPDFPageDocumentHelper(q).getAllPages()) {
+    const int index = page_index++;
+    QPDFObjectHandle annots = page.getObjectHandle().getKey("/Annots");
+    if (!annots.isArray()) continue;
+    int annot_index = 0;
+    for (auto& annot : annots.getArrayAsVector()) {
+      const int at = annot_index++;
+      if (!annot.isDictionary()) continue;
+      QPDFObjectHandle subtype = annot.getKey("/Subtype");
+      const bool line = subtype.isNameAndEquals("/Line");
+      const bool polyline = subtype.isNameAndEquals("/PolyLine");
+      if (!line && !polyline) continue;
+      LineScan scan;
+      scan.page = index;
+      scan.index = at;
+      scan.polyline = polyline;
+      if (QPDFObjectHandle nm = annot.getKey("/NM"); nm.isString()) scan.nm = nm.getUTF8Value();
+      if (QPDFObjectHandle le = annot.getKey("/LE"); le.isArray() && le.getArrayNItems() == 2) {
+        QPDFObjectHandle a = le.getArrayItem(0), b = le.getArrayItem(1);
+        if (a.isName()) scan.le_start = a.getName().substr(1);
+        if (b.isName()) scan.le_end = b.getName().substr(1);
+      }
+      if (QPDFObjectHandle bs = annot.getKey("/BS"); bs.isDictionary()) {
+        scan.has_bs = true;
+        if (bs.getKey("/W").isNumber()) scan.bs_width = bs.getKey("/W").getNumericValue();
+        if (bs.getKey("/S").isNameAndEquals("/D")) {
+          QPDFObjectHandle d = bs.getKey("/D");
+          if (d.isArray()) {
+            for (auto& item : d.getArrayAsVector())
+              if (item.isNumber()) scan.dash.push_back(item.getNumericValue());
+          }
+          if (scan.dash.empty()) scan.dash = {3.0};  // 규격 기본값 [3]
+        }
+      }
+      const double ca = number_or(annot.getKey("/CA"), 1.0);
+      const auto alpha = static_cast<std::uint8_t>(std::lround(std::clamp(ca, 0.0, 1.0) * 255.0));
+      scan.color = color_of_array(annot.getKey("/C"), alpha).value_or(Color{0, 0, 0, alpha});
+      scan.interior = color_of_array(annot.getKey("/IC"), alpha);
+      const double ll = number_or(annot.getKey("/LL"), 0.0);
+      QPDFObjectHandle cap = annot.getKey("/Cap");
+      scan.has_leader = std::abs(ll) > 1e-9 || (cap.isBool() && cap.getBoolValue());
+      out.push_back(std::move(scan));
+    }
+  }
+  return out;
+}
+
 }  // namespace
 
 Result<MissingAppearances> QpdfTools::scan_missing_appearances(
@@ -3155,6 +3285,10 @@ Result<DocumentScan> QpdfTools::scan_document(const std::vector<std::uint8_t>& b
     }
     try {  // (#390) 같은 파싱 — 못 읽으면 FreeText 의 /C·/BS 를 모른 채 둔다
       out.freetexts = freetexts_of(q);
+    } catch (const std::exception&) {
+    }
+    try {  // (#391) 같은 파싱 — 못 읽으면 선의 /LE·/BS·/C 는 기본값
+      out.lines = lines_of(q);
     } catch (const std::exception&) {
     }
     out.owner_password_matched = q.ownerPasswordMatched();  // (#185) 같은 파싱

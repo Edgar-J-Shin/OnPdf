@@ -157,6 +157,26 @@ class EditableDocument {
     return std::unexpected(Error{ErrorCode::kUnsupported, "set_freetext"});
   }
 
+  // ---- 선·화살표 (Line·PolyLine, #391) ----
+  // 메모리 문서에서 우리 선은 /Square 운반체 + 우리 AP 이고 엔진 표가 기하·스타일의 진실이다(저장
+  // 재작성이 /Subtype /Line·/L·/LE·/BS·/IC 를 쓴다 — 증분 저장은 kUnsupported). 현재 값 (Command 가
+  // 이전 값으로 보관). kLine·kPolyLine 이 아니면 kInvalidArgument
+  [[nodiscard]] virtual Result<LineState> line_info(int page_index, std::string_view id) const {
+    (void)page_index;
+    (void)id;
+    return std::unexpected(Error{ErrorCode::kUnsupported, "line_info"});
+  }
+  // 점·스타일·색·굵기를 바꾸고 /Rect 를 update.rect 로, AP 를 update.appearance 로 다시 쓴다.
+  // 지시선·캡션(/LL·/Cap) 선은 kUnsupported "leader". 다른 프로그램 선도 같은 호출로 우리 AP 로
+  // 바뀐다(원래 AP 효과는 잃는다). 돌려주는 값 = /NM ("#index" 였으면 여기서 붙는다)
+  [[nodiscard]] virtual Result<std::string> set_line(int page_index, std::string_view id,
+                                                     const LineUpdate& update) {
+    (void)page_index;
+    (void)id;
+    (void)update;
+    return std::unexpected(Error{ErrorCode::kUnsupported, "set_line"});
+  }
+
   // ---- 텍스트 객체 (쪽 콘텐츠, #45). 정체성은 마크 콘텐츠 "OnPdf" 의 id 파라미터 ----
   // 줄마다 텍스트 객체를 만들고 쪽 콘텐츠를 다시 생성한다. 폰트는 spec.font.key 로 문서가 캐시해
   // 재사용한다. 돌려주는 값 = 줄별 객체 id (spec.ids 가 있으면 그대로). 중간 실패 시 만든 객체를

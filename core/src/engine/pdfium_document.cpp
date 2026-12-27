@@ -203,6 +203,8 @@ PdfiumDocument& PdfiumDocument::operator=(PdfiumDocument&& other) noexcept {
   reply_links_ = std::move(other.reply_links_);
   freetext_styles_ = std::move(other.freetext_styles_);  // (#390)
   scanned_freetexts_ = std::move(other.scanned_freetexts_);
+  line_geometry_ = std::move(other.line_geometry_);  // (#391)
+  scanned_lines_ = std::move(other.scanned_lines_);
   appearance_rewrites_ = other.appearance_rewrites_;
   page_ids_ = std::move(other.page_ids_);
   next_page_id_ = other.next_page_id_;
@@ -213,6 +215,20 @@ PdfiumDocument& PdfiumDocument::operator=(PdfiumDocument&& other) noexcept {
 }
 
 // ---------------------------------------------------------------- qpdf 한 파싱 (#415)
+
+namespace {
+
+// 열 때 qpdf 가 읽은 선 사전 값 → 스타일 (#391). 모르는 /LE 이름은 None
+LineStyle line_style_of_scan(const LineScan& scan) {
+  LineStyle style;
+  style.start = line_ending_from_name(scan.le_start).value_or(LineEnding::kNone);
+  style.end = line_ending_from_name(scan.le_end).value_or(LineEnding::kNone);
+  style.dash = scan.dash;
+  style.interior = scan.interior;
+  return style;
+}
+
+}  // namespace
 
 void PdfiumDocument::scan_bytes() const {
   if (bytes_scanned_) return;
@@ -247,6 +263,22 @@ void PdfiumDocument::scan_bytes() const {
         freetext_styles_.emplace(scan.nm, FreeTextEntry{std::move(style), false});
       }
       scanned_freetexts_ = std::move(found->freetexts);
+    }
+    // 선 (#391): NM 이 있는 것은 표에(ours=false — 점은 PDFium 으로 읽는다; 이번 세션에 쓴 값은
+    // 덮지 않는다), 전부는 (쪽, index) 조회용으로 둔다
+    if (found->lines) {
+      for (const LineScan& scan : *found->lines) {
+        if (scan.nm.empty() || line_geometry_.contains(scan.nm)) continue;
+        LineEntry entry;
+        entry.polyline = scan.polyline;
+        entry.style = line_style_of_scan(scan);
+        entry.color = scan.color;
+        entry.width = scan.bs_width;  // < 0 = /Border 로
+        entry.has_leader = scan.has_leader;
+        entry.has_bs = scan.has_bs;
+        line_geometry_.emplace(scan.nm, std::move(entry));
+      }
+      scanned_lines_ = std::move(found->lines);
     }
   } else if (!qpdf_health_) {
     qpdf_health_ = QpdfHealth::kUnreadable;  // (#281) qpdf 가 복구로도 못 열었다
@@ -640,6 +672,10 @@ FPDF_ANNOTATION_SUBTYPE subtype_of(AnnotationKind kind) {
       return FPDF_ANNOT_CIRCLE;
     case AnnotationKind::kFreeText:
       return FPDF_ANNOT_FREETEXT;
+    case AnnotationKind::kLine:
+    case AnnotationKind::kPolyLine:
+      // (#391) PDFium 은 /Line·/PolyLine 을 만들지 못한다 — 메모리 운반체는 /Square (add_line·restore_one)
+      return FPDF_ANNOT_SQUARE;
     case AnnotationKind::kLink:
       return FPDF_ANNOT_LINK;
     case AnnotationKind::kOther:
@@ -668,6 +704,10 @@ AnnotationKind kind_of(FPDF_ANNOTATION_SUBTYPE subtype) {
       return AnnotationKind::kCircle;
     case FPDF_ANNOT_FREETEXT:
       return AnnotationKind::kFreeText;
+    case FPDF_ANNOT_LINE:  // (#391) 다른 프로그램 선. 우리 선은 운반체라 SQUARE 로 보고된다 — 표가 먼저
+      return AnnotationKind::kLine;
+    case FPDF_ANNOT_POLYLINE:
+      return AnnotationKind::kPolyLine;
     case FPDF_ANNOT_LINK:
       return AnnotationKind::kLink;
     default:
@@ -683,7 +723,7 @@ bool is_markup(AnnotationKind kind) {
 bool is_editable_kind(AnnotationKind kind) {
   return is_markup(kind) || kind == AnnotationKind::kText || kind == AnnotationKind::kInk ||
          kind == AnnotationKind::kSquare || kind == AnnotationKind::kCircle ||
-         kind == AnnotationKind::kFreeText;
+         kind == AnnotationKind::kFreeText || is_line_kind(kind);
 }
 
 // 문자열 키 읽기 (UTF-16LE → UTF-8). 없으면 빈 문자열
@@ -1129,9 +1169,9 @@ bool set_annot_appearance(FPDF_ANNOTATION annot, const std::string& body) {
 }
 
 // 상자 로컬 좌표 본문 → 사용자 좌표: 상자 왼쪽 아래(쪽 포인트)에 놓인 "바로 선" 기저로 감싼다. 회전
-// 쪽에서도 화면 기준으로 바로 선다 (텍스트 상자 #45 와 같은 규칙)
-std::string wrap_freetext_body(const detail::PageSpace& space, const Rect& rect_pt,
-                               std::string_view body) {
+// 쪽에서도 화면 기준으로 바로 선다 (텍스트 상자 #45 와 같은 규칙). FreeText(#390)·Line(#391) 공용
+std::string wrap_custom_body(const detail::PageSpace& space, const Rect& rect_pt,
+                             std::string_view body) {
   const std::array<double, 6> m = space.user_matrix_at({rect_pt.x, rect_pt.y + rect_pt.h});
   std::string out = "q ";
   for (const double v : m) out += format_points(v) + " ";
@@ -1436,7 +1476,18 @@ Result<std::vector<AnnotationInfo>> PdfiumDocument::annotations(int page_index,
     info.has_bs = FPDFAnnot_HasKey(annot.get(), "BS") != 0;
     info.has_appearance = FPDFAnnot_GetAP(annot.get(), FPDF_ANNOT_APPEARANCEMODE_NORMAL, nullptr,
                                           0) > 2;  // 빈 문자열 = NUL 2바이트
-    if (info.kind == AnnotationKind::kFreeText) {  // (#390) 색 = 글자색, 두께 = 상자 테두리
+    // 선 (#391): 표가 먼저 — 우리 선의 운반체는 SQUARE 로 보고된다. 색 = 선 색(알파 = 불투명도),
+    // 두께 = 굵기
+    if (auto line = line_annot_info_of(page_index, annot.get(), i, space)) {
+      info.kind = line->info.polyline ? AnnotationKind::kPolyLine : AnnotationKind::kLine;
+      info.color = line->color;
+      info.has_color = true;
+      info.opacity = static_cast<float>(line->color.a) / 255.0f;
+      info.border_width = static_cast<float>(line->border_width);
+      info.has_border = true;
+      info.editable = is_editable_kind(info.kind) && info.in_reply_to.empty();
+      info.line = std::move(line->info);
+    } else if (info.kind == AnnotationKind::kFreeText) {  // (#390) 색 = 글자색, 두께 = 상자 테두리
       info.freetext = freetext_info_of(page_index, annot.get(), i);
       info.color = info.freetext->text_color;
       info.color.a = info.freetext->opacity;
@@ -1488,8 +1539,12 @@ Result<int> PdfiumDocument::ensure_annotation_appearances() const {
     for (int a = 0; a < count && !needs; ++a) {
       ScopedAnnotation annot(FPDFPage_GetAnnot(page->get(), a));
       if (!annot || !is_editable_kind(kind_of(FPDFAnnot_GetSubtype(annot.get())))) continue;
-      // 텍스트 상자(#390)의 AP 는 우리가 쓴다 — PDFium 의 자동 AP 는 한글을 비운다
-      if (FPDFAnnot_GetSubtype(annot.get()) == FPDF_ANNOT_FREETEXT) continue;
+      // 텍스트 상자(#390)·선(#391)의 AP 는 우리가 쓴다 — PDFium 의 자동 AP 는 한글을 비우고, 선의
+      // 운반체(/Square, NM onpdf-…)는 사각형으로 그려진다
+      if (is_custom_appearance_kind(kind_of(FPDFAnnot_GetSubtype(annot.get()))) ||
+          is_line_annot(annot.get())) {
+        continue;
+      }
       if (annot_string(annot.get(), "NM").rfind("onpdf-", 0) != 0) continue;
       // 답글(#389)은 빈 AP 가 겉모양이다 — 만들지 않는다
       if (!parent_id_of(page->get(), annot.get(), reply_links_).empty()) continue;
@@ -1526,6 +1581,7 @@ Result<std::string> PdfiumDocument::add_annotation(int page_index, const Annotat
   if (!page) return std::unexpected(page.error());
   if (!spec.in_reply_to.empty()) return add_reply(page->get(), spec);  // (#389) AP 를 만들지 않는다
   if (spec.kind == AnnotationKind::kFreeText) return add_freetext(page->get(), spec);  // (#390)
+  if (is_line_kind(spec.kind)) return add_line(page->get(), spec);                     // (#391)
   note_appearance_pending(page_index);  // AP 를 지우거나 AP 없이 만든다 → 저장 전 확인 (#223)
   const detail::PageSpace space = detail::PageSpace::of(page->get());
   ScopedAnnotation annot(FPDFPage_CreateAnnot(page->get(), subtype_of(spec.kind)));
@@ -1688,15 +1744,29 @@ Result<AnnotationSnapshot> PdfiumDocument::snapshot_annotation(int page_index,
     snap.in_reply_to = *parent_nm;
   }
   const AnnotationKind kind = kind_of(FPDFAnnot_GetSubtype(annot));
+  const detail::PageSpace space = detail::PageSpace::of(page->get());
+  // 선 (#391): 표가 먼저 — 운반체는 SQUARE 로 보고된다
+  const std::optional<LineState> line = line_annot_info_of(page_index, annot, found->index, space);
   // AP 가 있으면 색을 읽지 못한다: 스냅샷은 삭제·색 변경 직전에만 뜨므로 여기서 AP 를 지우고 읽는다
-  // (다음 렌더가 다시 만든다). 답글의 빈 AP 는 겉모양 자체라 지우지 않는다 (#389). 텍스트 상자의
-  // AP 는 우리가 쓴 외곽선이라 지우지 않고 보관한다 (#390)
-  if (kind != AnnotationKind::kFreeText && !keeps_empty_appearance(kind, snap.in_reply_to) &&
+  // (다음 렌더가 다시 만든다). 답글의 빈 AP 는 겉모양 자체라 지우지 않는다 (#389). 텍스트 상자·선의
+  // AP 는 우리가 쓴 것이라 지우지 않는다 (#390·#391 — 지우면 운반체의 사각형이 그려진다)
+  if (!is_custom_appearance_kind(kind) && !line &&
+      !keeps_empty_appearance(kind, snap.in_reply_to) &&
       !FPDFAnnot_SetAP(annot, FPDF_ANNOT_APPEARANCEMODE_NORMAL, nullptr)) {
     return make_error(ErrorCode::kInvalidState, "cannot clear appearance stream");
   }
   read_snapshot_fields(annot, snap);
-  if (kind == AnnotationKind::kFreeText) {
+  if (line) {  // (#391) 점은 사용자 좌표로. appearance 는 비워 둔다 — Command 가 빌더의 상자 로컬 본문을 채운다
+    snap.kind = line->info.polyline ? AnnotationKind::kPolyLine : AnnotationKind::kLine;
+    snap.line = line->info;
+    snap.line->points.clear();
+    for (const Point& p : line->info.points) snap.line->points.push_back(space.to_user(p));
+    snap.color = line->color;
+    snap.has_color = true;
+    snap.border_width = static_cast<float>(line->border_width);
+    snap.has_border = true;
+    snap.has_interior = false;  // 내부색은 line->interior
+  } else if (kind == AnnotationKind::kFreeText) {
     snap.freetext = static_cast<FreeTextStyle>(freetext_info_of(page_index, annot, found->index));
     snap.has_color = snap.has_interior = false;  // 채움은 freetext->fill
     // 다른 프로그램의 AP 는 보관하지 않는다 (/Resources 를 잃는다) — 다음 렌더가 다시 만든다
@@ -1762,6 +1832,17 @@ Result<void> PdfiumDocument::remove_annotation(int page_index, std::string_view 
   for (const std::string& nm : removed_nms) {
     reply_links_.erase(nm);
     freetext_styles_.erase(nm);  // (#390) 복원은 스냅샷의 스타일로 다시 채운다
+    line_geometry_.erase(nm);    // (#391) 같다
+  }
+  // (#391) NM 없는 선의 (쪽, index) 열쇠도 같이 당긴다
+  if (scanned_lines_) {
+    for (auto it = indices.rbegin(); it != indices.rend(); ++it) {
+      const int removed = *it;
+      std::erase_if(*scanned_lines_,
+                    [&](const LineScan& s) { return s.page == page_index && s.index == removed; });
+      for (LineScan& s : *scanned_lines_)
+        if (s.page == page_index && s.index > removed) --s.index;
+    }
   }
   // (#390) NM 없는 상자의 (쪽, index) 열쇠: 지운 자리 뒤는 앞으로 당기고 지운 것은 뺀다
   if (scanned_freetexts_) {
@@ -1792,6 +1873,7 @@ Result<void> PdfiumDocument::restore_annotation(int page_index, const Annotation
     for (int i = FPDFPage_GetAnnotCount(page->get()) - 1; i >= before; --i)
       FPDFPage_RemoveAnnot(page->get(), i);
     reply_links_.erase(snap.id);
+    line_geometry_.erase(snap.id);  // (#391)
     for (const AnnotationSnapshot& r : snap.replies) reply_links_.erase(r.id);
   }
   return result;
@@ -1808,6 +1890,36 @@ Result<void> PdfiumDocument::restore_one(FPDF_PAGE page, const AnnotationSnapsho
     FPDFPage_RemoveAnnot(page, before);
     return make_error(ErrorCode::kInvalidState, what);
   };
+  if (is_line_kind(snap.kind)) {  // (#391) /Square 운반체 + 사전 + 우리 AP(상자 로컬 본문 — Command 가 채운다)
+    if (snap.appearance.empty()) return fail("line snapshot needs an appearance");
+    if (!snap.line) return fail("line snapshot needs geometry");
+    const detail::PageSpace space = detail::PageSpace::of(page);
+    // 본문의 기준 상자(Command 가 빌더로 계산) — 없으면 원래 /Rect
+    const Rect rect_pt = !snap.line_rect.empty()
+                             ? snap.line_rect
+                             : space.to_rect(snap.rect[0], snap.rect[2], snap.rect[1], snap.rect[3]);
+    std::vector<Point> points_pt;
+    points_pt.reserve(snap.line->points.size());
+    for (const Point& u : snap.line->points) points_pt.push_back(space.to_pt(u.x, u.y));
+    (void)FPDFAnnot_SetFlags(annot.get(), snap.flags);
+    if (!set_annot_string(annot.get(), "NM", snap.id)) return fail("cannot set /NM");
+    if (!snap.contents.empty()) (void)set_annot_string(annot.get(), "Contents", snap.contents);
+    if (!snap.author.empty()) (void)set_annot_string(annot.get(), "T", snap.author);
+    if (!snap.subject.empty()) (void)set_annot_string(annot.get(), "Subj", snap.subject);
+    if (!snap.creation_date.empty())
+      (void)set_annot_string(annot.get(), "CreationDate", snap.creation_date);
+    const double width = snap.has_border && snap.border_width > 0.0f ? snap.border_width : 1.0;
+    if (auto written = write_line(page, annot.get(), rect_pt, points_pt, snap.line->polyline,
+                                  *snap.line, snap.color, width, snap.appearance);
+        !written) {
+      annot.reset();
+      FPDFPage_RemoveAnnot(page, before);
+      line_geometry_.erase(snap.id);
+      return std::unexpected(written.error());
+    }
+    if (!snap.modified.empty()) (void)set_annot_string(annot.get(), "M", snap.modified);
+    return {};
+  }
   for (const auto& q : snap.quads) {
     FS_QUADPOINTSF quad{q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7]};
     if (!FPDFAnnot_AppendAttachmentPoints(annot.get(), &quad))
@@ -1893,6 +2005,7 @@ Result<void> PdfiumDocument::set_annotation_color(int page_index, std::string_vi
   FPDF_ANNOTATION annot = found->annot.get();
   if (FPDFAnnot_GetSubtype(annot) == FPDF_ANNOT_FREETEXT)  // (#390) 글자색·채움은 AP 와 함께
     return make_error(ErrorCode::kUnsupported, "use set_freetext");
+  if (is_line_annot(annot)) return make_error(ErrorCode::kUnsupported, "use set_line");  // (#391)
   if (auto nm = ensure_nm(annot); !nm) return std::unexpected(nm.error());
   // AP 가 있으면 SetColor 가 실패한다: 지우고 색을 쓰면 다음 렌더가 새 AP 를 만든다
   if (!FPDFAnnot_SetAP(annot, FPDF_ANNOT_APPEARANCEMODE_NORMAL, nullptr)) {
@@ -1919,6 +2032,7 @@ Result<void> PdfiumDocument::set_annotation_border_width(int page_index, std::st
   FPDF_ANNOTATION annot = found->annot.get();
   if (FPDFAnnot_GetSubtype(annot) == FPDF_ANNOT_FREETEXT)  // (#390) 테두리는 AP 와 함께
     return make_error(ErrorCode::kUnsupported, "use set_freetext");
+  if (is_line_annot(annot)) return make_error(ErrorCode::kUnsupported, "use set_line");  // (#391)
   if (auto nm = ensure_nm(annot); !nm) return std::unexpected(nm.error());
   // /BS /W 가 있으면 PDFium 은 /Border 를 무시하고, /BS 를 지울 API 는 없다 → 호출자가
   // 삭제·재생성으로 우회한다
@@ -1945,6 +2059,9 @@ Result<std::string> PdfiumDocument::move_annotation(int page_index, std::string_
   auto found = find_annot(page->get(), id);
   if (!found) return std::unexpected(found.error());
   FPDF_ANNOTATION annot = found->annot.get();
+  // 선 (#391): 점 + Δ 를 set_line 으로 — 운반체(/Square)의 AP 를 지우면 사각형이 그려지고, 다른
+  // 프로그램 /Line 은 PDFium 이 /L 을 옮기지 못한다
+  if (is_line_annot(annot)) return make_error(ErrorCode::kUnsupported, "use set_line");
   const AnnotationKind kind = kind_of(FPDFAnnot_GetSubtype(annot));
   if (!annotation_movable(kind))
     return make_error(ErrorCode::kUnsupported, "annotation kind cannot be moved");
@@ -2110,6 +2227,47 @@ void PdfiumDocument::remember_freetext_style(const std::string& nm, const FreeTe
   freetext_styles_.emplace(nm, FreeTextEntry{normalized_freetext_style(style), false});
 }
 
+Result<void> PdfiumDocument::begin_custom_appearance(FPDF_ANNOTATION annot,
+                                                     const detail::PageSpace& space,
+                                                     const std::optional<Rect>& rect_pt,
+                                                     double border_width,
+                                                     const std::optional<Color>& color,
+                                                     const std::optional<Color>& interior) {
+  // 옛 AP 를 먼저 지운다: SetColor 는 AP 가 있으면 실패하고, SetAP 는 그 시점의 /Rect 를 /BBox 로,
+  // /CA 를 ExtGState 로 쓴다 (스파이크 E4·E6)
+  if (!FPDFAnnot_SetAP(annot, FPDF_ANNOT_APPEARANCEMODE_NORMAL, nullptr))
+    return make_error(ErrorCode::kInvalidState, "cannot clear appearance stream");
+  if (rect_pt) {
+    const auto u = space.user_rect_of(*rect_pt);
+    FS_RECTF rect{static_cast<float>(u[0]), static_cast<float>(u[3]), static_cast<float>(u[2]),
+                  static_cast<float>(u[1])};
+    if (!FPDFAnnot_SetRect(annot, &rect))
+      return make_error(ErrorCode::kInvalidState, "FPDFAnnot_SetRect failed");
+  }
+  if (!FPDFAnnot_SetBorder(annot, 0, 0, static_cast<float>(std::max(0.0, border_width))))
+    return make_error(ErrorCode::kInvalidState, "FPDFAnnot_SetBorder failed");
+  if (color && !FPDFAnnot_SetColor(annot, FPDFANNOT_COLORTYPE_Color, color->r, color->g, color->b,
+                                   color->a)) {
+    return make_error(ErrorCode::kInvalidState, "FPDFAnnot_SetColor failed");
+  }
+  // 내부색의 알파 인자도 /CA 에 쓰이므로 선 색의 알파를 그대로 준다 (불투명도는 주석당 하나)
+  if (interior && !FPDFAnnot_SetColor(annot, FPDFANNOT_COLORTYPE_InteriorColor, interior->r,
+                                      interior->g, interior->b, color ? color->a : interior->a)) {
+    return make_error(ErrorCode::kInvalidState, "FPDFAnnot_SetColor(interior) failed");
+  }
+  return {};
+}
+
+Result<void> PdfiumDocument::finish_custom_appearance(const detail::PageSpace& space,
+                                                      FPDF_ANNOTATION annot, const Rect& rect_pt,
+                                                      std::string_view body) {
+  (void)set_annot_string(annot, "M", pdf_date_now());
+  if (!set_annot_appearance(annot, wrap_custom_body(space, rect_pt, body)))
+    return make_error(ErrorCode::kInvalidState, "FPDFAnnot_SetAP failed");
+  ++appearance_rewrites_;
+  return {};
+}
+
 Result<void> PdfiumDocument::write_freetext(FPDF_PAGE page, FPDF_ANNOTATION annot,
                                             const Rect& rect_pt, const FreeTextStyle& raw_style,
                                             std::string_view text, std::string_view body,
@@ -2117,32 +2275,20 @@ Result<void> PdfiumDocument::write_freetext(FPDF_PAGE page, FPDF_ANNOTATION anno
   if (body.empty()) return make_error(ErrorCode::kInvalidArgument, "freetext needs an appearance");
   const FreeTextStyle style = normalized_freetext_style(raw_style);  // 채움 없으면 /CA 없음 = 255
   const detail::PageSpace space = detail::PageSpace::of(page);
-  // 옛 AP 를 먼저 지운다: SetColor 는 AP 가 있으면 실패하고, SetAP 는 그 시점의 /Rect 를 /BBox 로,
-  // /CA 를 ExtGState 로 쓴다 (스파이크 E4·E6)
-  if (!FPDFAnnot_SetAP(annot, FPDF_ANNOT_APPEARANCEMODE_NORMAL, nullptr))
-    return make_error(ErrorCode::kInvalidState, "cannot clear appearance stream");
-  if (set_rect) {
-    const auto u = space.user_rect_of(rect_pt);
-    FS_RECTF rect{static_cast<float>(u[0]), static_cast<float>(u[3]), static_cast<float>(u[2]),
-                  static_cast<float>(u[1])};
-    if (!FPDFAnnot_SetRect(annot, &rect))
-      return make_error(ErrorCode::kInvalidState, "FPDFAnnot_SetRect failed");
-  }
-  if (!FPDFAnnot_SetBorder(annot, 0, 0, static_cast<float>(std::max(0.0, style.border_width))))
-    return make_error(ErrorCode::kInvalidState, "FPDFAnnot_SetBorder failed");
-  if (style.fill && !FPDFAnnot_SetColor(annot, FPDFANNOT_COLORTYPE_Color, style.fill->r,
-                                        style.fill->g, style.fill->b, style.opacity)) {
-    return make_error(ErrorCode::kInvalidState, "FPDFAnnot_SetColor failed");
+  std::optional<Color> fill = style.fill;
+  if (fill) fill->a = style.opacity;
+  if (auto begun = begin_custom_appearance(annot, space, set_rect ? std::optional(rect_pt) : std::nullopt,
+                                           style.border_width, fill, std::nullopt);
+      !begun) {
+    return begun;
   }
   if (!set_annot_string(annot, "Contents", std::string(text)))
     return make_error(ErrorCode::kInvalidState, "cannot set /Contents");
   if (!set_annot_string(annot, "DA", format_da(style)))
     return make_error(ErrorCode::kInvalidState, "cannot set /DA");
   (void)set_annot_string(annot, "DS", format_ds(style));
-  (void)set_annot_string(annot, "M", pdf_date_now());
-  if (!set_annot_appearance(annot, wrap_freetext_body(space, rect_pt, body)))
-    return make_error(ErrorCode::kInvalidState, "FPDFAnnot_SetAP failed");
-  ++appearance_rewrites_;
+  if (auto finished = finish_custom_appearance(space, annot, rect_pt, body); !finished)
+    return finished;
   if (const std::string nm = annot_string(annot, "NM"); !nm.empty())
     freetext_styles_[nm] = FreeTextEntry{style, true};
   return {};
@@ -2229,10 +2375,235 @@ Result<std::string> PdfiumDocument::set_freetext(int page_index, std::string_vie
   edited.contents = text;
   const auto u = space.user_rect_of(rect_pt);
   edited.rect = {u[0], u[1], u[2], u[3]};
-  edited.appearance = wrap_freetext_body(space, rect_pt, update.appearance);
+  edited.appearance = wrap_custom_body(space, rect_pt, update.appearance);
   if (auto restored = restore_annotation(page_index, edited); !restored) {
     (void)restore_annotation(page_index, *snap);  // 원래대로 (최선 노력)
     return std::unexpected(restored.error());
+  }
+  return *nm;
+}
+
+// ---------------------------------------------------------------- 선·화살표 (#391)
+
+namespace {
+
+// 다른 프로그램 /Line·/PolyLine 의 점 (사용자 좌표, x y 순). 운반체(/Square)는 빈 값
+std::vector<double> line_points_of(FPDF_ANNOTATION annot) {
+  std::vector<double> out;
+  const FPDF_ANNOTATION_SUBTYPE subtype = FPDFAnnot_GetSubtype(annot);
+  if (subtype == FPDF_ANNOT_LINE) {
+    FS_POINTF a{}, b{};
+    if (FPDFAnnot_GetLine(annot, &a, &b)) out = {a.x, a.y, b.x, b.y};
+  } else if (subtype == FPDF_ANNOT_POLYLINE) {
+    const unsigned long n = FPDFAnnot_GetVertices(annot, nullptr, 0);
+    std::vector<FS_POINTF> pts(n);
+    if (n > 0 && FPDFAnnot_GetVertices(annot, pts.data(), n) == n) {
+      for (const FS_POINTF& p : pts) {
+        out.push_back(p.x);
+        out.push_back(p.y);
+      }
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
+bool PdfiumDocument::is_line_annot(FPDF_ANNOTATION annot) const {
+  if (is_line_kind(kind_of(FPDFAnnot_GetSubtype(annot)))) return true;
+  const std::string nm = annot_string(annot, "NM");
+  return !nm.empty() && line_geometry_.contains(nm);
+}
+
+std::optional<LineState> PdfiumDocument::line_annot_info_of(int page_index, FPDF_ANNOTATION annot,
+                                                            int index,
+                                                            const detail::PageSpace& space) const {
+  const AnnotationKind kind = kind_of(FPDFAnnot_GetSubtype(annot));
+  const std::string nm = annot_string(annot, "NM");
+  const auto entry = nm.empty() ? line_geometry_.end() : line_geometry_.find(nm);
+  const bool in_table = entry != line_geometry_.end();
+  if (!in_table && !is_line_kind(kind)) return std::nullopt;
+  LineState state;
+  float hr = 0, vr = 0, bw = 0;
+  const bool has_border = FPDFAnnot_GetBorder(annot, &hr, &vr, &bw) != 0;  // /BS 만 있으면 거짓
+  std::vector<double> user_points;
+  if (in_table) {
+    const LineEntry& e = entry->second;
+    state.info.polyline = e.polyline;
+    static_cast<LineStyle&>(state.info) = e.style;
+    state.info.has_leader = e.has_leader;
+    state.info.has_bs = e.has_bs;
+    state.color = e.color;
+    state.border_width = e.width >= 0.0 ? e.width : has_border ? bw : 1.0;
+    user_points = e.ours ? e.points : line_points_of(annot);  // 운반체에는 /L 이 없다
+  } else {
+    state.info.polyline = kind == AnnotationKind::kPolyLine;
+    state.info.has_bs = FPDFAnnot_HasKey(annot, "BS") != 0;
+    user_points = line_points_of(annot);
+    // /C(AP 가 있으면 GetColor 실패)·/LE·/BS /D·/IC·/LL·/Cap 은 열 때의 qpdf 스캔으로 — (쪽, index) 는
+    // 쪽 구조 편집 뒤에는 바이트와 다르다
+    const LineScan* scan = nullptr;
+    if (ap_unknown_ != ApUnknown::kAll) {
+      scan_bytes();
+      if (scanned_lines_) {
+        for (const LineScan& s : *scanned_lines_) {
+          if (s.page != page_index || s.index != index || s.nm != nm) continue;
+          scan = &s;
+          break;
+        }
+      }
+    }
+    if (scan != nullptr) {
+      static_cast<LineStyle&>(state.info) = line_style_of_scan(*scan);
+      state.info.has_leader = scan->has_leader;
+      state.color = scan->color;
+      state.border_width = scan->bs_width >= 0.0 ? scan->bs_width : has_border ? bw : 1.0;
+    } else {  // PDFium 으로 읽을 수 있는 만큼: /LE 는 못 읽는다(None), 지시선은 키 존재로 보수적으로
+      state.info.has_leader = FPDFAnnot_HasKey(annot, "LL") || FPDFAnnot_HasKey(annot, "Cap");
+      Color c;
+      if (FPDFAnnot_HasKey(annot, "C") && fill_color(annot, c)) state.color = c;
+      else state.color = Color{0, 0, 0, 255};
+      float ca = 1.0f;
+      if (FPDFAnnot_GetNumberValue(annot, "CA", &ca))
+        state.color.a = static_cast<std::uint8_t>(std::lround(std::clamp(ca, 0.0f, 1.0f) * 255.0f));
+      state.border_width = has_border ? bw : 1.0;
+    }
+  }
+  state.info.points.reserve(user_points.size() / 2);
+  for (std::size_t i = 0; i + 1 < user_points.size(); i += 2)
+    state.info.points.push_back(space.to_pt(user_points[i], user_points[i + 1]));
+  return state;
+}
+
+void PdfiumDocument::remember_line(const std::string& nm, const LineState& state) {
+  if (nm.empty() || line_geometry_.contains(nm)) return;
+  LineEntry entry;
+  entry.polyline = state.info.polyline;
+  entry.style = static_cast<const LineStyle&>(state.info);
+  entry.color = state.color;
+  entry.width = state.border_width;
+  entry.has_leader = state.info.has_leader;
+  entry.has_bs = state.info.has_bs;
+  line_geometry_.emplace(nm, std::move(entry));
+}
+
+Result<void> PdfiumDocument::write_line(FPDF_PAGE page, FPDF_ANNOTATION annot, const Rect& rect_pt,
+                                        const std::vector<Point>& points_pt, bool polyline,
+                                        const LineStyle& style, Color color, double width,
+                                        std::string_view body) {
+  if (body.empty()) return make_error(ErrorCode::kInvalidArgument, "line needs an appearance");
+  if (points_pt.size() < 2 || (!polyline && points_pt.size() != 2))
+    return make_error(ErrorCode::kInvalidArgument, "line needs two points");
+  if (rect_pt.empty()) return make_error(ErrorCode::kInvalidArgument, "line needs rect");
+  for (const Point& p : points_pt)
+    if (!std::isfinite(p.x) || !std::isfinite(p.y))
+      return make_error(ErrorCode::kInvalidArgument, "line point is not finite");
+  const double w = width > 0.0 ? width : 1.0;
+  const detail::PageSpace space = detail::PageSpace::of(page);
+  std::optional<Color> interior = style.interior;
+  if (interior) interior->a = color.a;
+  if (auto begun = begin_custom_appearance(annot, space, rect_pt, w, color, interior); !begun)
+    return begun;
+  if (auto finished = finish_custom_appearance(space, annot, rect_pt, body); !finished)
+    return finished;
+  if (const std::string nm = annot_string(annot, "NM"); !nm.empty()) {
+    LineEntry& entry = line_geometry_[nm];
+    entry.polyline = polyline;
+    entry.points.clear();
+    entry.points.reserve(points_pt.size() * 2);
+    for (const Point& p : points_pt) {
+      const Point u = space.to_user(p);
+      entry.points.push_back(u.x);
+      entry.points.push_back(u.y);
+    }
+    entry.style = style;
+    entry.color = color;
+    entry.width = w;
+    entry.has_leader = false;
+    entry.has_bs = FPDFAnnot_HasKey(annot, "BS") != 0;
+    entry.ours = true;
+  }
+  return {};
+}
+
+Result<std::string> PdfiumDocument::add_line(FPDF_PAGE page, const AnnotationSpec& spec) {
+  const bool polyline = spec.kind == AnnotationKind::kPolyLine;
+  if (spec.line_points.size() < 2 || (!polyline && spec.line_points.size() != 2))
+    return make_error(ErrorCode::kInvalidArgument, "line needs two points");
+  if (spec.appearance.empty())
+    return make_error(ErrorCode::kInvalidArgument, "line needs an appearance");
+  if (spec.rect.empty()) return make_error(ErrorCode::kInvalidArgument, "line needs rect");
+  const int before = FPDFPage_GetAnnotCount(page);
+  // 운반체: PDFium 은 /Line·/PolyLine 을 만들지 못한다 — 저장 재작성(line_plan)이 /Subtype 을 바꾼다
+  ScopedAnnotation annot(FPDFPage_CreateAnnot(page, FPDF_ANNOT_SQUARE));
+  if (!annot) return make_error(ErrorCode::kInvalidState, "FPDFPage_CreateAnnot failed");
+  const std::string nm = spec.id.empty() ? new_nm() : spec.id;
+  const auto fail = [&](Error error) -> Result<std::string> {  // 반만 만든 주석을 남기지 않는다
+    annot.reset();
+    FPDFPage_RemoveAnnot(page, before);
+    line_geometry_.erase(nm);
+    return std::unexpected(std::move(error));
+  };
+  if (!FPDFAnnot_SetFlags(annot.get(), spec.flags))
+    return fail(Error{ErrorCode::kInvalidState, "FPDFAnnot_SetFlags failed"});
+  if (!set_annot_string(annot.get(), "NM", nm))
+    return fail(Error{ErrorCode::kInvalidState, "cannot set /NM"});
+  if (!spec.contents.empty() && !set_annot_string(annot.get(), "Contents", spec.contents))
+    return fail(Error{ErrorCode::kInvalidState, "cannot set /Contents"});
+  if (!spec.author.empty()) (void)set_annot_string(annot.get(), "T", spec.author);
+  (void)set_annot_string(annot.get(), "CreationDate", pdf_date_now());
+  if (auto written = write_line(page, annot.get(), spec.rect, spec.line_points, polyline,
+                                spec.line_style.value_or(LineStyle{}), spec.color,
+                                spec.border_width, spec.appearance);
+      !written) {
+    return fail(written.error());
+  }
+  return nm;
+}
+
+Result<LineState> PdfiumDocument::line_info(int page_index, std::string_view id) const {
+  PdfiumLibrary::assert_current_thread();
+  auto page = load_page(page_index);
+  if (!page) return std::unexpected(page.error());
+  auto found = find_annot(page->get(), id);
+  if (!found) return std::unexpected(found.error());
+  const detail::PageSpace space = detail::PageSpace::of(page->get());
+  auto state = line_annot_info_of(page_index, found->annot.get(), found->index, space);
+  if (!state) return make_error(ErrorCode::kInvalidArgument, "not a line");
+  return *state;
+}
+
+Result<std::string> PdfiumDocument::set_line(int page_index, std::string_view id,
+                                             const LineUpdate& update) {
+  PdfiumLibrary::assert_current_thread();
+  if (update.appearance.empty())
+    return make_error(ErrorCode::kInvalidArgument, "line needs an appearance");
+  if (update.rect.empty()) return make_error(ErrorCode::kInvalidArgument, "line needs rect");
+  auto page = load_page(page_index);
+  if (!page) return std::unexpected(page.error());
+  auto found = find_annot(page->get(), id);
+  if (!found) return std::unexpected(found.error());
+  FPDF_ANNOTATION annot = found->annot.get();
+  const detail::PageSpace space = detail::PageSpace::of(page->get());
+  const auto cur = line_annot_info_of(page_index, annot, found->index, space);
+  if (!cur) return make_error(ErrorCode::kInvalidArgument, "not a line");
+  // 지시선·캡션(/LL·/Cap)은 우리 빌더가 그리지 않는다 — AP 를 바꾸면 치수선이 사라진다
+  if (cur->info.has_leader) return make_error(ErrorCode::kUnsupported, "leader");
+  auto nm = ensure_nm(annot);
+  if (!nm) return std::unexpected(nm.error());
+  remember_line(*nm, *cur);  // "#index" 였으면 스캔 표 대신 여기서 찾는다
+  const std::vector<Point> points = update.points.value_or(cur->info.points);
+  const LineStyle style = update.style.value_or(static_cast<LineStyle>(cur->info));
+  const Color color = update.color.value_or(cur->color);
+  const double width = update.border_width.value_or(cur->border_width);
+  if (!(width > 0.0)) return make_error(ErrorCode::kInvalidArgument, "border width must be positive");
+  // 실패하면 옛 AP 라도 되돌린다 (최선 노력 — /Rect·/C 는 바뀌어 있을 수 있다, Command 가 재동기화)
+  const std::string old_ap = annot_appearance(annot);
+  if (auto written = write_line(page->get(), annot, update.rect, points, cur->info.polyline, style,
+                                color, width, update.appearance);
+      !written) {
+    if (!old_ap.empty()) (void)set_annot_appearance(annot, old_ap);
+    return std::unexpected(written.error());
   }
   return *nm;
 }
@@ -3085,6 +3456,7 @@ void PdfiumDocument::remap_detached_pages(const std::vector<int>& new_index_of_o
   ap_unknown_ = ApUnknown::kAll;
   scanned_missing_ap_.reset();  // 바이트의 쪽 번호와 다르다 (#415)
   scanned_freetexts_.reset();   // (#390) NM 없는 상자의 (쪽, index) 열쇠가 어긋난다
+  scanned_lines_.reset();       // (#391) 같은 이유 — 표(NM)는 그대로
   spacing_pending_.clear();     // 쪽 번호가 바뀐다 — 구조 편집은 콘텐츠를 재생성하지 않는다 (#87)
   spacing_widths_.clear();
   spacing_failed_pages_.clear();
@@ -3864,6 +4236,51 @@ std::string PdfiumDocument::reply_block() const {
   if (signature_count() > 0) return "signed";  // 증분 저장만 — 재작성이 서명을 깨뜨린다
   if (qpdf_health() == QpdfHealth::kUnreadable) return "unwritable";  // 재작성이 /IRT 를 못 쓴다
   return {};
+}
+
+// ---------------------------------------------------------------- 선 저장 계획 (#391)
+
+std::optional<std::vector<LinePlanEntry>> PdfiumDocument::line_plan() const {
+  PdfiumLibrary::assert_current_thread();
+  const bool any_ours = std::any_of(line_geometry_.begin(), line_geometry_.end(),
+                                    [](const auto& kv) { return kv.second.ours; });
+  if (!any_ours) return std::nullopt;
+  std::vector<LinePlanEntry> plan;
+  std::set<std::string> planned;
+  const int pages = page_count();
+  for (int p = 0; p < pages; ++p) {
+    // 우리 AP 는 비 const load_page 로만 쓰이므로 건드린 쪽에만 있다 — 그 쪽만 연다 (reply_plan 과 같다)
+    if (!all_touched_ && !page_touched(p)) continue;
+    auto page = load_page(p);  // const 오버로드 — 건드린 쪽으로 적지 않는다
+    if (!page) continue;
+    const int count = std::max(0, FPDFPage_GetAnnotCount(page->get()));
+    for (int i = 0; i < count; ++i) {
+      ScopedAnnotation annot(FPDFPage_GetAnnot(page->get(), i));
+      if (!annot) continue;
+      const std::string nm = annot_string(annot.get(), "NM");
+      if (nm.empty()) continue;
+      const auto it = line_geometry_.find(nm);
+      if (it == line_geometry_.end() || !it->second.ours) continue;
+      const LineEntry& e = it->second;
+      LinePlanEntry entry;
+      entry.page = p;
+      entry.nm = nm;
+      entry.polyline = e.polyline;
+      entry.points = e.points;
+      entry.le_start = std::string(line_ending_name(e.style.start));
+      entry.le_end = std::string(line_ending_name(e.style.end));
+      entry.width = e.width;
+      entry.dash = e.style.dash;
+      entry.interior = e.style.interior;
+      plan.push_back(std::move(entry));
+      planned.insert(nm);
+    }
+  }
+  // 지금 문서에 없는 우리 선(상태 토큰 복원·쪽 삭제)은 표에서 뺀다
+  std::erase_if(line_geometry_,
+                [&](const auto& kv) { return kv.second.ours && !planned.contains(kv.first); });
+  if (plan.empty()) return std::nullopt;
+  return plan;
 }
 
 Result<detail::OutlineOverlay*> PdfiumDocument::outline_for_edit() {
@@ -7437,6 +7854,7 @@ Result<void> PdfiumDocument::replace_bytes(std::vector<std::uint8_t> bytes) {
   ap_unknown_ = ApUnknown::kBytes;
   scanned_missing_ap_.reset();
   scanned_freetexts_.reset();  // (#390) 재스캔이 채운다 — 스타일 표의 아는 NM 은 그대로
+  scanned_lines_.reset();      // (#391) 같다 — 선 표의 아는 NM 은 그대로 (사라진 것은 line_plan 이 정리)
   bytes_scanned_ = false;
   signature_scan_.reset();  // signature_count_ 캐시는 그대로 (줄 수정은 서명 문서에서 거절된다)
   field_pages_ready_ = false;

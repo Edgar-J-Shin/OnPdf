@@ -35,6 +35,8 @@ constexpr const char* kKeyFreeTextColor = "edit/freetext_text_color";
 constexpr const char* kKeyFreeTextBorder = "edit/freetext_border_width";
 constexpr const char* kKeyFreeTextFill = "edit/freetext_fill";  // "" = 채움 없음
 constexpr const char* kKeyFreeTextOpacity = "edit/freetext_opacity";
+constexpr const char* kKeyArrowEnd = "edit/arrow_end";  // 선·화살표 (#391)
+constexpr const char* kKeyLineDashed = "edit/line_dashed";
 constexpr const char* kKeyRedactionColor = "edit/redaction_color";
 constexpr const char* kKeyRedactionRemoveImages = "edit/redaction_remove_images";
 constexpr const char* kKeyCacheMb = "advanced/cache_mb";
@@ -437,6 +439,24 @@ void Settings::set_freetext_fill(std::optional<engine::Color> fill) {
 
 int Settings::freetext_opacity_percent() const {
   return std::clamp(read_int(kKeyFreeTextOpacity, kDefaultFreeTextOpacityPercent), 1, 100);
+}
+
+engine::LineEnding Settings::arrow_end() const {
+  const std::string name = read_string(kKeyArrowEnd, QString()).trimmed().toStdString();
+  const auto ending = engine::line_ending_from_name(name);
+  return ending && *ending != engine::LineEnding::kNone ? *ending : engine::LineEnding::kOpenArrow;
+}
+
+void Settings::set_arrow_end(engine::LineEnding ending) {
+  write(kKeyArrowEnd, QString::fromLatin1(std::string(engine::line_ending_name(ending))));
+}
+
+bool Settings::line_dashed() const {
+  return read_bool(kKeyLineDashed, false);
+}
+
+void Settings::set_line_dashed(bool dashed) {
+  write(kKeyLineDashed, dashed);
 }
 
 void Settings::set_freetext_opacity_percent(int percent) {

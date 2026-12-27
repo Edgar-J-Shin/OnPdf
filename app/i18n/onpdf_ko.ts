@@ -2204,6 +2204,22 @@ No files were created.</source>
         <source>Resize Annotation</source>
         <translation>주석 크기 변경</translation>
     </message>
+    <message>
+        <source>Add Line</source>
+        <translation>선 추가</translation>
+    </message>
+    <message>
+        <source>Add Polyline</source>
+        <translation>폴리라인 추가</translation>
+    </message>
+    <message>
+        <source>Move Line Endpoint</source>
+        <translation>선 끝점 이동</translation>
+    </message>
+    <message>
+        <source>Change Line Style</source>
+        <translation>선 모양 변경</translation>
+    </message>
     <message numerus="yes">
         <source>Font substituted: %n character(s)</source>
         <translation>
@@ -2327,6 +2343,10 @@ No file was created or changed.</source>
         <translation>이미지를 넣지 못했습니다: %1</translation>
     </message>
     <message>
+        <source>Polyline</source>
+        <translation>폴리라인</translation>
+    </message>
+    <message>
         <source>Er&amp;aser</source>
         <translation>지우개(&amp;A)</translation>
     </message>
@@ -2339,6 +2359,14 @@ No file was created or changed.</source>
         <translation>타자기(&amp;W)</translation>
     </message>
     <message>
+        <source>&amp;Line</source>
+        <translation>선(&amp;L)</translation>
+    </message>
+    <message>
+        <source>Arro&amp;w</source>
+        <translation>화살표(&amp;W)</translation>
+    </message>
+    <message>
         <source>Delete the annotation you click</source>
         <translation>누른 주석을 지웁니다</translation>
     </message>
@@ -2349,6 +2377,14 @@ No file was created or changed.</source>
     <message>
         <source>Single line of text at the clicked spot, without a border</source>
         <translation>누른 자리에 테두리 없는 한 줄 글을 넣습니다</translation>
+    </message>
+    <message>
+        <source>Straight line by dragging (hold Shift for 45° steps)</source>
+        <translation>끌어서 직선을 긋습니다 (Shift 를 누르면 45° 단위)</translation>
+    </message>
+    <message>
+        <source>Arrow by dragging; the head is at the end you release (hold Shift for 45° steps)</source>
+        <translation>끌어서 화살표를 긋습니다. 머리는 놓은 쪽에 붙습니다 (Shift 를 누르면 45° 단위)</translation>
     </message>
     <message>
         <source>&amp;Fill</source>
@@ -2365,6 +2401,30 @@ No file was created or changed.</source>
     <message>
         <source>Fill Color</source>
         <translation>채움 색</translation>
+    </message>
+    <message>
+        <source>Line &amp;Ending</source>
+        <translation>선 끝 모양(&amp;E)</translation>
+    </message>
+    <message>
+        <source>&amp;Start</source>
+        <translation>시작(&amp;S)</translation>
+    </message>
+    <message>
+        <source>&amp;End</source>
+        <translation>끝(&amp;E)</translation>
+    </message>
+    <message>
+        <source>Line St&amp;yle</source>
+        <translation>선 모양(&amp;Y)</translation>
+    </message>
+    <message>
+        <source>Solid</source>
+        <translation>실선</translation>
+    </message>
+    <message>
+        <source>Dashed</source>
+        <translation>점선</translation>
     </message>
     <message>
         <source>Copy the style of the selected annotation or text</source>
@@ -2423,8 +2483,20 @@ No file was created or changed.</source>
         <translation>답글</translation>
     </message>
     <message>
+        <source>Ending</source>
+        <translation>끝 모양</translation>
+    </message>
+    <message>
+        <source>Style</source>
+        <translation>선 모양</translation>
+    </message>
+    <message>
         <source>Changed the border of the text box</source>
         <translation>텍스트 상자의 테두리를 바꿨습니다</translation>
+    </message>
+    <message>
+        <source>Changed the width of the line</source>
+        <translation>선의 두께를 바꿨습니다</translation>
     </message>
     <message>
         <source>Give the text box a fill first; opacity applies to the fill</source>
@@ -2435,8 +2507,16 @@ No file was created or changed.</source>
         <translation>텍스트 상자의 불투명도를 바꿨습니다</translation>
     </message>
     <message>
+        <source>Changed the opacity of the line</source>
+        <translation>선의 불투명도를 바꿨습니다</translation>
+    </message>
+    <message>
         <source>Changed the text color of the text box</source>
         <translation>텍스트 상자의 글자 색을 바꿨습니다</translation>
+    </message>
+    <message>
+        <source>Changed the color of the line</source>
+        <translation>선의 색을 바꿨습니다</translation>
     </message>
     <message>
         <source>Changed the text size of the text box</source>
@@ -2449,6 +2529,34 @@ No file was created or changed.</source>
     <message>
         <source>Removed the fill of the text box</source>
         <translation>텍스트 상자의 채움을 없앴습니다</translation>
+    </message>
+    <message>
+        <source>Lines cannot be added to a signed document</source>
+        <translation>서명된 문서에는 선을 넣을 수 없습니다</translation>
+    </message>
+    <message>
+        <source>Lines cannot be saved because the document structure cannot be rewritten</source>
+        <translation>문서 구조를 다시 쓸 수 없어 선을 저장할 수 없습니다</translation>
+    </message>
+    <message>
+        <source>Lines cannot be changed in this document right now</source>
+        <translation>지금은 이 문서의 선을 바꿀 수 없습니다</translation>
+    </message>
+    <message>
+        <source>Lines with a leader or caption cannot be changed here</source>
+        <translation>지시선이나 캡션이 있는 선은 여기서 바꿀 수 없습니다</translation>
+    </message>
+    <message>
+        <source>Changed the line ending</source>
+        <translation>선 끝 모양을 바꿨습니다</translation>
+    </message>
+    <message>
+        <source>Made the line dashed</source>
+        <translation>선을 점선으로 바꿨습니다</translation>
+    </message>
+    <message>
+        <source>Made the line solid</source>
+        <translation>선을 실선으로 바꿨습니다</translation>
     </message>
     <message>
         <source>There is no text or image on the clipboard to paste</source>
@@ -3496,6 +3604,46 @@ The current file was not changed.</source>
         <source>You can close after the export finishes or is cancelled</source>
         <translation>내보내기가 끝나거나 취소한 뒤에 닫을 수 있습니다</translation>
     </message>
+    <message>
+        <source>Square</source>
+        <translation>사각</translation>
+    </message>
+    <message>
+        <source>Circle</source>
+        <translation>원</translation>
+    </message>
+    <message>
+        <source>Diamond</source>
+        <translation>마름모</translation>
+    </message>
+    <message>
+        <source>Open Arrow</source>
+        <translation>열린 화살표</translation>
+    </message>
+    <message>
+        <source>Closed Arrow</source>
+        <translation>닫힌 화살표</translation>
+    </message>
+    <message>
+        <source>Butt</source>
+        <translation>수직선</translation>
+    </message>
+    <message>
+        <source>Reverse Open Arrow</source>
+        <translation>거꾸로 열린 화살표</translation>
+    </message>
+    <message>
+        <source>Reverse Closed Arrow</source>
+        <translation>거꾸로 닫힌 화살표</translation>
+    </message>
+    <message>
+        <source>Slash</source>
+        <translation>빗금</translation>
+    </message>
+    <message>
+        <source>None</source>
+        <translation>없음</translation>
+    </message>
 </context>
 <context>
     <name>onpdf::app::NewDocumentDialog</name>
@@ -4168,6 +4316,10 @@ The current file was not changed.</source>
         <translation>스타일</translation>
     </message>
     <message>
+        <source>Line</source>
+        <translation>선</translation>
+    </message>
+    <message>
         <source>Replies</source>
         <translation>답글</translation>
     </message>
@@ -4222,6 +4374,18 @@ The current file was not changed.</source>
     <message>
         <source>%1 pt · border %2 pt · %3 · %4%</source>
         <translation>%1 pt · 테두리 %2 pt · %3 · %4%</translation>
+    </message>
+    <message>
+        <source>%1 pt · %2 → %3 · %4</source>
+        <translation>%1 pt · %2 → %3 · %4</translation>
+    </message>
+    <message>
+        <source>solid</source>
+        <translation>실선</translation>
+    </message>
+    <message>
+        <source>dashed</source>
+        <translation>점선</translation>
     </message>
     <message>
         <source>File</source>
@@ -4954,6 +5118,18 @@ The current file was not changed.</source>
     <message>
         <source>Shapes</source>
         <translation>도형</translation>
+    </message>
+    <message>
+        <source>Lines</source>
+        <translation>선</translation>
+    </message>
+    <message>
+        <source>Line</source>
+        <translation>선</translation>
+    </message>
+    <message>
+        <source>Line or arrow</source>
+        <translation>선 또는 화살표</translation>
     </message>
 </context>
 <context>

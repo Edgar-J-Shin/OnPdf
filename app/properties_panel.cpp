@@ -208,6 +208,9 @@ PropertiesPanel::PropertiesPanel(QWidget* parent) : QWidget(parent) {
   freetext_style_ = selectable_label(annotation);  // 텍스트 상자 (#390)
   freetext_style_->setObjectName(QStringLiteral("properties_freetext_style"));
   form->addRow(tr("Style"), freetext_style_);
+  line_style_ = selectable_label(annotation);  // 선·화살표 (#391)
+  line_style_->setObjectName(QStringLiteral("properties_line_style"));
+  form->addRow(tr("Line"), line_style_);
   annotation_form_ = form;
   // 답글·검토 상태 (#389)
   replies_ = new QLabel(annotation);
@@ -443,6 +446,15 @@ void PropertiesPanel::show_annotation(int page, const engine::AnnotationInfo& in
                                  .arg(std::lround(s.opacity * 100.0 / 255.0)));
   }
   annotation_form_->setRowVisible(freetext_style_, info.freetext.has_value());
+  if (info.line) {  // (#391): 굵기 · 시작 → 끝 · 실선/점선
+    const double width = info.border_width > 0.0f ? info.border_width : 1.0;
+    line_style_->setText(tr("%1 pt · %2 → %3 · %4")
+                             .arg(QString::number(width, 'g', 3))
+                             .arg(line_ending_text(info.line->start))
+                             .arg(line_ending_text(info.line->end))
+                             .arg(info.line->dash.empty() ? tr("solid") : tr("dashed")));
+  }
+  annotation_form_->setRowVisible(line_style_, info.line.has_value());
   shown_state_ = thread != nullptr ? thread->state : engine::ReviewState::kNone;
   replies_->setText(thread != nullptr ? QString::number(thread->reply_count())
                                       : or_dash(QString()));

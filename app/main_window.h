@@ -235,6 +235,13 @@ class MainWindow : public QMainWindow {
     return freetext_style_;
   }
   [[nodiscard]] QMenu* fill_menu() const noexcept { return fill_menu_; }
+  // 선·화살표 (#391): 주석 권한 ∧ reply_block 없음(저장이 /Subtype 을 다시 쓴다). 새 화살표의 끝
+  // 모양·점선 기본값과 끝 모양 ▸·선 모양 ▸ 메뉴
+  [[nodiscard]] bool line_allowed() const noexcept { return line_allowed_; }
+  [[nodiscard]] engine::LineEnding arrow_end() const noexcept { return arrow_end_; }
+  [[nodiscard]] bool line_dashed() const noexcept { return line_dashed_; }
+  [[nodiscard]] QMenu* line_ending_menu() const noexcept { return line_ending_menu_; }
+  [[nodiscard]] QMenu* line_dash_menu() const noexcept { return line_dash_menu_; }
   [[nodiscard]] ToolStrip* tool_strip() const noexcept { return tool_strip_; }
   [[nodiscard]] engine::Color annotation_color() const noexcept { return annotation_color_; }
   [[nodiscard]] double shape_border_width() const noexcept {
@@ -560,6 +567,19 @@ class MainWindow : public QMainWindow {
                                    const QString& message);
   void set_annotation_fill(std::optional<engine::Color> fill);
   [[nodiscard]] bool freetext_tool_active() const noexcept;
+  // 선·화살표 (#391)
+  void on_line_requested(int page, onpdf::Point from, onpdf::Point to, bool arrow);
+  void on_line_endpoints_requested(int page, const QString& id,
+                                   const std::vector<onpdf::Point>& points);
+  // 선택한 선의 상태(스타일·색·굵기)를 한 항목 바꾼다 (SetLineCommand). 선택이 선이 아니면 false
+  bool set_selected_line_style(const std::function<void(engine::LineState&)>& change,
+                               const QString& message);
+  void set_line_ending(bool start, engine::LineEnding ending);
+  void set_line_dashed(bool dashed);
+  void sync_line_menus();  // 체크 표시 = 선택한 선(없으면 새 화살표 기본값)
+  [[nodiscard]] bool line_tool_active() const noexcept;
+  [[nodiscard]] QString line_block_text(const std::string& block) const;
+  void explain_line_block();  // 선을 바꿀 수 없는 이유를 상태 표시줄에
   [[nodiscard]] const engine::AnnotationInfo* annotation_info(int page, const std::string& id) const;
   void explain_locked_object();  // 기존 이미지 편집을 막은 이유 (#57)
   void on_form_field_clicked(int page, const onpdf::engine::FormWidgetInfo& widget);
@@ -894,6 +914,19 @@ class MainWindow : public QMainWindow {
   bool freetext_allowed_ = false;                   // annotation_edits_allowed_ ∧ 번들 글꼴
   engine::FreeTextStyle freetext_style_;            // 새 상자의 기본값 (설정 edit/freetext_*)
   QMenu* fill_menu_ = nullptr;                      // 채움 ▾ (없음·팔레트·다른 색…)
+  // 선·화살표 (#391)
+  std::optional<ReplyReselect> line_reselect_;  // NM 을 받은 "#index" 선을 다시 고른다
+  bool line_allowed_ = false;                   // annotation_edits_allowed_ ∧ reply_block 없음
+  engine::LineEnding arrow_end_ = engine::LineEnding::kOpenArrow;  // 새 화살표의 끝 (설정)
+  bool line_dashed_ = false;                                       // 새 선의 점선 (설정)
+  QMenu* line_ending_menu_ = nullptr;  // 끝 모양 ▸ (시작 ▸ · 끝 ▸)
+  QMenu* line_start_menu_ = nullptr;
+  QMenu* line_end_menu_ = nullptr;
+  static constexpr int kLineEndingChoices = 5;  // 없음·열린 화살표·닫힌 화살표·원·사각
+  QAction* line_start_actions_[kLineEndingChoices] = {};
+  QAction* line_end_actions_[kLineEndingChoices] = {};
+  QMenu* line_dash_menu_ = nullptr;  // 선 모양 ▸ (실선·점선)
+  QAction* line_dash_actions_[2] = {};
   UndoNotice* undo_notice_ = nullptr;  // 지운 뒤 5초 "실행 취소" 안내 (UX 5단계)
   std::weak_ptr<const edit::Command> undo_notice_command_;  // 안내가 되돌릴 Command
   SelectionToolbar* selection_toolbar_ = nullptr;           // 선택 옆 도구 막대 (UX 4단계)

@@ -88,7 +88,34 @@ class ResizeAnnotationCommand final : public Command {
   bool executed_ = false;
 };
 
-// 주석 삭제: 실행 전 원시값 스냅샷 → 취소 때 같은 NM 으로 재생성
+// 선·화살표 수정 (#391): 점·스타일(끝 모양·점선·내부색)·색·굵기를 한 Command 로. 운반체의 AP 는
+// 엔진이 못 그리므로 실행 때 edit 가 `line_rect`·`build_line_appearance` 로 상자와 본문을 만들어
+// 넘긴다. 첫 실행에서 이전 상태(LineState)를 보관하고 취소는 그 상태로(본문도 다시 만든다). id 는
+// 점만 바꾸면 `set_line_endpoints`(끝점 끌기 연타는 merge_with 로 한 단계), 아니면 `set_line_style`.
+// 지시선·캡션(/LL·/Cap)이 있는 다른 프로그램 선은 엔진이 kUnsupported
+class SetLineCommand final : public Command {
+ public:
+  SetLineCommand(int page, std::string id, engine::LineUpdate update);
+  [[nodiscard]] std::string_view id() const noexcept override;
+  Result<engine::ChangeSet> execute(engine::EditableDocument& doc) override;
+  Result<engine::ChangeSet> undo(engine::EditableDocument& doc) override;
+  bool merge_with(const Command& next) override;
+  [[nodiscard]] int page() const noexcept { return page_; }
+  // 실행 뒤 이 선을 가리키는 id ("#index" 는 첫 실행에서 NM 이 붙는다)
+  [[nodiscard]] const std::string& annotation_id() const noexcept { return annotation_id_; }
+  [[nodiscard]] const engine::LineUpdate& update() const noexcept { return update_; }
+  [[nodiscard]] bool endpoints_only() const noexcept;
+
+ private:
+  int page_;
+  std::string annotation_id_;
+  engine::LineUpdate update_;  // rect·appearance 는 실행 때 채운다
+  engine::LineState before_;
+  bool executed_ = false;
+};
+
+// 주석 삭제: 실행 전 원시값 스냅샷 → 취소 때 같은 NM 으로 재생성. 선(#391)은 스냅샷에 우리 빌더의
+// 본문·상자를 채워 두어 다른 프로그램 선도 운반체 + 우리 AP 로 되살린다
 class RemoveAnnotationCommand final : public Command {
  public:
   RemoveAnnotationCommand(int page, std::string id);
@@ -223,10 +250,11 @@ class SetAnnotationOpacityCommand final : public Command {
   bool executed_ = false;
 };
 
-// 이동 (#217): 펜·사각형·원·메모·텍스트 상자 (engine::annotation_movable). 쪽 포인트 Δ, 취소는
+// 이동 (#217): 펜·사각형·원·메모·텍스트 상자·선 (engine::annotation_movable). 쪽 포인트 Δ, 취소는
 // 반대 Δ. 첫 실행에서 NM 없는 주석("#index")에 NM 이 붙고 그 뒤로는 그 id 를 쓴다. 화살표
 // 연타(keyboard)는 같은 주석이면 한 단계로 합친다 (MoveObjectsCommand 와 같은 규칙). 텍스트
-// 상자(#390)는 face 로 AP 본문을 다시 만들어 넘긴다(말풍선 상자는 엔진이 거절 — 앱이 미리 거른다)
+// 상자(#390)는 face 로 AP 본문을 다시 만들어 넘긴다(말풍선 상자는 엔진이 거절 — 앱이 미리 거른다).
+// 선(#391)은 엔진의 move_annotation 이 아니라 점 전체를 Δ 옮긴 set_line 으로(상자·본문을 다시 만든다)
 class MoveAnnotationCommand final : public Command {
  public:
   MoveAnnotationCommand(int page, std::string id, Point delta, bool keyboard = false,
@@ -250,7 +278,7 @@ class MoveAnnotationCommand final : public Command {
 // 서식 붙여넣기 (#319): 다른 주석에서 복사한 색·불투명도·선 두께를 한 단계로 입힌다. 색을 모르면
 // (AP 가 있어 /C 를 못 읽은 원본) 불투명도만 입힌다. 두께 → 색(또는 불투명도) 순서로 하위 Command
 // 를 돌리고(두께가 주석을 다시 만들 수 있어 그 뒤의 id 를 쓴다), 취소는 반대 순서. 어느 하나가
-// 실패하면 앞의 것을 되돌린다. 둘 다 없으면 kInvalidArgument
+// 실패하면 앞의 것을 되돌린다. 둘 다 없으면 kInvalidArgument. 선(#391)은 SetLineCommand 하나로
 class SetAnnotationStyleCommand final : public Command {
  public:
   SetAnnotationStyleCommand(int page, std::string id, std::optional<engine::Color> color,
@@ -269,6 +297,7 @@ class SetAnnotationStyleCommand final : public Command {
   std::unique_ptr<SetAnnotationBorderWidthCommand> width_command_;
   std::unique_ptr<SetAnnotationColorCommand> color_command_;
   std::unique_ptr<SetAnnotationOpacityCommand> opacity_command_;
+  std::unique_ptr<SetLineCommand> line_command_;  // 선이면 이것 하나
   bool executed_ = false;
 };
 

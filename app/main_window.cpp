@@ -430,6 +430,9 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
           &MainWindow::on_freetext_requested);  // (#390)
   connect(view_, &DocumentView::annotation_resize_requested, this,
           &MainWindow::on_annotation_resize_requested);
+  connect(view_, &DocumentView::line_requested, this, &MainWindow::on_line_requested);  // (#391)
+  connect(view_, &DocumentView::line_endpoints_requested, this,
+          &MainWindow::on_line_endpoints_requested);
   connect(view_, &DocumentView::annotation_selected, this, &MainWindow::on_annotation_selected);
   connect(view_, &DocumentView::tool_changed, this, &MainWindow::update_tool_state);
   connect(view_, &DocumentView::select_tool_requested, this, [this] {
@@ -475,6 +478,12 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
     }
     if (freetext_reselect_ && !edit_->busy()) {  // (#390): 새 상자 / NM 을 받은 상자를 고른다
       const ReplyReselect r = std::exchange(freetext_reselect_, std::nullopt).value();
+      const std::string id = r.parent_id();
+      const auto selected = view_->selected_annotation();
+      if (!id.empty() && (!selected || selected->id != id)) view_->reselect_annotation(r.page, id);
+    }
+    if (line_reselect_ && !edit_->busy()) {  // (#391): NM 을 받은 "#index" 선
+      const ReplyReselect r = std::exchange(line_reselect_, std::nullopt).value();
       const std::string id = r.parent_id();
       const auto selected = view_->selected_annotation();
       if (!id.empty() && (!selected || selected->id != id)) view_->reselect_annotation(r.page, id);
@@ -1242,6 +1251,10 @@ QString MainWindow::command_label(std::string_view id) const {
   if (id == "add_freetext") return tr("Add Text Box");  // (#390)
   if (id == "set_freetext") return tr("Edit Text Box");
   if (id == "resize_annotation") return tr("Resize Annotation");
+  if (id == "add_line") return tr("Add Line");  // (#391)
+  if (id == "add_polyline") return tr("Add Polyline");
+  if (id == "set_line_endpoints") return tr("Move Line Endpoint");
+  if (id == "set_line_style") return tr("Change Line Style");
   if (id == "move_annotation") return tr("Move Annotation");
   if (id == "set_annotation_color") return tr("Change Annotation Color");
   if (id == "set_annotation_contents") return tr("Edit Note");
@@ -1439,6 +1452,35 @@ void MainWindow::update_edit_actions() {
       view_->set_tool(AnnotationTool::kSelect);
     }
   }
+  {  // 선·화살표 (#391): 주석 권한 + 서명 아님 + qpdf 가 읽음 (저장이 /Subtype /Line 을 쓴다)
+    const std::string block = has_pages ? session_.handle().info().reply_block : std::string();
+    const bool line_ok = can_annotate && block.empty();
+    line_allowed_ = annotation_edits_allowed_ && block.empty();
+    const QString tip = has_pages && can_annotate && !block.empty() ? line_block_text(block)
+                                                                    : annotate_tip;
+    for (AnnotationTool tool : {AnnotationTool::kLine, AnnotationTool::kArrow}) {
+      if (QAction* action = tool_actions_[static_cast<int>(tool)]; action != nullptr) {
+        action->setEnabled(line_ok);
+        action->setStatusTip(tip);
+      }
+    }
+    const auto annot = view_->selected_annotation();
+    const bool line_selected = annot.has_value() && annot->line.has_value();
+    if (line_ending_menu_ != nullptr) {
+      line_ending_menu_->menuAction()->setEnabled(line_ok);
+      // 시작 끝은 고른 선에만 — 새 화살표 기본값은 끝 모양 하나다
+      line_start_menu_->menuAction()->setEnabled(line_ok && line_selected && !annot->line->has_leader);
+      line_dash_menu_->menuAction()->setEnabled(line_ok);
+      // 끝 "없음" 은 고른 선에만 — 새 화살표의 기본값으로는 뜻이 없다
+      if (line_end_actions_[0] != nullptr) line_end_actions_[0]->setEnabled(line_selected);
+      sync_line_menus();
+    }
+    view_->set_line_editable(line_allowed_);
+    if (!line_ok && line_tool_active()) {
+      tool_actions_[0]->setChecked(true);
+      view_->set_tool(AnnotationTool::kSelect);
+    }
+  }
   if (const AnnotationTool tool = view_->tool();
       !can_annotate && tool != AnnotationTool::kSelect && tool != AnnotationTool::kText &&
       tool != AnnotationTool::kImage &&
@@ -1456,12 +1498,19 @@ void MainWindow::update_edit_actions() {
     const auto annot = view_->selected_annotation();
     const bool text = !annot && text_target().has_value();  // (#331)
     copy_style_action_->setEnabled(annot.has_value() || text);
-    paste_style_action_->setEnabled(annot ? annotation_edits_allowed_ &&
+    // 선(#391)은 서식·삭제도 저장 재작성이 필요하다 — 막힌 문서(서명)면 꺼진다
+    const bool line_blocked = annot && annot->line && !line_allowed_;
+    paste_style_action_->setEnabled(annot ? annotation_edits_allowed_ && !line_blocked &&
                                                 copied_style_.has_value() && annot->editable
                                           : text && idle && copied_text_style_.has_value());
   }
+  const bool selected_line_blocked = [&] {
+    const auto annot = view_->selected_annotation();
+    return annot && annot->line && !line_allowed_;
+  }();
   delete_annotation_action_->setEnabled(
-      (annotation_edits_allowed_ && view_->selected_annotation().has_value()) ||
+      (annotation_edits_allowed_ && !selected_line_blocked &&
+       view_->selected_annotation().has_value()) ||
       (content_edits_allowed_ && view_->selected_object().has_value() &&
        !view_->selected_object_locked()) ||
       (content_edits_allowed_ && view_->selected_line().has_value() &&
@@ -2224,6 +2273,10 @@ QString kind_name(engine::AnnotationKind kind) {
       return MainWindow::tr("Link");
     case engine::AnnotationKind::kFreeText:
       return MainWindow::tr("Text Box");
+    case engine::AnnotationKind::kLine:  // (#391)
+      return MainWindow::tr("Line");
+    case engine::AnnotationKind::kPolyLine:
+      return MainWindow::tr("Polyline");
     case engine::AnnotationKind::kOther:
       break;
   }
@@ -2247,7 +2300,8 @@ void MainWindow::build_annotation_ui() {
   const QString names[kAnnotationToolCount] = {
       tr("&Select"),    tr("&Highlight"), tr("&Underline"), tr("Stri&keout"), tr("&Note"),
       tr("&Pen"),       tr("&Rectangle"), tr("&Ellipse"),   tr("&Text"),      tr("Ima&ge"),
-      tr("Re&dact"),    tr("Er&aser"),    tr("Text &Box"),  tr("Type&writer")};
+      tr("Re&dact"),    tr("Er&aser"),    tr("Text &Box"),  tr("Type&writer"), tr("&Line"),
+      tr("Arro&w")};
   const QString tips[kAnnotationToolCount] = {
       tr("Select text or pick an annotation"),
       tr("Highlight the dragged text"),
@@ -2262,11 +2316,14 @@ void MainWindow::build_annotation_ui() {
       tr("Mark text or an area to remove from the document (Apply Redactions removes it)"),
       tr("Delete the annotation you click"),
       tr("Text box annotation in the dragged area (other viewers show it the same way)"),
-      tr("Single line of text at the clicked spot, without a border")};
+      tr("Single line of text at the clicked spot, without a border"),
+      tr("Straight line by dragging (hold Shift for 45° steps)"),
+      tr("Arrow by dragging; the head is at the end you release (hold Shift for 45° steps)")};
   const char* tool_ids[kAnnotationToolCount] = {
-      "tool_select", "tool_highlight", "tool_underline", "tool_strikeout", "tool_note",
-      "tool_pen",    "tool_rectangle", "tool_ellipse",   "tool_text",      "tool_image",
-      "tool_redact", "tool_eraser",    "tool_freetext",  "tool_typewriter"};
+      "tool_select", "tool_highlight", "tool_underline", "tool_strikeout",  "tool_note",
+      "tool_pen",    "tool_rectangle", "tool_ellipse",   "tool_text",       "tool_image",
+      "tool_redact", "tool_eraser",    "tool_freetext",  "tool_typewriter", "tool_line",
+      "tool_arrow"};
   for (int i = 0; i < kAnnotationToolCount; ++i) {
     QAction* action = tool_group_->addAction(
         design::glyph_icon(tool_glyph(static_cast<AnnotationTool>(i))), names[i]);
@@ -2339,6 +2396,67 @@ void MainWindow::build_annotation_ui() {
                                         static_cast<std::uint8_t>(picked.green()),
                                         static_cast<std::uint8_t>(picked.blue()), 255});
     });
+  }
+  // 선·화살표 (#391): 끝 모양(시작 ▸·끝 ▸ 배타 체크)·선 모양(실선·점선) — 선택한 선, 없으면 새
+  // 화살표·선의 기본값(설정 edit/arrow_end·edit/line_dashed)
+  line_ending_menu_ = menu->addMenu(tr("Line &Ending"));
+  line_ending_menu_->setObjectName(QStringLiteral("line_ending"));
+  line_ending_menu_->menuAction()->setObjectName(QStringLiteral("line_ending"));
+  line_ending_menu_->menuAction()->setEnabled(false);
+  {
+    const engine::LineEnding endings[kLineEndingChoices] = {
+        engine::LineEnding::kNone, engine::LineEnding::kOpenArrow,
+        engine::LineEnding::kClosedArrow, engine::LineEnding::kCircle, engine::LineEnding::kSquare};
+    const char* suffixes[kLineEndingChoices] = {"none", "open_arrow", "closed_arrow", "circle",
+                                                "square"};
+    const auto build = [&](QMenu* sub, bool start, QAction** actions, const char* prefix) {
+      auto* group = new QActionGroup(this);
+      group->setExclusive(true);
+      for (int i = 0; i < kLineEndingChoices; ++i) {
+        const engine::LineEnding ending = endings[i];
+        QAction* a = group->addAction(line_ending_text(ending));
+        a->setCheckable(true);
+        a->setChecked(i == 0);
+        a->setData(static_cast<int>(ending));
+        name_action(a, (std::string(prefix) + suffixes[i]).c_str());
+        connect(a, &QAction::triggered, this, [this, start, ending](bool checked) {
+          if (checked) set_line_ending(start, ending);
+        });
+        sub->addAction(a);
+        actions[i] = a;
+      }
+    };
+    line_start_menu_ = line_ending_menu_->addMenu(tr("&Start"));
+    line_start_menu_->setObjectName(QStringLiteral("line_start"));
+    line_start_menu_->menuAction()->setObjectName(QStringLiteral("line_start"));
+    line_start_menu_->menuAction()->setEnabled(false);
+    build(line_start_menu_, true, line_start_actions_, "line_start_");
+    line_end_menu_ = line_ending_menu_->addMenu(tr("&End"));
+    line_end_menu_->setObjectName(QStringLiteral("line_end"));
+    line_end_menu_->menuAction()->setObjectName(QStringLiteral("line_end"));
+    build(line_end_menu_, false, line_end_actions_, "line_end_");
+  }
+  line_dash_menu_ = menu->addMenu(tr("Line St&yle"));
+  line_dash_menu_->setObjectName(QStringLiteral("line_dash"));
+  line_dash_menu_->menuAction()->setObjectName(QStringLiteral("line_dash"));
+  line_dash_menu_->menuAction()->setEnabled(false);
+  {
+    auto* group = new QActionGroup(this);
+    group->setExclusive(true);
+    const QString texts[2] = {tr("Solid"), tr("Dashed")};
+    const char* ids[2] = {"line_dash_solid", "line_dash_dashed"};
+    for (int i = 0; i < 2; ++i) {
+      QAction* a = group->addAction(texts[i]);
+      a->setCheckable(true);
+      a->setChecked(i == 0);
+      name_action(a, ids[i]);
+      const bool dashed = i == 1;
+      connect(a, &QAction::triggered, this, [this, dashed](bool checked) {
+        if (checked) set_line_dashed(dashed);
+      });
+      line_dash_menu_->addAction(a);
+      line_dash_actions_[i] = a;
+    }
   }
   delete_annotation_action_ =
       menu->addAction(design::glyph_icon(design::Glyph::kDelete), tr("Delete Annotation"), this,
@@ -2634,6 +2752,9 @@ void MainWindow::update_selection_toolbar() {
       target = SelectionTarget::kFreeText;
       color = annot->freetext->text_color;
       text_size = annot->freetext->font_size;
+    } else if (annot->line) {  // (#391)
+      target = SelectionTarget::kLine;
+      if (annot->has_color) color = annot->color;
     } else {
       target = has_border_width(annot->kind) ? SelectionTarget::kShape : SelectionTarget::kMarkup;
       if (annot->has_color) color = annot->color;
@@ -2750,6 +2871,14 @@ void MainWindow::update_selection_toolbar() {
         b.action = reply_annotation_action_;
         b.text = tr("Reply");
         break;
+      case SelectionItem::kLineEnding:  // (#391)
+        b.action = line_ending_menu_->menuAction();
+        b.text = tr("Ending");
+        break;
+      case SelectionItem::kDash:
+        b.action = line_dash_menu_->menuAction();
+        b.text = tr("Style");
+        break;
       case SelectionItem::kDelete:
         b.action = delete_annotation_action_;
         b.text = tr("Delete");
@@ -2781,6 +2910,10 @@ bool MainWindow::freetext_tool_active() const noexcept {
                               view_->tool() == AnnotationTool::kTypewriter);
 }
 
+bool MainWindow::line_tool_active() const noexcept {
+  return view_ != nullptr && is_line_tool(view_->tool());
+}
+
 const engine::AnnotationInfo* MainWindow::annotation_info(int page, const std::string& id) const {
   const auto* list = view_->annotations(page);
   if (list == nullptr) return nullptr;
@@ -2809,6 +2942,8 @@ void MainWindow::update_property_buttons() {
   if (auto selected = view_->selected_annotation(); selected) {
     const bool unknown = selected->has_bs && !selected->has_border;  // /BS /W 는 읽을 수 없다
     width->setText(selected->freetext ? width_text(selected->freetext->border_width)
+                   : selected->line   ? width_text(selected->has_border ? selected->border_width
+                                                                        : 1.0)  // (#391)
                    : has_border_width(selected->kind) && !unknown
                        ? width_text(selected->has_border ? selected->border_width : 1.0)
                        : tr("Width"));
@@ -2827,6 +2962,9 @@ void MainWindow::set_annotation_border_width(double width) {
   if (set_selected_freetext_style([width](engine::FreeTextStyle& s) { s.border_width = width; },
                                   tr("Changed the border of the text box")))
     return;  // (#390)
+  if (set_selected_line_style([width](engine::LineState& s) { s.border_width = width; },
+                              tr("Changed the width of the line")))
+    return;  // (#391)
   if (!view_->selected_annotation() && freetext_tool_active()) {  // 새 상자의 기본값
     freetext_style_.border_width = width;
     settings_->set_freetext_border_width(width);
@@ -2861,6 +2999,9 @@ void MainWindow::set_annotation_opacity(std::uint8_t alpha) {
   if (set_selected_freetext_style([alpha](engine::FreeTextStyle& s) { s.opacity = alpha; },
                                   tr("Changed the opacity of the text box")))
     return;  // (#390)
+  if (set_selected_line_style([alpha](engine::LineState& s) { s.color.a = alpha; },
+                              tr("Changed the opacity of the line")))
+    return;  // (#391)
   if (!view_->selected_annotation() && freetext_tool_active()) {
     freetext_style_.opacity = alpha;
     settings_->set_freetext_opacity_percent((alpha * 100 + 127) / 255);
@@ -2895,6 +3036,14 @@ void MainWindow::set_annotation_color(engine::Color color) {
           },
           tr("Changed the text color of the text box")))
     return;  // (#390)
+  if (set_selected_line_style(
+          [color](engine::LineState& s) {
+            const std::uint8_t a = s.color.a;  // 불투명도는 따로
+            s.color = color;
+            s.color.a = a;
+          },
+          tr("Changed the color of the line")))
+    return;  // (#391)
   if (!view_->selected_annotation() && !view_->selected_line() && !view_->selected_text_box() &&
       freetext_tool_active()) {  // 새 상자의 글자 색
     freetext_style_.text_color = color;
@@ -3424,14 +3573,17 @@ void MainWindow::on_annotation_nudge_requested(int page, const QString& id, onpd
 
 void MainWindow::run_annotation_move(int page, const std::string& id, onpdf::Point delta,
                                      bool keyboard) {
-  if (!warn_signature_once()) return;
-  // 텍스트 상자(#390)는 옮기면서 AP 를 다시 그리므로 글꼴이 필요하다
+  // 텍스트 상자(#390)는 옮기면서 AP 를 다시 그리므로 글꼴이 필요하다. 선(#391)은 set_line 으로 가
+  // 저장 재작성이 필요하다 — 막힌 문서(서명)면 안내만
   std::shared_ptr<const edit::FontFace> face;
-  if (const engine::AnnotationInfo* info = annotation_info(page, id);
-      info != nullptr && info->kind == engine::AnnotationKind::kFreeText) {
-    if (!freetext_allowed_) return;
-    face = freetext_face_for(*info, QString::fromStdString(info->contents));
+  if (const engine::AnnotationInfo* info = annotation_info(page, id); info != nullptr) {
+    if (info->line && !line_allowed_) return explain_line_block();
+    if (info->kind == engine::AnnotationKind::kFreeText) {
+      if (!freetext_allowed_) return;
+      face = freetext_face_for(*info, QString::fromStdString(info->contents));
+    }
   }
+  if (!warn_signature_once()) return;
   auto command = std::make_shared<edit::MoveAnnotationCommand>(page, id, delta, keyboard, face);
   if (edit_->run(command) && id.starts_with('#'))
     annotation_move_reselect_ = AnnotationMoveReselect{page, std::move(command)};
@@ -3520,6 +3672,162 @@ void MainWindow::on_annotation_resize_requested(int page, const QString& id, onp
   // run 뒤에는 뷰 캐시 포인터(info)를 읽지 않는다 (리뷰 I2)
   if (edit_->run(command) && annot_id.starts_with('#'))
     freetext_reselect_ = ReplyReselect{page, [command] { return command->annotation_id(); }};
+}
+
+// ---------------------------------------------------------------- 선·화살표 (#391)
+
+QString MainWindow::line_block_text(const std::string& block) const {
+  if (block == "signed") return tr("Lines cannot be added to a signed document");
+  if (block == "unwritable")
+    return tr("Lines cannot be saved because the document structure cannot be rewritten");
+  return QString();
+}
+
+void MainWindow::explain_line_block() {
+  const std::string block =
+      session_.has_document() ? session_.handle().info().reply_block : std::string();
+  const QString reason = line_block_text(block);
+  show_transient(reason.isEmpty() ? tr("Lines cannot be changed in this document right now")
+                                  : reason);
+}
+
+void MainWindow::on_line_requested(int page, onpdf::Point from, onpdf::Point to, bool arrow) {
+  if (!line_allowed_) return;
+  if (std::hypot(to.x - from.x, to.y - from.y) < 4.0) return;
+  if (!warn_signature_once()) return;
+  engine::AnnotationSpec spec;
+  spec.kind = engine::AnnotationKind::kLine;
+  spec.line_points = {from, to};
+  engine::LineStyle style;
+  if (arrow) style.end = arrow_end_;
+  if (line_dashed_) {
+    const double w = std::max(shape_border_width_, 1.0);
+    style.dash = {3.0 * w, 3.0 * w};
+  }
+  spec.line_style = style;
+  spec.border_width = shape_border_width_;
+  spec.color = annotation_color_;
+  spec.color.a = shape_alpha_;
+  spec.flags = engine::kAnnotFlagPrint;
+  spec.author = annotation_author();
+  edit_->run(std::make_shared<edit::AddAnnotationsCommand>(
+      std::vector<std::pair<int, engine::AnnotationSpec>>{{page, std::move(spec)}}));
+}
+
+void MainWindow::on_line_endpoints_requested(int page, const QString& id,
+                                             const std::vector<onpdf::Point>& points) {
+  if (!line_allowed_ || points.size() < 2) return;
+  const std::string annot_id = id.toStdString();
+  const engine::AnnotationInfo* info = annotation_info(page, annot_id);
+  if (info == nullptr || !info->line || info->line->has_leader) return;
+  if (!warn_signature_once()) return;
+  engine::LineUpdate update;
+  update.points = points;
+  auto command = std::make_shared<edit::SetLineCommand>(page, annot_id, std::move(update));
+  if (edit_->run(command) && annot_id.starts_with('#'))
+    line_reselect_ = ReplyReselect{page, [command] { return command->annotation_id(); }};
+}
+
+bool MainWindow::set_selected_line_style(const std::function<void(engine::LineState&)>& change,
+                                         const QString& message) {
+  const auto selected = view_->selected_annotation();
+  if (!selected || !selected->line) return false;
+  if (!line_allowed_ || !warn_signature_once()) return true;  // 선은 맞지만 지금은 못 한다
+  if (selected->line->has_leader) {
+    show_transient(tr("Lines with a leader or caption cannot be changed here"));
+    return true;
+  }
+  engine::LineState before;
+  before.info = *selected->line;
+  before.color = selected->has_color ? selected->color : engine::Color{0, 0, 0, 255};
+  before.color.a = static_cast<std::uint8_t>(std::clamp(selected->opacity, 0.0f, 1.0f) * 255.0f +
+                                             0.5f);
+  before.border_width = selected->has_border ? selected->border_width : 1.0;
+  engine::LineState after = before;
+  change(after);
+  engine::LineUpdate update;
+  if (static_cast<const engine::LineStyle&>(after.info) !=
+      static_cast<const engine::LineStyle&>(before.info))
+    update.style = static_cast<const engine::LineStyle&>(after.info);
+  if (after.color != before.color) update.color = after.color;
+  if (std::abs(after.border_width - before.border_width) > 1e-6)
+    update.border_width = after.border_width;
+  if (!update.style && !update.color && !update.border_width) return true;  // 같은 값
+  auto command = std::make_shared<edit::SetLineCommand>(view_->selected_annotation_page(),
+                                                        selected->id, std::move(update));
+  if (edit_->run(command)) {
+    if (selected->id.starts_with('#'))
+      line_reselect_ = ReplyReselect{view_->selected_annotation_page(),
+                                     [command] { return command->annotation_id(); }};
+    show_transient(message);
+  }
+  return true;
+}
+
+void MainWindow::set_line_ending(bool start, engine::LineEnding ending) {
+  if (set_selected_line_style(
+          [start, ending](engine::LineState& s) {
+            if (start)
+              s.info.start = ending;
+            else
+              s.info.end = ending;
+          },
+          tr("Changed the line ending")))
+    return;
+  // 다른 주석에는 끝 모양이 없다. 기본값은 끝만, "없음" 은 화살표 도구의 기본값이 될 수 없다
+  // (설정 edit/arrow_end 가 None 을 OpenArrow 로 읽어 다음 실행에 되돌아간다)
+  if (view_->selected_annotation() || start || ending == engine::LineEnding::kNone) {
+    sync_line_menus();
+    return;
+  }
+  arrow_end_ = ending;  // 새 화살표의 기본값
+  settings_->set_arrow_end(ending);
+  sync_line_menus();
+}
+
+void MainWindow::set_line_dashed(bool dashed) {
+  if (set_selected_line_style(
+          [dashed](engine::LineState& s) {
+            if (dashed) {
+              const double w = std::max(s.border_width, 1.0);
+              s.info.dash = {3.0 * w, 3.0 * w};
+            } else {
+              s.info.dash.clear();
+            }
+          },
+          dashed ? tr("Made the line dashed") : tr("Made the line solid")))
+    return;
+  if (view_->selected_annotation()) {
+    sync_line_menus();
+    return;
+  }
+  line_dashed_ = dashed;  // 새 선의 기본값
+  settings_->set_line_dashed(dashed);
+  sync_line_menus();
+}
+
+void MainWindow::sync_line_menus() {
+  if (line_end_actions_[0] == nullptr) return;
+  const auto selected = view_->selected_annotation();
+  const engine::LineInfo* line = selected && selected->line ? &*selected->line : nullptr;
+  const engine::LineEnding start = line ? line->start : engine::LineEnding::kNone;
+  const engine::LineEnding end = line ? line->end : arrow_end_;
+  const bool dashed = line ? !line->dash.empty() : line_dashed_;
+  const auto check = [](QAction* const* actions, engine::LineEnding value) {
+    // 목록에 없는 끝 모양(마름모·역화살표…)이면 아무것도 체크하지 않는다
+    bool any = false;
+    for (int i = 0; i < kLineEndingChoices; ++i) {
+      const auto data = static_cast<engine::LineEnding>(actions[i]->data().toInt());
+      const bool on = data == value;
+      actions[i]->setChecked(on);
+      any = any || on;
+    }
+    return any;
+  };
+  check(line_start_actions_, start);
+  check(line_end_actions_, end);
+  line_dash_actions_[0]->setChecked(!dashed);
+  line_dash_actions_[1]->setChecked(dashed);
 }
 
 void MainWindow::on_object_nudge_requested(int page, const std::vector<std::string>& ids,
@@ -4413,7 +4721,15 @@ bool MainWindow::delete_selected_annotation() {
 }
 
 bool MainWindow::delete_annotation(int page, const std::string& id) {
-  if (!annotation_edits_allowed_ || !warn_signature_once()) return false;
+  if (!annotation_edits_allowed_) return false;
+  // 선(#391)의 삭제 취소는 운반체 + 우리 AP 로 되살려 저장 재작성이 필요하다 — 막힌 문서(서명)면
+  // 지우지 않는다 (지웠다 되살린 채 저장하면 증분 저장이 거절된다)
+  if (const engine::AnnotationInfo* info = annotation_info(page, id);
+      info != nullptr && info->line && !line_allowed_) {
+    explain_line_block();
+    return false;
+  }
+  if (!warn_signature_once()) return false;
   auto command = std::make_shared<edit::RemoveAnnotationCommand>(page, id);
   if (!edit_->run(command)) return false;
   show_undo_notice(tr("Deleted the annotation"), command);
@@ -4441,6 +4757,10 @@ bool MainWindow::copy_annotation_style() {
 bool MainWindow::paste_annotation_style() {
   const auto selected = view_->selected_annotation();
   if (!selected || !copied_style_ || !paste_style_action_->isEnabled()) return false;
+  if (selected->line && !line_allowed_) {  // (#391) 선의 서식은 set_line → 저장 재작성
+    explain_line_block();
+    return false;
+  }
   if (!warn_signature_once()) return false;
   const CopiedStyle& style = *copied_style_;
   if (selected->kind == engine::AnnotationKind::kFreeText) {  // (#390) 글자색·불투명도·테두리
@@ -5305,6 +5625,16 @@ void MainWindow::populate_view_menu(QMenu* menu,
         if (!annotation || !annotation->editable) return false;
         sync_review_state_menu();
         shared = review_state_menu_->menuAction();
+        break;
+      case MenuItem::kLineEnding:  // (#391) 선에만
+        if (!annotation || !annotation->line) return false;
+        sync_line_menus();
+        shared = line_ending_menu_->menuAction();
+        break;
+      case MenuItem::kDash:
+        if (!annotation || !annotation->line) return false;
+        sync_line_menus();
+        shared = line_dash_menu_->menuAction();
         break;
       case MenuItem::kHighlight:
         shared = markup_selection_actions_[0];
@@ -7136,6 +7466,15 @@ void MainWindow::apply_settings() {
     if (style != freetext_style_) {
       freetext_style_ = style;
       properties_changed = true;
+    }
+  }
+  {  // 선·화살표 기본값 (#391)
+    const engine::LineEnding end = settings_->arrow_end();
+    const bool dashed = settings_->line_dashed();
+    if (end != arrow_end_ || dashed != line_dashed_) {
+      arrow_end_ = end;
+      line_dashed_ = dashed;
+      sync_line_menus();
     }
   }
   if (properties_changed) {

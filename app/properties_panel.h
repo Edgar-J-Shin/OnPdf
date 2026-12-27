@@ -163,6 +163,7 @@ class PropertiesPanel : public QWidget {
   QLabel* modified_ = nullptr;
   QLabel* contents_ = nullptr;
   QLabel* freetext_style_ = nullptr;  // 텍스트 상자 (#390): 크기·테두리·채움·불투명도
+  QLabel* line_style_ = nullptr;      // 선 (#391): 굵기·시작 → 끝 모양·실선/점선
   QFormLayout* annotation_form_ = nullptr;
   QComboBox* review_state_ = nullptr;  // (#389)
   QLabel* replies_ = nullptr;

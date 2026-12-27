@@ -18,6 +18,7 @@ add_library(onpdf_edit STATIC
   src/sfnt_name.cpp
   src/form_appearance.cpp
   src/freetext_appearance.cpp
+  src/line_appearance.cpp
   src/text_layout.cpp
   src/add_text_command.cpp
   src/text_box_commands.cpp

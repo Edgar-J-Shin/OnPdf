@@ -105,7 +105,8 @@ bool same_outline(const view::Outline& a, const view::Outline& b) {
 Result<int> verify_saved(const PdfiumDocument& source, const std::filesystem::path& saved,
                          bool incremental, std::string_view password,
                          std::optional<std::chrono::milliseconds> untouched_budget,
-                         const std::optional<std::vector<ReplyLink>>& reply_plan) {
+                         const std::optional<std::vector<ReplyLink>>& reply_plan,
+                         const std::optional<std::vector<LinePlanEntry>>& line_plan) {
   auto reopened = PdfiumDocument::open(saved, password);
   if (!reopened)
     return std::unexpected(verify_error("cannot reopen saved file: " + reopened.error().message));
@@ -204,8 +205,8 @@ Result<int> verify_saved(const PdfiumDocument& source, const std::filesystem::pa
     if (!expected || !actual) return std::unexpected(verify_error("cannot read the outline"));
     if (!same_outline(*expected, *actual)) return std::unexpected(verify_error("outline differs"));
   }
-  // 텍스트 상자(#390): 우리가 AP 를 쓴 상자는 저장본에도 같은 NM 으로 있고 AP 가 남아 있어야 한다
-  // (PDFium 이 FreeText AP 를 다시 만들면 한글이 비므로 빠지면 안 된다)
+  // 우리가 AP 를 쓴 주석(텍스트 상자 #390·선 #391)은 저장본에도 같은 NM 으로 있고 AP 가 남아 있어야
+  // 한다 (PDFium 이 FreeText AP 를 다시 만들면 한글이 비고, AP 없는 /Line 은 아무도 안 그린다)
   for (int i = 0; i < count; ++i) {
     if (!source.page_touched(i)) continue;
     auto before = source.annotations(i);
@@ -213,18 +214,52 @@ Result<int> verify_saved(const PdfiumDocument& source, const std::filesystem::pa
     if (!before || !after) return std::unexpected(verify_error("cannot read annotations"));
     std::set<std::string> expected;
     for (const AnnotationInfo& a : *before)
-      if (a.kind == AnnotationKind::kFreeText && a.has_appearance &&
-          a.id.starts_with("onpdf-")) {
+      if (is_custom_appearance_kind(a.kind) && a.has_appearance && a.id.starts_with("onpdf-"))
         expected.insert(a.id);
-      }
     if (expected.empty()) continue;
     std::set<std::string> found;
     for (const AnnotationInfo& a : *after)
-      if (a.kind == AnnotationKind::kFreeText && a.has_appearance) found.insert(a.id);
+      if (is_custom_appearance_kind(a.kind) && a.has_appearance) found.insert(a.id);
     for (const std::string& id : expected) {
       if (!found.contains(id))
-        return std::unexpected(verify_error("text box appearance lost on page " +
-                                            std::to_string(i + 1)));
+        return std::unexpected(
+            verify_error("custom appearance lost on page " + std::to_string(i + 1)));
+    }
+  }
+  // 선(#391): 다시 연 문서에는 표가 없으므로 /Subtype·/L·/LE 만으로 같은 선이어야 한다
+  if (line_plan) {
+    std::map<int, std::vector<AnnotationInfo>> lists;
+    for (const LinePlanEntry& entry : *line_plan) {
+      auto it = lists.find(entry.page);
+      if (it == lists.end()) {
+        auto list = reopened->annotations(entry.page);
+        if (!list) return std::unexpected(verify_error("cannot read line annotations"));
+        it = lists.emplace(entry.page, std::move(*list)).first;
+      }
+      const auto found = std::find_if(it->second.begin(), it->second.end(),
+                                      [&](const AnnotationInfo& a) { return a.id == entry.nm; });
+      const auto lost = [&] {
+        return std::unexpected(
+            verify_error("line annotation lost on page " + std::to_string(entry.page + 1)));
+      };
+      if (found == it->second.end() || !found->line || !found->has_appearance) return lost();
+      if (found->kind != (entry.polyline ? AnnotationKind::kPolyLine : AnnotationKind::kLine))
+        return lost();
+      if (found->line->points.size() * 2 != entry.points.size()) return lost();
+      if (line_ending_name(found->line->start) != entry.le_start ||
+          line_ending_name(found->line->end) != entry.le_end) {
+        return lost();
+      }
+      // 계획의 점은 사용자 좌표 — 다시 연 문서의 변환(resolve_location)으로 쪽 포인트로 바꿔 비교한다
+      for (std::size_t k = 0; k < found->line->points.size(); ++k) {
+        auto pt = reopened->resolve_location(
+            entry.page, Point{entry.points[2 * k], entry.points[2 * k + 1]});
+        if (!pt) return lost();
+        if (std::abs(pt->x - found->line->points[k].x) > 0.02 ||
+            std::abs(pt->y - found->line->points[k].y) > 0.02) {
+          return lost();
+        }
+      }
     }
   }
   // 답글 연결(#389): 다시 연 문서에는 연결표가 없으므로 /IRT 만으로 부모를 찾아야 한다
@@ -445,6 +480,11 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
   const std::optional<std::vector<ReplyLink>> reply_plan = doc.reply_plan();
   if (options.incremental && reply_plan)
     return make_error(ErrorCode::kUnsupported, "reply edits require a full save");
+  // (#391) 선의 /Subtype /Line·/L·/LE 도 재작성으로만 — 운반체(/Square)가 그대로 저장되면 다른
+  // 뷰어가 사각형으로 그린다. 계획을 만들면서 사라진 선은 표에서 정리된다
+  const std::optional<std::vector<LinePlanEntry>> line_plan = doc.line_plan();
+  if (options.incremental && line_plan)
+    return make_error(ErrorCode::kUnsupported, "line annotations require a full save");
   SafeWriteHooks hooks;
   bool fonts_cleaned = false;
   bool security_changed = false;
@@ -452,6 +492,7 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
   int form_appearances = 0;
   bool outline_written = false;
   bool replies_written = false;
+  bool lines_written = false;
   int pages_verified = 0;
   hooks.write = [&](const std::vector<std::filesystem::path>& temps) -> Result<void> {
     const std::filesystem::path& temp = temps.front();
@@ -478,10 +519,13 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
     rewrite_options.security = options.security;                       // (#181)
     if (!options.incremental) rewrite_options.outline = outline_plan;  // (#256)
     if (!options.incremental) rewrite_options.replies = reply_plan;    // (#389)
+    if (!options.incremental) rewrite_options.lines = line_plan;       // (#391)
     const bool outline = rewrite_options.outline.has_value();
     const bool replies = rewrite_options.replies.has_value();
+    const bool lines = rewrite_options.lines.has_value();
     if (clean || !rewrite_options.convert_cff_keys.empty() ||
-        rewrite_options.form_builder != nullptr || options.security || outline || replies) {
+        rewrite_options.form_builder != nullptr || options.security || outline || replies ||
+        lines) {
       TempFile rewritten(temp_path_in(temp.parent_path().empty() ? std::filesystem::path(".")
                                                                  : temp.parent_path()));
       int converted = 0;
@@ -489,6 +533,7 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
       bool secured = false;
       int outline_items = -1;
       int reply_links = -1;
+      int line_annots = -1;
       Result<void> ok =
           options.rewrite_for_testing
               ? options.rewrite_for_testing(temp, rewritten.path(), doc.password(), rewrite_options)
@@ -499,6 +544,7 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
                       secured = r.security_applied;
                       outline_items = r.outline_items;
                       reply_links = r.reply_links;
+                      line_annots = r.line_annots;
                     });
       // 보안은 최선 노력이 아니다: 재작성이 실패하면 원래 암호화 그대로 저장하지 않고 실패한다
       if (options.security && !ok) return ok;
@@ -514,11 +560,16 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
       if (replies && !options.rewrite_for_testing &&
           reply_links != static_cast<int>(rewrite_options.replies->size()))
         return make_error(ErrorCode::kJobFailed, "replies were not linked");
+      // 선도 최선 노력이 아니다 (#391): 운반체(/Square)가 그대로 저장되면 다른 뷰어가 사각형을 그린다
+      if (lines && !ok) return ok;
+      if (lines && !options.rewrite_for_testing &&
+          line_annots != static_cast<int>(rewrite_options.lines->size()))
+        return make_error(ErrorCode::kJobFailed, "line annotations were not rewritten");
       std::error_code ec;
       // 한 일이 없으면(취소로 사라진 CFF 키만 있을 때) PDFium 산출물을 둔다 — 불필요한 구조 변경
       // 회피 (리뷰 W3). 테스트 훅은 변환 수를 모르므로 한 것으로 본다
       const bool useful = clean || converted > 0 || appearances > 0 || secured || outline ||
-                          replies || static_cast<bool>(options.rewrite_for_testing);
+                          replies || lines || static_cast<bool>(options.rewrite_for_testing);
       if (ok && useful && std::filesystem::is_regular_file(rewritten.path(), ec)) {
         std::filesystem::rename(rewritten.path(), temp,
                                 ec);  // 같은 폴더: 임시 파일을 재작성본으로 교체
@@ -530,7 +581,8 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
           security_changed = options.security.has_value();
           outline_written = outline;
           replies_written = replies;
-        } else if (options.security || outline || replies) {
+          lines_written = lines;
+        } else if (options.security || outline || replies || lines) {
           return make_error(ErrorCode::kIoError,
                             "cannot replace the temporary file: " + ec.message());
         }
@@ -546,7 +598,7 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
     const bool every_page = options.security.has_value() || doc.has_redactions();
     auto ok = verify_saved(doc, temp, options.incremental, password,
                            every_page ? std::nullopt : options.untouched_verify_budget,
-                           reply_plan);  // 증분이면 계획이 없다 (위에서 거절)
+                           reply_plan, line_plan);  // 증분이면 계획이 없다 (위에서 거절)
     if (!ok) return std::unexpected(ok.error());
     pages_verified = *ok;
     if (options.security) return verify_security(temp, *options.security);
@@ -562,6 +614,7 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
   result.security_changed = security_changed;
   result.outline_written = outline_written;
   result.replies_written = replies_written;
+  result.lines_written = lines_written;
   result.pages_verified = pages_verified;
   return result;
 }
