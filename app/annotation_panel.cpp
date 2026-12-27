@@ -63,6 +63,9 @@ QString kind_text(engine::AnnotationKind kind) {
     case engine::AnnotationKind::kPolyLine:
       source = "Polyline";
       break;
+    case engine::AnnotationKind::kStamp:  // (#392)
+      source = "Stamp";
+      break;
     case engine::AnnotationKind::kLink:
     case engine::AnnotationKind::kOther:
       break;

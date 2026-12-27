@@ -240,6 +240,10 @@ void paint_glyph(QPainter& painter, const QRectF& rect, Glyph glyph, const QColo
       painter.drawLine(QPointF(4.5, 19.5), QPointF(19.5, 4.5));
       painter.drawPath(polygon_path({{11.5, 4.5}, {19.5, 4.5}, {19.5, 12.5}}, false));
       break;
+    case Glyph::kStamp:  // 둥근 사각 테두리 + 가운데 라벨 띠 (#392)
+      painter.drawRoundedRect(QRectF(3.5, 6.5, 17, 11), 3, 3);
+      painter.drawLine(QPointF(8, 12), QPointF(16, 12));
+      break;
     case Glyph::kZoomOut:  // 돋보기 + 빼기
     case Glyph::kZoomIn:   // 돋보기 + 더하기
       painter.drawEllipse(QRectF(4, 4, 12, 12));

@@ -130,6 +130,17 @@ class PdfiumDocument final : public EditableDocument {
   // 저장 재작성 계획 (#391, reply_plan 과 같은 규칙): 이번 세션에 우리 AP 를 쓴 선 가운데 지금 문서의
   // 건드린 쪽에 있는 것만. 없으면 nullopt. 쪽 삭제·상태 토큰 복원으로 사라진 항목은 표에서 지운다
   [[nodiscard]] std::optional<std::vector<LinePlanEntry>> line_plan() const;
+  // ---- 도장 (Stamp, #392) ----
+  // /Subtype /Stamp + 우리 AP(운반체 없음). stamp_table_ 이 각도·회전 전 크기·불투명도·소스의 진실이고
+  // 표에 없는 도장(다시 연 문서)은 AP 의 "/OnPdf" 마크를 PDFium 마크 API 로 되읽어 표에 넣는다
+  [[nodiscard]] Result<StampState> stamp_info(int page_index, std::string_view id) const override;
+  [[nodiscard]] Result<std::string> set_stamp(int page_index, std::string_view id,
+                                              const StampUpdate& update) override;
+  [[nodiscard]] Result<DocumentStateId> remove_annotation_keeping_state(
+      int page_index, std::string_view id) override;
+  // 저장 재작성 계획 (#392, 최선 노력): 건드린 쪽에 있는 우리 도장 가운데 /Name 이 있는 것. 없으면
+  // nullopt. 지금 문서에 없는 우리 항목은 표에서 지운다(line_plan 과 같다)
+  [[nodiscard]] std::optional<std::vector<StampPlanEntry>> stamp_plan() const;
   // 저장 뒤 비증분 정리 재작성이 필요한가 (#61·#390): 미참조 서브셋 글꼴, 또는 FPDFAnnot_SetAP 가
   // 남긴 고아 AP 스트림(부를 때마다 새 스트림 객체를 만들고 옛 것은 그대로 써진다)
   [[nodiscard]] bool needs_cleanup_rewrite() const {
@@ -443,6 +454,23 @@ class PdfiumDocument final : public EditableDocument {
                                         std::string_view body);
   // 선 만들기 (add_annotation 의 kLine·kPolyLine 경로): /Square 운반체 + 우리 AP. 실패하면 지운다
   [[nodiscard]] Result<std::string> add_line(FPDF_PAGE page, const AnnotationSpec& spec);
+  // ---- 도장 (#392) ----
+  // 도장의 현재 값: 표(NM) → AP 첫 객체의 "/OnPdf" 마크(우리 도장 — 다시 연 문서) → /Name·AP 유무만
+  // (다른 프로그램 도장, ours=false). 도장이 아니면 nullopt. NM 이 있으면 표에 캐시한다
+  [[nodiscard]] std::optional<StampState> stamp_annot_info_of(FPDF_ANNOTATION annot,
+                                                              const detail::PageSpace& space) const;
+  // 텍스트 도장 AP: begin_custom_appearance(rect, 0, color(a = 불투명도)) → finish_custom_appearance
+  [[nodiscard]] Result<void> write_text_stamp(FPDF_PAGE page, FPDF_ANNOTATION annot,
+                                              const Rect& rect_pt, Color color,
+                                              std::string_view body);
+  // 이미지 도장 AP: /Annots 의 index 번째 주석에 SetAP(nullptr) → SetRect → 핸들을 닫고 다시 열어
+  // (스파이크 S10 — 옛 핸들의 CPDF_Form 에 붙이면 안 된다) 새 이미지 객체(마크 + 행렬 + 채움 알파)를
+  // FPDFAnnot_AppendObject. base_w·base_h 는 회전 전 크기(쪽 포인트), rect_pt 는 회전 경계
+  [[nodiscard]] Result<void> write_image_stamp(FPDF_PAGE page, int index, const Rect& rect_pt,
+                                               const StampInfo& info,
+                                               std::shared_ptr<const ImageSource> source);
+  // 도장 만들기 (add_annotation 의 kStamp 경로). 실패하면 만든 주석을 지운다
+  [[nodiscard]] Result<std::string> add_stamp(FPDF_PAGE page, const AnnotationSpec& spec);
   // 줄 삭제·교체 공용 (replacement == nullptr 이면 삭제)
   [[nodiscard]] Result<LineEditResult> edit_line(int page_index, std::string_view line_id,
                                                  const LineReplacement* replacement,
@@ -546,6 +574,14 @@ class PdfiumDocument final : public EditableDocument {
   // 열 때 qpdf 가 읽은 Line·PolyLine 사전 값 (#391). NM 없는 외부 선은 (쪽, index) 로 찾는다 —
   // scanned_freetexts_ 와 같은 수명
   mutable std::optional<std::vector<LineScan>> scanned_lines_;
+  // 도장 표 (#392): NM → 각도·회전 전 크기·불투명도·텍스트 스타일·이미지 소스. 다시 연 문서의 우리
+  // 도장은 AP 마크에서 되읽어 채우고(소스 없음 — JPEG 은 되읽기 가능), 다른 프로그램 도장은
+  // ours=false 로 캐시한다. 바이트 교체·상태 토큰과 무관 — 사라진 우리 항목은 stamp_plan 이 정리한다
+  struct StampEntry {
+    StampInfo info;
+    std::shared_ptr<const ImageSource> source;  // 이번 세션에 넣은 이미지 (재생성용)
+  };
+  mutable std::map<std::string, StampEntry> stamp_table_;
   // FPDFAnnot_SetAP 로 AP 를 쓴 횟수 (#390). > 0 이면 저장 뒤 고아 스트림 정리 재작성(#61)
   int appearance_rewrites_ = 0;
   mutable std::vector<std::uint64_t> page_ids_;  // 쪽 순서대로 (비면 처음 쓸 때 1..N)

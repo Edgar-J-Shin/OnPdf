@@ -371,7 +371,9 @@ TEST(Annotations, BorderWidthSetterClearsApAndRejectsBs) {
   RenderOptions options;
   options.scale = 0.5f;
   ASSERT_TRUE(doc->render_page(0, options));  // AP 생성
-  EXPECT_FALSE(find_id(*doc->annotations(0), *id)->has_color) << "AP 가 있으면 색을 못 읽는다";
+  const auto with_ap = doc->annotations(0);
+  ASSERT_TRUE(with_ap);
+  EXPECT_FALSE(find_id(*with_ap, *id)->has_color) << "AP 가 있으면 색을 못 읽는다";
   ASSERT_TRUE(doc->set_annotation_border_width(0, *id, 6.0));
   auto snap = doc->snapshot_annotation(0, *id);
   ASSERT_TRUE(snap);
@@ -452,7 +454,9 @@ TEST(Annotations, MoveInkRedrawsAtNewPlace) {
   opt.scale = 1.0f;
   auto before = doc->render_page(0, opt);  // AP 생성
   ASSERT_TRUE(before);
-  const Rect old_rect = find_id(*doc->annotations(0), *id)->rect;
+  const auto listed = doc->annotations(0);
+  ASSERT_TRUE(listed);
+  const Rect old_rect = find_id(*listed, *id)->rect;
   EXPECT_GT(fraction_in(*before, old_rect, 1.0, reddish), 0.02);
   auto moved = doc->move_annotation(0, *id, {30, 200});
   ASSERT_TRUE(moved) << moved.error().message;

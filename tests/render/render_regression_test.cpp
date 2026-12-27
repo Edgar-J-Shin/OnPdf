@@ -82,6 +82,7 @@ constexpr RenderCase kReferenceCases[] = {
      "annotation-reply-icons-p0.png"},  // 기본은 그린다 (#417)
     {"annotation-freetext.pdf", 0, 1.0f, "annotation-freetext-p0.png"},  // 외부 상자 4종 (#390)
     {"annotation-lines.pdf", 0, 1.0f, "annotation-lines-p0.png"},  // 외부 선 5종 (#391)
+    {"annotation-stamps.pdf", 0, 1.0f, "annotation-stamps-p0.png"},  // 외부 도장 3종 (#392)
     {"mixed-sizes.pdf", 5, 0.5f, "mixed-sizes-p5.png"},
     {"print-flags.pdf", 0, 0.5f, "print-flags-p0-screen.png"},
     {"print-flags.pdf", 0, 0.5f, "print-flags-p0-print.png", true},
@@ -158,6 +159,12 @@ TEST(RenderRegression, FreeTextBoxes) {
 // 그리지 않는다 — 기준 이미지에 없는 것이 기대값(엔진이 만든 선은 우리 AP 라 늘 그려진다)
 TEST(RenderRegression, LineAnnotations) {
   expect_matches_reference({"annotation-lines.pdf", 0, 1.0f, "annotation-lines-p0.png"});
+}
+
+// 다른 프로그램의 도장 3종(#392): 이미지 AP·벡터 AP 는 그 AP 그대로(/CA 0.6 은 반투명), AP 없는
+// 이름만 도장(st-name-only)은 PDFium 이 그리지 않는다 — 기준 이미지에 없는 것이 기대값
+TEST(RenderRegression, StampAnnotations) {
+  expect_matches_reference({"annotation-stamps.pdf", 0, 1.0f, "annotation-stamps-p0.png"});
 }
 
 // Reader 가 붙인 답글 아이콘 AP(#417): hide_replies 를 끈 기본 렌더(CLI·기준 이미지)는 PDFium

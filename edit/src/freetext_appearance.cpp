@@ -1,5 +1,6 @@
 #include "onpdf/edit/freetext_appearance.h"
 
+#include "onpdf/edit/appearance_ops.h"
 #include "onpdf/edit/form_appearance.h"  // detail::pdf_number
 #include "onpdf/edit/text_layout.h"
 
@@ -7,44 +8,10 @@
 #include <string>
 
 namespace onpdf::edit {
-namespace {
 
+using detail::append_glyph_path;
 using detail::pdf_number;
-
-// 0~255 → 0~1 (PDF 색 피연산자)
-std::string unit_color(std::uint8_t v) { return pdf_number(static_cast<double>(v) / 255.0); }
-
-std::string rgb_operands(const engine::Color& c) {
-  return unit_color(c.r) + " " + unit_color(c.g) + " " + unit_color(c.b);
-}
-
-// 글리프 외곽선을 (x, y) 에 scale 배로 놓은 경로 연산자. 비어 있으면 빈 문자열
-void append_glyph_path(std::string& out, const std::vector<OutlineOp>& ops, double x, double y,
-                       double scale) {
-  if (ops.empty()) return;
-  const auto px = [&](double v) { return pdf_number(x + v * scale); };
-  const auto py = [&](double v) { return pdf_number(y + v * scale); };
-  for (const OutlineOp& op : ops) {
-    switch (op.kind) {
-      case OutlineOp::Kind::kMove:
-        out += px(op.x[0]) + " " + py(op.y[0]) + " m\n";
-        break;
-      case OutlineOp::Kind::kLine:
-        out += px(op.x[0]) + " " + py(op.y[0]) + " l\n";
-        break;
-      case OutlineOp::Kind::kCubic:
-        out += px(op.x[0]) + " " + py(op.y[0]) + " " + px(op.x[1]) + " " + py(op.y[1]) + " " +
-               px(op.x[2]) + " " + py(op.y[2]) + " c\n";
-        break;
-      case OutlineOp::Kind::kClose:
-        out += "h\n";
-        break;
-    }
-  }
-  out += "f\n";
-}
-
-}  // namespace
+using detail::rgb_operands;
 
 engine::ParagraphAlign to_paragraph_align(engine::TextAlign align) noexcept {
   switch (align) {

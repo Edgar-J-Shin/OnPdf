@@ -242,6 +242,17 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] bool line_dashed() const noexcept { return line_dashed_; }
   [[nodiscard]] QMenu* line_ending_menu() const noexcept { return line_ending_menu_; }
   [[nodiscard]] QMenu* line_dash_menu() const noexcept { return line_dash_menu_; }
+  // 도장 (#392): 주석 권한 ∧ idle (텍스트 프리셋은 번들 글꼴도). 도장 ▾ 메뉴(프리셋·이미지·최근·
+  // 작성자 표시)와 회전 ▸ 메뉴, 새 도장의 불투명도 기본값. add_stamp_image_file 은 테스트·드롭
+  // 진입점 — 파일 대화상자 없이 그 이미지를 도장으로 찍는다 (rect.w·h 0 이면 기본 크기)
+  [[nodiscard]] bool stamp_allowed() const noexcept { return stamp_allowed_; }
+  [[nodiscard]] QMenu* stamp_menu() const noexcept { return stamp_menu_; }
+  [[nodiscard]] QMenu* stamp_rotate_menu() const noexcept { return stamp_rotate_menu_; }
+  [[nodiscard]] std::uint8_t stamp_alpha() const noexcept { return stamp_alpha_; }
+  [[nodiscard]] const std::string& stamp_preset_key() const noexcept {
+    return pending_stamp_.preset_key;
+  }
+  bool add_stamp_image_file(const QString& path, int page, onpdf::Rect rect);
   [[nodiscard]] ToolStrip* tool_strip() const noexcept { return tool_strip_; }
   [[nodiscard]] engine::Color annotation_color() const noexcept { return annotation_color_; }
   [[nodiscard]] double shape_border_width() const noexcept {
@@ -580,6 +591,22 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] bool line_tool_active() const noexcept;
   [[nodiscard]] QString line_block_text(const std::string& block) const;
   void explain_line_block();  // 선을 바꿀 수 없는 이유를 상태 표시줄에
+  // 도장 (#392, app/main_window_stamps.cpp)
+  void build_stamp_menus(QMenu* annotate_menu);  // 도장 ▾ 와 회전 ▸
+  void refresh_stamp_menu();                     // 최근 이미지 항목을 설정에서 다시 채운다
+  void choose_stamp_preset(const std::string& key);  // 프리셋을 고르고 도장 도구로
+  void choose_stamp_image(const QString& path);      // 이미지를 고르고 도장 도구로 (빈 = 대화상자)
+  void on_stamp_requested(int page, onpdf::Rect rect);
+  bool place_stamp(int page, onpdf::Rect rect);  // 지금 고른 프리셋·이미지를 찍는다 (성공이면 true)
+  // 선택한 도장을 한 번 바꾼다 (SetStampCommand). 선택이 도장이 아니면 false, 도장이지만 지금은
+  // 못 하면 안내 뒤 true
+  bool set_selected_stamp(engine::StampUpdate update, const QString& message);
+  void rotate_selected_stamp(double delta_deg, bool reset);
+  [[nodiscard]] bool stamp_tool_active() const noexcept;
+  [[nodiscard]] QString stamp_subtitle() const;  // "<작성자> · <날짜>" (설정에 따라)
+  // 선택한 도장을 바꿀 수 없는 이유 (다른 프로그램 도장·소스 없는 이미지·서명 문서). 없으면 빈 글
+  [[nodiscard]] QString stamp_change_block(const engine::AnnotationInfo& info) const;
+  [[nodiscard]] bool stamp_delete_blocked(const engine::AnnotationInfo& info) const;
   [[nodiscard]] const engine::AnnotationInfo* annotation_info(int page, const std::string& id) const;
   void explain_locked_object();  // 기존 이미지 편집을 막은 이유 (#57)
   void on_form_field_clicked(int page, const onpdf::engine::FormWidgetInfo& widget);
@@ -927,6 +954,24 @@ class MainWindow : public QMainWindow {
   QAction* line_end_actions_[kLineEndingChoices] = {};
   QMenu* line_dash_menu_ = nullptr;  // 선 모양 ▸ (실선·점선)
   QAction* line_dash_actions_[2] = {};
+  // 도장 (#392)
+  struct PendingStamp {  // 도장 도구가 다음 끌기에 찍을 것: 프리셋(key) 또는 이미지 파일
+    std::string preset_key = "approved";
+    QString image_path;  // 비어 있지 않으면 이미지 도장
+  };
+  PendingStamp pending_stamp_;
+  std::optional<ReplyReselect> stamp_reselect_;  // 새 도장·NM 을 받은 "#index" 도장을 고른다
+  bool stamp_allowed_ = false;                   // annotation_edits_allowed_
+  std::uint8_t stamp_alpha_ = 255;               // 새 도장의 불투명도 (설정 edit/stamp_opacity)
+  bool stamp_with_author_ = true;                // 텍스트 도장 부제에 작성자·날짜 (설정)
+  QMenu* stamp_menu_ = nullptr;                  // 도장 ▾: 프리셋 5 · 이미지… · 최근 · 작성자 표시
+  QAction* stamp_preset_actions_[5] = {};
+  QAction* stamp_image_pick_action_ = nullptr;
+  QAction* stamp_with_author_action_ = nullptr;
+  QAction* stamp_recent_separator_ = nullptr;
+  std::vector<QAction*> stamp_recent_actions_;  // stamp_recent_<n>, 설정의 최근 이미지
+  QMenu* stamp_rotate_menu_ = nullptr;          // 회전 ▸: ↺15° · ↻15° · ↺90° · ↻90° · 되돌리기
+  QAction* stamp_rotate_actions_[5] = {};
   UndoNotice* undo_notice_ = nullptr;  // 지운 뒤 5초 "실행 취소" 안내 (UX 5단계)
   std::weak_ptr<const edit::Command> undo_notice_command_;  // 안내가 되돌릴 Command
   SelectionToolbar* selection_toolbar_ = nullptr;           // 선택 옆 도구 막대 (UX 4단계)

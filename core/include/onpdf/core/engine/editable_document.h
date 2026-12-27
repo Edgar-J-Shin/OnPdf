@@ -177,6 +177,38 @@ class EditableDocument {
     return std::unexpected(Error{ErrorCode::kUnsupported, "set_line"});
   }
 
+  // ---- 도장 (Stamp, #392) ----
+  // /Subtype /Stamp + 우리 AP(운반체 없음). 엔진 표가 각도·회전 전 크기·불투명도·소스의 진실이고 다시
+  // 연 문서는 AP 의 "/OnPdf" 마크에서 되읽는다. 현재 값 (Command 가 이전 값으로 보관). kStamp 가
+  // 아니면 kInvalidArgument
+  [[nodiscard]] virtual Result<StampState> stamp_info(int page_index, std::string_view id) const {
+    (void)page_index;
+    (void)id;
+    return std::unexpected(Error{ErrorCode::kUnsupported, "stamp_info"});
+  }
+  // rect 만 있으면 /Rect 만 바꾼다(비율 고정 — 1% 넘게 어긋나면 kInvalidArgument "stamp-aspect").
+  // angle·opacity·color 가 있으면 AP 를 다시 쓴다: 텍스트 도장은 update.appearance(새 회전 경계
+  // 상자의 로컬 본문) 필수, 이미지 도장은 소스(표 또는 JPEG 되읽기)로 같은 NM·같은 자리에 다시
+  // 만든다(없으면 kUnsupported "stamp-source"). 다른 프로그램 도장(ours=false)의 angle·opacity·
+  // color 는 kUnsupported "foreign-stamp", AP 없는(이름만) 도장은 모두 kUnsupported. 돌려주는 값 =
+  // /NM ("#index" 였으면 여기서 붙는다)
+  [[nodiscard]] virtual Result<std::string> set_stamp(int page_index, std::string_view id,
+                                                      const StampUpdate& update) {
+    (void)page_index;
+    (void)id;
+    (void)update;
+    return std::unexpected(Error{ErrorCode::kUnsupported, "set_stamp"});
+  }
+  // 주석을 지우되 지우기 전 문서 상태를 토큰으로 남긴다 — 스냅샷으로 되살릴 수 없는 주석(다른
+  // 프로그램 도장: GetAP→SetAP 는 /Resources 를 잃는다, 소스 없는 이미지 도장) 의 삭제 취소용.
+  // 취소 = restore_document_state(token), 호출자가 drop. 서명 문서는 kUnsupported(상태 토큰 거절)
+  [[nodiscard]] virtual Result<DocumentStateId> remove_annotation_keeping_state(
+      int page_index, std::string_view id) {
+    (void)page_index;
+    (void)id;
+    return std::unexpected(Error{ErrorCode::kUnsupported, "remove_annotation_keeping_state"});
+  }
+
   // ---- 텍스트 객체 (쪽 콘텐츠, #45). 정체성은 마크 콘텐츠 "OnPdf" 의 id 파라미터 ----
   // 줄마다 텍스트 객체를 만들고 쪽 콘텐츠를 다시 생성한다. 폰트는 spec.font.key 로 문서가 캐시해
   // 재사용한다. 돌려주는 값 = 줄별 객체 id (spec.ids 가 있으면 그대로). 중간 실패 시 만든 객체를

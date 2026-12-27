@@ -205,13 +205,21 @@ Result<int> verify_saved(const PdfiumDocument& source, const std::filesystem::pa
     if (!expected || !actual) return std::unexpected(verify_error("cannot read the outline"));
     if (!same_outline(*expected, *actual)) return std::unexpected(verify_error("outline differs"));
   }
-  // 우리가 AP 를 쓴 주석(텍스트 상자 #390·선 #391)은 저장본에도 같은 NM 으로 있고 AP 가 남아 있어야
-  // 한다 (PDFium 이 FreeText AP 를 다시 만들면 한글이 비고, AP 없는 /Line 은 아무도 안 그린다)
+  // 우리가 AP 를 쓴 주석(텍스트 상자 #390·선 #391·도장 #392)은 저장본에도 같은 NM 으로 있고 AP 가
+  // 남아 있어야 한다 (PDFium 이 FreeText AP 를 다시 만들면 한글이 비고, AP 없는 /Line·/Stamp 는 아무도
+  // 안 그린다). 도장은 수도 같아야 한다(/Name 만 있는 다른 프로그램 도장도 포함)
   for (int i = 0; i < count; ++i) {
     if (!source.page_touched(i)) continue;
     auto before = source.annotations(i);
     auto after = reopened->annotations(i);
     if (!before || !after) return std::unexpected(verify_error("cannot read annotations"));
+    const auto stamps = [](const std::vector<AnnotationInfo>& list) {
+      return std::count_if(list.begin(), list.end(), [](const AnnotationInfo& a) {
+        return a.kind == AnnotationKind::kStamp;
+      });
+    };
+    if (stamps(*before) != stamps(*after))
+      return std::unexpected(verify_error("stamp count changed on page " + std::to_string(i + 1)));
     std::set<std::string> expected;
     for (const AnnotationInfo& a : *before)
       if (is_custom_appearance_kind(a.kind) && a.has_appearance && a.id.starts_with("onpdf-"))
@@ -485,6 +493,9 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
   const std::optional<std::vector<LinePlanEntry>> line_plan = doc.line_plan();
   if (options.incremental && line_plan)
     return make_error(ErrorCode::kUnsupported, "line annotations require a full save");
+  // (#392) 도장 /Name 은 최선 노력 — 증분 저장이면 쓰지 않고, 재작성이 실패해도 저장은 성공한다
+  const std::optional<std::vector<StampPlanEntry>> stamp_plan =
+      options.incremental ? std::nullopt : doc.stamp_plan();
   SafeWriteHooks hooks;
   bool fonts_cleaned = false;
   bool security_changed = false;
@@ -493,6 +504,7 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
   bool outline_written = false;
   bool replies_written = false;
   bool lines_written = false;
+  int stamps_named = 0;
   int pages_verified = 0;
   hooks.write = [&](const std::vector<std::filesystem::path>& temps) -> Result<void> {
     const std::filesystem::path& temp = temps.front();
@@ -520,12 +532,14 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
     if (!options.incremental) rewrite_options.outline = outline_plan;  // (#256)
     if (!options.incremental) rewrite_options.replies = reply_plan;    // (#389)
     if (!options.incremental) rewrite_options.lines = line_plan;       // (#391)
+    rewrite_options.stamps = stamp_plan;                               // (#392, 증분이면 없음)
     const bool outline = rewrite_options.outline.has_value();
     const bool replies = rewrite_options.replies.has_value();
     const bool lines = rewrite_options.lines.has_value();
+    const bool stamps = rewrite_options.stamps.has_value();
     if (clean || !rewrite_options.convert_cff_keys.empty() ||
         rewrite_options.form_builder != nullptr || options.security || outline || replies ||
-        lines) {
+        lines || stamps) {
       TempFile rewritten(temp_path_in(temp.parent_path().empty() ? std::filesystem::path(".")
                                                                  : temp.parent_path()));
       int converted = 0;
@@ -534,6 +548,7 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
       int outline_items = -1;
       int reply_links = -1;
       int line_annots = -1;
+      int stamp_names = -1;
       Result<void> ok =
           options.rewrite_for_testing
               ? options.rewrite_for_testing(temp, rewritten.path(), doc.password(), rewrite_options)
@@ -545,6 +560,7 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
                       outline_items = r.outline_items;
                       reply_links = r.reply_links;
                       line_annots = r.line_annots;
+                      stamp_names = r.stamp_names;
                     });
       // 보안은 최선 노력이 아니다: 재작성이 실패하면 원래 암호화 그대로 저장하지 않고 실패한다
       if (options.security && !ok) return ok;
@@ -568,8 +584,10 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
       std::error_code ec;
       // 한 일이 없으면(취소로 사라진 CFF 키만 있을 때) PDFium 산출물을 둔다 — 불필요한 구조 변경
       // 회피 (리뷰 W3). 테스트 훅은 변환 수를 모르므로 한 것으로 본다
+      // 도장 /Name(#392)은 최선 노력: 하나라도 썼을 때만 "한 일" 이고 실패·0개는 저장 실패가 아니다
       const bool useful = clean || converted > 0 || appearances > 0 || secured || outline ||
-                          replies || lines || static_cast<bool>(options.rewrite_for_testing);
+                          replies || lines || stamp_names > 0 ||
+                          static_cast<bool>(options.rewrite_for_testing);
       if (ok && useful && std::filesystem::is_regular_file(rewritten.path(), ec)) {
         std::filesystem::rename(rewritten.path(), temp,
                                 ec);  // 같은 폴더: 임시 파일을 재작성본으로 교체
@@ -582,6 +600,7 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
           outline_written = outline;
           replies_written = replies;
           lines_written = lines;
+          stamps_named = std::max(0, stamp_names);
         } else if (options.security || outline || replies || lines) {
           return make_error(ErrorCode::kIoError,
                             "cannot replace the temporary file: " + ec.message());
@@ -615,6 +634,7 @@ Result<SaveResult> save_document_safely(const PdfiumDocument& doc,
   result.outline_written = outline_written;
   result.replies_written = replies_written;
   result.lines_written = lines_written;
+  result.stamps_named = stamps_named;
   result.pages_verified = pages_verified;
   return result;
 }

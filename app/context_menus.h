@@ -37,6 +37,7 @@ enum class MenuItem {
   kWidth,
   kLineEnding,  // 선 끝 모양 ▸ (#391, 선만)
   kDash,        // 실선·점선 ▸ (#391, 선만)
+  kRotate,      // 도장 회전 ▸ (#392, 우리 도장만)
   kCopyStyle,
   kPasteStyle,
   kLockedNotice,

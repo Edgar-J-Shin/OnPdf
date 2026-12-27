@@ -26,6 +26,7 @@ struct ToolStripActions {
   QMenu* color = nullptr;    // 색 ▾ 목록
   QMenu* width = nullptr;    // 두께 ▾ 목록
   QMenu* opacity = nullptr;  // 투명도 ▾ 목록
+  QMenu* stamp = nullptr;    // 도장 ▾ 목록 (프리셋·이미지·최근, #392)
 };
 
 class ToolStrip : public FloatingBar {
@@ -64,11 +65,13 @@ class ToolStrip : public FloatingBar {
  private:
   void refresh_items();
   void refresh_colors();
+  [[nodiscard]] bool stamp_action_enabled() const;
 
   std::array<design::ShellButton*, kAnnotationToolCount> tool_buttons_{};  // 도형 둘은 같은 버튼
   design::ShellButton* shape_button_ = nullptr;
   design::ShellButton* freetext_button_ = nullptr;  // 텍스트 상자·타자기 ▾ (#390)
   design::ShellButton* line_button_ = nullptr;      // 선·화살표 ▾ (#391)
+  design::ShellButton* stamp_button_ = nullptr;     // 도장 ▾ (#392): 메뉴가 프리셋·이미지를 고른다
   design::ShellButton* apply_button_ = nullptr;
   std::array<design::ShellButton*, kSwatchCount> swatches_{};
   design::ShellButton* color_button_ = nullptr;

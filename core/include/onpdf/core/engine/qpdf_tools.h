@@ -75,6 +75,16 @@ struct JobReport {
   int outline_items = -1;             // rewrite 가 다시 쓴 목차 항목 수 (#256), -1 = 하지 않음
   int reply_links = -1;               // rewrite 가 /IRT 를 쓴 답글 수 (#389), -1 = 하지 않음
   int line_annots = -1;               // rewrite 가 /Line·/PolyLine 키를 쓴 주석 수 (#391), -1 = 하지 않음
+  int stamp_names = -1;               // rewrite 가 /Name 을 쓴 도장 수 (#392, 최선 노력), -1 = 하지 않음
+};
+
+// 도장 저장 계획 한 항목 (#392): 쪽 page 의 /NM nm 인 /Subtype /Stamp 주석에 /Name /<name> 을 쓴다.
+// PDFium 공개 API 로는 이름 값을 못 쓴다. 최선 노력 — 없는 NM 은 건너뛴다(저장 실패가 아니다)
+struct StampPlanEntry {
+  int page = 0;
+  std::string nm;
+  std::string name;  // "Approved"·"Draft"… (앞 '/' 없이)
+  friend bool operator==(const StampPlanEntry&, const StampPlanEntry&) = default;
 };
 
 // 선 주석 저장 계획 한 항목 (#391): 쪽 page 의 /NM nm 주석(메모리에서는 /Square 운반체)을
@@ -127,6 +137,9 @@ struct RewriteOptions {
   // 선 주석 (#391): 답글과 같은 규칙 — 쪽에서 /NM 으로 찾아(직접 사전은 간접화) 키를 쓴다. 없는 NM
   // 은 실패(안전 쪽). 빈 목록은 "쓸 것 없음"
   std::optional<std::vector<LinePlanEntry>> lines;
+  // 도장 /Name (#392): 쪽에서 /NM 으로 찾아 /Name 을 쓴다. 없는 NM·Stamp 아님은 건너뛴다(최선 노력).
+  // 빈 목록은 "쓸 것 없음"
+  std::optional<std::vector<StampPlanEntry>> stamps;
   // 복구 저장 (#281): 다른 옵션이 모두 비어도 객체 모델 경로로 간다 — 비ASCII 암호의 PDFDoc
   // 재시도(#264)와 경고 수집이 그 경로에만 있다. security 가 없으면 입력의 암호화를 유지한다
   bool repair = false;

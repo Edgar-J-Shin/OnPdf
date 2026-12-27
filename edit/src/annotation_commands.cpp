@@ -2,8 +2,10 @@
 
 #include "onpdf/edit/freetext_appearance.h"
 #include "onpdf/edit/line_appearance.h"
+#include "onpdf/edit/stamp_appearance.h"
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace onpdf::edit {
@@ -71,6 +73,39 @@ Result<std::string> freetext_body(const FontFace* face, const engine::FreeTextSt
   return build_freetext_appearance(style, rect_pt.w, rect_pt.h, text, *face);
 }
 
+// 도장 (#392): 회전 전 크기·각도로 경계 상자를 center 가운데에 놓는다
+Rect stamp_rect_around(Point center, double base_w, double base_h, double angle) {
+  const auto [w, h] = stamp_bounds(base_w, base_h, angle);
+  return Rect{center.x - w / 2.0, center.y - h / 2.0, w, h};
+}
+
+Point rect_center(const Rect& r) { return Point{r.x + r.w / 2.0, r.y + r.h / 2.0}; }
+
+// 텍스트 도장 AP 본문 — 엔진 set_stamp 와 같은 규칙으로 이전 상태에 변경을 입힌 뒤 만든다: rect 가
+// 오면 회전 전 크기를 비례해 바꾼다(엔진이 아는 base 와 어긋나지 않게 같은 식)
+Result<std::string> stamp_body(const FontFace* face, const engine::StampState& before,
+                               const engine::StampUpdate& update) {
+  if (before.info.kind != engine::StampKind::kText) return std::string{};  // 이미지는 엔진 소스로
+  if (face == nullptr) return make_error(ErrorCode::kInvalidArgument, "stamp needs a font face");
+  engine::StampTextStyle style = before.info.text.value_or(engine::StampTextStyle{});
+  if (update.color) {
+    style.color = *update.color;
+    style.color.a = 255;
+  }
+  const double angle = update.angle.value_or(before.info.angle);
+  const std::uint8_t opacity = update.opacity.value_or(before.info.opacity);
+  double bw = before.info.base_width, bh = before.info.base_height;
+  if (update.rect) {
+    const auto [ew, eh] = stamp_bounds(bw, bh, angle);
+    if (ew > 0.0) {
+      const double k = update.rect->w / ew;
+      bw *= k;
+      bh *= k;
+    }
+  }
+  return build_text_stamp_appearance(style, bw, bh, angle, opacity, *face);
+}
+
 }  // namespace
 
 std::string_view add_command_id(engine::AnnotationKind kind) noexcept {
@@ -97,6 +132,8 @@ std::string_view add_command_id(engine::AnnotationKind kind) noexcept {
       return "add_line";
     case engine::AnnotationKind::kPolyLine:
       return "add_polyline";
+    case engine::AnnotationKind::kStamp:
+      return "add_stamp";
     default:
       return "add_annotation";
   }
@@ -141,6 +178,34 @@ Result<engine::ChangeSet> AddAnnotationsCommand::execute(engine::EditableDocumen
       spec.rect = geometry.rect;
       spec.appearance = std::move(geometry.appearance);
     }
+    if (spec.kind == engine::AnnotationKind::kStamp && !spec.stamp_prepared) {
+      // 도장 (#392): 회전 전 크기(0 이면 rect 크기)·각도로 경계 상자를 rect 가운데에 다시 잡고, 텍스트
+      // 도장은 본문을 만든다. 다시 실행은 같은 rect·본문
+      const auto fail = [&](Error error) -> Result<engine::ChangeSet> {
+        for (std::size_t k = 0; k < i; ++k)
+          (void)doc.remove_annotation(items_[k].first, items_[k].second.id);
+        return std::unexpected(std::move(error));
+      };
+      if (spec.rect.empty()) return fail(Error{ErrorCode::kInvalidArgument, "stamp needs rect"});
+      spec.stamp_angle = normalize_stamp_angle(spec.stamp_angle);  // 마크·엔진 표가 같은 값 (리뷰 W3)
+      if (!(spec.stamp_base_width > 0.0) || !(spec.stamp_base_height > 0.0)) {
+        spec.stamp_base_width = spec.rect.w;
+        spec.stamp_base_height = spec.rect.h;
+      }
+      spec.rect = stamp_rect_around(rect_center(spec.rect), spec.stamp_base_width,
+                                    spec.stamp_base_height, spec.stamp_angle);
+      if (spec.stamp_text) {
+        if (!face_) return fail(Error{ErrorCode::kInvalidArgument, "stamp needs a font face"});
+        auto body = build_text_stamp_appearance(*spec.stamp_text, spec.stamp_base_width,
+                                                spec.stamp_base_height, spec.stamp_angle,
+                                                spec.color.a, *face_);
+        if (!body) return fail(body.error());
+        spec.appearance = std::move(*body);
+      } else if (!spec.stamp_image) {
+        return fail(Error{ErrorCode::kInvalidArgument, "stamp needs text or an image"});
+      }
+      spec.stamp_prepared = true;
+    }
     auto added = doc.add_annotation(page, spec);
     if (!added) {
       // 보상: 이 실행에서 만든 것을 지운다 (다중 쪽 마크업이 중간에 실패해도 반만 남지 않게)
@@ -179,6 +244,29 @@ Result<engine::ChangeSet> RemoveAnnotationCommand::execute(engine::EditableDocum
     line = line_geometry(state->info.points, static_cast<const engine::LineStyle&>(state->info),
                          state->color, state->border_width);
   }
+  // 도장 (#392): 다른 프로그램 것·소스 없는 이미지 도장은 스냅샷으로 되살릴 수 없다 → 상태 토큰.
+  // 다시 실행(두 번째 execute)도 새 토큰을 뜬다(그 사이 문서가 달라졌다)
+  if (auto stamp = doc.stamp_info(page_, annotation_id_)) {
+    const bool snapshot_ok =
+        stamp->info.ours &&
+        (stamp->info.kind == engine::StampKind::kText || stamp->info.has_source);
+    if (!snapshot_ok) {
+      auto token = doc.remove_annotation_keeping_state(page_, annotation_id_);
+      if (!token) return std::unexpected(token.error());
+      if (state_) doc.drop_document_state(*state_);
+      state_ = *token;
+      token_path_ = true;
+      executed_ = true;
+      return page_change({page_});
+    }
+  }
+  // 스냅샷 경로 (리뷰 W1): 앞선 실행이 토큰 경로였다면(다시 실행 때 소스 판정이 바뀜) 그 토큰을 놓고
+  // 취소가 스냅샷으로 가게 한다 — 옛 토큰으로 문서 전체를 되돌리면 안 된다
+  if (state_) {
+    doc.drop_document_state(*state_);
+    state_.reset();
+  }
+  token_path_ = false;
   auto snap = doc.snapshot_annotation(page_, annotation_id_);
   if (!snap) return std::unexpected(snap.error());
   snapshot_ = std::move(*snap);
@@ -195,9 +283,20 @@ Result<engine::ChangeSet> RemoveAnnotationCommand::execute(engine::EditableDocum
 
 Result<engine::ChangeSet> RemoveAnnotationCommand::undo(engine::EditableDocument& doc) {
   if (!executed_) return make_error(ErrorCode::kInvalidState, "undo before execute");
+  if (token_path_) {  // 도장 토큰 (#392): 문서 전체를 지우기 전 바이트로
+    if (!state_) return make_error(ErrorCode::kInvalidState, "state token released");
+    if (auto restored = doc.restore_document_state(*state_); !restored)
+      return std::unexpected(restored.error());
+    return page_change({page_});
+  }
   if (auto restored = doc.restore_annotation(page_, snapshot_); !restored)
     return std::unexpected(restored.error());
   return page_change({page_});
+}
+
+void RemoveAnnotationCommand::discard(engine::EditableDocument& doc) noexcept {
+  if (state_) doc.drop_document_state(*state_);
+  state_.reset();
 }
 
 // ---------------------------------------------------------------- Reply (#389)
@@ -390,10 +489,26 @@ Result<engine::ChangeSet> SetAnnotationBorderWidthCommand::undo(engine::Editable
 // ---------------------------------------------------------------- Opacity
 
 SetAnnotationOpacityCommand::SetAnnotationOpacityCommand(int page, std::string id,
-                                                         std::uint8_t alpha)
-    : page_(page), annotation_id_(std::move(id)), alpha_(alpha) {}
+                                                         std::uint8_t alpha,
+                                                         std::shared_ptr<const FontFace> face)
+    : page_(page), annotation_id_(std::move(id)), alpha_(alpha), face_(std::move(face)) {}
+
+SetAnnotationOpacityCommand::~SetAnnotationOpacityCommand() = default;
 
 Result<engine::ChangeSet> SetAnnotationOpacityCommand::execute(engine::EditableDocument& doc) {
+  // 도장 (#392): 색 setter 는 도장에 kUnsupported 라 SetStampCommand 하나로 (첫 실행에서 판정)
+  if (!executed_ && !stamp_command_ && doc.stamp_info(page_, annotation_id_)) {
+    engine::StampUpdate update;
+    update.opacity = alpha_;
+    stamp_command_ =
+        std::make_unique<SetStampCommand>(page_, annotation_id_, std::move(update), face_);
+  }
+  if (stamp_command_) {
+    if (auto done = stamp_command_->execute(doc); !done) return std::unexpected(done.error());
+    annotation_id_ = stamp_command_->annotation_id();
+    executed_ = true;
+    return page_change({page_});
+  }
   auto before = doc.snapshot_annotation(page_, annotation_id_);
   if (!before) return std::unexpected(before.error());
   if (!before->has_color) return make_error(ErrorCode::kInvalidArgument, "annotation has no color");
@@ -409,6 +524,10 @@ Result<engine::ChangeSet> SetAnnotationOpacityCommand::execute(engine::EditableD
 
 Result<engine::ChangeSet> SetAnnotationOpacityCommand::undo(engine::EditableDocument& doc) {
   if (!executed_) return make_error(ErrorCode::kInvalidState, "undo before execute");
+  if (stamp_command_) {
+    if (auto done = stamp_command_->undo(doc); !done) return std::unexpected(done.error());
+    return page_change({page_});
+  }
   if (auto set = doc.set_annotation_color(page_, annotation_id_, before_.color); !set)
     return std::unexpected(set.error());
   return page_change({page_});
@@ -419,12 +538,14 @@ Result<engine::ChangeSet> SetAnnotationOpacityCommand::undo(engine::EditableDocu
 SetAnnotationStyleCommand::SetAnnotationStyleCommand(int page, std::string id,
                                                      std::optional<engine::Color> color,
                                                      std::optional<std::uint8_t> alpha,
-                                                     std::optional<double> border_width)
+                                                     std::optional<double> border_width,
+                                                     std::shared_ptr<const FontFace> face)
     : page_(page),
       annotation_id_(std::move(id)),
       color_(color),
       alpha_(alpha),
-      width_(border_width) {
+      width_(border_width),
+      face_(std::move(face)) {
   if (color_ && alpha_) color_->a = *alpha_;
 }
 
@@ -433,6 +554,31 @@ SetAnnotationStyleCommand::~SetAnnotationStyleCommand() = default;
 Result<engine::ChangeSet> SetAnnotationStyleCommand::execute(engine::EditableDocument& doc) {
   if (!color_ && !alpha_ && !width_)
     return make_error(ErrorCode::kInvalidArgument, "nothing to apply");
+  // 도장 (#392): 색은 텍스트 도장만, 두께는 뜻이 없어 무시 — SetStampCommand 하나로
+  if (!executed_ && !stamp_command_ && !line_command_) {
+    if (auto state = doc.stamp_info(page_, annotation_id_)) {
+      engine::StampUpdate update;
+      if (state->info.kind == engine::StampKind::kText && color_) {
+        update.color = *color_;
+        update.color->a = 255;
+      }
+      if (alpha_) {
+        update.opacity = *alpha_;
+      } else if (color_) {
+        update.opacity = color_->a;
+      }
+      if (!update.color && !update.opacity)
+        return make_error(ErrorCode::kInvalidArgument, "nothing to apply to a stamp");
+      stamp_command_ =
+          std::make_unique<SetStampCommand>(page_, annotation_id_, std::move(update), face_);
+    }
+  }
+  if (stamp_command_) {
+    if (auto done = stamp_command_->execute(doc); !done) return std::unexpected(done.error());
+    annotation_id_ = stamp_command_->annotation_id();
+    executed_ = true;
+    return page_change({page_});
+  }
   // 선 (#391): 색·굵기 setter 는 선에 kUnsupported 라 SetLineCommand 하나로 (첫 실행에서 판정)
   if (!executed_ && !line_command_) {
     if (auto state = doc.line_info(page_, annotation_id_)) {
@@ -481,6 +627,10 @@ Result<engine::ChangeSet> SetAnnotationStyleCommand::execute(engine::EditableDoc
 
 Result<engine::ChangeSet> SetAnnotationStyleCommand::undo(engine::EditableDocument& doc) {
   if (!executed_) return make_error(ErrorCode::kInvalidState, "undo before execute");
+  if (stamp_command_) {
+    if (auto done = stamp_command_->undo(doc); !done) return std::unexpected(done.error());
+    return page_change({page_});
+  }
   if (line_command_) {
     if (auto done = line_command_->undo(doc); !done) return std::unexpected(done.error());
     return page_change({page_});
@@ -562,6 +712,18 @@ ResizeAnnotationCommand::ResizeAnnotationCommand(int page, std::string id, Rect 
 
 Result<engine::ChangeSet> ResizeAnnotationCommand::execute(engine::EditableDocument& doc) {
   if (rect_.empty()) return make_error(ErrorCode::kInvalidArgument, "empty rect");
+  // 도장 (#392): /Rect 만 (비율은 엔진이 검사). "#index" 도장은 첫 실행에서 NM 이 붙는다
+  if (auto stamp = doc.stamp_info(page_, annotation_id_)) {
+    if (!executed_) before_ = stamp->rect;
+    engine::StampUpdate update;
+    update.rect = rect_;
+    auto nm = doc.set_stamp(page_, annotation_id_, update);
+    if (!nm) return std::unexpected(nm.error());
+    annotation_id_ = std::move(*nm);
+    stamp_ = true;
+    executed_ = true;
+    return page_change({page_});
+  }
   auto state = doc.freetext_info(page_, annotation_id_);
   if (!state) return std::unexpected(state.error());  // 텍스트 상자가 아니면 엔진이 거절한다
   if (!executed_) before_ = state->rect;
@@ -579,6 +741,13 @@ Result<engine::ChangeSet> ResizeAnnotationCommand::execute(engine::EditableDocum
 
 Result<engine::ChangeSet> ResizeAnnotationCommand::undo(engine::EditableDocument& doc) {
   if (!executed_) return make_error(ErrorCode::kInvalidState, "undo before execute");
+  if (stamp_) {
+    engine::StampUpdate update;
+    update.rect = before_;
+    if (auto done = doc.set_stamp(page_, annotation_id_, update); !done)
+      return std::unexpected(done.error());
+    return page_change({page_});
+  }
   auto state = doc.freetext_info(page_, annotation_id_);
   if (!state) return std::unexpected(state.error());
   auto body = freetext_body(face_.get(), state->info, before_, state->text);
@@ -724,6 +893,85 @@ bool SetLineCommand::merge_with(const Command& next) {
   if (!endpoints_only() || !other->endpoints_only()) return false;
   if (other->update_.points->size() != update_.points->size()) return false;
   update_.points = other->update_.points;
+  return true;
+}
+
+// ---------------------------------------------------------------- 도장 (#392)
+
+SetStampCommand::SetStampCommand(int page, std::string id, engine::StampUpdate update,
+                                 std::shared_ptr<const FontFace> face)
+    : page_(page),
+      annotation_id_(std::move(id)),
+      update_(std::move(update)),
+      face_(std::move(face)) {}
+
+bool SetStampCommand::angle_only() const noexcept {
+  return update_.angle && !update_.opacity && !update_.color && !update_.rect;
+}
+
+std::string_view SetStampCommand::id() const noexcept {
+  return angle_only() ? "rotate_stamp" : "set_stamp_style";
+}
+
+Result<engine::ChangeSet> SetStampCommand::execute(engine::EditableDocument& doc) {
+  if (!update_.angle && !update_.opacity && !update_.color && !update_.rect)
+    return make_error(ErrorCode::kInvalidArgument, "nothing to change");
+  if (update_.angle) update_.angle = normalize_stamp_angle(*update_.angle);  // (리뷰 W3)
+  if (!executed_) {
+    auto before = doc.stamp_info(page_, annotation_id_);
+    if (!before) return std::unexpected(before.error());
+    before_ = std::move(*before);
+  }
+  engine::StampUpdate update = update_;
+  if (update.color) update.color->a = 255;  // 불투명도는 opacity 로만
+  // 각도만 바뀌면 엔진이 가운데를 지키는 새 경계(stamp_rotated_size)를 스스로 잡는다
+  const bool restyle = update_.angle || update_.opacity || update_.color;
+  if (restyle) {
+    auto body = stamp_body(face_.get(), before_, update_);
+    if (!body) return std::unexpected(body.error());
+    update.appearance = std::move(*body);
+  }
+  auto nm = doc.set_stamp(page_, annotation_id_, update);
+  if (!nm) return std::unexpected(nm.error());
+  annotation_id_ = std::move(*nm);  // "#index" 였으면 부여된 NM
+  executed_ = true;
+  return page_change({page_});
+}
+
+Result<engine::ChangeSet> SetStampCommand::undo(engine::EditableDocument& doc) {
+  if (!executed_) return make_error(ErrorCode::kInvalidState, "undo before execute");
+  engine::StampUpdate revert;
+  revert.rect = before_.rect;
+  if (update_.angle) revert.angle = before_.info.angle;
+  if (update_.opacity) revert.opacity = before_.info.opacity;
+  if (update_.color && before_.info.text) {
+    revert.color = before_.info.text->color;
+    revert.color->a = 255;
+  }
+  if (update_.angle || update_.opacity || update_.color) {
+    engine::StampUpdate restyle;  // 이전 값 그대로 — rect 는 빼서 base 를 비례 조정하지 않게
+    restyle.angle = revert.angle;
+    restyle.opacity = revert.opacity;
+    restyle.color = revert.color;
+    auto body = stamp_body(face_.get(), before_, restyle);
+    if (!body) return std::unexpected(body.error());
+    revert.appearance = std::move(*body);
+  }
+  if (auto done = doc.set_stamp(page_, annotation_id_, revert); !done)
+    return std::unexpected(done.error());
+  return page_change({page_});
+}
+
+bool SetStampCommand::merge_with(const Command& next) {
+  const auto* other = dynamic_cast<const SetStampCommand*>(&next);
+  if (other == nullptr || other->page_ != page_ || other->annotation_id_ != annotation_id_)
+    return false;
+  // 회전 연타는 회전끼리, 스타일은 스타일끼리 (크기 변경은 ResizeAnnotationCommand 몫)
+  if (update_.rect || other->update_.rect) return false;
+  if (angle_only() != other->angle_only()) return false;
+  if (other->update_.angle) update_.angle = other->update_.angle;
+  if (other->update_.opacity) update_.opacity = other->update_.opacity;
+  if (other->update_.color) update_.color = other->update_.color;
   return true;
 }
 

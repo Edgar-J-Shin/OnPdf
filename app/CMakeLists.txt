@@ -44,6 +44,7 @@ add_library(onpdf_app_lib STATIC
   page_image_job.h page_image_job.cpp
   page_image_dialog.h page_image_dialog.cpp
   main_window_page_images.cpp
+  main_window_stamps.cpp
   print_preview_dialog.h print_preview_dialog.cpp
   edit_controller.h edit_controller.cpp
   annotation_dialog.h annotation_dialog.cpp

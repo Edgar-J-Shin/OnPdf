@@ -124,6 +124,16 @@ class Settings : public QObject {
   void set_arrow_end(engine::LineEnding ending);
   [[nodiscard]] bool line_dashed() const;
   void set_line_dashed(bool dashed);
+  // 도장(#392) 기본값: 새 도장의 불투명도(%), 텍스트 도장의 부제에 작성자·날짜를 넣을지, 최근 쓴
+  // 이미지 도장 파일(최근이 앞, 없는 파일은 걸러 낸다, 최대 kMaxStampRecentImages)
+  [[nodiscard]] int stamp_opacity_percent() const;  // 1~100
+  void set_stamp_opacity_percent(int percent);
+  [[nodiscard]] bool stamp_with_author() const;
+  void set_stamp_with_author(bool with_author);
+  [[nodiscard]] QStringList stamp_recent_images() const;
+  void add_stamp_recent_image(const QString& path);
+  void remove_stamp_recent_image(const QString& path);  // 못 읽은 파일을 뺀다
+  static constexpr int kMaxStampRecentImages = 8;
   [[nodiscard]] QString author() const;  // 앞뒤 공백 제거, 256자
   void set_author(const QString& author);
   [[nodiscard]] engine::Color redaction_color() const;  // 리댁션 덮개 색 (#207)

@@ -2029,6 +2029,51 @@ def make_annotation_lines() -> bytes:
     return w.write(root=root, info=info, file_id=g.file_id_for("annotation-lines.pdf"))
 
 
+def make_annotation_stamps() -> bytes:
+    """다른 프로그램이 만든 도장(Stamp) 주석 3종 (#392). ① st-image — 64×32 RGB 이미지 XObject 를 그리는
+    AP(왼쪽 초록·오른쪽 파랑) + /Name /Approved, 한글 /Contents ② st-vector — 벡터 경로 AP(파란 둥근 테두리 +
+    대각선) + /Name /Draft + /CA 0.6 ③ st-name-only — /Name /Confidential 만 있고 AP 없음: 어느 뷰어도
+    그리지 않는다(기준 PNG 에 없음, 이동·회전 불가). 셋 다 ours=false: 이동·크기·삭제만, 회전·불투명도 거절."""
+    w = PdfWriter()
+    pages = w.reserve()
+    helv = g.simple_font(w)
+    page_num = w.reserve()
+    image, vector, name_only = (w.reserve() for _ in range(3))
+    # ① 64×32 RGB: 왼쪽 절반 초록(0,160,0), 오른쪽 절반 파랑(0,0,200)
+    px = bytearray()
+    for _y in range(32):
+        for x in range(64):
+            px += bytes((0, 160, 0) if x < 32 else (0, 0, 200))
+    img = w.stream(b"/Type /XObject /Subtype /Image /Width 64 /Height 32 /ColorSpace /DeviceRGB /BitsPerComponent 8",
+                   bytes(px))
+    ap_image = w.stream(b"/Type /XObject /Subtype /Form /BBox [0 0 128 64] /Resources << /XObject << /Im1 %d 0 R >> >>" % img,
+                        content("q 128 0 0 64 0 0 cm /Im1 Do Q"))
+    w.set(image, b"<< /Type /Annot /Subtype /Stamp /Rect [72 620 200 684] /F 4 /P %d 0 R /NM (st-image) "
+          b"/Name /Approved /Contents " % page_num + text_string("승인 도장") + b" /T (reviewer) "
+          b"/M (D:20260101090000Z) /AP << /N %d 0 R >> >>" % ap_image)
+    # ② 벡터 AP: 파란 둥근 테두리 + 대각선 두 줄, /CA 0.6 (AP 안에 ExtGState 없음 — 뷰어가 /CA 를 곱한다)
+    ap_vector = w.stream(b"/Type /XObject /Subtype /Form /BBox [0 0 160 64]",
+                         content("0 0 1 RG 3 w 1 j",
+                                 "8 1.5 m 152 1.5 l 156.4 1.5 158.5 3.6 158.5 8 c 158.5 56 l "
+                                 "158.5 60.4 156.4 62.5 152 62.5 c 8 62.5 l 3.6 62.5 1.5 60.4 1.5 56 c "
+                                 "1.5 8 l 1.5 3.6 3.6 1.5 8 1.5 c h S",
+                                 "1.5 w 20 12 m 140 52 l S 20 52 m 140 12 l S"))
+    w.set(vector, b"<< /Type /Annot /Subtype /Stamp /Rect [250 620 410 684] /F 4 /P %d 0 R /NM (st-vector) "
+          b"/Name /Draft /CA 0.6 /Contents (Draft stamp) /AP << /N %d 0 R >> >>" % (page_num, ap_vector))
+    # ③ 이름만 — AP 없음
+    w.set(name_only, b"<< /Type /Annot /Subtype /Stamp /Rect [450 620 540 684] /F 4 /P %d 0 R /NM (st-name-only) "
+          b"/Name /Confidential /Contents (Name only) >>" % page_num)
+    c = w.stream(b"", content(
+        _label(72, 740, 18, "Stamp annotations test"),
+        _label(72, 710, 11, "Three stamps made by other programs: image, vector, name only."),
+    ))
+    g.page(w, pages, g.LETTER, c, _helv_resources(helv), annots=[image, vector, name_only], num=page_num)
+    g.pages_tree(w, pages, [page_num])
+    root = g.catalog(w, pages)
+    info = g.info_dict(w, "Stamp annotations")
+    return w.write(root=root, info=info, file_id=g.file_id_for("annotation-stamps.pdf"))
+
+
 def make_annotation_freetext() -> bytes:
     """다른 프로그램이 만든 FreeText(텍스트 상자) 4종 (#390). ① AP 없는 보통 상자(NM ft-plain — /DA 빨강,
     /C 노랑, /BS W 2, /Q 1 가운데) ② 말풍선(ft-callout — /IT /FreeTextCallout + /CL, AP 없음) ③ 리치 텍스트

@@ -4,13 +4,18 @@
 // 좌표: AnnotationInfo·AnnotationSpec 은 "쪽 포인트"(좌상단 원점, 회전 반영), AnnotationSnapshot 은
 // PDF 사용자 좌표 원시값.
 
+#include "onpdf/core/engine/image_source.h"  // ImageSource (이미지 도장 #392)
 #include "onpdf/core/geometry.h"
 
 #include <array>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace onpdf::engine {
@@ -27,6 +32,7 @@ enum class AnnotationKind {
   kFreeText,  // 텍스트 상자·타자기 (#390)
   kLine,      // 선·화살표 (#391)
   kPolyLine,  // 폴리라인 (#391, 읽기·이동·삭제·꼭짓점 — 긋기 도구는 P1)
+  kStamp,     // 도장 (#392)
   kLink,
   kOther
 };
@@ -223,21 +229,150 @@ inline constexpr std::string_view kStateModelReview = "Review";
   return std::nullopt;
 }
 
+// ---- 도장 (#392) ----
+// PDFium 은 /Stamp 를 만들지만(FPDFPage_CreateAnnot) AP 는 만들지 않는다(스파이크
+// tests/spike/stamp_spike.cpp) → 운반체 없이 /Subtype /Stamp + 우리 AP. 텍스트 도장은 FreeText 처럼
+// 글리프 외곽선 경로(edit build_text_stamp_appearance), 이미지 도장은 FPDFAnnot_AppendObject 로 넣은
+// 이미지 객체(PDFium 이 /Resources /XObject 를 채운다). 이동·크기는 /Rect 만 바꾼다(AP 불변 — 모든
+// 뷰어가 BBox→Rect 로 맞춘다). 크기는 **비율 고정**(PDFKit 은 비균등 /Rect 를 균등 맞춤 + 가운데로
+// 그린다). 회전은 본문에 굽고(/Rect = 회전 경계) 매개변수(각도·회전 전 크기·불투명도·라벨)는 AP 본문의
+// 마크 콘텐츠 "/OnPdf <<…>> BDC … EMC" 에 둔다 — 다시 연 문서에서도 PDFium 마크 API 로 읽는다. 마크의
+// 문자열 값은 ASCII 만 믿을 수 있어(비ASCII 는 깨진다) 라벨·부제는 UTF-8 바이트의 16진으로 쓴다
+enum class StampKind { kText, kImage };
+
+// 텍스트 도장 모양. 치수는 모두 회전 전 높이 h 의 비율(edit 빌더) — 크기를 바꿔도 모양이 같다
+struct StampTextStyle {
+  std::string label;               // UTF-8 (앱이 tr() 로 준다 — "APPROVED")
+  std::string subtitle;            // 작성자·날짜 묶음. 비어 있으면 한 줄
+  Color color{198, 40, 40, 255};  // 테두리·글자색. a 는 쓰지 않는다(불투명도는 AnnotationSpec::color.a)
+  std::string name;                // 규격 /Name (Approved·Draft·…). 비어 있으면 쓰지 않는다
+  friend bool operator==(const StampTextStyle&, const StampTextStyle&) = default;
+};
+
+// 조회용 (annotations()·stamp_info 가 채운다)
+struct StampInfo {
+  StampKind kind = StampKind::kImage;
+  double angle = 0.0;  // 반시계, 도
+  double base_width = 0.0, base_height = 0.0;  // 회전 전 크기(쪽 포인트). /Rect 는 회전 경계
+  std::uint8_t opacity = 255;                  // /CA
+  std::optional<StampTextStyle> text;          // kText 면 있다
+  int image_width_px = 0, image_height_px = 0;  // kImage
+  std::string name;      // /Name (다른 프로그램 도장 포함)
+  bool ours = false;     // 매개변수를 안다(마크) → 회전·불투명도·색을 바꿀 수 있다
+  bool has_source = false;      // 이미지 소스가 있다(엔진 표 또는 JPEG 되읽기) → 재생성 가능
+  bool has_appearance = true;   // /Name 만 있는 도장은 false (PDFium 도 그리지 않는다)
+  friend bool operator==(const StampInfo&, const StampInfo&) = default;
+};
+
+// 도장 매개변수 마크 (#392): AP 본문의 "/OnPdf << … >> BDC … EMC". 텍스트 도장은 edit 빌더가 본문에
+// 직접 쓰고, 이미지 도장은 엔진이 FPDFPageObj_AddMark 로 건다 — 둘 다 다시 열면 PDFium 마크 API 로
+// 읽힌다. 값은 정수(×100 — 각도·크기) 또는 ASCII 문자열만: PDFium 은 비ASCII 문자열 파라미터를 깨뜨린다
+// (스파이크 S13) → 라벨·부제는 UTF-8 바이트의 16진(stamp_hex_encode)
+namespace stamp_mark {
+inline constexpr const char* kTag = "OnPdf";
+inline constexpr const char* kKind = "Stamp";  // "text" | "image"
+inline constexpr const char* kAngle = "Angle";  // 도 ×100
+inline constexpr const char* kWidth = "W";      // 회전 전 폭 pt ×100
+inline constexpr const char* kHeight = "H";     // 회전 전 높이 pt ×100
+inline constexpr const char* kAlpha = "Alpha";  // 0~255
+inline constexpr const char* kPxW = "PxW";      // 이미지 픽셀 크기
+inline constexpr const char* kPxH = "PxH";
+inline constexpr const char* kColor = "Color";  // "RRGGBB"
+inline constexpr const char* kName = "Name";    // /Name (ASCII)
+inline constexpr const char* kLabel = "Label";  // UTF-8 16진
+inline constexpr const char* kSubtitle = "Sub";  // UTF-8 16진
+inline constexpr const char* kText = "text";
+inline constexpr const char* kImage = "image";
+inline constexpr int kScale = 100;
+}  // namespace stamp_mark
+
+[[nodiscard]] inline std::string stamp_hex_encode(std::string_view bytes) {
+  static constexpr char kDigits[] = "0123456789ABCDEF";
+  std::string out;
+  out.reserve(bytes.size() * 2);
+  for (const char ch : bytes) {
+    const auto c = static_cast<unsigned char>(ch);
+    out.push_back(kDigits[c >> 4]);
+    out.push_back(kDigits[c & 15]);
+  }
+  return out;
+}
+
+// 16진 → 바이트. 홀수 길이·16진 아닌 글자가 있으면 빈 문자열
+[[nodiscard]] inline std::string stamp_hex_decode(std::string_view hex) {
+  if (hex.size() % 2 != 0) return {};
+  const auto nibble = [](char c) -> int {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return -1;
+  };
+  std::string out;
+  out.reserve(hex.size() / 2);
+  for (std::size_t i = 0; i + 1 < hex.size(); i += 2) {
+    const int hi = nibble(hex[i]), lo = nibble(hex[i + 1]);
+    if (hi < 0 || lo < 0) return {};
+    out.push_back(static_cast<char>((hi << 4) | lo));
+  }
+  return out;
+}
+
+// 색 ↔ "RRGGBB"
+[[nodiscard]] inline std::string stamp_color_hex(Color c) {
+  const char bytes[3] = {static_cast<char>(c.r), static_cast<char>(c.g), static_cast<char>(c.b)};
+  return stamp_hex_encode(std::string_view(bytes, 3));
+}
+[[nodiscard]] inline std::optional<Color> stamp_color_from_hex(std::string_view hex) {
+  const std::string bytes = stamp_hex_decode(hex);
+  if (bytes.size() != 3) return std::nullopt;
+  return Color{static_cast<std::uint8_t>(bytes[0]), static_cast<std::uint8_t>(bytes[1]),
+               static_cast<std::uint8_t>(bytes[2]), 255};
+}
+
+// 회전 전 크기 w×h 를 angle(도, 반시계)만큼 돌린 경계 상자 크기 (쪽 포인트). 엔진·edit 빌더·앱이 같은
+// 식을 쓴다
+[[nodiscard]] inline std::pair<double, double> stamp_rotated_size(double w, double h,
+                                                                    double angle_deg) noexcept {
+  constexpr double kPi = 3.14159265358979323846;
+  const double c = std::abs(std::cos(angle_deg * kPi / 180.0));
+  const double s = std::abs(std::sin(angle_deg * kPi / 180.0));
+  return {w * c + h * s, w * s + h * c};
+}
+
+// Command 가 이전 값으로 보관하는 현재 상태
+struct StampState {
+  StampInfo info;
+  Rect rect;  // 쪽 포인트 (회전 경계)
+};
+
+// set_stamp 의 변경. 있는 것만 바꾼다. rect 만 있으면 /Rect 만(비율이 1% 넘게 어긋나면
+// kInvalidArgument "stamp-aspect"). angle·opacity·color 가 있으면 AP 를 다시 쓴다 — 텍스트 도장은
+// appearance(새 회전 경계 상자의 로컬 좌표 본문) 필수, 이미지 도장은 소스로 다시 만든다
+struct StampUpdate {
+  std::optional<Rect> rect;  // 쪽 포인트(회전 경계)
+  std::optional<double> angle;
+  std::optional<std::uint8_t> opacity;
+  std::optional<Color> color;  // 텍스트 도장만 (a 는 무시)
+  std::string appearance;
+};
+
 // 끌어서 옮길 수 있는 주석 (#217): 펜·사각형·원·메모. 형광펜·밑줄·취소선은 글자에 붙은 표시라
-// 옮기지 않는다 (Acrobat 과 같다). 넷 다 PDFium 이 모양(AP)을 다시 만들 수 있는 종류다
+// 옮기지 않는다 (Acrobat 과 같다). 넷 다 PDFium 이 모양(AP)을 다시 만들 수 있는 종류다. 도장(#392)은
+// /Rect 만 옮긴다(AP 불변)
 [[nodiscard]] constexpr bool annotation_movable(AnnotationKind kind) noexcept {
   return kind == AnnotationKind::kInk || kind == AnnotationKind::kSquare ||
          kind == AnnotationKind::kCircle || kind == AnnotationKind::kText ||
          kind == AnnotationKind::kFreeText || kind == AnnotationKind::kLine ||
-         kind == AnnotationKind::kPolyLine;
+         kind == AnnotationKind::kPolyLine || kind == AnnotationKind::kStamp;
 }
 
-// AP 를 우리가 그리는 종류 (#390 FreeText, #391 Line·PolyLine). 엔진에서 AP 를 지우는 모든 경로
-// (저장 전 AP 확인·스냅샷·색·두께·이동)는 이 종류를 건너뛴다 — 지우면 PDFium 이 못 그리거나(FreeText
-// 한글·Line) 운반체(/Square)의 사각형을 그린다. 새로 AP 를 지우는 경로를 만들면 반드시 이 함수를 본다
+// AP 를 우리가 그리는 종류 (#390 FreeText, #391 Line·PolyLine, #392 Stamp). 엔진에서 AP 를 지우는 모든
+// 경로(저장 전 AP 확인·스냅샷·색·두께·이동)는 이 종류를 건너뛴다 — 지우면 PDFium 이 못 그리거나
+// (FreeText 한글·Line·Stamp) 운반체(/Square)의 사각형을 그린다. 새로 AP 를 지우는 경로를 만들면 반드시
+// 이 함수를 본다
 [[nodiscard]] constexpr bool is_custom_appearance_kind(AnnotationKind kind) noexcept {
   return kind == AnnotationKind::kFreeText || kind == AnnotationKind::kLine ||
-         kind == AnnotationKind::kPolyLine;
+         kind == AnnotationKind::kPolyLine || kind == AnnotationKind::kStamp;
 }
 
 [[nodiscard]] constexpr bool is_line_kind(AnnotationKind kind) noexcept {
@@ -275,14 +410,22 @@ struct AnnotationInfo {
   // 선·폴리라인 (#391): kind 가 kLine·kPolyLine 일 때만. color 는 선 색(알파 = opacity), border_width
   // 는 굵기(/BS /W 또는 /Border), rect 는 점 경계 + 머리 여백
   std::optional<LineInfo> line;
+  // 도장 (#392): kind == kStamp 일 때만. rect 는 회전 경계, opacity 는 /CA
+  std::optional<StampInfo> stamp;
 };
 
 // 이 주석을 옮길 수 있나: 종류 + 말풍선(/CL) 텍스트 상자 제외 (#390 리뷰 W2 — /CL 좌표는 PDFium 공개
 // API 로 옮길 수 없어 선이 옛 자리에 남는다) + 지시선·캡션(/LL·/Cap) 선 제외 (#391 — 우리 빌더가
-// 그리지 않는다)
+// 그리지 않는다) + AP 없는(이름만) 도장 제외 (#392 — 그려지지 않아 옮길 것이 없다)
 [[nodiscard]] inline bool annotation_movable(const AnnotationInfo& info) noexcept {
   return annotation_movable(info.kind) && !(info.freetext && info.freetext->has_callout) &&
-         !(info.line && info.line->has_leader);
+         !(info.line && info.line->has_leader) && !(info.stamp && !info.stamp->has_appearance);
+}
+
+// 모서리 핸들로 크기를 바꿀 수 있나: 텍스트 상자(#390), AP 가 있는 도장(#392 — 비율 고정)
+[[nodiscard]] inline bool annotation_resizable(const AnnotationInfo& info) noexcept {
+  if (info.kind == AnnotationKind::kFreeText) return true;
+  return info.kind == AnnotationKind::kStamp && info.stamp && info.stamp->has_appearance;
 }
 
 [[nodiscard]] inline bool is_reply(const AnnotationInfo& info) noexcept {
@@ -324,6 +467,16 @@ struct AnnotationSpec {
   // /CA), border_width = 굵기(0 이면 1). interior 는 쓰지 않는다(line_style->interior 가 /IC)
   std::vector<Point> line_points;
   std::optional<LineStyle> line_style;
+  // 도장 (#392): kind == kStamp 면 rect = 회전 경계(쪽 포인트), color.a = 불투명도(/CA), stamp_angle
+  // = 반시계 도. 텍스트 도장은 stamp_text + appearance(그 상자 로컬 좌표 본문, 마크 포함 — edit 빌더)
+  // 필수, 이미지 도장은 stamp_image + stamp_image_px(원본 픽셀 크기) 필수. contents 는 라벨(앱이 채움)
+  std::optional<StampTextStyle> stamp_text;
+  std::shared_ptr<const ImageSource> stamp_image;
+  int stamp_image_px[2] = {0, 0};
+  double stamp_angle = 0.0;
+  // 회전 전 크기(쪽 포인트). 0 이면 rect 크기(각도 0 으로 본다). rect 는 stamp_rotated_size 의 경계
+  double stamp_base_width = 0.0, stamp_base_height = 0.0;
+  bool stamp_prepared = false;  // Command 가 rect·appearance 를 채웠다 (다시 실행은 그대로)
 };
 
 // 답글·상태 주석의 /F: Acrobat 메모와 같다 (빈 AP 라 보이지 않지만 플래그는 규격대로)
@@ -363,6 +516,11 @@ struct AnnotationSnapshot {
   // line->points 는 여기서는 **사용자 좌표**
   std::optional<LineInfo> line;
   Rect line_rect;
+  // 도장 (#392): 엔진이 표의 info 를 채운다. 우리 텍스트 도장은 appearance(GetAP 원문), 우리 이미지
+  // 도장은 stamp_image(소스)로 되살린다. 둘 다 없으면(다른 프로그램 도장·소스 없는 이미지) 스냅샷으로
+  // 복원할 수 없다 — Command 가 상태 토큰(remove_annotation_keeping_state)을 쓴다
+  std::optional<StampInfo> stamp;
+  std::shared_ptr<const ImageSource> stamp_image;
 };
 
 }  // namespace onpdf::engine

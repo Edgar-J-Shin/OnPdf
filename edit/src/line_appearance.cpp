@@ -1,5 +1,6 @@
 #include "onpdf/edit/line_appearance.h"
 
+#include "onpdf/edit/appearance_ops.h"
 #include "onpdf/edit/form_appearance.h"  // detail::pdf_number
 
 #include <algorithm>
@@ -10,12 +11,7 @@ namespace onpdf::edit {
 namespace {
 
 using detail::pdf_number;
-
-std::string unit_color(std::uint8_t v) { return pdf_number(static_cast<double>(v) / 255.0); }
-
-std::string rgb_operands(const engine::Color& c) {
-  return unit_color(c.r) + " " + unit_color(c.g) + " " + unit_color(c.b);
-}
+using detail::rgb_operands;
 
 struct Vec {
   double x = 0.0, y = 0.0;

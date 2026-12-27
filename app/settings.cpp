@@ -37,6 +37,9 @@ constexpr const char* kKeyFreeTextFill = "edit/freetext_fill";  // "" = 채움 �
 constexpr const char* kKeyFreeTextOpacity = "edit/freetext_opacity";
 constexpr const char* kKeyArrowEnd = "edit/arrow_end";  // 선·화살표 (#391)
 constexpr const char* kKeyLineDashed = "edit/line_dashed";
+constexpr const char* kKeyStampOpacity = "edit/stamp_opacity";  // 도장 (#392)
+constexpr const char* kKeyStampWithAuthor = "edit/stamp_with_author";
+constexpr const char* kKeyStampRecentImages = "edit/stamp_recent_images";
 constexpr const char* kKeyRedactionColor = "edit/redaction_color";
 constexpr const char* kKeyRedactionRemoveImages = "edit/redaction_remove_images";
 constexpr const char* kKeyCacheMb = "advanced/cache_mb";
@@ -461,6 +464,49 @@ void Settings::set_line_dashed(bool dashed) {
 
 void Settings::set_freetext_opacity_percent(int percent) {
   write(kKeyFreeTextOpacity, std::clamp(percent, 1, 100));
+}
+
+// ---------------------------------------------------------------- 도장 (#392)
+
+int Settings::stamp_opacity_percent() const {
+  return std::clamp(read_int(kKeyStampOpacity, 100), 1, 100);
+}
+
+void Settings::set_stamp_opacity_percent(int percent) {
+  write(kKeyStampOpacity, std::clamp(percent, 1, 100));
+}
+
+bool Settings::stamp_with_author() const {
+  return read_bool(kKeyStampWithAuthor, true);
+}
+
+void Settings::set_stamp_with_author(bool with_author) {
+  write(kKeyStampWithAuthor, with_author);
+}
+
+QStringList Settings::stamp_recent_images() const {
+  QStringList list = store_->value(QLatin1String(kKeyStampRecentImages)).toStringList();
+  list.erase(std::remove_if(list.begin(), list.end(),
+                            [](const QString& path) { return !QFileInfo::exists(path); }),
+             list.end());
+  return list;
+}
+
+void Settings::add_stamp_recent_image(const QString& path) {
+  if (path.isEmpty()) return;
+  const QString absolute = QFileInfo(path).absoluteFilePath();
+  QStringList list = stamp_recent_images();  // 없어진 파일이 자리를 차지하지 않게 (리뷰)
+  list.removeAll(absolute);
+  list.prepend(absolute);
+  while (list.size() > kMaxStampRecentImages) list.removeLast();
+  write(kKeyStampRecentImages, list);
+}
+
+void Settings::remove_stamp_recent_image(const QString& path) {
+  if (path.isEmpty()) return;
+  QStringList list = stamp_recent_images();
+  if (list.removeAll(QFileInfo(path).absoluteFilePath()) == 0) return;
+  write(kKeyStampRecentImages, list);
 }
 
 QString Settings::author() const {

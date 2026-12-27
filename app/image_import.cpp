@@ -45,7 +45,8 @@ Result<ImportedImage> from_qimage(QImage image, const QString& format) {
 
 }  // namespace
 
-Result<ImportedImage> import_image_file(const QString& path, bool force_pixels) {
+Result<ImportedImage> import_image_file(const QString& path, bool force_pixels,
+                                        int max_side) {
   QImageReader reader(path);
   reader.setAutoTransform(true);  // EXIF 회전을 픽셀에 반영
   const QString format = QString::fromLatin1(reader.format());
@@ -59,8 +60,10 @@ Result<ImportedImage> import_image_file(const QString& path, bool force_pixels) 
     return make_error(ErrorCode::kInvalidArgument, "image is too large");
   }
   const bool jpeg = format == QStringLiteral("jpeg") || format == QStringLiteral("jpg");
-  if (jpeg && !force_pixels && reader.transformation() == QImageIOHandler::TransformationNone &&
-      size.isValid()) {
+  const bool untransformed = reader.transformation() == QImageIOHandler::TransformationNone;
+  const bool oversized =
+      max_side > 0 && size.isValid() && std::max(size.width(), size.height()) > max_side;
+  if (jpeg && !force_pixels && !oversized && untransformed && size.isValid()) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
       return make_error(ErrorCode::kIoError, file.errorString().toStdString());
@@ -73,9 +76,18 @@ Result<ImportedImage> import_image_file(const QString& path, bool force_pixels) 
                                         size.width(), size.height()};
     return out;
   }
+  // 큰 이미지는 디코더가 줄여 준다 (JPEG 은 DCT 축소 — 전체 크기 버퍼를 만들지 않는다). EXIF 회전이
+  // 있으면 축소 크기의 가로·세로가 어긋나므로 읽은 뒤에 줄인다
+  if (oversized && untransformed)
+    reader.setScaledSize(size.scaled(max_side, max_side, Qt::KeepAspectRatio));
   QImage image = reader.read();  // GIF·애니메이션은 첫 프레임
   if (image.isNull())
     return make_error(ErrorCode::kInvalidFormat, reader.errorString().toStdString());
+  if (max_side > 0 && std::max(image.width(), image.height()) > max_side) {
+    image = image.scaled(QSize(max_side, max_side), Qt::KeepAspectRatio,
+                         Qt::SmoothTransformation);
+    if (image.isNull()) return make_error(ErrorCode::kInvalidFormat, "cannot scale image");
+  }
   return from_qimage(std::move(image), format);
 }
 

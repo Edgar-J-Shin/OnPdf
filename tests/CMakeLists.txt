@@ -55,6 +55,8 @@ onpdf_add_test(onpdf_unit_tests
   unit/freetext_appearance_test.cpp
   unit/annotation_line_test.cpp
   unit/line_appearance_test.cpp
+  unit/annotation_stamp_test.cpp
+  unit/stamp_appearance_test.cpp
   unit/reply_hiding_test.cpp
   unit/font_face_test.cpp
   unit/font_catalog_test.cpp
@@ -198,6 +200,7 @@ if(ONPDF_BUILD_APP)
     app/inline_editor_test.cpp
     app/freetext_test.cpp
     app/line_test.cpp
+    app/stamp_test.cpp
   app/page_tab_test.cpp
   app/recent_documents_test.cpp
     app/file_access_test.cpp
@@ -332,6 +335,11 @@ if(ONPDF_BUILD_SPIKES)
   target_link_libraries(onpdf_spike_line PRIVATE pdfium)
   onpdf_set_warnings(onpdf_spike_line)
   onpdf_set_runtime_rpath(onpdf_spike_line)
+  # Spike (#392): 도장 주석 — Stamp 생성·AppendObject 이미지 AP·SetRect 이동/크기·다른 프로그램 도장 (PDFium 직접)
+  add_executable(onpdf_spike_stamp spike/stamp_spike.cpp)
+  target_link_libraries(onpdf_spike_stamp PRIVATE pdfium)
+  onpdf_set_warnings(onpdf_spike_stamp)
+  onpdf_set_runtime_rpath(onpdf_spike_stamp)
   # Spike (#340): 문서 위 텍스트 편집기 오버레이 — Qt 줄바꿈·글리프 판정 비용·한글 조합
   if(ONPDF_BUILD_APP)
     find_package(Qt6 REQUIRED COMPONENTS Widgets)
