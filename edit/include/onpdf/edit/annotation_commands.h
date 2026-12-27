@@ -20,8 +20,10 @@ namespace onpdf::edit {
 [[nodiscard]] std::string_view add_command_id(engine::AnnotationKind kind) noexcept;
 
 // 주석 추가 (여러 쪽에 걸친 마크업도 한 단위). 실패하면 그때까지 만든 것을 지운다(보상).
-// 텍스트 상자(kFreeText, #390)는 face 가 있어야 한다 — 첫 실행에서 spec.appearance(AP 본문)를
-// 글리프 외곽선으로 만든다 (워커 스레드에서, 메인은 글꼴을 만지지 않는다)
+// 텍스트 상자(kFreeText, #390)·텍스트 도장(kStamp + stamp_text, #392)은 face 가 있어야 한다 — 첫
+// 실행에서 spec.appearance(AP 본문)를 글리프 외곽선으로 만든다 (워커 스레드에서, 메인은 글꼴을
+// 만지지 않는다). 도장의 spec.rect 는 놓을 자리(가운데 기준)이고 크기는 stamp_base_width/height
+// + stamp_angle 로 다시 계산한다(0 이면 rect 크기)
 class AddAnnotationsCommand final : public Command {
  public:
   explicit AddAnnotationsCommand(std::vector<std::pair<int, engine::AnnotationSpec>> items,
@@ -67,8 +69,36 @@ class SetFreeTextCommand final : public Command {
   bool executed_ = false;
 };
 
-// 주석 크기 변경 (#390): 쪽 포인트 사각형. 지금은 텍스트 상자만(AP 를 face 로 다시 만든다) — 다른
-// 종류는 kUnsupported. 취소 = 이전 사각형
+// 도장 수정 (#392): 회전·불투명도·색(텍스트만)·크기를 한 Command 로. 텍스트 도장은 실행 때 edit 가
+// `build_text_stamp_appearance` 로 본문을 다시 만들어 넘기고(face 필수), 이미지 도장은 엔진이
+// 보관한 소스로 다시 만든다. 첫 실행에서 이전 상태(StampState)를 보관하고 취소는 그 상태로. id 는
+// 각도만 바꾸면 `rotate_stamp`(15° 연타는 merge_with 로 한 단계), 아니면 `set_stamp_style`. 다른
+// 프로그램 도장(ours=false)의 회전·불투명도·색은 엔진이 kUnsupported "foreign-stamp"
+class SetStampCommand final : public Command {
+ public:
+  SetStampCommand(int page, std::string id, engine::StampUpdate update,
+                  std::shared_ptr<const FontFace> face = nullptr);
+  [[nodiscard]] std::string_view id() const noexcept override;
+  Result<engine::ChangeSet> execute(engine::EditableDocument& doc) override;
+  Result<engine::ChangeSet> undo(engine::EditableDocument& doc) override;
+  bool merge_with(const Command& next) override;
+  [[nodiscard]] int page() const noexcept { return page_; }
+  // 실행 뒤 이 도장을 가리키는 id ("#index" 는 첫 실행에서 NM 이 붙는다)
+  [[nodiscard]] const std::string& annotation_id() const noexcept { return annotation_id_; }
+  [[nodiscard]] const engine::StampUpdate& update() const noexcept { return update_; }
+  [[nodiscard]] bool angle_only() const noexcept;
+
+ private:
+  int page_;
+  std::string annotation_id_;
+  engine::StampUpdate update_;  // appearance 는 실행 때 채운다
+  std::shared_ptr<const FontFace> face_;
+  engine::StampState before_;
+  bool executed_ = false;
+};
+
+// 주석 크기 변경 (#390·#392): 쪽 포인트 사각형. 텍스트 상자(AP 를 face 로 다시 만든다)와 도장(/Rect
+// 만, 비율 고정 — 엔진이 1% 넘게 어긋나면 거절) — 다른 종류는 kUnsupported. 취소 = 이전 사각형
 class ResizeAnnotationCommand final : public Command {
  public:
   ResizeAnnotationCommand(int page, std::string id, Rect rect, std::shared_ptr<const FontFace> face);
@@ -85,6 +115,7 @@ class ResizeAnnotationCommand final : public Command {
   Rect rect_;
   Rect before_{};
   std::shared_ptr<const FontFace> face_;
+  bool stamp_ = false;  // 첫 실행에서 도장으로 판정 — 취소도 set_stamp
   bool executed_ = false;
 };
 
@@ -115,19 +146,24 @@ class SetLineCommand final : public Command {
 };
 
 // 주석 삭제: 실행 전 원시값 스냅샷 → 취소 때 같은 NM 으로 재생성. 선(#391)은 스냅샷에 우리 빌더의
-// 본문·상자를 채워 두어 다른 프로그램 선도 운반체 + 우리 AP 로 되살린다
+// 본문·상자를 채워 두어 다른 프로그램 선도 운반체 + 우리 AP 로 되살린다. 도장(#392) 가운데 다른
+// 프로그램 것·소스 없는 이미지 도장은 스냅샷으로 되살릴 수 없어(/Resources 를 잃는다) **상태
+// 토큰**(remove_annotation_keeping_state → restore_document_state)으로 — 서명 문서는 엔진이 거절
 class RemoveAnnotationCommand final : public Command {
  public:
   RemoveAnnotationCommand(int page, std::string id);
   [[nodiscard]] std::string_view id() const noexcept override { return "remove_annotation"; }
   Result<engine::ChangeSet> execute(engine::EditableDocument& doc) override;
   Result<engine::ChangeSet> undo(engine::EditableDocument& doc) override;
+  void discard(engine::EditableDocument& doc) noexcept override;
   [[nodiscard]] const std::string& annotation_id() const noexcept { return annotation_id_; }
+  [[nodiscard]] bool uses_state_token() const noexcept { return state_.has_value(); }
 
  private:
   int page_;
   std::string annotation_id_;  // 실행 뒤에는 /NM
   engine::AnnotationSnapshot snapshot_;
+  std::optional<engine::DocumentStateId> state_;  // 도장 토큰 경로 (#392)
   bool executed_ = false;
 };
 
@@ -234,10 +270,15 @@ class SetAnnotationBorderWidthCommand final : public Command {
   bool recreated_ = false;
 };
 
-// 불투명도(/CA) 변경: PDFium 은 /CA 를 색의 알파로만 쓴다. 취소는 이전 색 전체(RGB+알파)로
+class SetStampCommand;
+
+// 불투명도(/CA) 변경: PDFium 은 /CA 를 색의 알파로만 쓴다. 취소는 이전 색 전체(RGB+알파)로.
+// 도장(#392)은 SetStampCommand 하나로 위임한다(텍스트 도장은 face 가 있어야 AP 를 다시 만든다)
 class SetAnnotationOpacityCommand final : public Command {
  public:
-  SetAnnotationOpacityCommand(int page, std::string id, std::uint8_t alpha);
+  SetAnnotationOpacityCommand(int page, std::string id, std::uint8_t alpha,
+                              std::shared_ptr<const FontFace> face = nullptr);
+  ~SetAnnotationOpacityCommand() override;
   [[nodiscard]] std::string_view id() const noexcept override { return "set_annotation_opacity"; }
   Result<engine::ChangeSet> execute(engine::EditableDocument& doc) override;
   Result<engine::ChangeSet> undo(engine::EditableDocument& doc) override;
@@ -246,7 +287,9 @@ class SetAnnotationOpacityCommand final : public Command {
   int page_;
   std::string annotation_id_;
   std::uint8_t alpha_;
+  std::shared_ptr<const FontFace> face_;
   engine::AnnotationSnapshot before_;
+  std::unique_ptr<SetStampCommand> stamp_command_;  // 도장이면 이것 하나
   bool executed_ = false;
 };
 
@@ -278,11 +321,13 @@ class MoveAnnotationCommand final : public Command {
 // 서식 붙여넣기 (#319): 다른 주석에서 복사한 색·불투명도·선 두께를 한 단계로 입힌다. 색을 모르면
 // (AP 가 있어 /C 를 못 읽은 원본) 불투명도만 입힌다. 두께 → 색(또는 불투명도) 순서로 하위 Command
 // 를 돌리고(두께가 주석을 다시 만들 수 있어 그 뒤의 id 를 쓴다), 취소는 반대 순서. 어느 하나가
-// 실패하면 앞의 것을 되돌린다. 둘 다 없으면 kInvalidArgument. 선(#391)은 SetLineCommand 하나로
+// 실패하면 앞의 것을 되돌린다. 둘 다 없으면 kInvalidArgument. 선(#391)은 SetLineCommand 하나로,
+// 도장(#392)은 SetStampCommand 하나로(색은 텍스트 도장만, 두께는 무시)
 class SetAnnotationStyleCommand final : public Command {
  public:
   SetAnnotationStyleCommand(int page, std::string id, std::optional<engine::Color> color,
-                            std::optional<std::uint8_t> alpha, std::optional<double> border_width);
+                            std::optional<std::uint8_t> alpha, std::optional<double> border_width,
+                            std::shared_ptr<const FontFace> face = nullptr);
   ~SetAnnotationStyleCommand() override;
   [[nodiscard]] std::string_view id() const noexcept override { return "set_annotation_style"; }
   Result<engine::ChangeSet> execute(engine::EditableDocument& doc) override;
@@ -297,7 +342,9 @@ class SetAnnotationStyleCommand final : public Command {
   std::unique_ptr<SetAnnotationBorderWidthCommand> width_command_;
   std::unique_ptr<SetAnnotationColorCommand> color_command_;
   std::unique_ptr<SetAnnotationOpacityCommand> opacity_command_;
-  std::unique_ptr<SetLineCommand> line_command_;  // 선이면 이것 하나
+  std::unique_ptr<SetLineCommand> line_command_;    // 선이면 이것 하나
+  std::unique_ptr<SetStampCommand> stamp_command_;  // 도장이면 이것 하나
+  std::shared_ptr<const FontFace> face_;
   bool executed_ = false;
 };
 

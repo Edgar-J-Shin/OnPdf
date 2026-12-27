@@ -2820,6 +2820,18 @@ std::optional<StampState> PdfiumDocument::stamp_annot_info_of(
       const auto [w, h] = stamp_rotated_size(state.rect.w, state.rect.h, -state.info.angle);
       state.info.base_width = w;
       state.info.base_height = h;
+    } else {
+      // 크기 변경은 /Rect 만 바꾸고 마크의 W·H 는 그대로다(#392 — AP 불변) → 지금 /Rect 폭에 맞춰
+      // 회전 전 크기를 비례해 맞춘다. 안 그러면 다시 연 뒤 첫 회전이 옛 크기로 돌아간다
+      const auto [ew, eh] = stamp_rotated_size(state.info.base_width, state.info.base_height,
+                                               state.info.angle);
+      if (ew > 0.0 && state.rect.w > 0.0) {
+        const double k = state.rect.w / ew;
+        if (std::abs(k - 1.0) > 1e-6) {
+          state.info.base_width *= k;
+          state.info.base_height *= k;
+        }
+      }
     }
     if (state.info.kind == StampKind::kImage)
       state.info.has_source = stamp_jpeg_source(annot) != nullptr;  // 바이트는 필요할 때 다시 읽는다

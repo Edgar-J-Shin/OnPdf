@@ -476,6 +476,7 @@ struct AnnotationSpec {
   double stamp_angle = 0.0;
   // 회전 전 크기(쪽 포인트). 0 이면 rect 크기(각도 0 으로 본다). rect 는 stamp_rotated_size 의 경계
   double stamp_base_width = 0.0, stamp_base_height = 0.0;
+  bool stamp_prepared = false;  // Command 가 rect·appearance 를 채웠다 (다시 실행은 그대로)
 };
 
 // 답글·상태 주석의 /F: Acrobat 메모와 같다 (빈 AP 라 보이지 않지만 플래그는 규격대로)
