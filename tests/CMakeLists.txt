@@ -57,6 +57,7 @@ onpdf_add_test(onpdf_unit_tests
   unit/line_appearance_test.cpp
   unit/annotation_stamp_test.cpp
   unit/stamp_appearance_test.cpp
+  unit/ink_erase_test.cpp
   unit/reply_hiding_test.cpp
   unit/font_face_test.cpp
   unit/font_catalog_test.cpp
@@ -201,6 +202,8 @@ if(ONPDF_BUILD_APP)
     app/freetext_test.cpp
     app/line_test.cpp
     app/stamp_test.cpp
+    app/eraser_test.cpp
+    app/snapshot_test.cpp
   app/page_tab_test.cpp
   app/recent_documents_test.cpp
     app/file_access_test.cpp

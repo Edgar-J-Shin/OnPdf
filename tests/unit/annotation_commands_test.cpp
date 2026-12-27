@@ -1471,5 +1471,100 @@ TEST(StampCommands, ExecuteUndoRedoOnPdfium) {
   ASSERT_TRUE(image.undo(*doc));
   ASSERT_TRUE(image.execute(*doc));
 }
+
+// 잉크 지우개 (#395): 획 교체 실행 → 취소 → 다시 실행, 이전 획은 annotations() 에서 읽는다
+TEST(SetInkStrokesCommand, ExecuteUndoRedoOnFake) {
+  FakeDocument doc({{612, 792}});
+  engine::AnnotationSpec ink;
+  ink.kind = engine::AnnotationKind::kInk;
+  ink.ink = {{{100, 400}, {150, 380}, {200, 400}}};
+  ink.rect = {98, 378, 104, 24};
+  ink.border_width = 4.0;
+  AddAnnotationsCommand add({{0, ink}});
+  ASSERT_TRUE(add.execute(doc));
+  const std::string id = add.items()[0].second.id;
+  const auto listed = doc.annotations(0);
+  ASSERT_TRUE(listed);
+  ASSERT_EQ(listed->size(), 1u);
+  EXPECT_EQ((*listed)[0].ink, ink.ink) << "가짜 문서도 획을 돌려준다";
+  const std::vector<std::vector<Point>> cut = {{{100, 400}, {120, 392}}, {{180, 392}, {200, 400}}};
+  SetInkStrokesCommand erase(0, id, cut);
+  EXPECT_EQ(erase.id(), "erase_ink");
+  ASSERT_TRUE(erase.execute(doc));
+  EXPECT_EQ(erase.annotation_id(), id);
+  {
+    const auto after = doc.annotations(0);
+    ASSERT_TRUE(after);
+    EXPECT_EQ((*after)[0].ink, cut);
+    EXPECT_NEAR((*after)[0].rect.x, 98, 1e-9) << "/Rect = 획 경계 + 굵기/2";
+    EXPECT_NEAR((*after)[0].rect.h, 8 + 4, 1e-9);
+  }
+  ASSERT_TRUE(erase.undo(doc));
+  {
+    const auto back = doc.annotations(0);
+    ASSERT_TRUE(back);
+    EXPECT_EQ((*back)[0].ink, ink.ink);
+  }
+  ASSERT_TRUE(erase.execute(doc));
+  {
+    const auto again = doc.annotations(0);
+    ASSERT_TRUE(again);
+    EXPECT_EQ((*again)[0].ink, cut);
+  }
+  // 거절: 빈 목록, 점 하나짜리 획, 없는 주석, 펜 아닌 주석
+  SetInkStrokesCommand empty(0, id, {});
+  EXPECT_EQ(empty.execute(doc).error().code, ErrorCode::kInvalidArgument);
+  SetInkStrokesCommand dot(0, id, {{{1, 1}}});
+  EXPECT_EQ(dot.execute(doc).error().code, ErrorCode::kInvalidArgument);
+  SetInkStrokesCommand missing(0, "nope", cut);
+  EXPECT_EQ(missing.execute(doc).error().code, ErrorCode::kInvalidArgument);
+  engine::AnnotationSpec square;
+  square.kind = engine::AnnotationKind::kSquare;
+  square.rect = {10, 10, 50, 50};
+  AddAnnotationsCommand add_square({{0, square}});
+  ASSERT_TRUE(add_square.execute(doc));
+  SetInkStrokesCommand not_ink(0, add_square.items()[0].second.id, cut);
+  EXPECT_EQ(not_ink.execute(doc).error().code, ErrorCode::kUnsupported);
+  SetInkStrokesCommand never(0, id, cut);
+  EXPECT_EQ(never.undo(doc).error().code, ErrorCode::kInvalidState) << "실행 전 취소";
+}
+
+// "#index" 펜은 첫 실행에서 NM 을 받고 annotation_id() 가 그것을 돌려준다 (실제 PDFium)
+TEST(SetInkStrokesCommand, UnnamedInkReceivesAnNmOnPdfium) {
+  auto doc = engine::PdfiumDocument::open(testdata("simple.pdf"));
+  ASSERT_TRUE(doc);
+  engine::AnnotationSpec ink;
+  ink.kind = engine::AnnotationKind::kInk;
+  ink.ink = {{{100, 400}, {150, 380}, {200, 400}}};
+  ink.rect = {98, 378, 104, 24};
+  ink.border_width = 4.0;
+  ink.color = {255, 0, 0, 255};
+  ink.id = "";  // 엔진이 NM 을 붙이지 않게 비운다 — 아래에서 "#index" 로 가리킨다
+  auto added = doc->add_annotation(0, ink);
+  ASSERT_TRUE(added) << added.error().message;
+  const auto listed = doc->annotations(0);
+  ASSERT_TRUE(listed);
+  ASSERT_FALSE(listed->empty());
+  const std::string index_id = "#" + std::to_string(listed->size() - 1);
+  const bool unnamed = listed->back().id == index_id;
+  const std::vector<std::vector<Point>> cut = {{{100, 400}, {120, 392}}, {{180, 392}, {200, 400}}};
+  SetInkStrokesCommand erase(0, unnamed ? index_id : listed->back().id, cut);
+  ASSERT_TRUE(erase.execute(*doc)) << erase.execute(*doc).error().message;
+  EXPECT_EQ(erase.annotation_id().rfind("onpdf-", 0), 0u) << erase.annotation_id();
+  const auto after = doc->annotations(0);
+  ASSERT_TRUE(after);
+  const engine::AnnotationInfo* a = nullptr;
+  for (const auto& info : *after)
+    if (info.id == erase.annotation_id()) a = &info;
+  ASSERT_NE(a, nullptr);
+  ASSERT_EQ(a->ink.size(), 2u);
+  EXPECT_NEAR(a->ink[1][0].x, 180, 0.01);
+  ASSERT_TRUE(erase.undo(*doc));
+  const auto back = doc->annotations(0);
+  ASSERT_TRUE(back);
+  for (const auto& info : *back)
+    if (info.id == erase.annotation_id()) ASSERT_EQ(info.ink.size(), 1u);
+  ASSERT_TRUE(erase.execute(*doc));
+}
 }  // namespace
 }  // namespace onpdf::edit

@@ -1036,6 +1036,36 @@ Result<std::string> ensure_nm(FPDF_ANNOTATION annot) {
   return nm;
 }
 
+using UserStrokes = std::vector<std::vector<FS_POINTF>>;
+
+// 펜의 InkList 전부 (사용자 좌표). 한 획이라도 읽지 못하면 kInvalidState — 바꾸기 전에 전부 읽어
+// 중간 실패로 반만 남지 않게 (#217·#395 공용)
+Result<UserStrokes> read_ink_list(FPDF_ANNOTATION annot) {
+  UserStrokes strokes;
+  const unsigned long count = FPDFAnnot_GetInkListCount(annot);
+  strokes.reserve(count);
+  for (unsigned long s = 0; s < count; ++s) {
+    const unsigned long n = FPDFAnnot_GetInkListPath(annot, s, nullptr, 0);
+    std::vector<FS_POINTF> pts(n);
+    if (n > 0 && FPDFAnnot_GetInkListPath(annot, s, pts.data(), n) != n)
+      return make_error(ErrorCode::kInvalidState, "FPDFAnnot_GetInkListPath failed");
+    strokes.push_back(std::move(pts));
+  }
+  return strokes;
+}
+
+// InkList 를 통째로 바꾼다 (사용자 좌표). 빈 획은 건너뛴다. 실패하면 반만 바뀌었을 수 있으므로
+// 호출자가 원래 획으로 되돌리기를 시도한다
+Result<void> write_ink_list(FPDF_ANNOTATION annot, const UserStrokes& strokes) {
+  if (!FPDFAnnot_RemoveInkList(annot))
+    return make_error(ErrorCode::kInvalidState, "FPDFAnnot_RemoveInkList failed");
+  for (const auto& pts : strokes) {
+    if (!pts.empty() && FPDFAnnot_AddInkStroke(annot, pts.data(), pts.size()) < 0)
+      return make_error(ErrorCode::kInvalidState, "FPDFAnnot_AddInkStroke failed");
+  }
+  return {};
+}
+
 // 펜 /Rect 를 획 좌표의 경계 상자로 맞춘다 (#236). PDFium 의 펜 AP 생성은 기존 /Rect 를 선
 // 굵기/2 만큼 넓히므로, AP 를 지우는 경로가 이대로 두면 모양을 다시 만들 때마다 커진다 — AP 를
 // 지운 뒤 부르면 다음 렌더가 만드는 /Rect 는 언제나 획 + 굵기/2 다. 펜이 아니거나 획이 없으면
@@ -1044,12 +1074,9 @@ Result<void> fit_ink_rect(FPDF_ANNOTATION annot) {
   if (FPDFAnnot_GetSubtype(annot) != FPDF_ANNOT_INK) return {};
   bool any = false;
   FS_RECTF box{};
-  const unsigned long count = FPDFAnnot_GetInkListCount(annot);
-  for (unsigned long s = 0; s < count; ++s) {
-    const unsigned long n = FPDFAnnot_GetInkListPath(annot, s, nullptr, 0);
-    std::vector<FS_POINTF> pts(n);
-    if (n > 0 && FPDFAnnot_GetInkListPath(annot, s, pts.data(), n) != n)
-      return make_error(ErrorCode::kInvalidState, "FPDFAnnot_GetInkListPath failed");
+  auto strokes = read_ink_list(annot);
+  if (!strokes) return std::unexpected(strokes.error());
+  for (const auto& pts : *strokes) {
     for (const FS_POINTF& p : pts) {
       if (!any) {
         box = {p.x, p.y, p.x, p.y};
@@ -1345,15 +1372,13 @@ void read_snapshot_fields(FPDF_ANNOTATION annot, AnnotationSnapshot& snap) {
     if (FPDFAnnot_GetAttachmentPoints(annot, i, &q))
       snap.quads.push_back({q.x1, q.y1, q.x2, q.y2, q.x3, q.y3, q.x4, q.y4});
   }
-  const unsigned long strokes = FPDFAnnot_GetInkListCount(annot);
-  for (unsigned long s = 0; s < strokes; ++s) {
-    const unsigned long n = FPDFAnnot_GetInkListPath(annot, s, nullptr, 0);
-    std::vector<FS_POINTF> pts(n);
-    if (n > 0) FPDFAnnot_GetInkListPath(annot, s, pts.data(), n);
-    std::vector<Point> stroke;
-    stroke.reserve(pts.size());
-    for (const auto& p : pts) stroke.push_back({p.x, p.y});
-    snap.ink.push_back(std::move(stroke));
+  if (auto strokes = read_ink_list(annot)) {  // 읽기 실패면 획 없이 (이전과 같다)
+    for (const auto& pts : *strokes) {
+      std::vector<Point> stroke;
+      stroke.reserve(pts.size());
+      for (const auto& p : pts) stroke.push_back({p.x, p.y});
+      snap.ink.push_back(std::move(stroke));
+    }
   }
   // FPDFAnnot_GetColor 는 키가 없어도 기본 검정으로 성공한다 → 키 존재를 함께 본다 (없던 /IC 를
   // 검정 채움으로 복원하지 않게)
@@ -1495,6 +1520,16 @@ Result<std::vector<AnnotationInfo>> PdfiumDocument::annotations(int page_index,
       info.has_border = true;
       info.editable = is_editable_kind(info.kind) && info.in_reply_to.empty();
       info.line = std::move(line->info);
+    } else if (info.kind == AnnotationKind::kInk) {  // (#395) 획을 쪽 포인트로 — 지우개 판정용
+      if (auto strokes = read_ink_list(annot.get())) {
+        info.ink.reserve(strokes->size());
+        for (const auto& pts : *strokes) {
+          std::vector<Point> stroke;
+          stroke.reserve(pts.size());
+          for (const FS_POINTF& p : pts) stroke.push_back(space.to_pt(p.x, p.y));
+          info.ink.push_back(std::move(stroke));
+        }
+      }
     } else if (info.kind == AnnotationKind::kFreeText) {  // (#390) 색 = 글자색, 두께 = 상자 테두리
       info.freetext = freetext_info_of(page_index, annot.get(), i);
       info.color = info.freetext->text_color;
@@ -2188,18 +2223,13 @@ Result<std::string> PdfiumDocument::move_annotation(int page_index, std::string_
   }
   note_appearance_pending(page_index);  // AP 를 지우거나 AP 없이 만든다 → 저장 전 확인 (#223)
   // 펜 획을 먼저 읽는다 (바꾸기 전에 전부 읽어 중간 실패로 반만 옮겨지지 않게)
-  std::vector<std::vector<FS_POINTF>> strokes;
-  const unsigned long count = FPDFAnnot_GetInkListCount(annot);
-  for (unsigned long s = 0; s < count; ++s) {
-    const unsigned long n = FPDFAnnot_GetInkListPath(annot, s, nullptr, 0);
-    std::vector<FS_POINTF> pts(n);
-    if (n > 0 && FPDFAnnot_GetInkListPath(annot, s, pts.data(), n) != n)
-      return make_error(ErrorCode::kInvalidState, "FPDFAnnot_GetInkListPath failed");
+  auto strokes = read_ink_list(annot);
+  if (!strokes) return std::unexpected(strokes.error());
+  for (auto& pts : *strokes) {
     for (FS_POINTF& p : pts) {
       p.x += dx;
       p.y += dy;
     }
-    strokes.push_back(std::move(pts));
   }
   auto nm = ensure_nm(annot);
   if (!nm) return std::unexpected(nm.error());
@@ -2207,13 +2237,9 @@ Result<std::string> PdfiumDocument::move_annotation(int page_index, std::string_
   // 지우고 PDFium 이 다시 그린다 (색·두께 변경과 같은 규칙)
   if (!FPDFAnnot_SetAP(annot, FPDF_ANNOT_APPEARANCEMODE_NORMAL, nullptr))
     return make_error(ErrorCode::kInvalidState, "cannot clear appearance stream");
-  if (!strokes.empty()) {
-    if (!FPDFAnnot_RemoveInkList(annot))
-      return make_error(ErrorCode::kInvalidState, "FPDFAnnot_RemoveInkList failed");
-    for (const auto& pts : strokes) {
-      if (!pts.empty() && FPDFAnnot_AddInkStroke(annot, pts.data(), pts.size()) < 0)
-        return make_error(ErrorCode::kInvalidState, "FPDFAnnot_AddInkStroke failed");
-    }
+  if (!strokes->empty()) {
+    if (auto written = write_ink_list(annot, *strokes); !written)
+      return std::unexpected(written.error());
   }
   FS_RECTF moved{rect.left + dx, rect.top + dy, rect.right + dx, rect.bottom + dy};
   if (!FPDFAnnot_SetRect(annot, &moved))
@@ -2224,6 +2250,64 @@ Result<std::string> PdfiumDocument::move_annotation(int page_index, std::string_
   found->annot.reset();
   // 모양을 바로 만든다: 저장 전 AP 생성(#53)은 /NM onpdf-… 주석만 보므로, 다른 프로그램이 붙인 NM
   // 이 있는 주석은 렌더되지 않은 채 저장되면 AP 가 빠진다 (렌더 위험 쪽은 건너뛴다, #121)
+  if (hazard_for(page_index) == nullptr) {
+    ScopedBitmap bitmap(FPDFBitmap_Create(1, 1, 1));
+    if (!bitmap) return make_error(ErrorCode::kRenderFailed, "FPDFBitmap_Create failed");
+    FPDF_RenderPageBitmap(bitmap.get(), page->get(), 0, 0, 1, 1, 0, FPDF_ANNOT);
+  }
+  return *nm;
+}
+
+// ---------------------------------------------------------------- 펜 획 (#395)
+
+Result<std::string> PdfiumDocument::set_ink_strokes(
+    int page_index, std::string_view id, const std::vector<std::vector<Point>>& strokes) {
+  PdfiumLibrary::assert_current_thread();
+  if (strokes.empty()) return make_error(ErrorCode::kInvalidArgument, "ink-strokes");
+  for (const auto& stroke : strokes) {
+    if (stroke.size() < 2) return make_error(ErrorCode::kInvalidArgument, "ink-strokes");
+    for (const Point& p : stroke)
+      if (!std::isfinite(p.x) || !std::isfinite(p.y))
+        return make_error(ErrorCode::kInvalidArgument, "ink-strokes");
+  }
+  auto page = load_page(page_index);
+  if (!page) return std::unexpected(page.error());
+  auto found = find_annot(page->get(), id);
+  if (!found) return std::unexpected(found.error());
+  FPDF_ANNOTATION annot = found->annot.get();
+  if (FPDFAnnot_GetSubtype(annot) != FPDF_ANNOT_INK)
+    return make_error(ErrorCode::kUnsupported, "set_ink_strokes");
+  // 되돌리기용 원래 획 (쓰기가 중간에 실패하면 반만 바뀐 채 남지 않게)
+  auto before = read_ink_list(annot);
+  if (!before) return std::unexpected(before.error());
+  const detail::PageSpace space = detail::PageSpace::of(page->get());
+  UserStrokes user;
+  user.reserve(strokes.size());
+  for (const auto& stroke : strokes) {
+    std::vector<FS_POINTF> pts;
+    pts.reserve(stroke.size());
+    for (const Point& p : stroke) {
+      const Point u = space.to_user(p);
+      pts.push_back({static_cast<float>(u.x), static_cast<float>(u.y)});
+    }
+    user.push_back(std::move(pts));
+  }
+  note_appearance_pending(page_index);  // AP 를 지운다 → 저장 전 확인 (#223)
+  auto nm = ensure_nm(annot);
+  if (!nm) return std::unexpected(nm.error());
+  // move_annotation 의 펜 분기와 같은 순서: AP 를 지우고 PDFium 이 새 획으로 다시 그린다
+  if (!FPDFAnnot_SetAP(annot, FPDF_ANNOT_APPEARANCEMODE_NORMAL, nullptr))
+    return make_error(ErrorCode::kInvalidState, "cannot clear appearance stream");
+  if (auto written = write_ink_list(annot, user); !written) {
+    (void)write_ink_list(annot, *before);  // 최선 노력 — 실패해도 AP 는 지워져 다음 렌더가 그린다
+    (void)fit_ink_rect(annot);
+    return std::unexpected(written.error());
+  }
+  // 펜 /Rect = 획 경계 (#236). 다음 렌더가 굵기/2 를 더한다
+  if (auto fit = fit_ink_rect(annot); !fit) return std::unexpected(fit.error());
+  (void)set_annot_string(annot, "M", pdf_date_now());
+  found->annot.reset();
+  // 모양을 바로 만든다 (다른 프로그램 NM 의 펜은 저장 전 AP 생성 #53 대상이 아니다; 위험 쪽 제외)
   if (hazard_for(page_index) == nullptr) {
     ScopedBitmap bitmap(FPDFBitmap_Create(1, 1, 1));
     if (!bitmap) return make_error(ErrorCode::kRenderFailed, "FPDFBitmap_Create failed");

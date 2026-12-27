@@ -14,6 +14,7 @@
 #include "onpdf/edit/duplicate_pages.h"
 #include "onpdf/edit/form_appearance.h"
 #include "onpdf/edit/insert_blank_pages.h"
+#include "onpdf/edit/ink_erase.h"
 #include "onpdf/edit/insert_pages.h"
 #include "onpdf/edit/move_pages.h"
 #include "onpdf/edit/object_commands.h"
@@ -353,10 +354,12 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
       this);
   statusBar()->addWidget(status_strip_->left(), 1);
   statusBar()->addPermanentWidget(status_strip_->right());
+  build_annotation_ui();  // 도구 동작 — 보기 막대의 스냅숏 버튼(#395)이 쓴다
   // 보기 플로팅 바 (#326): 문서 viewport 아래 가운데. 자리는 place_view_bar 가 잡는다
   view_bar_ =
       new ViewControlBar({zoom_out_action_, zoom_in_action_, fit_width_action_, one_page_action_,
-                          two_page_action_, reading_mode_action_, dark_paper_action_},
+                          two_page_action_, reading_mode_action_, dark_paper_action_,
+                          tool_action(AnnotationTool::kSnapshot)},
                          view_->viewport());
   view_bar_->hide();
   view_->viewport()->installEventFilter(this);
@@ -374,7 +377,6 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   search_results_timer_->setInterval(100);
   connect(search_results_timer_, &QTimer::timeout, this, &MainWindow::refresh_search_results);
   update_view_controls();  // 문서 없음: 배율 동작을 끄고 시작한다
-  build_annotation_ui();
   // 속성 패널 텍스트 칸 = 선택 막대와 같은 동작 (#334). 크기·색 동작은 build_annotation_ui 가
   // 만든다
   right_panel_->properties()->set_field_actions(selection_font_action_, selection_size_action_,
@@ -432,6 +434,8 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
           &MainWindow::on_annotation_resize_requested);
   connect(view_, &DocumentView::line_requested, this, &MainWindow::on_line_requested);  // (#391)
   connect(view_, &DocumentView::stamp_requested, this, &MainWindow::on_stamp_requested);  // (#392)
+  connect(view_, &DocumentView::snapshot_requested, this,
+          &MainWindow::on_snapshot_requested);  // (#395)
   connect(view_, &DocumentView::line_endpoints_requested, this,
           &MainWindow::on_line_endpoints_requested);
   connect(view_, &DocumentView::annotation_selected, this, &MainWindow::on_annotation_selected);
@@ -453,6 +457,7 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
           [this](int page, const QString& id) { delete_annotation(page, id.toStdString()); });
   connect(view_, &DocumentView::erase_refused, this,
           [this] { show_transient(tr("Links and form fields cannot be erased")); });
+  connect(view_, &DocumentView::ink_erase_requested, this, &MainWindow::on_ink_erase_requested);
   connect(edit_, &EditController::state_changed, this, [this] {
     if (edit_->busy()) set_action(QStringLiteral("edit"));  // (#131)
     if (!edit_->busy() && !jump_message_.isEmpty()) {
@@ -844,6 +849,7 @@ void MainWindow::build_menus() {
   page_decorations_action_->setEnabled(false);
 
   QMenu* view = menuBar()->addMenu(tr("&View"));
+  view_menu_ = view;
   // 맞춤 두 동작은 지금 맞춤 방식을 체크로 보인다 (직접 배율이면 둘 다 꺼짐, update_view_controls)
   fit_width_action_ =
       view->addAction(design::glyph_icon(design::Glyph::kFitWidth), tr("Fit &Width"),
@@ -1255,6 +1261,7 @@ QString MainWindow::command_label(std::string_view id) const {
   if (id == "set_annotation_opacity") return tr("Change Opacity");
   if (id == "set_annotation_style") return tr("Paste Style");
   if (id == "remove_annotation") return tr("Delete Annotation");
+  if (id == "erase_ink") return tr("Erase Ink");  // (#395)
   if (id == "add_freetext") return tr("Add Text Box");  // (#390)
   if (id == "set_freetext") return tr("Edit Text Box");
   if (id == "resize_annotation") return tr("Resize Annotation");
@@ -1438,7 +1445,9 @@ void MainWindow::update_edit_actions() {
   view_->set_annotation_movable(annotation_edits_allowed_);  // 끌기 (#217)
   view_->set_annotation_nudge_enabled(can_annotate);         // 화살표: 바쁘면 모은다
   for (QAction* action : tool_actions_) {
-    if (action == nullptr) continue;
+    // 스냅숏(#395)은 주석 권한이 아니라 복사 권한 — 아래 블록이 켜고 끈다
+    if (action == nullptr || action == tool_actions_[static_cast<int>(AnnotationTool::kSnapshot)])
+      continue;
     const bool select = action == tool_actions_[0];
     action->setEnabled(select || can_annotate);
     action->setStatusTip(select ? QString() : annotate_tip);
@@ -1527,14 +1536,30 @@ void MainWindow::update_edit_actions() {
   }
   if (const AnnotationTool tool = view_->tool();
       !can_annotate && tool != AnnotationTool::kSelect && tool != AnnotationTool::kText &&
-      tool != AnnotationTool::kImage &&
-      tool != AnnotationTool::kRedact) {  // 주석 권한을 잃으면(문서 교체) 선택 도구로 — 내용 수정
-                                          // 도구는 아래에서 제 권한으로 따로 본다
+      tool != AnnotationTool::kImage && tool != AnnotationTool::kRedact &&
+      tool != AnnotationTool::kSnapshot) {  // 주석 권한을 잃으면(문서 교체) 선택 도구로 — 내용
+                                            // 수정 도구·스냅숏(#395)은 아래에서 제 권한으로 본다
     tool_actions_[0]->setChecked(true);
     view_->set_tool(AnnotationTool::kSelect);
   }
-  // 복사는 글자 선택이나 고른 텍스트 상자, 잘라내기는 고른 상자만 (#328)
-  copy_action_->setEnabled(view_->has_selection() || view_->selected_text_box().has_value());
+  {  // 스냅숏 (#395)·글자 복사: 복사 권한(비트 5)으로만. 권한을 잃으면 선택 도구로
+    const bool may_copy = has_pages && session_.handle().info().permissions.extract;
+    QAction* snapshot = tool_action(AnnotationTool::kSnapshot);
+    snapshot->setEnabled(may_copy);
+    snapshot->setStatusTip(has_pages && !may_copy
+                               ? tr("This document does not allow copying its content")
+                               : tr("Drag an area to copy it to the clipboard as an image"));
+    if (!may_copy && view_->tool() == AnnotationTool::kSnapshot) {
+      tool_actions_[0]->setChecked(true);
+      view_->set_tool(AnnotationTool::kSelect);
+    }
+    // 복사는 글자 선택이나 고른 텍스트 상자, 잘라내기는 고른 상자만 (#328)
+    copy_action_->setEnabled(
+        may_copy && (view_->has_selection() || view_->selected_text_box().has_value()));
+    copy_action_->setStatusTip(has_pages && !may_copy
+                                   ? tr("This document does not allow copying its content")
+                                   : QString());
+  }
   for (QAction* action : markup_selection_actions_) {
     if (action != nullptr) action->setEnabled(idle && can_annotate && view_->has_selection());
   }
@@ -2349,7 +2374,7 @@ void MainWindow::build_annotation_ui() {
       tr("&Select"),    tr("&Highlight"), tr("&Underline"), tr("Stri&keout"), tr("&Note"),
       tr("&Pen"),       tr("&Rectangle"), tr("&Ellipse"),   tr("&Text"),      tr("Ima&ge"),
       tr("Re&dact"),    tr("Er&aser"),    tr("Text &Box"),  tr("Type&writer"), tr("&Line"),
-      tr("Arro&w"),     tr("Stam&p")};
+      tr("Arro&w"),     tr("Stam&p"),     tr("Copy &Area as Image")};
   const QString tips[kAnnotationToolCount] = {
       tr("Select text or pick an annotation"),
       tr("Highlight the dragged text"),
@@ -2367,12 +2392,13 @@ void MainWindow::build_annotation_ui() {
       tr("Single line of text at the clicked spot, without a border"),
       tr("Straight line by dragging (hold Shift for 45° steps)"),
       tr("Arrow by dragging; the head is at the end you release (hold Shift for 45° steps)"),
-      tr("Stamp in the dragged area (click for the default size) — pick the stamp in Stamp ▸")};
+      tr("Stamp in the dragged area (click for the default size) — pick the stamp in Stamp ▸"),
+      tr("Drag an area to copy it to the clipboard as an image")};
   const char* tool_ids[kAnnotationToolCount] = {
       "tool_select", "tool_highlight", "tool_underline", "tool_strikeout",  "tool_note",
       "tool_pen",    "tool_rectangle", "tool_ellipse",   "tool_text",       "tool_image",
       "tool_redact", "tool_eraser",    "tool_freetext",  "tool_typewriter", "tool_line",
-      "tool_arrow",  "tool_stamp"};
+      "tool_arrow",  "tool_stamp",     "tool_snapshot"};
   for (int i = 0; i < kAnnotationToolCount; ++i) {
     QAction* action = tool_group_->addAction(
         design::glyph_icon(tool_glyph(static_cast<AnnotationTool>(i))), names[i]);
@@ -2391,9 +2417,17 @@ void MainWindow::build_annotation_ui() {
       view_->set_tool(static_cast<AnnotationTool>(i));
       if (static_cast<AnnotationTool>(i) == AnnotationTool::kText)
         ensure_font_catalog();  // 줄 수정 전에 미리 (#73)
+      if (static_cast<AnnotationTool>(i) == AnnotationTool::kSnapshot)
+        show_transient(tr("Drag the area to copy"));  // (#395)
     });
     tool_actions_[i] = action;
-    menu->addAction(action);
+    // 스냅숏(#395)은 주석이 아니라 보기 도구 — 보기 메뉴의 전체 화면 앞에 둔다
+    if (static_cast<AnnotationTool>(i) == AnnotationTool::kSnapshot) {
+      view_menu_->insertAction(full_screen_action_, action);
+      view_menu_->insertSeparator(full_screen_action_);
+    } else {
+      menu->addAction(action);
+    }
   }
   menu->addSeparator();
   // 색·두께·투명도: 선택이 있으면 그 주석, 없으면 새 도형·펜의 기본값
@@ -4176,6 +4210,11 @@ bool MainWindow::cut_selected_text_box() {
   const QString text = QString::fromStdString(selected->text);
   // 지우기가 거절되면(서명 경고 취소 등) 클립보드를 건드리지 않는다
   if (!delete_selected_text_box()) return false;
+  // 복사 권한(비트 5)이 없으면 지우기만 하고 클립보드에는 쓰지 않는다 (#395)
+  if (!session_.handle().info().permissions.extract) {
+    show_transient(tr("This document does not allow copying its content"));
+    return true;
+  }
   QGuiApplication::clipboard()->setText(text);
   return true;
 }
@@ -4591,6 +4630,109 @@ void MainWindow::on_ink_requested(int page, const std::vector<onpdf::Point>& poi
   spec.author = annotation_author();
   edit_->run(std::make_shared<edit::AddAnnotationsCommand>(
       std::vector<std::pair<int, engine::AnnotationSpec>>{{page, std::move(spec)}}));
+}
+
+void MainWindow::on_snapshot_requested(int page, onpdf::Rect rect) {
+  if (!session_.has_document()) return;
+  copy_region_image(page, rect, /*may_retry=*/true);
+}
+
+void MainWindow::copy_region_image(int page, onpdf::Rect rect, bool may_retry) {
+  const engine::DocumentInfo& info = session_.handle().info();
+  if (page < 0 || page >= info.page_count || rect.w <= 0.0 || rect.h <= 0.0) return;
+  if (!info.permissions.extract) {
+    show_transient(tr("This document does not allow copying its content"));
+    return;
+  }
+  if (view_->refused_pages().contains(page)) {  // 렌더 위험 쪽 (#121)
+    on_tool_blocked(page);
+    return;
+  }
+  const engine::PageSize size = info.page_sizes.at(static_cast<std::size_t>(page));
+  // 배율 = 화면 배율 × 화면 픽셀 비 × 2 — 결과가 16M px 를 넘으면 그만큼 줄인다 (#385 띠와 같은
+  // 한도: 렌더 자식의 공유 메모리 안)
+  constexpr double kMaxPixels = 16.0e6;
+  double s = std::max(0.05, view_->zoom() * devicePixelRatioF() * 2.0);
+  bool shrunk = false;
+  if (const double px = rect.w * rect.h * s * s; px > kMaxPixels) {
+    s *= std::sqrt(kMaxPixels / px);
+    shrunk = true;
+  }
+  const double pw = size.width * s, ph = size.height * s;
+  const double x0 = std::clamp(std::floor(rect.x * s), 0.0, pw);
+  const double y0 = std::clamp(std::floor(rect.y * s), 0.0, ph);
+  const double x1 = std::clamp(std::ceil(rect.right() * s), 0.0, pw);
+  const double y1 = std::clamp(std::ceil(rect.bottom() * s), 0.0, ph);
+  if (x1 - x0 < 1.0 || y1 - y0 < 1.0) return;
+  const onpdf::Rect region{x0, y0, x1 - x0, y1 - y0};
+  engine::RenderOptions options;
+  options.scale = static_cast<float>(s);
+  snapshot_task_.cancel();
+  const int ticket = ++snapshot_ticket_;
+  const int doc_gen = document_generation_, edit_gen = edit_generation_;
+  QPointer<MainWindow> self(this);
+  UiDispatcher* dispatcher = &dispatcher_;
+  snapshot_task_ = session_.handle().render_region(
+      page, options, region, engine::Priority::kHigh,
+      [=](onpdf::Result<Bitmap> result) {
+        auto shared = std::make_shared<onpdf::Result<Bitmap>>(std::move(result));
+        dispatcher->post_to(self, [=](MainWindow* w) {
+          if (ticket != w->snapshot_ticket_ || doc_gen != w->document_generation_ ||
+              edit_gen != w->edit_generation_)
+            return;  // 그 사이 다른 요청·문서 교체·편집이 있었다
+          if (!*shared) {
+            const onpdf::ErrorCode code = shared->error().code;
+            if (code == onpdf::ErrorCode::kCancelled) return;
+            if (code == onpdf::ErrorCode::kRenderRefused) {
+              w->on_tool_blocked(page);
+            } else if (code == onpdf::ErrorCode::kRenderProcessLost && may_retry) {
+              w->copy_region_image(page, rect, /*may_retry=*/false);  // 자식 재시작 뒤 한 번 더
+            } else {
+              w->show_transient(tr("Could not render the selected area"));
+            }
+            return;
+          }
+          QImage image = to_qimage(std::move(**shared), 1.0).copy();  // 공유 버퍼와 분리
+          if (image.isNull()) {
+            w->show_transient(tr("Could not render the selected area"));
+            return;
+          }
+          {  // 리댁션 표시는 화면과 같이 보이는 대로 (#207)
+            QPainter painter(&image);
+            w->view_->paint_redaction_marks_on(painter, page, QRectF(-region.x, -region.y, pw, ph),
+                                               s);
+          }
+          image.setDevicePixelRatio(1.0);
+          QGuiApplication::clipboard()->setImage(image);
+          w->show_transient(
+              shrunk ? tr("Copied a %1×%2 image (reduced from the requested size)")
+                           .arg(image.width())
+                           .arg(image.height())
+                     : tr("Copied a %1×%2 image").arg(image.width()).arg(image.height()));
+        });
+      });
+}
+
+void MainWindow::on_ink_erase_requested(int page, const QString& id,
+                                        const std::vector<onpdf::Point>& path,
+                                        double radius_pt) {
+  if (!annotation_edits_allowed_ || path.empty() || radius_pt <= 0.0) return;
+  const std::string nm = id.toStdString();
+  const engine::AnnotationInfo* info = annotation_info(page, nm);
+  if (info == nullptr || info->kind != engine::AnnotationKind::kInk || info->ink.empty()) return;
+  // 보이는 잉크는 중심선 밖으로 굵기/2 더 나와 있다: 반지름에 더해 띠(폭 2r)가 덮은 잉크가 지워지고
+  // 남은 획의 둥근 끝이 띠 가장자리에 맞는다 (굵은 펜의 가장자리를 끌어도 잘린다)
+  const double reach = radius_pt + std::max(0.0, static_cast<double>(info->border_width)) / 2.0;
+  const edit::InkStrokes cut = edit::erase_ink(info->ink, path, reach);
+  if (cut == info->ink) return;  // 지우개가 획에 닿지 않았다
+  if (cut.empty()) {             // 남은 조각이 없다 — 주석 자체를 지운다 (기존 지우개 경로)
+    delete_annotation(page, nm);
+    return;
+  }
+  if (!warn_signature_once()) return;
+  auto command = std::make_shared<edit::SetInkStrokesCommand>(page, nm, cut);
+  if (!edit_->run(command)) return;
+  show_undo_notice(tr("Erased part of the pen stroke"), command);
 }
 
 void MainWindow::on_shape_requested(int page, engine::AnnotationKind kind, onpdf::Rect rect) {
@@ -5821,6 +5963,9 @@ void MainWindow::populate_view_menu(QMenu* menu,
         break;
       case MenuItem::kFitPage:
         shared = fit_page_action_;
+        break;
+      case MenuItem::kSnapshot:  // (#395)
+        shared = tool_action(AnnotationTool::kSnapshot);
         break;
       case MenuItem::kFullScreen:
         shared = full_screen_action_;
@@ -7335,6 +7480,10 @@ void MainWindow::on_first_view_rendered() {
 }
 
 void MainWindow::on_copy() {
+  if (session_.has_document() && !session_.handle().info().permissions.extract) {  // (#395)
+    show_transient(tr("This document does not allow copying its content"));
+    return;
+  }
   bool truncated = false;
   QString text = view_->selected_text(&truncated);
   if (text.isEmpty()) {  // 고른 텍스트 상자의 글 (#328)

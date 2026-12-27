@@ -53,6 +53,8 @@ design::Glyph tool_glyph(AnnotationTool tool) {
       return Glyph::kArrow;
     case AnnotationTool::kStamp:
       return Glyph::kStamp;
+    case AnnotationTool::kSnapshot:
+      return Glyph::kSnapshot;
   }
   return Glyph::kSelect;
 }
@@ -199,6 +201,8 @@ bool ToolStrip::offers(Mode mode, AnnotationTool tool) {
     case AnnotationTool::kImage:
     case AnnotationTool::kRedact:
       return mode == Mode::kEdit;
+    case AnnotationTool::kSnapshot:  // 보기 도구 (#395): 어느 탭에서도 남고 도구 줄 버튼은 없다
+      return true;
     default:
       return mode == Mode::kAnnotate;
   }
@@ -286,6 +290,7 @@ void ToolStrip::level_changed(int level) {
   // 시안대로 이름만 보이다가 1단계부터 이름 대신 아이콘
   const bool icons = level >= 1;
   const auto show = [icons](design::ShellButton* button, design::Glyph glyph) {
+    if (button == nullptr) return;  // 도구 줄에 없는 도구 (스냅숏 #395)
     button->set_glyph(icons ? std::optional(glyph) : std::nullopt);
     button->set_icon_only(icons);
   };

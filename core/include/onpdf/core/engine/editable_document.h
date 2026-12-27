@@ -199,6 +199,18 @@ class EditableDocument {
     (void)update;
     return std::unexpected(Error{ErrorCode::kUnsupported, "set_stamp"});
   }
+  // ---- 펜 획 (#395 지우개) ----
+  // 펜 주석의 InkList 를 통째로 바꾼다 (쪽 포인트). 같은 사전(NM·/T·/Contents·색·굵기)을 유지하고
+  // AP 는 지운 뒤 #236 규칙(/Rect = 획 경계)으로 다시 만든다. 빈 목록·점 1개 획·비유한 좌표는
+  // kInvalidArgument "ink-strokes", 펜이 아니면 kUnsupported. 돌려주는 값 = /NM ("#index" 였으면
+  // 여기서 붙는다)
+  [[nodiscard]] virtual Result<std::string> set_ink_strokes(
+      int page_index, std::string_view id, const std::vector<std::vector<Point>>& strokes) {
+    (void)page_index;
+    (void)id;
+    (void)strokes;
+    return std::unexpected(Error{ErrorCode::kUnsupported, "set_ink_strokes"});
+  }
   // 주석을 지우되 지우기 전 문서 상태를 토큰으로 남긴다 — 스냅샷으로 되살릴 수 없는 주석(다른
   // 프로그램 도장: GetAP→SetAP 는 /Resources 를 잃는다, 소스 없는 이미지 도장) 의 삭제 취소용.
   // 취소 = restore_document_state(token), 호출자가 drop. 서명 문서는 kUnsupported(상태 토큰 거절)

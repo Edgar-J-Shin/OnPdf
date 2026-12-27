@@ -118,6 +118,7 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] QAction* one_page_action() const noexcept { return one_page_action_; }
   [[nodiscard]] QAction* zoom_in_action() const noexcept { return zoom_in_action_; }
   [[nodiscard]] QAction* zoom_out_action() const noexcept { return zoom_out_action_; }
+  [[nodiscard]] QAction* copy_action() const noexcept { return copy_action_; }  // (#395)
   [[nodiscard]] OutlinePanel* outline_panel() const noexcept { return outline_panel_; }
   [[nodiscard]] ThumbnailPanel* thumbnail_panel() const noexcept { return thumbnail_panel_; }
   [[nodiscard]] AnnotationPanel* annotation_panel() const noexcept { return annotation_panel_; }
@@ -597,6 +598,10 @@ class MainWindow : public QMainWindow {
   void choose_stamp_preset(const std::string& key);  // 프리셋을 고르고 도장 도구로
   void choose_stamp_image(const QString& path);      // 이미지를 고르고 도장 도구로 (빈 = 대화상자)
   void on_stamp_requested(int page, onpdf::Rect rect);
+  // 스냅숏 (#395): 끌어 고른 영역(쪽 포인트)을 화면 배율 × 2(16M px 상한)로 렌더해 리댁션
+  // 표시를 덧그린 뒤 클립보드에 이미지로 넣는다. 복사 권한(비트 5)이 없으면 안내만
+  void on_snapshot_requested(int page, onpdf::Rect rect);
+  void copy_region_image(int page, onpdf::Rect rect, bool may_retry);
   bool place_stamp(int page, onpdf::Rect rect);  // 지금 고른 프리셋·이미지를 찍는다 (성공이면 true)
   // 선택한 도장을 한 번 바꾼다 (SetStampCommand). 선택이 도장이 아니면 false, 도장이지만 지금은
   // 못 하면 안내 뒤 true
@@ -765,6 +770,10 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] std::shared_ptr<const edit::FontFace> load_catalog_font(
       const edit::FontEntry& entry);
   void on_ink_requested(int page, const std::vector<onpdf::Point>& points, onpdf::Rect bbox);
+  // 지우개 끌기 (#395): 펜 획을 지우개 경로(반지름 radius_pt)로 자른다 — 닿지 않으면 끝,
+  // 전부 지워지면 주석 삭제, 아니면 SetInkStrokesCommand
+  void on_ink_erase_requested(int page, const QString& id, const std::vector<onpdf::Point>& path,
+                              double radius_pt);
   void on_shape_requested(int page, onpdf::engine::AnnotationKind kind, onpdf::Rect rect);
   void update_property_buttons();
   void on_annotation_selected(bool has, const onpdf::engine::AnnotationInfo& info);
@@ -1125,6 +1134,7 @@ class MainWindow : public QMainWindow {
   ToolStrip* tool_strip_ = nullptr;  // 탭별 떠 있는 도구 줄 (#330)
   QActionGroup* tool_group_ = nullptr;
   QAction* tool_actions_[kAnnotationToolCount] = {};  // AnnotationTool 순서
+  QMenu* view_menu_ = nullptr;  // 보기 메뉴 — 스냅숏 도구(#395)를 뒤에서 끼운다
   QMenu* color_menu_ = nullptr;
   QMenu* width_menu_ = nullptr;
   QMenu* opacity_menu_ = nullptr;
@@ -1287,6 +1297,8 @@ class MainWindow : public QMainWindow {
   QPointer<QMessageBox> stall_box_;
   std::optional<std::chrono::steady_clock::time_point> warned_since_;  // 경고한 작업의 시작 시각
   engine::TaskHandle outline_task_;  // 진행 중인 목차 로드 (문서 교체 시 취소)
+  engine::TaskHandle snapshot_task_;  // 진행 중인 스냅숏 렌더 (#395) — 새 요청이 앞 것을 취소
+  int snapshot_ticket_ = 0;           // 늦게 온 스냅숏 결과를 버린다
   int outline_generation_ =
       0;  // 목차 로드마다 증가 (문서 열기·구조 편집 뒤 재로드). 늦게 온 목차를 버린다
   int edit_generation_ = 0;  // 문서가 바뀔 때마다 증가 (편집·취소) — 줄 id 를 쓰는 비동기 요청용

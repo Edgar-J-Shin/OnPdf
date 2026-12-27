@@ -2193,6 +2193,10 @@ No files were created.</source>
         <translation>이미지 순서 변경</translation>
     </message>
     <message>
+        <source>Erase Ink</source>
+        <translation>잉크 지우기</translation>
+    </message>
+    <message>
         <source>Add Text Box</source>
         <translation>텍스트 상자 추가</translation>
     </message>
@@ -2253,6 +2257,10 @@ No files were created.</source>
     <message>
         <source>The bundled font is missing, so text boxes cannot be made</source>
         <translation>번들 글꼴이 없어 텍스트 상자를 만들 수 없습니다</translation>
+    </message>
+    <message>
+        <source>Drag an area to copy it to the clipboard as an image</source>
+        <translation>끌어 고른 영역을 그림으로 클립보드에 복사합니다</translation>
     </message>
     <message numerus="yes">
         <source>Duplicated %n page(s)</source>
@@ -2379,6 +2387,10 @@ No file was created or changed.</source>
         <translation>화살표(&amp;W)</translation>
     </message>
     <message>
+        <source>Copy &amp;Area as Image</source>
+        <translation>영역을 그림으로 복사(&amp;A)</translation>
+    </message>
+    <message>
         <source>Delete the annotation you click</source>
         <translation>누른 주석을 지웁니다</translation>
     </message>
@@ -2401,6 +2413,10 @@ No file was created or changed.</source>
     <message>
         <source>Stamp in the dragged area (click for the default size) — pick the stamp in Stamp ▸</source>
         <translation>끈 영역에 도장을 찍습니다 (누르면 기본 크기) — 도장은 도장 ▸ 에서 고릅니다</translation>
+    </message>
+    <message>
+        <source>Drag the area to copy</source>
+        <translation>복사할 영역을 끌어 고르세요</translation>
     </message>
     <message>
         <source>&amp;Fill</source>
@@ -2605,6 +2621,22 @@ No file was created or changed.</source>
     <message>
         <source>Changed the font to %1</source>
         <translation>글꼴을 %1(으)로 바꿨습니다</translation>
+    </message>
+    <message>
+        <source>Could not render the selected area</source>
+        <translation>고른 영역을 그릴 수 없습니다</translation>
+    </message>
+    <message>
+        <source>Copied a %1×%2 image (reduced from the requested size)</source>
+        <translation>%1×%2 이미지를 복사했습니다 (요청한 크기보다 줄임)</translation>
+    </message>
+    <message>
+        <source>Copied a %1×%2 image</source>
+        <translation>%1×%2 이미지를 복사했습니다</translation>
+    </message>
+    <message>
+        <source>Erased part of the pen stroke</source>
+        <translation>펜 획의 일부를 지웠습니다</translation>
     </message>
     <message>
         <source>Stamps made by another program cannot be deleted from a signed document</source>
@@ -5387,6 +5419,10 @@ The current file was not changed.</source>
     <message>
         <source>Two pages</source>
         <translation>두 쪽</translation>
+    </message>
+    <message>
+        <source>Copy as image</source>
+        <translation>그림으로 복사</translation>
     </message>
     <message>
         <source>Reading mode</source>

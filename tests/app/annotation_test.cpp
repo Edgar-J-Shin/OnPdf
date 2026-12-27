@@ -150,6 +150,11 @@ TEST_F(AnnotationTest, EveryToolHasAnIconAndAStripButton) {
     SCOPED_TRACE(action->text().toStdString());
     EXPECT_TRUE(has_ink(action->icon()));
     EXPECT_FALSE(action->toolTip().isEmpty());
+    if (tool == AnnotationTool::kSnapshot) {  // 보기 도구 (#395): 보기 막대·메뉴에만, 도구 줄 없음
+      window_.set_work_tab(WorkTab::kAnnotate);
+      EXPECT_EQ(strip->tool_button(tool), nullptr);
+      continue;
+    }
     window_.set_work_tab(WorkTab::kAnnotate);
     if (strip->tool_button(tool) == nullptr) window_.set_work_tab(WorkTab::kEdit);
     design::ShellButton* button = strip->tool_button(tool);

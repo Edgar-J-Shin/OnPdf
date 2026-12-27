@@ -244,6 +244,18 @@ void paint_glyph(QPainter& painter, const QRectF& rect, Glyph glyph, const QColo
       painter.drawRoundedRect(QRectF(3.5, 6.5, 17, 11), 3, 3);
       painter.drawLine(QPointF(8, 12), QPointF(16, 12));
       break;
+    case Glyph::kSnapshot: {  // 안쪽 귀퉁이 넷(kFitPage 꼴) + 점선 사각형 (#395)
+      painter.drawPath(polygon_path({{3, 7}, {3, 3}, {7, 3}}, false));
+      painter.drawPath(polygon_path({{17, 3}, {21, 3}, {21, 7}}, false));
+      painter.drawPath(polygon_path({{21, 17}, {21, 21}, {17, 21}}, false));
+      painter.drawPath(polygon_path({{7, 21}, {3, 21}, {3, 17}}, false));
+      QPen dotted = pen;
+      dotted.setStyle(Qt::DotLine);
+      dotted.setCapStyle(Qt::FlatCap);
+      painter.setPen(dotted);
+      painter.drawRect(QRectF(7.5, 7.5, 9, 9));
+      break;
+    }
     case Glyph::kZoomOut:  // 돋보기 + 빼기
     case Glyph::kZoomIn:   // 돋보기 + 더하기
       painter.drawEllipse(QRectF(4, 4, 12, 12));

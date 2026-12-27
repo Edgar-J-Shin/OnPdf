@@ -20,6 +20,7 @@ add_library(onpdf_edit STATIC
   src/appearance_ops.cpp
   src/freetext_appearance.cpp
   src/line_appearance.cpp
+  src/ink_erase.cpp
   src/stamp_appearance.cpp
   src/text_layout.cpp
   src/add_text_command.cpp

@@ -319,6 +319,25 @@ class MoveAnnotationCommand final : public Command {
   bool executed_ = false;
 };
 
+// 펜 획 교체 (#395 지우개): 끌기 한 번 = Command 하나(merge 없음 — 연속 끌기도 각각 되돌린다).
+// 이전 획은 첫 실행 때 annotations() 에서 읽는다(쪽 포인트). 새 목록이 비면 kInvalidArgument —
+// 앱이 그 경우 RemoveAnnotationCommand 를 쓴다. 펜이 아니면 kUnsupported
+class SetInkStrokesCommand final : public Command {
+ public:
+  SetInkStrokesCommand(int page, std::string id, std::vector<std::vector<Point>> strokes);
+  [[nodiscard]] std::string_view id() const noexcept override { return "erase_ink"; }
+  Result<engine::ChangeSet> execute(engine::EditableDocument& doc) override;
+  Result<engine::ChangeSet> undo(engine::EditableDocument& doc) override;
+  // 첫 실행 뒤 /NM ("#index" 펜이 받은 새 NM)
+  [[nodiscard]] const std::string& annotation_id() const noexcept { return annotation_id_; }
+
+ private:
+  int page_;
+  std::string annotation_id_;
+  std::vector<std::vector<Point>> strokes_;
+  std::optional<std::vector<std::vector<Point>>> before_;
+};
+
 // 서식 붙여넣기 (#319): 다른 주석에서 복사한 색·불투명도·선 두께를 한 단계로 입힌다. 색을 모르면
 // (AP 가 있어 /C 를 못 읽은 원본) 불투명도만 입힌다. 두께 → 색(또는 불투명도) 순서로 하위 Command
 // 를 돌리고(두께가 주석을 다시 만들 수 있어 그 뒤의 id 를 쓴다), 취소는 반대 순서. 어느 하나가

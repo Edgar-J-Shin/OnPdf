@@ -59,6 +59,7 @@ enum class MenuItem {
   kZoomOut,
   kFitWidth,
   kFitPage,
+  kSnapshot,  // 영역을 그림으로 복사 도구 (#395, 빈 쪽만)
   kFullScreen,
   kPrint,
 };

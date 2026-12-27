@@ -20,19 +20,20 @@ class ViewControlBarTest : public ::testing::Test {
     } setup[] = {{&zoom_out_, "zoom_out", false},   {&zoom_in_, "zoom_in", false},
                  {&fit_width_, "fit_width", true},  {&one_page_, "one_page", true},
                  {&two_page_, "two_page", true},    {&reading_, "reading_mode", true},
-                 {&dark_paper_, "dark_paper", true}};
+                 {&dark_paper_, "dark_paper", true},  {&snapshot_, "tool_snapshot", true}};
     for (const auto& s : setup) {
       s.action->setObjectName(QLatin1String(s.name));
       s.action->setCheckable(s.checkable);
     }
     // 버튼 이름은 만들 때 동작 이름을 따르므로 이름을 정한 뒤에 만든다
     bar_ = std::make_unique<ViewControlBar>(ViewControlActions{
-        &zoom_out_, &zoom_in_, &fit_width_, &one_page_, &two_page_, &reading_, &dark_paper_});
+        &zoom_out_, &zoom_in_, &fit_width_, &one_page_, &two_page_, &reading_, &dark_paper_,
+        &snapshot_});
   }
   design::ShellButton* button(const char* name) {
     return bar_->findChild<design::ShellButton*>(QLatin1String(name));
   }
-  QAction zoom_out_, zoom_in_, fit_width_, one_page_, two_page_, reading_, dark_paper_;
+  QAction zoom_out_, zoom_in_, fit_width_, one_page_, two_page_, reading_, dark_paper_, snapshot_;
   std::unique_ptr<ViewControlBar> bar_;
 };
 
@@ -62,6 +63,21 @@ TEST_F(ViewControlBarTest, ButtonsShareTheMenuActions) {
   // 글은 짧은 이름 (동작 글이 아니라 막대가 정한다)
   EXPECT_FALSE(dark->text().isEmpty());
   EXPECT_FALSE(dark->text().contains(QLatin1Char('&')));
+}
+
+TEST_F(ViewControlBarTest, SnapshotToolButtonFollowsItsAction) {  // (#395)
+  design::ShellButton* snap = button("tool_snapshot_button");
+  ASSERT_NE(snap, nullptr);
+  EXPECT_EQ(snap->action(), &snapshot_);
+  EXPECT_EQ(bar_->button_for(&snapshot_), snap);
+  EXPECT_FALSE(snap->text().isEmpty());
+  int triggered = 0;
+  QObject::connect(&snapshot_, &QAction::triggered, [&](bool) { ++triggered; });
+  snap->click();
+  EXPECT_EQ(triggered, 1);
+  EXPECT_TRUE(snapshot_.isChecked());
+  snapshot_.setEnabled(false);  // 복사 권한이 없는 문서
+  EXPECT_FALSE(snap->isEnabled());
 }
 
 TEST_F(ViewControlBarTest, ShowsZoomOnlyWithDocument) {
@@ -103,7 +119,7 @@ TEST_F(ViewControlBarTest, NarrowLevelHidesTheLastGroup) {
     int x = 0;
     for (const char* name :
          {"zoom_out_button", "zoom_level", "zoom_in_button", "fit_width_button", "one_page_button",
-          "two_page_button", "reading_mode_button", "dark_paper_button"}) {
+          "two_page_button", "tool_snapshot_button", "reading_mode_button", "dark_paper_button"}) {
       design::ShellButton* b = button(name);
       ASSERT_NE(b, nullptr) << name;
       if (!b->isVisibleTo(bar_.get())) continue;
@@ -120,6 +136,8 @@ TEST_F(ViewControlBarTest, NarrowLevelHidesTheLastGroup) {
   EXPECT_EQ(bar_->sizeHint().width(), narrow);
   EXPECT_FALSE(button("reading_mode_button")->isVisibleTo(bar_.get()));
   EXPECT_FALSE(button("dark_paper_button")->isVisibleTo(bar_.get()));
+  EXPECT_FALSE(button("tool_snapshot_button")->isVisibleTo(bar_.get()))
+      << "스냅숏(#395)도 좁아지면 먼저 숨는다";
   EXPECT_TRUE(button("two_page_button")->isVisibleTo(bar_.get()));
   expect_arranged();
 }
