@@ -412,6 +412,9 @@ struct AnnotationInfo {
   std::optional<LineInfo> line;
   // 도장 (#392): kind == kStamp 일 때만. rect 는 회전 경계, opacity 는 /CA
   std::optional<StampInfo> stamp;
+  // 펜 (#395): kind == kInk 일 때만, 쪽 포인트 획 목록 — 지우개의 획 거리 판정·자르기 입력.
+  // 읽지 못하면 비어 있다(그 펜은 끌어 지우기 대상이 아니다)
+  std::vector<std::vector<Point>> ink;
 };
 
 // 이 주석을 옮길 수 있나: 종류 + 말풍선(/CL) 텍스트 상자 제외 (#390 리뷰 W2 — /CL 좌표는 PDFium 공개

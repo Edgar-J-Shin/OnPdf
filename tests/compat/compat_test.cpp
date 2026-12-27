@@ -558,6 +558,15 @@ TEST_P(CompatTest, Annotations) {
   items.emplace_back(1, circle);
   edit::AddAnnotationsCommand add(items);
   ASSERT_TRUE(add.execute(*doc));
+  // 잉크 지우개 (#395): 둘째 펜을 가운데에서 잘라 두 조각으로 — 세 엔진이 같은 조각을 그린다
+  AnnotationSpec pen2 = ink;
+  pen2.ink = {{{300, 300}, {350, 280}, {400, 300}}};
+  pen2.rect = {298, 278, 104, 24};
+  edit::AddAnnotationsCommand add_pen({{0, pen2}});
+  ASSERT_TRUE(add_pen.execute(*doc));
+  edit::SetInkStrokesCommand cut(0, add_pen.items()[0].second.id,
+                                 {{{300, 300}, {330, 288}}, {{370, 288}, {400, 300}}});
+  ASSERT_TRUE(cut.execute(*doc));
   const auto saved = out("annotations.pdf");
   ASSERT_TRUE(save_document_safely(*doc, saved, {}));  // save_to 가 AP 를 만든다 (#53)
   expect_no_new_syntax_problems(testdata("simple.pdf"), saved);

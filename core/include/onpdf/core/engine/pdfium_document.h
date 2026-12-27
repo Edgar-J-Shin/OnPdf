@@ -136,6 +136,9 @@ class PdfiumDocument final : public EditableDocument {
   [[nodiscard]] Result<StampState> stamp_info(int page_index, std::string_view id) const override;
   [[nodiscard]] Result<std::string> set_stamp(int page_index, std::string_view id,
                                               const StampUpdate& update) override;
+  [[nodiscard]] Result<std::string> set_ink_strokes(
+      int page_index, std::string_view id,
+      const std::vector<std::vector<Point>>& strokes) override;  // #395
   [[nodiscard]] Result<DocumentStateId> remove_annotation_keeping_state(
       int page_index, std::string_view id) override;
   // 저장 재작성 계획 (#392, 최선 노력): 건드린 쪽에 있는 우리 도장 가운데 /Name 이 있는 것. 없으면

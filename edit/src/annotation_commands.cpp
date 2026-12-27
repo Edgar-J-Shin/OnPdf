@@ -844,6 +844,37 @@ bool MoveAnnotationCommand::merge_with(const Command& next) {
   return true;
 }
 
+// ---------------------------------------------------------------- 펜 획 (#395)
+
+SetInkStrokesCommand::SetInkStrokesCommand(int page, std::string id,
+                                           std::vector<std::vector<Point>> strokes)
+    : page_(page), annotation_id_(std::move(id)), strokes_(std::move(strokes)) {}
+
+Result<engine::ChangeSet> SetInkStrokesCommand::execute(engine::EditableDocument& doc) {
+  if (!before_) {  // 첫 실행: 이전 획을 기억한다 (다시 실행은 같은 값)
+    const auto list = doc.annotations(page_);  // 임시가 아니라 변수에 — 포인터가 식 뒤에도 산다
+    if (!list) return std::unexpected(list.error());
+    const auto it = std::find_if(list->begin(), list->end(), [&](const engine::AnnotationInfo& a) {
+      return a.id == annotation_id_;
+    });
+    if (it == list->end()) return make_error(ErrorCode::kInvalidArgument, "annotation not found");
+    if (it->kind != engine::AnnotationKind::kInk)
+      return make_error(ErrorCode::kUnsupported, "set_ink_strokes");
+    before_ = it->ink;
+  }
+  auto nm = doc.set_ink_strokes(page_, annotation_id_, strokes_);
+  if (!nm) return std::unexpected(nm.error());
+  annotation_id_ = std::move(*nm);  // "#index" 였으면 부여된 NM
+  return page_change({page_});
+}
+
+Result<engine::ChangeSet> SetInkStrokesCommand::undo(engine::EditableDocument& doc) {
+  if (!before_) return make_error(ErrorCode::kInvalidState, "undo before execute");
+  auto nm = doc.set_ink_strokes(page_, annotation_id_, *before_);
+  if (!nm) return std::unexpected(nm.error());
+  return page_change({page_});
+}
+
 // ---------------------------------------------------------------- 선·화살표 (#391)
 
 SetLineCommand::SetLineCommand(int page, std::string id, engine::LineUpdate update)

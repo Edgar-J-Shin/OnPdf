@@ -57,6 +57,7 @@ onpdf_add_test(onpdf_unit_tests
   unit/line_appearance_test.cpp
   unit/annotation_stamp_test.cpp
   unit/stamp_appearance_test.cpp
+  unit/ink_erase_test.cpp
   unit/reply_hiding_test.cpp
   unit/font_face_test.cpp
   unit/font_catalog_test.cpp
