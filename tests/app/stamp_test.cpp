@@ -19,6 +19,7 @@
 #include <QAbstractButton>
 #include <QApplication>
 #include <QFile>
+#include <QFileInfo>
 #include <QImage>
 #include <QKeyEvent>
 #include <QLabel>
@@ -352,7 +353,9 @@ TEST_F(StampTest, ImageFileBecomesAStampAndJoinsTheRecentList) {
   open_copy("simple.pdf");
   ASSERT_TRUE(wait_annotations(0, 0));
   const auto png = write_png("logo.png", 80, 40);
-  const QString path = QString::fromStdString(onpdf::path_to_utf8(png));
+  // Settings 가 QFileInfo::absoluteFilePath() 꼴('/' 구분자)로 저장하므로 비교 기준도 같은 꼴 (Windows)
+  const QString path =
+      QFileInfo(QString::fromStdString(onpdf::path_to_utf8(png))).absoluteFilePath();
   ASSERT_TRUE(window_.add_stamp_image_file(path, 0, {100, 100, 0, 0}));
   ASSERT_TRUE(wait_annotations(0, 1));
   const auto stamp = last_stamp();
@@ -375,7 +378,9 @@ TEST_F(StampTest, ImageFileBecomesAStampAndJoinsTheRecentList) {
   EXPECT_EQ(Settings().stamp_recent_images(), QStringList{path});
   {  // 최근 목록은 8개까지이고 없어진 파일은 자리를 차지하지 않는다 (리뷰)
     Settings settings;
-    const QString gone = QString::fromStdString(onpdf::path_to_utf8(write_png("gone.png", 4, 4)));
+    const QString gone =
+        QFileInfo(QString::fromStdString(onpdf::path_to_utf8(write_png("gone.png", 4, 4))))
+            .absoluteFilePath();
     settings.add_stamp_recent_image(gone);
     ASSERT_TRUE(QFile::remove(gone));
     for (int i = 0; i < 7; ++i) {

@@ -62,10 +62,12 @@ bool has_pixel_near(const Bitmap& bmp, Point p, int r, bool (*pred)(const std::u
 // 쪽 포인트 사각형 안의 pred 픽셀 수
 int count_in(const Bitmap& bmp, const Rect& r, bool (*pred)(const std::uint8_t*)) {
   int n = 0;
-  for (int y = std::max(0, static_cast<int>(r.y)); y < std::min(bmp.height, static_cast<int>(r.bottom()));
-       ++y)
-    for (int x = std::max(0, static_cast<int>(r.x)); x < std::min(bmp.width, static_cast<int>(r.right()));
-         ++x)
+  const int y0 = std::max(0, static_cast<int>(r.y));
+  const int y1 = std::min(bmp.height, static_cast<int>(r.bottom()));
+  const int x0 = std::max(0, static_cast<int>(r.x));
+  const int x1 = std::min(bmp.width, static_cast<int>(r.right()));
+  for (int y = y0; y < y1; ++y)
+    for (int x = x0; x < x1; ++x)
       if (pred(bmp.row(y) + static_cast<std::size_t>(x) * 4)) ++n;
   return n;
 }
@@ -385,7 +387,8 @@ TEST(StampAnnotation, ImageStampsJpegReextractsButPixelsDoNot) {
   ASSERT_TRUE(doc);
   auto jpeg = doc->add_annotation(0, image_spec({150, 200}, 120, 90, 0, 255, test_jpeg(), 80, 60));
   ASSERT_TRUE(jpeg) << jpeg.error().message;
-  auto png = doc->add_annotation(0, image_spec({400, 200}, 128, 64, 20, 160, test_pixels(), 64, 32));
+  auto png =
+      doc->add_annotation(0, image_spec({400, 200}, 128, 64, 20, 160, test_pixels(), 64, 32));
   ASSERT_TRUE(png) << png.error().message;
   const auto list = *doc->annotations(0);
   const AnnotationInfo* j = find_id(list, *jpeg);
@@ -488,7 +491,9 @@ TEST(StampAnnotation, RemoveRestoreTextAndImageBySnapshot) {
     ASSERT_TRUE(doc->remove_annotation(0, id));
     EXPECT_EQ(find_id(*doc->annotations(0), id), nullptr);
     ASSERT_TRUE(doc->restore_annotation(0, *snap));
-    const AnnotationInfo* back = find_id(*doc->annotations(0), id);
+    const auto restored = doc->annotations(0);  // 목록을 살려 둔다 (임시면 포인터가 댕글링)
+    ASSERT_TRUE(restored);
+    const AnnotationInfo* back = find_id(*restored, id);
     ASSERT_NE(back, nullptr);
     ASSERT_TRUE(back->stamp);
     EXPECT_TRUE(back->stamp->ours);
@@ -600,7 +605,9 @@ TEST(StampAnnotation, FixtureForeignStampsMoveAndTokenDelete) {
   EXPECT_FALSE(has_pixel_near(render(*doc), {72 + 32, 792 - 652 + 200}, 4, greenish));
   ASSERT_TRUE(doc->restore_document_state(*token));
   doc->drop_document_state(*token);
-  const AnnotationInfo* again = find_id(*doc->annotations(0), "st-image");
+  const auto after_restore = doc->annotations(0);
+  ASSERT_TRUE(after_restore);
+  const AnnotationInfo* again = find_id(*after_restore, "st-image");
   ASSERT_NE(again, nullptr);
   EXPECT_TRUE(again->has_appearance);
   const auto d2 = block_mean_diff(moved, render(*doc));
@@ -630,7 +637,9 @@ TEST(StampAnnotation, SignedDocumentSavesIncrementallyAndRefusesTokens) {
   auto reopened = PdfiumDocument::open(dir / "signed.pdf");
   ASSERT_TRUE(reopened);
   EXPECT_GT(reopened->signature_count(), 0);
-  const AnnotationInfo* a = find_id(*reopened->annotations(0), *id);
+  const auto list = reopened->annotations(0);
+  ASSERT_TRUE(list);
+  const AnnotationInfo* a = find_id(*list, *id);
   ASSERT_NE(a, nullptr);
   EXPECT_TRUE(a->has_appearance);
   ASSERT_TRUE(a->stamp);
@@ -691,8 +700,13 @@ TEST(StampAnnotation, SaveCleansOrphanStreamsAfterRotations) {
   const auto d = block_mean_diff(before, render(*reopened));
   EXPECT_LE(d.mean, 0.5);
   EXPECT_LE(d.max, 8.0);
-  EXPECT_NEAR(find_id(*reopened->annotations(0), *id)->stamp->angle, 40, 0.01);
-  EXPECT_NEAR(find_id(*reopened->annotations(0), *jpeg)->stamp->angle, -40, 0.01);
+  const auto list = reopened->annotations(0);
+  ASSERT_TRUE(list);
+  const AnnotationInfo* text_back = find_id(*list, *id);
+  const AnnotationInfo* jpeg_back = find_id(*list, *jpeg);
+  ASSERT_TRUE(text_back && text_back->stamp && jpeg_back && jpeg_back->stamp);
+  EXPECT_NEAR(text_back->stamp->angle, 40, 0.01);
+  EXPECT_NEAR(jpeg_back->stamp->angle, -40, 0.01);
 }
 
 }  // namespace
