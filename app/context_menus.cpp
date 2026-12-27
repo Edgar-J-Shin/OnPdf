@@ -32,7 +32,8 @@ MenuLayout menu_layout(MenuTarget target) {
     case MenuTarget::kPage:
       return {{kPaste, kEditText, kAddNote, kSeparator, kRotateRight, kRotateLeft, kSeparator,
                kSelectAll},
-              {kZoomIn, kZoomOut, kFitWidth, kFitPage, kSeparator, kFullScreen, kPrint}};
+              {kSnapshot, kZoomIn, kZoomOut, kFitWidth, kFitPage, kSeparator, kFullScreen,
+               kPrint}};
     case MenuTarget::kThumbnail:
       return {{kRotateRight, kRotateLeft, kDuplicate, kSeparator, kExtract, kSeparator, kDelete},
               {kInsertBefore, kInsertAfter, kInsertBlank}};

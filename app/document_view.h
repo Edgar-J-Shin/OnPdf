@@ -67,10 +67,11 @@ enum class AnnotationTool {
   kTypewriter,  // 타자기 (#390): 클릭 자리에서 한 줄, 테두리·채움 없음
   kLine,        // 선 (#391): 끌어 긋기 (Shift = 45° 단위), 4pt 미만은 무시
   kArrow,       // 화살표 (#391): 선과 같되 끝 모양이 설정의 화살표 머리
-  kStamp        // 도장 (#392): 사각형 끌기(클릭이면 기본 크기) → 고른 프리셋·이미지로 찍는다
+  kStamp,       // 도장 (#392): 사각형 끌기(클릭이면 기본 크기) → 고른 프리셋·이미지로 찍는다
+  kSnapshot     // 스냅숏 (#395): 끌어 고른 영역을 그림으로 클립보드에 (문서 불변, 모든 탭)
 };
-constexpr int kAnnotationToolCount = 17;
-static_assert(kAnnotationToolCount == static_cast<int>(AnnotationTool::kStamp) + 1,
+constexpr int kAnnotationToolCount = 18;
+static_assert(kAnnotationToolCount == static_cast<int>(AnnotationTool::kSnapshot) + 1,
               "도구를 추가하면 수를 맞춘다");
 [[nodiscard]] constexpr bool is_line_tool(AnnotationTool tool) noexcept {
   return tool == AnnotationTool::kLine || tool == AnnotationTool::kArrow;
@@ -187,6 +188,10 @@ class DocumentView : public QAbstractScrollArea {
   [[nodiscard]] int selected_redaction_mark() const noexcept { return selected_mark_; }
   // 그 쪽들의 표시만 지운다 (쪽 회전 — 좌표가 더는 맞지 않는다). 지운 것이 있으면 true
   bool remove_redaction_marks_on(const std::vector<int>& pages);
+  // 그 쪽의 표시를 뷰와 같은 규칙으로 그린다 (#395 스냅숏 — 렌더에는 표시가 없다). page_logical =
+  // 쪽 전체가 놓이는 사각형, k = 쪽 포인트 → 그릴 단위 배율. 선택 강조 없음
+  void paint_redaction_marks_on(QPainter& painter, int page, const QRectF& page_logical,
+                                double k) const;
   // 표시 목록이 바뀔 때마다 증가 — 워커 미리보기·모달 대화상자를 거친 뒤 같은 목록인지 확인용
   [[nodiscard]] int redaction_marks_generation() const noexcept { return marks_generation_; }
   void remove_selected_redaction_mark();
@@ -353,6 +358,12 @@ class DocumentView : public QAbstractScrollArea {
   // 지우개 (#330): 누른 주석 / 누른 자리에 지울 수 없는 것(링크·폼 칸 등)만 있다
   void annotation_erase_requested(int page, const QString& id);
   void erase_refused();
+  // 지우개 끌기 (#395): 펜 위에서 시작해 4pt 넘게 끌었다 — path 는 지우개 중심 경로(쪽 포인트),
+  // radius_pt 는 반지름. MainWindow 가 edit::erase_ink 로 자른다
+  void ink_erase_requested(int page, const QString& id, const std::vector<onpdf::Point>& path,
+                           double radius_pt);
+  // 스냅숏 (#395): 끌어 고른 영역 (쪽 포인트, 4pt 이상) — MainWindow 가 렌더해 클립보드에
+  void snapshot_requested(int page, onpdf::Rect rect);
   // 펜·도형·메모 이동 (#217, 쪽 포인트 Δ): 끌기 / 화살표 키
   void annotation_move_requested(int page, const QString& id, onpdf::Point delta);
   void annotation_nudge_requested(int page, const QString& id, onpdf::Point delta);
@@ -516,6 +527,7 @@ class DocumentView : public QAbstractScrollArea {
     kResizeAnnotation,  // 선택한 텍스트 상자의 모서리 핸들 (#390)
     kLine,              // 선·화살표 긋기 (#391) — shape_page_·anchor_·corner_ 를 쓴다
     kLineEndpoint,      // 선택한 선의 끝점 핸들 (#391)
+    kErase,  // 지우개 끌기 (#395): 펜 위에서 시작, ink_page_·ink_points_ 에 지우개 경로를 모은다
     kPan  // 화면 끌기 (#384): 스페이스 + 왼쪽 단추, 휠 단추
   } drag_ = Drag::kNone;
   bool begin_pan(QMouseEvent* event);  // 끌기를 시작했으면 true
@@ -562,7 +574,15 @@ class DocumentView : public QAbstractScrollArea {
       -1;  // 편집으로 목록이 바뀐 뒤 같은 NM 을 다시 고른다 (속성을 연달아 바꿀 수 있게)
   std::string reselect_id_;
   int ink_page_ = -1;
-  std::vector<onpdf::Point> ink_points_;  // 그리는 중인 펜 스트로크 (쪽 포인트)
+  std::vector<onpdf::Point> ink_points_;  // 그리는 중인 펜 스트로크 또는 지우개 경로 (쪽 포인트)
+  std::string erase_id_;                  // 지우개 끌기(#395)가 시작된 펜의 id
+  // 지우개 반지름 (쪽 포인트): 화면 8px, 최소 3pt
+  [[nodiscard]] double erase_radius_pt() const;
+  // 지우개 끌기로 자를 수 있는 펜: 획에서 (굵기/2 + 화면 4px) 안 (#395). 위에 그려진 것 먼저
+  [[nodiscard]] const engine::AnnotationInfo* erasable_ink_at(int page, onpdf::Point pt) const;
+  // 지우개가 가리키는 주석 (#330·#395): 획이 있는 펜은 획 거리로, 그 밖은 annotation_at 과
+  // 같은 /Rect·선분 판정 — 펜 상자 안 빈 곳은 아무것도 아니다
+  [[nodiscard]] const engine::AnnotationInfo* eraser_target_at(int page, onpdf::Point pt) const;
   // 텍스트 상자 (#47)
   struct ObjectCache {
     std::vector<engine::PageObjectInfo> objects;  // 쪽 객체 순서 (z)

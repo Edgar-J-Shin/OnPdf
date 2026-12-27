@@ -22,6 +22,7 @@ struct ViewControlActions {
   QAction* two_page = nullptr;
   QAction* reading_mode = nullptr;
   QAction* dark_paper = nullptr;
+  QAction* snapshot = nullptr;  // 영역을 그림으로 복사 (#395, 도구 동작)
 };
 
 class ViewControlBar : public FloatingBar {
