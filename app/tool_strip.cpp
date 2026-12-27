@@ -51,6 +51,8 @@ design::Glyph tool_glyph(AnnotationTool tool) {
       return Glyph::kLine;
     case AnnotationTool::kArrow:
       return Glyph::kArrow;
+    case AnnotationTool::kStamp:
+      return Glyph::kStamp;
   }
   return Glyph::kSelect;
 }
@@ -124,6 +126,19 @@ ToolStrip::ToolStrip(const ToolStripActions& actions, QWidget* viewport)
   tool_buttons_[index_of(AnnotationTool::kLine)] = line_button_;
   tool_buttons_[index_of(AnnotationTool::kArrow)] = line_button_;
   add_item(line_button_, 0, 5, lines->menuAction());
+  // 도장 ▾ (#392): 메뉴는 MainWindow 의 도장 메뉴(프리셋·이미지·최근) — 고르면 도장 도구가 켜진다
+  QAction* stamp_action = actions.tools[index_of(AnnotationTool::kStamp)];
+  stamp_button_ = new design::ShellButton(Variant::kTool, tr("Stamp"), this);
+  stamp_button_->setObjectName(QStringLiteral("stamp_button"));
+  stamp_button_->setToolTip(tr("Stamp"));
+  stamp_button_->setAccessibleName(tr("Stamp"));
+  stamp_button_->setCheckable(true);
+  if (actions.stamp != nullptr) stamp_button_->set_menu(actions.stamp);
+  connect(stamp_button_, &QAbstractButton::clicked, this, [this] { refresh_items(); });
+  connect(stamp_action, &QAction::changed, this, &ToolStrip::refresh_items);
+  tool_buttons_[index_of(AnnotationTool::kStamp)] = stamp_button_;
+  add_item(stamp_button_, 0, 5,
+           actions.stamp != nullptr ? actions.stamp->menuAction() : stamp_action);
   add_tool(AnnotationTool::kPen);
   add_tool(AnnotationTool::kEraser);
   add_tool(AnnotationTool::kText);
@@ -226,6 +241,15 @@ void ToolStrip::refresh_items() {
   line_button_->setChecked(line);
   if (level() >= 1) line_button_->set_glyph(tool_glyph(line ? tool_ : AnnotationTool::kLine));
   line_button_->setEnabled(line_button_->menu()->actions().first()->isEnabled());
+  const bool stamp = tool_ == AnnotationTool::kStamp;  // (#392)
+  stamp_button_->setChecked(stamp);
+  stamp_button_->setEnabled(stamp_action_enabled());
+}
+
+bool ToolStrip::stamp_action_enabled() const {
+  // 도장 메뉴(= 도구 동작)의 켜짐을 따른다 — 프리셋 항목은 글꼴 유무로 따로 꺼진다
+  if (stamp_button_ == nullptr || stamp_button_->menu() == nullptr) return true;
+  return stamp_button_->menu()->menuAction()->isEnabled();
 }
 
 void ToolStrip::set_colors(engine::Color annotation, engine::Color text) {
@@ -272,6 +296,7 @@ void ToolStrip::level_changed(int level) {
   show(freetext_button_,
        tool_glyph(tool_ == AnnotationTool::kTypewriter ? tool_ : AnnotationTool::kFreeText));
   show(line_button_, tool_glyph(tool_ == AnnotationTool::kArrow ? tool_ : AnnotationTool::kLine));
+  show(stamp_button_, design::Glyph::kStamp);
   show(apply_button_, design::Glyph::kApplyRedaction);
   refresh_colors();
 }

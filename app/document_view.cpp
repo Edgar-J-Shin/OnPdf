@@ -1543,9 +1543,19 @@ void DocumentView::set_freetext_editable(bool editable) {
   update_hover(viewport()->mapFromGlobal(QCursor::pos()));
 }
 
-bool DocumentView::freetext_resizable() const noexcept {
-  return selected_annot_ && freetext_editable_ && selected_annot_->info.editable &&
-         selected_annot_->info.kind == engine::AnnotationKind::kFreeText;
+bool DocumentView::annotation_resizable() const noexcept {
+  if (!selected_annot_ || !selected_annot_->info.editable) return false;
+  const engine::AnnotationInfo& info = selected_annot_->info;
+  if (!engine::annotation_resizable(info)) return false;
+  return info.kind == engine::AnnotationKind::kStamp ? stamp_editable_ : freetext_editable_;
+}
+
+void DocumentView::set_stamp_editable(bool editable) {
+  if (stamp_editable_ == editable) return;
+  stamp_editable_ = editable;
+  if (!editable && drag_ == Drag::kResizeAnnotation) cancel_annotation_drag();
+  if (selected_annot_) update_page(selected_annot_->page);  // 핸들을 그리거나 지운다
+  update_hover(viewport()->mapFromGlobal(QCursor::pos()));
 }
 
 // ---- 선·화살표 (#391) ----
@@ -1603,7 +1613,7 @@ onpdf::Point DocumentView::snapped_line_end() const noexcept {
 }
 
 int DocumentView::annotation_handle_at(QPointF viewport_pos) const {
-  if (!freetext_resizable() || layout_ == nullptr) return -1;
+  if (!annotation_resizable() || layout_ == nullptr) return -1;
   const onpdf::Rect& b = selected_annot_->info.rect;
   const onpdf::Point corners[4] = {
       {b.x, b.y}, {b.right(), b.y}, {b.x, b.bottom()}, {b.right(), b.bottom()}};
@@ -1628,8 +1638,20 @@ onpdf::Rect DocumentView::resized_annotation_rect(onpdf::Point pt) const {
   pt.y = std::clamp(pt.y, 0.0, size.height);
   double w = std::max(kMin, std::abs(pt.x - ax));
   double h = std::max(kMin, std::abs(pt.y - ay));
-  w = std::min(w, left ? ax : size.width - ax);
-  h = std::min(h, top ? ay : size.height - ay);
+  const double room_w = left ? ax : size.width - ax;
+  const double room_h = top ? ay : size.height - ay;
+  if (selected_annot_->info.kind == engine::AnnotationKind::kStamp && b.w > 0.0 && b.h > 0.0) {
+    // 도장 (#392): 비율 고정 — 더 많이 끈 축을 따르고, 최소·쪽 안에서도 비율을 지킨다
+    const double aspect = b.h / b.w;
+    double scale = std::max(w / b.w, h / b.h);
+    scale = std::max(scale, std::max(kMin / b.w, kMin / b.h));
+    scale = std::min(scale, std::min(room_w / b.w, room_h / b.h));
+    w = b.w * scale;
+    h = w * aspect;
+    return {left ? ax - w : ax, top ? ay - h : ay, w, h};
+  }
+  w = std::min(w, room_w);
+  h = std::min(h, room_h);
   return {left ? ax - w : ax, top ? ay - h : ay, w, h};
 }
 
@@ -2048,7 +2070,7 @@ void DocumentView::paint_annotations(QPainter& painter, int page, const QRectF& 
       painter.setPen(design::selection_pen(true, 1, Qt::DashLine));
       painter.drawRect(box.translated(move_delta_.x * k, move_delta_.y * k));
     }
-    if (freetext_resizable()) {  // 텍스트 상자 모서리 핸들 (#390)
+    if (annotation_resizable()) {  // 텍스트 상자·도장 모서리 핸들 (#390·#392)
       for (const QPointF& c : {box.topLeft(), box.topRight(), box.bottomLeft(), box.bottomRight()})
         design::paint_handle(painter, c);
       painter.setBrush(Qt::NoBrush);
@@ -2951,7 +2973,8 @@ void DocumentView::mousePressEvent(QMouseEvent* event) {
     return;
   }
   if (tool_ == AnnotationTool::kSquare || tool_ == AnnotationTool::kCircle ||
-      tool_ == AnnotationTool::kFreeText) {  // 텍스트 상자도 사각형 끌기 (#390)
+      tool_ == AnnotationTool::kFreeText ||
+      tool_ == AnnotationTool::kStamp) {  // 텍스트 상자(#390)·도장(#392)도 사각형 끌기
     if (auto hit = page_point_at(event->position())) {
       const auto [page, pt] = *hit;
       shape_page_ = page;
@@ -3433,6 +3456,12 @@ void DocumentView::mouseReleaseEvent(QMouseEvent* event) {
     // 실수로 누른 클릭(4pt 미만)은 도형을 만들지 않는다
     if (page >= 0 && rect.w >= 4.0 && rect.h >= 4.0 && tool_ == AnnotationTool::kRedact) {
       add_redaction_marks({engine::RedactionMark{page, rect}});  // #207
+      return;
+    }
+    if (page >= 0 && tool_ == AnnotationTool::kStamp) {  // #392: 클릭이면 왼쪽 위만 넘긴다
+      emit stamp_requested(page, rect.w < 4.0 || rect.h < 4.0
+                                     ? onpdf::Rect{shape_anchor_.x, shape_anchor_.y, 0.0, 0.0}
+                                     : rect);
       return;
     }
     if (page >= 0 && tool_ == AnnotationTool::kFreeText) {  // #390: 클릭이면 기본 크기 상자

@@ -66,10 +66,11 @@ enum class AnnotationTool {
   kFreeText,    // 텍스트 상자 (#390): 사각형 드래그(클릭이면 기본 크기) → 문서 위 편집기
   kTypewriter,  // 타자기 (#390): 클릭 자리에서 한 줄, 테두리·채움 없음
   kLine,        // 선 (#391): 끌어 긋기 (Shift = 45° 단위), 4pt 미만은 무시
-  kArrow        // 화살표 (#391): 선과 같되 끝 모양이 설정의 화살표 머리
+  kArrow,       // 화살표 (#391): 선과 같되 끝 모양이 설정의 화살표 머리
+  kStamp        // 도장 (#392): 사각형 끌기(클릭이면 기본 크기) → 고른 프리셋·이미지로 찍는다
 };
-constexpr int kAnnotationToolCount = 16;
-static_assert(kAnnotationToolCount == static_cast<int>(AnnotationTool::kArrow) + 1,
+constexpr int kAnnotationToolCount = 17;
+static_assert(kAnnotationToolCount == static_cast<int>(AnnotationTool::kStamp) + 1,
               "도구를 추가하면 수를 맞춘다");
 [[nodiscard]] constexpr bool is_line_tool(AnnotationTool tool) noexcept {
   return tool == AnnotationTool::kLine || tool == AnnotationTool::kArrow;
@@ -232,6 +233,9 @@ class DocumentView : public QAbstractScrollArea {
   // 선(#391) 끝점 핸들: 주석 권한 ∧ 저장이 /Subtype 을 쓸 수 있음(서명·qpdf 불가 아님) ∧ 바쁘지 않음
   void set_line_editable(bool editable);
   [[nodiscard]] bool line_editable() const noexcept { return line_editable_; }
+  // 도장(#392) 모서리 핸들(비율 고정): 주석 권한 ∧ 바쁘지 않음
+  void set_stamp_editable(bool editable);
+  [[nodiscard]] bool stamp_editable() const noexcept { return stamp_editable_; }
   // 편집 뒤 그 주석을 다시 고른다 (첫 편집에서 NM 이 붙은 "#index" 주석 — 새 목록이 오면 고른다)
   void reselect_annotation(int page, const std::string& id);
 
@@ -333,8 +337,10 @@ class DocumentView : public QAbstractScrollArea {
                        onpdf::Rect rect);  // 쪽 포인트, 4pt 이상
   // 텍스트 상자 (#390): 끌어 만든 사각형(클릭이면 기본 크기), 타자기는 (x, y, 0, 0) 왼쪽 위
   void freetext_requested(int page, onpdf::Rect rect, bool typewriter);
-  // 선택한 텍스트 상자의 모서리 핸들을 놓았다 (쪽 포인트, 새 사각형)
+  // 선택한 텍스트 상자·도장의 모서리 핸들을 놓았다 (쪽 포인트, 새 사각형 — 도장은 비율 고정)
   void annotation_resize_requested(int page, const QString& id, onpdf::Rect rect);
+  // 도장 (#392): 끌어 만든 사각형. 4pt 미만(클릭)이면 (x, y, 0, 0) = 왼쪽 위만
+  void stamp_requested(int page, onpdf::Rect rect);
   // 선·화살표 (#391): 끌어 그은 선분 (쪽 포인트, 4pt 이상), arrow 면 화살표 도구
   void line_requested(int page, onpdf::Point from, onpdf::Point to, bool arrow);
   // 선택한 선의 끝점 핸들을 놓았다 (쪽 포인트, 점 전부 — 옮긴 점만 다르다)
@@ -520,11 +526,13 @@ class DocumentView : public QAbstractScrollArea {
   bool annotation_movable_ = false;
   bool annotation_nudge_enabled_ = false;
   bool freetext_editable_ = false;
+  bool stamp_editable_ = false;  // (#392)
   void cancel_annotation_drag();
-  // 텍스트 상자 크기 조절 (#390): 선택한 상자의 모서리 핸들 0 좌상 · 1 우상 · 2 좌하 · 3 우하
+  // 텍스트 상자(#390)·도장(#392) 크기 조절: 선택한 주석의 모서리 핸들 0 좌상 · 1 우상 · 2 좌하 ·
+  // 3 우하. 도장은 비율을 지킨다
   int annot_resize_handle_ = -1;
   onpdf::Rect annot_resize_preview_{};  // 쪽 포인트
-  [[nodiscard]] bool freetext_resizable() const noexcept;
+  [[nodiscard]] bool annotation_resizable() const noexcept;
   [[nodiscard]] int annotation_handle_at(QPointF viewport_pos) const;  // 없으면 -1
   [[nodiscard]] onpdf::Rect resized_annotation_rect(onpdf::Point pt) const;
   // 선·화살표 (#391): 선택한 선의 끝점 핸들(점 순서)과 끌기 중인 점 목록
