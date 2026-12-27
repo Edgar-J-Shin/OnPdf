@@ -64,8 +64,11 @@ class FakeDocument final : public engine::EditableDocument {
     // 선 (#391): 기하·스타일은 snap.line(여기서는 쪽 포인트 == 사용자 좌표), 색·굵기는 snap.color·
     // snap.border_width, 우리 AP 본문은 snap.appearance. ours 는 엔진 표의 ours 에 해당
     bool line_ours = false;
+    // 도장 (#392): 각도·회전 전 크기·불투명도·텍스트 스타일은 snap.stamp(ours 포함), 이미지 소스는
+    // snap.stamp_image, 텍스트 도장의 우리 AP 본문은 snap.appearance
   };
   int fail_add_on_page = -1;  // 이 쪽에 add_annotation 을 하면 실패 (보상 삭제 테스트)
+  bool refuse_state_tokens = false;  // 서명 문서 흉내: remove_annotation_keeping_state 거절
   int fail_restores = 0;      // 다음 n 번의 restore_annotation 이 실패 (재생성 보상 테스트)
   // ---- 텍스트 객체 (가짜: 줄 스펙과 폰트 key 를 그대로 보관) ----
   struct FakeTextObject {
@@ -283,7 +286,7 @@ class FakeDocument final : public engine::EditableDocument {
     for (auto& i : images_[page]) {
       if (i.id != id) continue;
       const engine::DocumentStateId before = next_state_++;
-      states_[before] = FakeState{texts_, lines_, images_, redactions_};
+      states_[before] = FakeState{texts_, lines_, images_, redactions_, std::nullopt};
       const auto* jpeg = std::get_if<engine::JpegBytes>(&source);
       i.filter = jpeg != nullptr ? "DCTDecode" : "FlateDecode";
       i.pixel_width = jpeg != nullptr ? jpeg->width : std::get<engine::ImagePixels>(source).width;
@@ -305,7 +308,7 @@ class FakeDocument final : public engine::EditableDocument {
     engine::ReorderResult result;
     result.before = next_state_++;
     result.hidden = !front && reorder_hides;
-    states_[result.before] = FakeState{texts_, lines_, images_, redactions_};
+    states_[result.before] = FakeState{texts_, lines_, images_, redactions_, std::nullopt};
     if (front)
       std::rotate(it, it + 1, images.end());
     else
@@ -452,7 +455,7 @@ class FakeDocument final : public engine::EditableDocument {
     if (!found) return std::unexpected(found.error());
     engine::LineEditResult result;
     result.before = next_state_++;
-    states_[result.before] = FakeState{texts_, lines_, images_, redactions_};
+    states_[result.before] = FakeState{texts_, lines_, images_, redactions_, std::nullopt};
     paragraph_edits.push_back(r);
     result.box = "fake-box-" + std::to_string(next_text_++);
     for (const auto& piece : r.pieces) {
@@ -570,6 +573,7 @@ class FakeDocument final : public engine::EditableDocument {
     lines_ = it->second.lines;
     images_ = it->second.images;
     redactions_ = it->second.redactions;
+    if (it->second.annots) annots_ = *it->second.annots;
     return {};
   }
   void drop_document_state(engine::DocumentStateId id) noexcept override { states_.erase(id); }
@@ -611,7 +615,7 @@ class FakeDocument final : public engine::EditableDocument {
     if (redact_unsupported) return make_error(ErrorCode::kUnsupported, "fake");
     engine::RedactionResult result;
     result.before = next_state_++;
-    states_[result.before] = FakeState{texts_, lines_, images_, redactions_};
+    states_[result.before] = FakeState{texts_, lines_, images_, redactions_, std::nullopt};
     std::map<int, engine::PageRedactionReport> reports;
     for (const auto& m : marks) {
       auto& rep = reports[m.page];
@@ -861,6 +865,16 @@ class FakeDocument final : public engine::EditableDocument {
         info.has_border = true;
         info.opacity = info.freetext->opacity / 255.0f;
       }
+      if (a.snap.kind == engine::AnnotationKind::kStamp && a.snap.stamp) {  // (#392)
+        info.stamp = a.snap.stamp;
+        info.opacity = info.stamp->opacity / 255.0f;
+        info.has_appearance = info.stamp->has_appearance;
+        info.editable = info.stamp->has_appearance && info.in_reply_to.empty();
+        if (info.stamp->text) {
+          info.color = info.stamp->text->color;
+          info.has_color = true;
+        }
+      }
       out.push_back(std::move(info));
     }
     return out;
@@ -917,6 +931,110 @@ class FakeDocument final : public engine::EditableDocument {
       list.push_back(std::move(moved));
     }
     return nm;
+  }
+  // ---- 도장 (#392) — 엔진 set_stamp 와 같은 거절 규칙 ----
+  [[nodiscard]] Result<engine::StampState> stamp_info(int page,
+                                                      std::string_view id) const override {
+    const FakeAnnot* a = annotation(page, id);
+    if (a == nullptr) return make_error(ErrorCode::kInvalidArgument, "annotation not found");
+    if (a->snap.kind != engine::AnnotationKind::kStamp || !a->snap.stamp)
+      return make_error(ErrorCode::kInvalidArgument, "not a stamp");
+    engine::StampState state;
+    state.rect = a->rect;
+    state.info = *a->snap.stamp;
+    if (!state.info.ours) {  // 엔진처럼 다른 프로그램 도장의 크기는 늘 지금 /Rect
+      state.info.base_width = a->rect.w;
+      state.info.base_height = a->rect.h;
+    }
+    return state;
+  }
+  [[nodiscard]] Result<std::string> set_stamp(int page, std::string_view id,
+                                              const engine::StampUpdate& update) override {
+    FakeAnnot* a = find_mutable(page, id);
+    if (a == nullptr) return make_error(ErrorCode::kInvalidArgument, "annotation not found");
+    if (a->snap.kind != engine::AnnotationKind::kStamp || !a->snap.stamp)
+      return make_error(ErrorCode::kInvalidArgument, "not a stamp");
+    engine::StampInfo& info = *a->snap.stamp;
+    if (!info.has_appearance) return make_error(ErrorCode::kUnsupported, "stamp-no-appearance");
+    const bool restyle = update.angle || update.opacity || update.color;
+    if (restyle && !info.ours) return make_error(ErrorCode::kUnsupported, "foreign-stamp");
+    if (update.color && info.kind != engine::StampKind::kText)
+      return make_error(ErrorCode::kInvalidArgument, "color is for text stamps");
+    if (a->snap.id.empty()) a->snap.id = "fake-" + std::to_string(next_nm_++);
+    engine::StampInfo next = info;
+    if (!next.ours) {
+      next.base_width = a->rect.w;
+      next.base_height = a->rect.h;
+    }
+    if (update.angle) next.angle = *update.angle;
+    if (update.opacity) next.opacity = *update.opacity;
+    if (update.color && next.text) {
+      next.text->color = *update.color;
+      next.text->color.a = 255;
+    }
+    onpdf::Rect rect = a->rect;
+    const auto [bw, bh] =
+        engine::stamp_rotated_size(next.base_width, next.base_height, next.angle);
+    if (update.rect) {
+      const double k = update.rect->w / bw;
+      if (std::abs(update.rect->h / (bh * k) - 1.0) > 0.01)
+        return make_error(ErrorCode::kInvalidArgument, "stamp-aspect");
+      next.base_width *= k;
+      next.base_height *= k;
+      rect = *update.rect;
+    } else if (update.angle) {
+      const double cx = a->rect.x + a->rect.w / 2.0, cy = a->rect.y + a->rect.h / 2.0;
+      rect = {cx - bw / 2.0, cy - bh / 2.0, bw, bh};
+    }
+    if (restyle) {
+      if (next.kind == engine::StampKind::kText) {
+        if (update.appearance.empty())
+          return make_error(ErrorCode::kInvalidArgument, "stamp needs an appearance");
+        a->snap.appearance = update.appearance;
+      } else if (!a->snap.stamp_image) {
+        return make_error(ErrorCode::kUnsupported, "stamp-source");
+      }
+    }
+    a->rect = rect;
+    a->snap.rect = {rect.x, rect.y, rect.right(), rect.bottom()};
+    info = next;
+    a->has_ap = true;
+    return a->snap.id;
+  }
+  [[nodiscard]] Result<engine::DocumentStateId> remove_annotation_keeping_state(
+      int page, std::string_view id) override {
+    if (annotation(page, id) == nullptr)
+      return make_error(ErrorCode::kInvalidArgument, "annotation not found");
+    if (refuse_state_tokens) return make_error(ErrorCode::kUnsupported, "signed document");
+    const engine::DocumentStateId before = next_state_++;
+    states_[before] = FakeState{texts_, lines_, images_, redactions_, annots_};
+    if (auto removed = remove_annotation(page, id); !removed) {
+      states_.erase(before);
+      return std::unexpected(removed.error());
+    }
+    return before;
+  }
+  // 테스트용: 다른 프로그램 도장을 흉내 낸다 (AP 유무 선택, 소스 없음)
+  std::string add_foreign_stamp(int page, onpdf::Rect rect, std::string name, bool has_ap = true,
+                                std::uint8_t opacity = 255) {
+    FakeAnnot a;
+    a.snap.kind = engine::AnnotationKind::kStamp;
+    a.snap.id = "foreign-" + std::to_string(next_nm_++);
+    a.snap.stamp = engine::StampInfo{};
+    a.snap.stamp->kind = engine::StampKind::kImage;
+    a.snap.stamp->name = std::move(name);
+    a.snap.stamp->base_width = rect.w;
+    a.snap.stamp->base_height = rect.h;
+    a.snap.stamp->opacity = opacity;
+    a.snap.stamp->ours = false;
+    a.snap.stamp->has_source = false;
+    a.snap.stamp->has_appearance = has_ap;
+    a.snap.flags = engine::kAnnotFlagPrint;
+    a.rect = rect;
+    a.snap.rect = {rect.x, rect.y, rect.right(), rect.bottom()};
+    a.has_ap = has_ap;
+    annots_[page].push_back(std::move(a));
+    return annots_[page].back().snap.id;
   }
   // ---- 선·화살표 (#391) ----
   [[nodiscard]] Result<engine::LineState> line_info(int page, std::string_view id) const override {
@@ -1023,6 +1141,35 @@ class FakeDocument final : public engine::EditableDocument {
       a.snap.appearance = spec.appearance;
       a.has_ap = true;
     }
+    if (spec.kind == engine::AnnotationKind::kStamp) {  // (#392) rect + (텍스트·AP | 이미지)
+      if (spec.rect.empty()) return make_error(ErrorCode::kInvalidArgument, "stamp needs rect");
+      const bool text = spec.stamp_text.has_value();
+      if (text && spec.appearance.empty())
+        return make_error(ErrorCode::kInvalidArgument, "stamp needs an appearance");
+      if (!text && !spec.stamp_image)
+        return make_error(ErrorCode::kInvalidArgument, "stamp needs text or an image");
+      engine::StampInfo info;
+      info.kind = text ? engine::StampKind::kText : engine::StampKind::kImage;
+      info.angle = spec.stamp_angle;
+      info.base_width = spec.stamp_base_width > 0.0 ? spec.stamp_base_width : spec.rect.w;
+      info.base_height = spec.stamp_base_height > 0.0 ? spec.stamp_base_height : spec.rect.h;
+      info.opacity = spec.color.a;
+      info.ours = true;
+      info.has_appearance = true;
+      info.has_source = !text;
+      if (text) {
+        info.text = *spec.stamp_text;
+        info.text->color.a = 255;
+        info.name = spec.stamp_text->name;
+        a.snap.appearance = spec.appearance;
+      } else {
+        info.image_width_px = spec.stamp_image_px[0];
+        info.image_height_px = spec.stamp_image_px[1];
+        a.snap.stamp_image = spec.stamp_image;
+      }
+      a.snap.stamp = std::move(info);
+      a.has_ap = true;
+    }
     if (engine::is_line_kind(spec.kind)) {  // (#391) 점 ≥ 2·AP·rect 필수
       const bool polyline = spec.kind == engine::AnnotationKind::kPolyLine;
       if (spec.line_points.size() < 2 || (!polyline && spec.line_points.size() != 2))
@@ -1074,7 +1221,7 @@ class FakeDocument final : public engine::EditableDocument {
     // 실제 엔진처럼 AP 를 지우고 읽는다 — 답글의 빈 AP 는 겉모양이라 남긴다 (#389). 텍스트
     // 상자의 AP 는 우리가 쓴 것이라 지우지 않고 보관한다 (#390)
     if (a->snap.in_reply_to.empty() && a->snap.kind != engine::AnnotationKind::kFreeText &&
-        !a->snap.line)
+        !a->snap.line && a->snap.kind != engine::AnnotationKind::kStamp)  // 도장도 남긴다 (#392)
       a->has_ap = false;
     engine::AnnotationSnapshot snap = a->snap;
     snap.replies.clear();
@@ -1116,6 +1263,13 @@ class FakeDocument final : public engine::EditableDocument {
     }
     if (engine::is_line_kind(snap.kind) && (snap.appearance.empty() || !snap.line))  // (#391)
       return make_error(ErrorCode::kInvalidState, "line snapshot needs an appearance");
+    if (snap.kind == engine::AnnotationKind::kStamp) {  // (#392) 우리 것만 스냅샷으로 되살아난다
+      if (!snap.stamp || !snap.stamp->ours)
+        return make_error(ErrorCode::kUnsupported, "foreign stamp needs a state token");
+      if (snap.stamp->kind == engine::StampKind::kText ? snap.appearance.empty()
+                                                       : !snap.stamp_image)
+        return make_error(ErrorCode::kInvalidState, "stamp snapshot needs its source");
+    }
     const auto push = [&](const engine::AnnotationSnapshot& s) {
       FakeAnnot a;
       a.snap = s;
@@ -1128,7 +1282,8 @@ class FakeDocument final : public engine::EditableDocument {
       }
       a.has_ap = (!s.in_reply_to.empty() && s.kind == engine::AnnotationKind::kText) ||  // 빈 AP
                  (s.kind == engine::AnnotationKind::kFreeText && !s.appearance.empty()) ||  // (#390)
-                 (s.line.has_value() && !s.appearance.empty());  // (#391)
+                 (s.line.has_value() && !s.appearance.empty()) ||                          // (#391)
+                 (s.kind == engine::AnnotationKind::kStamp);                               // (#392)
       annots_[page].push_back(std::move(a));
     };
     push(snap);
@@ -1162,6 +1317,8 @@ class FakeDocument final : public engine::EditableDocument {
     if (a->snap.kind == engine::AnnotationKind::kFreeText)
       return make_error(ErrorCode::kUnsupported, "use set_freetext");
     if (a->snap.line) return make_error(ErrorCode::kUnsupported, "use set_line");  // (#391)
+    if (a->snap.kind == engine::AnnotationKind::kStamp)
+      return make_error(ErrorCode::kUnsupported, "use set_stamp");  // (#392)
     a->has_ap = false;
     a->snap.color = color;
     return {};
@@ -1182,6 +1339,8 @@ class FakeDocument final : public engine::EditableDocument {
     if (a->snap.kind == engine::AnnotationKind::kFreeText)
       return make_error(ErrorCode::kUnsupported, "use set_freetext");
     if (a->snap.line) return make_error(ErrorCode::kUnsupported, "use set_line");  // (#391)
+    if (a->snap.kind == engine::AnnotationKind::kStamp)
+      return make_error(ErrorCode::kUnsupported, "use set_stamp");  // (#392)
     if (a->snap.has_bs)
       return make_error(ErrorCode::kInvalidArgument, "border width is fixed by /BS");
     if (!(width > 0)) return make_error(ErrorCode::kInvalidArgument, "width");
@@ -1197,13 +1356,16 @@ class FakeDocument final : public engine::EditableDocument {
     if (!engine::annotation_movable(a->snap.kind))
       return make_error(ErrorCode::kUnsupported, "annotation kind cannot be moved");
     if (a->snap.line) return make_error(ErrorCode::kUnsupported, "use set_line");  // (#391)
+    if (a->snap.kind == engine::AnnotationKind::kStamp && a->snap.stamp &&
+        !a->snap.stamp->has_appearance)
+      return make_error(ErrorCode::kUnsupported, "stamp-no-appearance");  // (#392)
     if (a->snap.id.empty()) a->snap.id = "fake-" + std::to_string(next_nm_++);
     if (a->snap.kind == engine::AnnotationKind::kFreeText && !a->has_callout) {  // (#390)
       if (appearance.empty())
         return make_error(ErrorCode::kInvalidArgument, "freetext move needs an appearance");
       a->snap.appearance = std::string(appearance);
       a->has_ap = true;
-    } else {
+    } else if (a->snap.kind != engine::AnnotationKind::kStamp) {  // 도장은 /Rect 만 (#392)
       a->has_ap = false;
     }
     a->rect.x += delta.x;  // 가짜 문서는 쪽 포인트만 쓴다 (회전 없음)
@@ -1454,6 +1616,7 @@ class FakeDocument final : public engine::EditableDocument {
     std::map<int, std::vector<FakeLine>> lines;
     std::map<int, std::vector<FakeImage>> images;
     std::map<int, std::vector<onpdf::Rect>> redactions;
+    std::optional<std::map<int, std::vector<FakeAnnot>>> annots;  // 도장 토큰만 (#392)
   };
   std::map<int, std::vector<onpdf::Rect>> redactions_;
   // text_lines 와 같은 규칙의 줄 bbox (원문, 상자)
@@ -1488,7 +1651,7 @@ class FakeDocument final : public engine::EditableDocument {
       if (r != nullptr && r->runs.empty() && !*covers && !r->fallback)
         return make_error(ErrorCode::kInvalidArgument, "original font cannot draw the text");
       result.before = next_state_++;
-      states_[result.before] = FakeState{texts_, lines_, images_, redactions_};
+      states_[result.before] = FakeState{texts_, lines_, images_, redactions_, std::nullopt};
       lines.erase(it);
     } else {
       auto& texts = texts_[page];

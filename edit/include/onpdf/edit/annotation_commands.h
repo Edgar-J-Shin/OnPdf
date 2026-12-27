@@ -164,6 +164,7 @@ class RemoveAnnotationCommand final : public Command {
   std::string annotation_id_;  // 실행 뒤에는 /NM
   engine::AnnotationSnapshot snapshot_;
   std::optional<engine::DocumentStateId> state_;  // 도장 토큰 경로 (#392)
+  bool token_path_ = false;  // 토큰으로 지웠다 — discard 뒤의 undo 는 스냅샷으로 가지 않고 실패
   bool executed_ = false;
 };
 

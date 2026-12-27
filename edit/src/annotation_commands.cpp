@@ -254,6 +254,7 @@ Result<engine::ChangeSet> RemoveAnnotationCommand::execute(engine::EditableDocum
       if (!token) return std::unexpected(token.error());
       if (state_) doc.drop_document_state(*state_);
       state_ = *token;
+      token_path_ = true;
       executed_ = true;
       return page_change({page_});
     }
@@ -274,7 +275,8 @@ Result<engine::ChangeSet> RemoveAnnotationCommand::execute(engine::EditableDocum
 
 Result<engine::ChangeSet> RemoveAnnotationCommand::undo(engine::EditableDocument& doc) {
   if (!executed_) return make_error(ErrorCode::kInvalidState, "undo before execute");
-  if (state_) {  // 도장 토큰 (#392): 문서 전체를 지우기 전 바이트로
+  if (token_path_) {  // 도장 토큰 (#392): 문서 전체를 지우기 전 바이트로
+    if (!state_) return make_error(ErrorCode::kInvalidState, "state token released");
     if (auto restored = doc.restore_document_state(*state_); !restored)
       return std::unexpected(restored.error());
     return page_change({page_});

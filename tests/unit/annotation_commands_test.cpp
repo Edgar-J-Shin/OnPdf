@@ -3,6 +3,7 @@
 
 #include "onpdf/core/engine/pdfium_document.h"
 #include "onpdf/edit/line_appearance.h"
+#include "onpdf/edit/stamp_appearance.h"
 
 #include "../fake_document.h"
 #include "../test_support.h"
@@ -1108,6 +1109,367 @@ TEST(LineCommands, ExecuteUndoRedoOnPdfium) {
     EXPECT_EQ(a.line->start, engine::LineEnding::kCircle);
   }
   EXPECT_TRUE(found);
+}
+
+// ---------------------------------------------------------------- 도장 (#392)
+
+engine::StampTextStyle stamp_style() {
+  engine::StampTextStyle s;
+  s.label = "APPROVED";
+  s.subtitle = "reviewer";
+  s.color = {0x2E, 0x7D, 0x32, 255};
+  s.name = "Approved";
+  return s;
+}
+
+// 텍스트 도장 스펙: rect 가운데에 회전 전 w×h (0 이면 rect 크기), 각도 — 상자·본문은 Command 가 채운다
+AnnotationSpec text_stamp(onpdf::Rect rect, double angle = 0.0, double base_w = 0.0,
+                          double base_h = 0.0, std::uint8_t opacity = 255) {
+  AnnotationSpec s;
+  s.kind = AnnotationKind::kStamp;
+  s.rect = rect;
+  s.stamp_text = stamp_style();
+  s.stamp_angle = angle;
+  s.stamp_base_width = base_w;
+  s.stamp_base_height = base_h;
+  s.color = stamp_style().color;
+  s.color.a = opacity;
+  s.flags = engine::kAnnotFlagPrint;
+  s.contents = "APPROVED";
+  return s;
+}
+
+std::shared_ptr<const engine::ImageSource> stamp_pixels() {
+  engine::ImagePixels p;
+  p.width = 8;
+  p.height = 4;
+  p.bgra.assign(8 * 4 * 4, 200);
+  return std::make_shared<const engine::ImageSource>(std::move(p));
+}
+
+AnnotationSpec image_stamp(onpdf::Rect rect, double angle = 0.0) {
+  AnnotationSpec s;
+  s.kind = AnnotationKind::kStamp;
+  s.rect = rect;
+  s.stamp_image = stamp_pixels();
+  s.stamp_image_px[0] = 8;
+  s.stamp_image_px[1] = 4;
+  s.stamp_angle = angle;
+  s.color = {0, 0, 0, 255};
+  s.flags = engine::kAnnotFlagPrint;
+  return s;
+}
+
+TEST(StampCommands, ExecuteUndoRedoOnFake) {
+  FakeDocument doc({{612, 792}});
+  // 추가: 회전 전 160×40 을 15° 로 — rect 는 가운데를 지키는 경계 상자로 바뀌고 본문이 생긴다
+  AddAnnotationsCommand add({{0, text_stamp({220, 380, 160, 40}, 15, 160, 40, 200)}}, box_font());
+  EXPECT_EQ(add.id(), "add_stamp");
+  ASSERT_TRUE(add.execute(doc)) << add.execute(doc).error().message;
+  const std::string id = add.items()[0].second.id;
+  const auto* a = doc.annotation(0, id);
+  ASSERT_NE(a, nullptr);
+  ASSERT_TRUE(a->snap.stamp);
+  EXPECT_TRUE(a->snap.stamp->ours);
+  EXPECT_EQ(a->snap.stamp->kind, engine::StampKind::kText);
+  EXPECT_NEAR(a->snap.stamp->angle, 15, 1e-9);
+  EXPECT_EQ(a->snap.stamp->opacity, 200);
+  EXPECT_FALSE(a->snap.appearance.empty()) << "Command 가 본문을 채운다";
+  const std::string appearance = a->snap.appearance;
+  const auto [bw, bh] = stamp_bounds(160, 40, 15);
+  EXPECT_NEAR(a->rect.w, bw, 1e-9);
+  EXPECT_NEAR(a->rect.x + a->rect.w / 2, 300, 1e-9) << "가운데 유지";
+  EXPECT_NEAR(a->rect.y + a->rect.h / 2, 400, 1e-9);
+  ASSERT_TRUE(add.undo(doc));
+  EXPECT_EQ(doc.annotation_count(0), 0);
+  ASSERT_TRUE(add.execute(doc));
+  EXPECT_EQ(doc.annotation(0, id)->snap.appearance, appearance) << "다시 실행은 같은 본문";
+  EXPECT_NEAR(doc.annotation(0, id)->rect.w, bw, 1e-9);
+  // 글꼴 없이 텍스트 도장은 실패, 글도 이미지도 없으면 실패, 크기 0 이면 rect 크기
+  AddAnnotationsCommand no_font({{0, text_stamp({10, 10, 100, 40})}});
+  EXPECT_FALSE(no_font.execute(doc));
+  AnnotationSpec empty;
+  empty.kind = AnnotationKind::kStamp;
+  empty.rect = {10, 10, 100, 40};
+  EXPECT_FALSE(AddAnnotationsCommand({{0, empty}}, box_font()).execute(doc));
+  AddAnnotationsCommand plain({{0, text_stamp({10, 10, 100, 40})}}, box_font());
+  ASSERT_TRUE(plain.execute(doc));
+  EXPECT_NEAR(doc.annotation(0, plain.items()[0].second.id)->snap.stamp->base_width, 100, 1e-9);
+  // 이미지 도장: 글꼴 불필요, 소스를 쥔다
+  AddAnnotationsCommand image({{0, image_stamp({400, 100, 80, 40}, 30)}});
+  ASSERT_TRUE(image.execute(doc));
+  const std::string image_id = image.items()[0].second.id;
+  ASSERT_TRUE(doc.annotation(0, image_id)->snap.stamp_image);
+  EXPECT_EQ(doc.annotation(0, image_id)->snap.stamp->kind, engine::StampKind::kImage);
+
+  // 회전: id rotate_stamp, 가운데 유지, 연타 병합, 취소는 처음 각도·상자로
+  engine::StampUpdate r1;
+  r1.angle = 30;
+  SetStampCommand rotate(0, id, r1, box_font());
+  EXPECT_EQ(rotate.id(), "rotate_stamp");
+  EXPECT_TRUE(rotate.angle_only());
+  ASSERT_TRUE(rotate.execute(doc));
+  EXPECT_EQ(rotate.annotation_id(), id);
+  {
+    const auto* b = doc.annotation(0, id);
+    EXPECT_NEAR(b->snap.stamp->angle, 30, 1e-9);
+    EXPECT_NEAR(b->rect.w, stamp_bounds(160, 40, 30).first, 1e-9);
+    EXPECT_NEAR(b->rect.x + b->rect.w / 2, 300, 1e-9);
+    EXPECT_NE(b->snap.appearance, appearance);
+  }
+  engine::StampUpdate r2;
+  r2.angle = 45;
+  SetStampCommand more(0, id, r2, box_font());
+  ASSERT_TRUE(more.execute(doc));
+  EXPECT_TRUE(rotate.merge_with(more));
+  ASSERT_TRUE(rotate.undo(doc));
+  {
+    const auto* b = doc.annotation(0, id);
+    EXPECT_NEAR(b->snap.stamp->angle, 15, 1e-9);
+    EXPECT_NEAR(b->rect.w, bw, 1e-9);
+    EXPECT_EQ(b->snap.appearance, appearance) << "빌더가 결정적";
+  }
+  ASSERT_TRUE(rotate.execute(doc));
+  EXPECT_NEAR(doc.annotation(0, id)->snap.stamp->angle, 45, 1e-9);
+
+  // 불투명도·색: id set_stamp_style, 회전과 섞이지 않는다, 취소는 이전 값
+  engine::StampUpdate style;
+  style.opacity = 120;
+  style.color = engine::Color{0xC6, 0x28, 0x28, 255};
+  SetStampCommand restyle(0, id, style, box_font());
+  EXPECT_EQ(restyle.id(), "set_stamp_style");
+  ASSERT_TRUE(restyle.execute(doc));
+  EXPECT_FALSE(rotate.merge_with(restyle));
+  EXPECT_FALSE(restyle.merge_with(rotate));
+  {
+    const auto* b = doc.annotation(0, id);
+    EXPECT_EQ(b->snap.stamp->opacity, 120);
+    EXPECT_EQ(b->snap.stamp->text->color, (engine::Color{0xC6, 0x28, 0x28, 255}));
+    EXPECT_NEAR(b->snap.stamp->angle, 45, 1e-9) << "각도는 그대로";
+  }
+  ASSERT_TRUE(restyle.undo(doc));
+  EXPECT_EQ(doc.annotation(0, id)->snap.stamp->opacity, 200);
+  EXPECT_EQ(doc.annotation(0, id)->snap.stamp->text->color, stamp_style().color);
+  ASSERT_TRUE(restyle.execute(doc));
+  engine::StampUpdate nothing;
+  EXPECT_FALSE(SetStampCommand(0, id, nothing, box_font()).execute(doc));
+  EXPECT_FALSE(SetStampCommand(0, id, r1).execute(doc)) << "텍스트 도장은 글꼴이 필요하다";
+  engine::StampUpdate image_color;
+  image_color.color = engine::Color{1, 2, 3, 255};
+  EXPECT_FALSE(SetStampCommand(0, image_id, image_color).execute(doc)) << "이미지에 색은 없다";
+  engine::StampUpdate image_turn;
+  image_turn.angle = -30;
+  SetStampCommand turn_image(0, image_id, image_turn);
+  ASSERT_TRUE(turn_image.execute(doc)) << "이미지 회전은 글꼴 없이 (엔진 소스)";
+  ASSERT_TRUE(turn_image.undo(doc));
+  EXPECT_NEAR(doc.annotation(0, image_id)->snap.stamp->angle, 30, 1e-9);
+
+  // 옛 불투명도·서식 Command 는 도장이면 SetStampCommand 로 위임
+  SetAnnotationOpacityCommand opacity(0, id, 60, box_font());
+  ASSERT_TRUE(opacity.execute(doc));
+  EXPECT_EQ(doc.annotation(0, id)->snap.stamp->opacity, 60);
+  ASSERT_TRUE(opacity.undo(doc));
+  EXPECT_EQ(doc.annotation(0, id)->snap.stamp->opacity, 120);
+  SetAnnotationStyleCommand paste(0, id, engine::Color{0, 0, 255, 255}, 90, 3.0, box_font());
+  ASSERT_TRUE(paste.execute(doc));
+  EXPECT_EQ(doc.annotation(0, id)->snap.stamp->text->color, (engine::Color{0, 0, 255, 255}));
+  EXPECT_EQ(doc.annotation(0, id)->snap.stamp->opacity, 90);
+  ASSERT_TRUE(paste.undo(doc));
+  EXPECT_EQ(doc.annotation(0, id)->snap.stamp->text->color, (engine::Color{0xC6, 0x28, 0x28, 255}));
+  EXPECT_EQ(doc.annotation(0, id)->snap.stamp->opacity, 120);
+  SetAnnotationStyleCommand image_paste(0, image_id, engine::Color{0, 0, 255, 255}, std::nullopt,
+                                        3.0);
+  ASSERT_TRUE(image_paste.execute(doc)) << "이미지 도장은 불투명도만 받는다";
+  EXPECT_EQ(doc.annotation(0, image_id)->snap.stamp->opacity, 255);
+  ASSERT_TRUE(image_paste.undo(doc));
+  EXPECT_FALSE(SetAnnotationColorCommand(0, id, {1, 2, 3, 255}).execute(doc));
+  EXPECT_FALSE(SetAnnotationBorderWidthCommand(0, id, 3.0).execute(doc));
+
+  // 크기: 비율 고정 /Rect — 취소는 이전 상자, 어긋난 비율은 거절
+  const onpdf::Rect before_rect = doc.annotation(0, id)->rect;
+  ResizeAnnotationCommand resize(
+      0, id, {before_rect.x, before_rect.y, before_rect.w * 1.5, before_rect.h * 1.5}, nullptr);
+  ASSERT_TRUE(resize.execute(doc));
+  EXPECT_NEAR(doc.annotation(0, id)->snap.stamp->base_width, 240, 1e-6);
+  EXPECT_NEAR(doc.annotation(0, id)->rect.w, before_rect.w * 1.5, 1e-9);
+  ASSERT_TRUE(resize.undo(doc));
+  EXPECT_NEAR(doc.annotation(0, id)->snap.stamp->base_width, 160, 1e-6);
+  EXPECT_NEAR(doc.annotation(0, id)->rect.w, before_rect.w, 1e-9);
+  ASSERT_TRUE(resize.execute(doc));
+  ASSERT_TRUE(resize.undo(doc));
+  ResizeAnnotationCommand skew(0, id, {before_rect.x, before_rect.y, before_rect.w, before_rect.h * 2},
+                               nullptr);
+  EXPECT_FALSE(skew.execute(doc));
+
+  // 이동: /Rect 만 — 본문 불변
+  const std::string body_before_move = doc.annotation(0, id)->snap.appearance;
+  MoveAnnotationCommand move(0, id, {10, -20});
+  ASSERT_TRUE(move.execute(doc));
+  EXPECT_NEAR(doc.annotation(0, id)->rect.x, before_rect.x + 10, 1e-9);
+  EXPECT_EQ(doc.annotation(0, id)->snap.appearance, body_before_move);
+  EXPECT_TRUE(doc.annotation(0, id)->has_ap);
+  ASSERT_TRUE(move.undo(doc));
+  EXPECT_NEAR(doc.annotation(0, id)->rect.x, before_rect.x, 1e-9);
+
+  // 삭제: 우리 도장은 스냅샷으로 되살아난다 (토큰 없음)
+  RemoveAnnotationCommand remove(0, id);
+  ASSERT_TRUE(remove.execute(doc));
+  EXPECT_FALSE(remove.uses_state_token());
+  EXPECT_EQ(doc.annotation(0, id), nullptr);
+  ASSERT_TRUE(remove.undo(doc));
+  {
+    const auto* b = doc.annotation(0, id);
+    ASSERT_NE(b, nullptr);
+    ASSERT_TRUE(b->snap.stamp);
+    EXPECT_EQ(b->snap.stamp->opacity, 120);
+    EXPECT_NEAR(b->snap.stamp->angle, 45, 1e-9);
+    EXPECT_FALSE(b->snap.appearance.empty());
+    EXPECT_TRUE(b->has_ap);
+  }
+  ASSERT_TRUE(remove.execute(doc));
+  ASSERT_TRUE(remove.undo(doc));
+  RemoveAnnotationCommand remove_image(0, image_id);
+  ASSERT_TRUE(remove_image.execute(doc));
+  EXPECT_FALSE(remove_image.uses_state_token()) << "소스를 쥔 이미지 도장도 스냅샷";
+  ASSERT_TRUE(remove_image.undo(doc));
+  ASSERT_TRUE(doc.annotation(0, image_id)->snap.stamp_image);
+}
+
+TEST(StampCommands, ForeignStampsOnFake) {
+  FakeDocument doc({{612, 792}});
+  const std::string image = doc.add_foreign_stamp(0, {72, 108, 128, 64}, "Approved");
+  const std::string name_only = doc.add_foreign_stamp(0, {450, 108, 90, 64}, "Confidential", false);
+  // 회전·불투명도·색은 거절, 이름만 도장은 이동·크기도 거절
+  engine::StampUpdate turn;
+  turn.angle = 15;
+  auto refused = SetStampCommand(0, image, turn).execute(doc);
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().code, ErrorCode::kUnsupported);
+  EXPECT_FALSE(SetAnnotationOpacityCommand(0, image, 100).execute(doc));
+  EXPECT_FALSE(MoveAnnotationCommand(0, name_only, {10, 10}).execute(doc));
+  EXPECT_FALSE(ResizeAnnotationCommand(0, name_only, {10, 10, 90, 64}, nullptr).execute(doc));
+  // 이동·크기는 된다 (크기 = 지금 /Rect 기준 비율)
+  MoveAnnotationCommand move(0, image, {0, 200});
+  ASSERT_TRUE(move.execute(doc));
+  EXPECT_NEAR(doc.annotation(0, image)->rect.y, 308, 1e-9);
+  ASSERT_TRUE(move.undo(doc));
+  ResizeAnnotationCommand resize(0, image, {72, 108, 64, 32}, nullptr);
+  ASSERT_TRUE(resize.execute(doc));
+  EXPECT_NEAR(doc.annotation(0, image)->rect.w, 64, 1e-9);
+  ASSERT_TRUE(resize.undo(doc));
+  EXPECT_NEAR(doc.annotation(0, image)->rect.w, 128, 1e-9);
+  // 삭제 = 상태 토큰 (스냅샷은 /Resources 를 잃는다), 취소는 문서 복원, discard 가 토큰을 놓는다
+  RemoveAnnotationCommand remove(0, image);
+  ASSERT_TRUE(remove.execute(doc));
+  EXPECT_TRUE(remove.uses_state_token());
+  EXPECT_EQ(doc.annotation(0, image), nullptr);
+  EXPECT_EQ(doc.document_state_count(), 1);
+  ASSERT_TRUE(remove.undo(doc));
+  ASSERT_NE(doc.annotation(0, image), nullptr);
+  EXPECT_EQ(doc.annotation(0, image)->snap.stamp->name, "Approved");
+  ASSERT_TRUE(remove.execute(doc)) << "다시 실행은 새 토큰";
+  EXPECT_EQ(doc.document_state_count(), 1) << "옛 토큰은 놓는다";
+  remove.discard(doc);
+  EXPECT_EQ(doc.document_state_count(), 0);
+  EXPECT_FALSE(remove.undo(doc)) << "토큰을 놓은 뒤 취소는 실패";
+  // 서명 문서 흉내: 토큰 거절 → 삭제 실패 (문서 불변)
+  doc.refuse_state_tokens = true;
+  RemoveAnnotationCommand blocked(0, name_only);
+  EXPECT_FALSE(blocked.execute(doc));
+  EXPECT_NE(doc.annotation(0, name_only), nullptr);
+  // 이름만 도장도 삭제(토큰)는 된다
+  doc.refuse_state_tokens = false;
+  RemoveAnnotationCommand remove_name_only(0, name_only);
+  ASSERT_TRUE(remove_name_only.execute(doc));
+  ASSERT_TRUE(remove_name_only.undo(doc));
+  EXPECT_NE(doc.annotation(0, name_only), nullptr);
+}
+
+TEST(StampCommands, ExecuteUndoRedoOnPdfium) {
+  auto doc = engine::PdfiumDocument::open(testdata("simple.pdf"));
+  ASSERT_TRUE(doc);
+  AddAnnotationsCommand add({{0, text_stamp({220, 380, 160, 40}, 15, 160, 40, 200)}}, box_font());
+  ASSERT_TRUE(add.execute(*doc)) << add.execute(*doc).error().message;
+  const std::string id = add.items()[0].second.id;
+  ASSERT_TRUE(add.undo(*doc));
+  EXPECT_EQ(doc->annotations(0)->size(), 0u);
+  ASSERT_TRUE(add.execute(*doc));
+  ASSERT_EQ(doc->annotations(0)->size(), 1u);
+  EXPECT_EQ((*doc->annotations(0))[0].kind, AnnotationKind::kStamp);
+  auto before = doc->stamp_info(0, id);
+  ASSERT_TRUE(before);
+  EXPECT_NEAR(before->info.angle, 15, 1e-6);
+  // 회전 → 취소 → 다시 실행
+  engine::StampUpdate turn;
+  turn.angle = -30;
+  SetStampCommand rotate(0, id, turn, box_font());
+  ASSERT_TRUE(rotate.execute(*doc)) << rotate.execute(*doc).error().message;
+  auto turned = doc->stamp_info(0, id);
+  ASSERT_TRUE(turned);
+  EXPECT_NEAR(turned->info.angle, -30, 1e-6);
+  EXPECT_NEAR(turned->rect.x + turned->rect.w / 2, before->rect.x + before->rect.w / 2, 0.05);
+  ASSERT_TRUE(rotate.undo(*doc));
+  auto back = doc->stamp_info(0, id);
+  ASSERT_TRUE(back);
+  EXPECT_NEAR(back->info.angle, 15, 1e-6);
+  EXPECT_NEAR(back->rect.w, before->rect.w, 0.05);
+  ASSERT_TRUE(rotate.execute(*doc));
+  // 불투명도·색 → 취소
+  SetAnnotationStyleCommand paste(0, id, engine::Color{0xC6, 0x28, 0x28, 255}, 90, std::nullopt,
+                                  box_font());
+  ASSERT_TRUE(paste.execute(*doc));
+  EXPECT_EQ(doc->stamp_info(0, id)->info.opacity, 90);
+  EXPECT_EQ(doc->stamp_info(0, id)->info.text->color, (engine::Color{0xC6, 0x28, 0x28, 255}));
+  ASSERT_TRUE(paste.undo(*doc));
+  EXPECT_EQ(doc->stamp_info(0, id)->info.opacity, 200);
+  EXPECT_EQ(doc->stamp_info(0, id)->info.text->color, stamp_style().color);
+  // 크기·이동 → 취소
+  const onpdf::Rect r = doc->stamp_info(0, id)->rect;
+  ResizeAnnotationCommand resize(0, id, {r.x, r.y, r.w * 2, r.h * 2}, nullptr);
+  ASSERT_TRUE(resize.execute(*doc));
+  EXPECT_NEAR(doc->stamp_info(0, id)->info.base_width, 320, 0.05);
+  ASSERT_TRUE(resize.undo(*doc));
+  EXPECT_NEAR(doc->stamp_info(0, id)->info.base_width, 160, 0.05);
+  MoveAnnotationCommand move(0, id, {25, -40});
+  ASSERT_TRUE(move.execute(*doc));
+  EXPECT_NEAR(doc->stamp_info(0, id)->rect.x, r.x + 25, 0.05);
+  ASSERT_TRUE(move.undo(*doc));
+  EXPECT_NEAR(doc->stamp_info(0, id)->rect.x, r.x, 0.05);
+  // 삭제(스냅샷) → 취소 → 다시 실행
+  RemoveAnnotationCommand remove(0, id);
+  ASSERT_TRUE(remove.execute(*doc));
+  EXPECT_FALSE(remove.uses_state_token());
+  EXPECT_EQ(doc->annotations(0)->size(), 0u);
+  ASSERT_TRUE(remove.undo(*doc));
+  ASSERT_EQ(doc->annotations(0)->size(), 1u);
+  EXPECT_NEAR(doc->stamp_info(0, id)->info.angle, -30, 1e-6);
+  ASSERT_TRUE(remove.execute(*doc));
+  ASSERT_TRUE(remove.undo(*doc));
+  // 다른 프로그램 도장(픽스처): 삭제는 토큰, 취소는 문서 복원
+  auto foreign = engine::PdfiumDocument::open(testdata("annotation-stamps.pdf"));
+  ASSERT_TRUE(foreign);
+  RemoveAnnotationCommand remove_foreign(0, "st-image");
+  ASSERT_TRUE(remove_foreign.execute(*foreign));
+  EXPECT_TRUE(remove_foreign.uses_state_token());
+  EXPECT_EQ(foreign->annotations(0)->size(), 2u);
+  ASSERT_TRUE(remove_foreign.undo(*foreign));
+  EXPECT_EQ(foreign->annotations(0)->size(), 3u);
+  ASSERT_TRUE(remove_foreign.execute(*foreign));
+  remove_foreign.discard(*foreign);
+  EXPECT_FALSE(remove_foreign.undo(*foreign));
+  // 이미지 도장 Command (글꼴 없이)
+  AddAnnotationsCommand image({{0, image_stamp({400, 100, 80, 40}, 30)}});
+  ASSERT_TRUE(image.execute(*doc)) << image.execute(*doc).error().message;
+  const std::string image_id = image.items()[0].second.id;
+  engine::StampUpdate turn_image;
+  turn_image.angle = 0;
+  SetStampCommand rotate_image(0, image_id, turn_image);
+  ASSERT_TRUE(rotate_image.execute(*doc)) << rotate_image.execute(*doc).error().message;
+  EXPECT_NEAR(doc->stamp_info(0, image_id)->info.angle, 0, 1e-6);
+  ASSERT_TRUE(rotate_image.undo(*doc));
+  EXPECT_NEAR(doc->stamp_info(0, image_id)->info.angle, 30, 1e-6);
+  ASSERT_TRUE(image.undo(*doc));
+  ASSERT_TRUE(image.execute(*doc));
 }
 }  // namespace
 }  // namespace onpdf::edit

@@ -921,6 +921,160 @@ TEST_P(CompatTest, AddedImages) {
 }
 
 // 이미지 교체·회전·맨 뒤로 (#331). 쪽 0 은 닫히지 않은 cm, 쪽 1 은 흰 배경(뒤로 보내면 가려진다)
+// E-17 도장 (#392): 텍스트 도장(15°, 반투명)·JPEG 도장(−30°)·PNG 알파 도장·다른 프로그램 도장 이동·
+// 1.3배 균등 크기. /Subtype /Stamp 를 직접 쓰고 AP 는 우리 것(텍스트 = 글리프 외곽선, 이미지 =
+// AppendObject 이미지)이라 세 엔진이 같은 그림을 그려야 한다
+TEST_P(CompatTest, StampAnnotations) {
+  auto doc = PdfiumDocument::open(testdata("annotation-stamps.pdf"));
+  ASSERT_TRUE(doc);
+  engine::StampTextStyle style;
+  style.label = "APPROVED";
+  style.subtitle = "reviewer";
+  style.color = Color{0x2E, 0x7D, 0x32, 255};
+  style.name = "Approved";
+  AnnotationSpec text;
+  text.kind = AnnotationKind::kStamp;
+  text.rect = {72, 300, 180, 48};
+  text.stamp_text = style;
+  text.stamp_angle = 15;
+  text.stamp_base_width = 180;
+  text.stamp_base_height = 48;
+  text.color = style.color;
+  text.color.a = 160;
+  text.flags = kAnnotFlagPrint;
+  text.contents = "APPROVED";
+  // 80×60 초록 JPEG, 64×32 파랑(왼쪽)·투명(오른쪽) 픽셀
+  Bitmap jpeg_bmp;
+  jpeg_bmp.width = 80;
+  jpeg_bmp.height = 60;
+  jpeg_bmp.stride = 80 * 4;
+  jpeg_bmp.pixels.resize(80 * 60 * 4);
+  for (std::size_t i = 0; i < jpeg_bmp.pixels.size(); i += 4) {
+    jpeg_bmp.pixels[i] = 40;
+    jpeg_bmp.pixels[i + 1] = 160;
+    jpeg_bmp.pixels[i + 2] = 40;
+    jpeg_bmp.pixels[i + 3] = 255;
+  }
+  auto jpeg_bytes = image::encode_jpeg(jpeg_bmp);
+  ASSERT_TRUE(jpeg_bytes);
+  AnnotationSpec jpeg;
+  jpeg.kind = AnnotationKind::kStamp;
+  jpeg.rect = {330, 300, 160, 120};
+  jpeg.stamp_image = std::make_shared<const ImageSource>(JpegBytes{*jpeg_bytes, 80, 60});
+  jpeg.stamp_image_px[0] = 80;
+  jpeg.stamp_image_px[1] = 60;
+  jpeg.stamp_angle = -30;
+  jpeg.color = {0, 0, 0, 255};
+  jpeg.flags = kAnnotFlagPrint;
+  ImagePixels px;
+  px.width = 64;
+  px.height = 32;
+  px.bgra.resize(64 * 32 * 4);
+  for (int y = 0; y < 32; ++y)
+    for (int x = 0; x < 64; ++x) {
+      std::uint8_t* p = px.bgra.data() + (y * 64 + x) * 4;
+      if (x < 32) {
+        p[0] = 220;
+        p[1] = 0;
+        p[2] = 0;
+        p[3] = 255;
+      } else {
+        p[0] = p[1] = p[2] = p[3] = 0;
+      }
+    }
+  AnnotationSpec png;
+  png.kind = AnnotationKind::kStamp;
+  png.rect = {72, 450, 192, 96};
+  png.stamp_image = std::make_shared<const ImageSource>(std::move(px));
+  png.stamp_image_px[0] = 64;
+  png.stamp_image_px[1] = 32;
+  png.color = {0, 0, 0, 200};
+  png.flags = kAnnotFlagPrint;
+  edit::AddAnnotationsCommand add({{0, text}, {0, jpeg}, {0, png}}, korean_font());
+  ASSERT_TRUE(add.execute(*doc)) << add.execute(*doc).error().message;
+  // 다른 프로그램 도장을 아래로 옮기고(/Rect 만), PNG 도장을 1.3배로
+  edit::MoveAnnotationCommand move(0, "st-image", {0, 500});
+  ASSERT_TRUE(move.execute(*doc)) << move.execute(*doc).error().message;
+  const std::string png_id = add.items()[2].second.id;
+  auto png_info = doc->stamp_info(0, png_id);
+  ASSERT_TRUE(png_info);
+  const Rect grown{png_info->rect.x, png_info->rect.y, png_info->rect.w * 1.3,
+                   png_info->rect.h * 1.3};
+  edit::ResizeAnnotationCommand resize(0, png_id, grown, nullptr);
+  ASSERT_TRUE(resize.execute(*doc)) << resize.execute(*doc).error().message;
+  const auto saved = out("stamps.pdf");
+  auto result = save_document_safely(*doc, saved, {});
+  ASSERT_TRUE(result) << result.error().message;
+  EXPECT_TRUE(result->stamps_named);
+  expect_no_new_syntax_problems(testdata("annotation-stamps.pdf"), saved);
+  // 쪽 전체는 "원본보다 나빠지지 않음", 우리 도장 세 개 + 옮긴 외부 도장의 영역은 엔진 한도로
+  {
+    const cx::Limits limits = engine().limits();
+    auto diff_of = [&](const std::filesystem::path& pdf) {
+      auto d = PdfiumDocument::open(pdf);
+      EXPECT_TRUE(d);
+      RenderOptions o;
+      o.scale = 1.0f;
+      auto ours = d->render_page(0, o);
+      EXPECT_TRUE(ours);
+      const Bitmap theirs = render_of(pdf, 1);
+      EXPECT_FALSE(theirs.empty());
+      return std::tuple{std::move(*ours), theirs, pp::block_diff(*ours, theirs)};
+    };
+    const auto [before_ours, before_theirs, before] = diff_of(testdata("annotation-stamps.pdf"));
+    const auto [ours, theirs, after] = diff_of(saved);
+    std::cout << "[compat:" << engine().name() << "] stamps p0 mean " << after.mean << " max "
+              << after.max << " (original " << before.mean << " / " << before.max << ")\n";
+    EXPECT_LE(std::abs(after.width_delta), 2);
+    EXPECT_LE(std::abs(after.height_delta), 2);
+    EXPECT_LE(after.mean, std::max(limits.mean, before.mean + 0.2));
+    EXPECT_LE(after.max, std::max(limits.max, before.max + 2.0));
+    const auto region_max = [&](const Rect& r) {
+      double worst = 0.0;
+      for (int by = static_cast<int>(r.y); by + 8 <= static_cast<int>(r.bottom()); by += 8)
+        for (int bx = static_cast<int>(r.x); bx + 8 <= static_cast<int>(r.right()); bx += 8) {
+          long sa = 0, sb = 0;
+          for (int y = by; y < by + 8; ++y)
+            for (int x = bx; x < bx + 8; ++x) {
+              sa += pp::gray_at(ours, x, y);
+              sb += pp::gray_at(theirs, x, y);
+            }
+          worst = std::max(worst, std::abs(static_cast<double>(sa - sb)) / 64.0);
+        }
+      return worst;
+    };
+    std::vector<Rect> regions;
+    for (const auto& [page, spec] : add.items()) {
+      auto info = doc->stamp_info(0, spec.id);
+      ASSERT_TRUE(info);
+      regions.push_back(info->rect);
+    }
+    auto moved = doc->stamp_info(0, "st-image");
+    ASSERT_TRUE(moved);
+    EXPECT_NEAR(moved->rect.y, 108 + 500, 0.5);
+    regions.push_back(moved->rect);
+    for (const Rect& r : regions) {
+      const int ink = pp::ink(theirs, static_cast<int>(r.x), static_cast<int>(r.y),
+                              static_cast<int>(r.right()), static_cast<int>(r.bottom()));
+      EXPECT_GT(ink, 20) << engine().name() << " draws nothing at " << r.x << "," << r.y;
+      EXPECT_LE(region_max(r), limits.max) << engine().name() << " stamp at " << r.x << "," << r.y;
+    }
+  }
+  if (lists_fonts()) {
+    for (const auto& f : fonts_of(saved))
+      EXPECT_FALSE(f.embedded) << "도장은 글꼴을 넣지 않는다(글리프 외곽선): " << f.name;
+  }
+  pp::Result annots_result;
+  bool supported = false;
+  auto actual = engine().annots(saved, scratch_.path(), &annots_result, &supported);
+  if (!supported) return;
+  ASSERT_TRUE(annots_result.ok) << engine().name() << ": " << annots_result.stderr_text;
+  int stamps = 0;
+  for (const std::string& row : actual)
+    if (row.starts_with("1|Stamp|")) ++stamps;
+  EXPECT_EQ(stamps, 3 + 3) << engine().name();  // 픽스처 3 + 우리 도장 3
+}
+
 TEST_P(CompatTest, RearrangedImages) {
   auto doc = PdfiumDocument::open(testdata("image-order.pdf"));
   ASSERT_TRUE(doc);
