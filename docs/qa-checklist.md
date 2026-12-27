@@ -206,6 +206,17 @@ DMG 판과 같은 기능 스모크(C 절)를 하되, 샌드박스 때문에 다�
 
 ### 진행 기록
 
+#### 0.23.0 — 2026-12-28, macOS 26.7.3 Apple Silicon (#429)
+
+앱은 **GitHub Release `v0.23.0` 의 `OnPdf-0.23.0-macos-arm64.dmg`**(배포물 그대로, Developer ID 서명·공증)를 읽기 전용으로 마운트해 꺼낸 것. `/Applications` 에는 설치하지 않았다. 태그 빌드의 Windows 잡은 번들 글꼴 내려받기가 raw.githubusercontent.com 의 HTTP 503 으로 1차 실패 → 실패한 잡만 다시 돌려 통과했다(코드와 무관). 릴리스 PR 의 macOS 앱 테스트 `SettingsTest.StartZoomApplied` 한 번 실패 → 재실행 통과(같은 코드의 develop CI·로컬 30회 반복은 통과 — 간헐 실패).
+
+| ID | macOS Apple Silicon | 비고 |
+|---|---|---|
+| B-1 (일부) | 통과 | `SHA256SUMS.txt` 와 체크섬 일치(`3bcf6995…f648`). DMG 안 `OnPdf.app`·Applications 바로가기·README, `CFBundleShortVersionString` 0.23.0, `LSMinimumSystemVersion` 13.0, 실행 파일 arm64 · minos 13.0, `codesign --verify --deep --strict` 통과(TeamIdentifier 8J34RQBV4G, 타임스탬프 있음). 한글 이름 폴더에서 `--self-test`(한글 경로 PDF) `ok: OnPdf 0.23.0, pages 1`, 종료 코드 0 |
+| B-3 | 통과 | `spctl --assess --type execute` **accepted, source=Notarized Developer ID**(앱), DMG 도 accepted + `stapler validate` 통과 |
+| 신기능 탐지 | 통과 | 배포 바이너리에 0.23.0 고유 식별자 전부 있음: 텍스트 상자 `freetext_button`·`tool_typewriter`·"Text Box", 선 `line_button`·`tool_arrow`·`line_ending`·`line_dash_dashed`·"Add Line", 도장 `stamp_button`·`stamp_menu`·`stamp_preset_`·`stamp_rotate`·`properties_stamp`·"Add Stamp", 지우개·스냅숏 "Erase Ink"·`tool_snapshot`·"Copy &Area as Image"·"This document does not allow copying its content" |
+| C · E 항목 | 보류 | 화면 조작 QA(C-30·C-45·C-46·C-47, E-16·E-17 — 지우개 획 자르기, 선·도장의 Reader 표시, 영역 복사)는 이번에 하지 않았다 |
+
 #### 0.22.0 — 2026-12-25, macOS 26.7.3 Apple Silicon (#406)
 
 앱은 **GitHub Release `v0.22.0` 의 `OnPdf-0.22.0-macos-arm64.dmg`**(배포물 그대로, Developer ID 서명·공증)를 읽기 전용으로 마운트해 꺼낸 것. `/Applications` 에는 설치하지 않았다. Release 워크플로우는 macOS 러너 용량 때문에 PR 리허설의 macOS 잡이 4번 배정 실패(15분 취소)한 뒤 5번째에 통과했고, 태그 빌드의 `macos-appstore` 도 1차 취소 → retry.yml 2차 통과 — 코드와 무관한 러너 문제.
