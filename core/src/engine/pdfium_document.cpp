@@ -2260,8 +2260,8 @@ Result<std::string> PdfiumDocument::move_annotation(int page_index, std::string_
 
 // ---------------------------------------------------------------- 펜 획 (#395)
 
-Result<std::string> PdfiumDocument::set_ink_strokes(int page_index, std::string_view id,
-                                                    const std::vector<std::vector<Point>>& strokes) {
+Result<std::string> PdfiumDocument::set_ink_strokes(
+    int page_index, std::string_view id, const std::vector<std::vector<Point>>& strokes) {
   PdfiumLibrary::assert_current_thread();
   if (strokes.empty()) return make_error(ErrorCode::kInvalidArgument, "ink-strokes");
   for (const auto& stroke : strokes) {
