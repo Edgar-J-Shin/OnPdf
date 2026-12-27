@@ -1445,7 +1445,9 @@ void MainWindow::update_edit_actions() {
   view_->set_annotation_movable(annotation_edits_allowed_);  // 끌기 (#217)
   view_->set_annotation_nudge_enabled(can_annotate);         // 화살표: 바쁘면 모은다
   for (QAction* action : tool_actions_) {
-    if (action == nullptr) continue;
+    // 스냅숏(#395)은 주석 권한이 아니라 복사 권한 — 아래 블록이 켜고 끈다
+    if (action == nullptr || action == tool_actions_[static_cast<int>(AnnotationTool::kSnapshot)])
+      continue;
     const bool select = action == tool_actions_[0];
     action->setEnabled(select || can_annotate);
     action->setStatusTip(select ? QString() : annotate_tip);
@@ -1534,9 +1536,9 @@ void MainWindow::update_edit_actions() {
   }
   if (const AnnotationTool tool = view_->tool();
       !can_annotate && tool != AnnotationTool::kSelect && tool != AnnotationTool::kText &&
-      tool != AnnotationTool::kImage &&
-      tool != AnnotationTool::kRedact) {  // 주석 권한을 잃으면(문서 교체) 선택 도구로 — 내용 수정
-                                          // 도구는 아래에서 제 권한으로 따로 본다
+      tool != AnnotationTool::kImage && tool != AnnotationTool::kRedact &&
+      tool != AnnotationTool::kSnapshot) {  // 주석 권한을 잃으면(문서 교체) 선택 도구로 — 내용
+                                            // 수정 도구·스냅숏(#395)은 아래에서 제 권한으로 본다
     tool_actions_[0]->setChecked(true);
     view_->set_tool(AnnotationTool::kSelect);
   }
@@ -4718,7 +4720,10 @@ void MainWindow::on_ink_erase_requested(int page, const QString& id,
   const std::string nm = id.toStdString();
   const engine::AnnotationInfo* info = annotation_info(page, nm);
   if (info == nullptr || info->kind != engine::AnnotationKind::kInk || info->ink.empty()) return;
-  const edit::InkStrokes cut = edit::erase_ink(info->ink, path, radius_pt);
+  // 보이는 잉크는 중심선 밖으로 굵기/2 더 나와 있다: 반지름에 더해 띠(폭 2r)가 덮은 잉크가 지워지고
+  // 남은 획의 둥근 끝이 띠 가장자리에 맞는다 (굵은 펜의 가장자리를 끌어도 잘린다)
+  const double reach = radius_pt + std::max(0.0, static_cast<double>(info->border_width)) / 2.0;
+  const edit::InkStrokes cut = edit::erase_ink(info->ink, path, reach);
   if (cut == info->ink) return;  // 지우개가 획에 닿지 않았다
   if (cut.empty()) {             // 남은 조각이 없다 — 주석 자체를 지운다 (기존 지우개 경로)
     delete_annotation(page, nm);

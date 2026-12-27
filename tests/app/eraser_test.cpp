@@ -143,16 +143,13 @@ TEST_F(EraserTest, ErasingEverythingDeletesTheAnnotation) {
   EXPECT_EQ(view()->annotations(0)->front().ink.size(), 1u);
 }
 
-TEST_F(EraserTest, DragThatMissesTheStrokeChangesNothing) {
+TEST_F(EraserTest, ShortDragCountsAsAClick) {
   open_copy("simple.pdf");
   ASSERT_TRUE(wait_annotations(0, 0));
   draw_horizontal_pen();
   use_tool(AnnotationTool::kEraser);
-  // 획 위에서 시작하지만 반지름(8pt)보다 멀리서만 지나가게 바로 위로 올라간다: 시작점이 닿아
-  // 잘린다 — 그래서 시작점도 획에서 7pt 떨어뜨려 hover 는 되고 지우개는 스치지 않게 한다
-  const double tol = 0.0;  // 시작점은 획 거리 판정(굵기/2 + 4pt) 안이어야 끌기가 시작된다
-  (void)tol;
-  drag_path({{300, 404}, {300, 404.5}, {300, 405}});  // 4pt 미만 이동 = 클릭 → 전체 삭제
+  // 4pt 안에서 놓으면 손떨림이 섞인 한 번 누르기 — 획을 자르지 않고 주석을 통째로 지운다 (#330)
+  drag_path({{300, 404}, {300, 404.5}, {300, 405}});
   ASSERT_TRUE(wait_annotations(0, 0));
 }
 
