@@ -21,9 +21,12 @@ struct ImportedImage {
   QString format;  // "jpeg", "png" … (상태 표시)
 };
 
-// 파일. force_pixels 면 JPEG 도 디코딩해 픽셀로 (PDFium 이 그 JPEG 를 못 넣을 때 재시도)
+// 파일. force_pixels 면 JPEG 도 디코딩해 픽셀로 (PDFium 이 그 JPEG 를 못 넣을 때 재시도).
+// max_side > 0 이면 긴 변이 그보다 큰 이미지를 디코더에서 줄여 받는다(전체 크기 버퍼 없이, JPEG 도
+// 픽셀 경로로 — 도장처럼 작게 그릴 이미지의 파일 크기, #392)
 [[nodiscard]] Result<ImportedImage> import_image_file(const QString& path,
-                                                      bool force_pixels = false);
+                                                      bool force_pixels = false,
+                                                      int max_side = 0);
 // 클립보드 등 메모리 이미지
 [[nodiscard]] Result<ImportedImage> import_image(const QImage& image);
 

@@ -19,7 +19,7 @@ constexpr double kKappa = 0.5522847498;  // 4분원 베지어 상수
 
 // 둥근 사각형 경로 (x, y, w, h, 반지름 r) — 시계 반대 방향, 닫는다
 std::string rounded_rect_path(double x, double y, double w, double h, double r) {
-  r = std::clamp(r, 0.0, std::min(w, h) / 2.0);
+  r = std::max(0.0, std::min(r, std::min(w, h) / 2.0));  // w·h 가 음수여도 UB 없이 (리뷰 W2)
   const double k = r * kKappa;
   const double x1 = x + w, y1 = y + h;
   std::string s;
@@ -102,6 +102,14 @@ std::string stamp_safe_name(std::string_view name) {
   return out;
 }
 
+double normalize_stamp_angle(double angle_deg) noexcept {
+  if (!std::isfinite(angle_deg)) return 0.0;
+  double deg = std::remainder(angle_deg, 360.0);  // [−180, 180]
+  if (deg <= -180.0) deg = 180.0;
+  if (std::abs(deg) < 1e-9) deg = 0.0;
+  return deg;
+}
+
 std::pair<double, double> stamp_bounds(double base_w, double base_h, double angle_deg) noexcept {
   return engine::stamp_rotated_size(base_w, base_h, angle_deg);
 }
@@ -126,12 +134,15 @@ Result<std::string> build_text_stamp_appearance(const engine::StampTextStyle& st
   if (!(base_w > 0.0) || !(base_h > 0.0))
     return make_error(ErrorCode::kInvalidArgument, "stamp has no size");
   if (!std::isfinite(angle_deg)) return make_error(ErrorCode::kInvalidArgument, "invalid angle");
+  // 테두리 두 겹보다 작은 상자는 그릴 수 없다 (리뷰 W2 — rounded_rect_path 의 w−lw 가 음수가 된다)
+  if (std::min(base_w, base_h) <= 2.0 * std::max(kStampMinBorderPt, base_h * kStampBorderRatio))
+    return make_error(ErrorCode::kInvalidArgument, "stamp too small");
   if (const std::u32string missing = face.missing(style.label + style.subtitle); !missing.empty())
     return make_error(ErrorCode::kInvalidArgument, "missing: " + encode_utf8(missing));
 
+  angle_deg = normalize_stamp_angle(angle_deg);  // 마크·cm 에 같은 값 (리뷰 W3)
   const double w = base_w, h = base_h;
-  const auto [bw_, bh_] = stamp_bounds(w, h, angle_deg);
-  const double bounds_w = bw_, bounds_h = bh_;
+  const auto [bounds_w, bounds_h] = stamp_bounds(w, h, angle_deg);
   std::string body;
   body.reserve(512 + (style.label.size() + style.subtitle.size()) * 64);
   // 매개변수 마크 — 엔진이 다시 연 문서에서 PDFium 마크 API 로 되읽는다 (정수·ASCII 만)

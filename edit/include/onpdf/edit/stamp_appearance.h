@@ -51,6 +51,10 @@ struct StampPreset {
 [[nodiscard]] Result<double> text_stamp_natural_width(const engine::StampTextStyle& style,
                                                       double height_pt, const FontFace& face);
 
+// 각도를 (−180, 180] 로 정규화 (리뷰 W3): 마크·cm·엔진 표가 같은 값을 쓰게 Command 와 빌더가 먼저 부른다.
+// 유한하지 않으면 0
+[[nodiscard]] double normalize_stamp_angle(double angle_deg) noexcept;
+
 // 회전 전 크기 w×h 를 angle 만큼 돌린 경계 상자 크기 (engine::stamp_rotated_size 와 같다)
 [[nodiscard]] std::pair<double, double> stamp_bounds(double base_w, double base_h,
                                                      double angle_deg) noexcept;

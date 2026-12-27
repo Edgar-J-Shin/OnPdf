@@ -1510,7 +1510,6 @@ void MainWindow::update_edit_actions() {
         a->setEnabled(text_ok);
         a->setStatusTip(text_tip);
       }
-      stamp_with_author_action_->setEnabled(text_ok);
     }
     const auto annot = view_->selected_annotation();
     const bool stamp_changeable =
@@ -5765,11 +5764,17 @@ void MainWindow::populate_view_menu(QMenu* menu,
       case MenuItem::kStrikeOut:
         shared = markup_selection_actions_[2];
         break;
-      case MenuItem::kColor:
+      case MenuItem::kColor:  // (#392) 도장은 우리 텍스트 도장만 — 선택 막대와 같은 규칙
+        if (annotation && annotation->stamp &&
+            !(stamp_change_block(*annotation).isEmpty() &&
+              annotation->stamp->kind == engine::StampKind::kText))
+          return false;
         selection_color_action_->setIcon(color_icon(annotation_color_));
         shared = selection_color_action_;
         break;
-      case MenuItem::kOpacity:
+      case MenuItem::kOpacity:  // (#392) 도장은 우리 것만
+        if (annotation && annotation->stamp && !stamp_change_block(*annotation).isEmpty())
+          return false;
         shared = opacity_menu_->menuAction();
         break;
       case MenuItem::kWidth:

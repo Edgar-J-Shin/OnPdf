@@ -22,8 +22,8 @@ namespace onpdf::edit {
 // 주석 추가 (여러 쪽에 걸친 마크업도 한 단위). 실패하면 그때까지 만든 것을 지운다(보상).
 // 텍스트 상자(kFreeText, #390)·텍스트 도장(kStamp + stamp_text, #392)은 face 가 있어야 한다 — 첫
 // 실행에서 spec.appearance(AP 본문)를 글리프 외곽선으로 만든다 (워커 스레드에서, 메인은 글꼴을
-// 만지지 않는다). 도장의 spec.rect 는 놓을 자리(가운데 기준)이고 크기는 stamp_base_width/height
-// + stamp_angle 로 다시 계산한다(0 이면 rect 크기)
+// 만지지 않는다). 도장의 spec.rect 는 놓을 자리(가운데 기준, 비어 있으면 거절)이고 크기는
+// stamp_base_width/height + stamp_angle 로 다시 계산한다(0 이면 rect 크기)
 class AddAnnotationsCommand final : public Command {
  public:
   explicit AddAnnotationsCommand(std::vector<std::pair<int, engine::AnnotationSpec>> items,
@@ -157,7 +157,7 @@ class RemoveAnnotationCommand final : public Command {
   Result<engine::ChangeSet> undo(engine::EditableDocument& doc) override;
   void discard(engine::EditableDocument& doc) noexcept override;
   [[nodiscard]] const std::string& annotation_id() const noexcept { return annotation_id_; }
-  [[nodiscard]] bool uses_state_token() const noexcept { return state_.has_value(); }
+  [[nodiscard]] bool uses_state_token() const noexcept { return token_path_; }
 
  private:
   int page_;

@@ -18,6 +18,7 @@
 #include "ui_dispatcher.h"
 #include <QAbstractButton>
 #include <QApplication>
+#include <QFile>
 #include <QImage>
 #include <QKeyEvent>
 #include <QLabel>
@@ -372,6 +373,23 @@ TEST_F(StampTest, ImageFileBecomesAStampAndJoinsTheRecentList) {
   EXPECT_EQ(recent->text(), QStringLiteral("logo.png"));
   EXPECT_TRUE(recent->isChecked());
   EXPECT_EQ(Settings().stamp_recent_images(), QStringList{path});
+  {  // 최근 목록은 8개까지이고 없어진 파일은 자리를 차지하지 않는다 (리뷰)
+    Settings settings;
+    const QString gone = QString::fromStdString(onpdf::path_to_utf8(write_png("gone.png", 4, 4)));
+    settings.add_stamp_recent_image(gone);
+    ASSERT_TRUE(QFile::remove(gone));
+    for (int i = 0; i < 7; ++i) {
+      const auto extra = write_png(("extra" + std::to_string(i) + ".png").c_str(), 4, 4);
+      settings.add_stamp_recent_image(QString::fromStdString(onpdf::path_to_utf8(extra)));
+    }
+    const QStringList list = settings.stamp_recent_images();
+    EXPECT_EQ(list.size(), 8);
+    EXPECT_FALSE(list.contains(gone));
+    EXPECT_TRUE(list.contains(path)) << "없어진 파일이 자리를 차지했다면 밀려났을 것";
+    settings.remove_stamp_recent_image(path);
+    EXPECT_FALSE(settings.stamp_recent_images().contains(path));
+    settings.add_stamp_recent_image(path);
+  }
   // 끌어 찍기: 끈 사각형 안에 비율 맞춤
   window_.set_work_tab(WorkTab::kAnnotate);
   recent->trigger();

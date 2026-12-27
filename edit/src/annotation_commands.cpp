@@ -187,6 +187,7 @@ Result<engine::ChangeSet> AddAnnotationsCommand::execute(engine::EditableDocumen
         return std::unexpected(std::move(error));
       };
       if (spec.rect.empty()) return fail(Error{ErrorCode::kInvalidArgument, "stamp needs rect"});
+      spec.stamp_angle = normalize_stamp_angle(spec.stamp_angle);  // 마크·엔진 표가 같은 값 (리뷰 W3)
       if (!(spec.stamp_base_width > 0.0) || !(spec.stamp_base_height > 0.0)) {
         spec.stamp_base_width = spec.rect.w;
         spec.stamp_base_height = spec.rect.h;
@@ -259,6 +260,13 @@ Result<engine::ChangeSet> RemoveAnnotationCommand::execute(engine::EditableDocum
       return page_change({page_});
     }
   }
+  // 스냅샷 경로 (리뷰 W1): 앞선 실행이 토큰 경로였다면(다시 실행 때 소스 판정이 바뀜) 그 토큰을 놓고
+  // 취소가 스냅샷으로 가게 한다 — 옛 토큰으로 문서 전체를 되돌리면 안 된다
+  if (state_) {
+    doc.drop_document_state(*state_);
+    state_.reset();
+  }
+  token_path_ = false;
   auto snap = doc.snapshot_annotation(page_, annotation_id_);
   if (!snap) return std::unexpected(snap.error());
   snapshot_ = std::move(*snap);
@@ -908,6 +916,7 @@ std::string_view SetStampCommand::id() const noexcept {
 Result<engine::ChangeSet> SetStampCommand::execute(engine::EditableDocument& doc) {
   if (!update_.angle && !update_.opacity && !update_.color && !update_.rect)
     return make_error(ErrorCode::kInvalidArgument, "nothing to change");
+  if (update_.angle) update_.angle = normalize_stamp_angle(*update_.angle);  // (리뷰 W3)
   if (!executed_) {
     auto before = doc.stamp_info(page_, annotation_id_);
     if (!before) return std::unexpected(before.error());

@@ -30,7 +30,8 @@ namespace onpdf::app {
 
 namespace {
 
-constexpr int kStampImageMaxPx = 1024;             // 이미지 도장의 긴 변 상한 (파일 크기)
+// 이미지 도장의 긴 변 상한 (파일 크기) — import_image_file 이 디코더에서 줄인다 (JPEG 도 픽셀로)
+constexpr int kStampImageMaxPx = 1024;
 constexpr double kStampImagePageFraction = 0.25;  // 클릭으로 찍은 이미지 도장의 폭 = 쪽 폭 비율
 
 // 프리셋 라벨·메뉴 글 (영어 원문 — 번역은 .ts). 라벨은 글꼴에 없는 글자가 있으면 규격 영어로 돌아간다
@@ -48,34 +49,6 @@ QString preset_menu_text(std::string_view key) {
   if (key == "reviewed") return MainWindow::tr("&Reviewed");
   if (key == "final") return MainWindow::tr("&Final");
   return MainWindow::tr("&Approved");
-}
-
-// 긴 변이 kStampImageMaxPx 를 넘는 픽셀 이미지를 줄인다 (JPEG 바이트는 그대로 — 재압축하지 않는다)
-void shrink_pixels(engine::ImagePixels& px) {
-  const int longest = std::max(px.width, px.height);
-  if (longest <= kStampImageMaxPx || px.width <= 0 || px.height <= 0) return;
-  const QImage image(px.bgra.data(), px.width, px.height, px.width * 4, QImage::Format_ARGB32);
-  const QImage scaled = image.scaled(QSize(kStampImageMaxPx, kStampImageMaxPx), Qt::KeepAspectRatio,
-                                     Qt::SmoothTransformation)
-                            .convertToFormat(QImage::Format_ARGB32);
-  if (scaled.isNull()) return;
-  engine::ImagePixels out;
-  out.width = scaled.width();
-  out.height = scaled.height();
-  out.bgra.resize(static_cast<std::size_t>(out.width) * static_cast<std::size_t>(out.height) * 4);
-  for (int y = 0; y < out.height; ++y) {
-    const std::size_t row = static_cast<std::size_t>(out.width) * 4;
-    std::copy_n(scaled.constScanLine(y), row, out.bgra.data() + static_cast<std::size_t>(y) * row);
-  }
-  px = std::move(out);
-}
-
-double normalize_angle(double deg) {
-  deg = std::fmod(deg, 360.0);
-  if (deg > 180.0) deg -= 360.0;
-  if (deg <= -180.0) deg += 360.0;
-  if (std::abs(deg) < 1e-9) deg = 0.0;
-  return deg;
 }
 
 }  // namespace
@@ -123,7 +96,7 @@ void MainWindow::build_stamp_menus(QMenu* annotate_menu) {
   connect(stamp_menu_, &QMenu::aboutToShow, this, &MainWindow::refresh_stamp_menu);
   refresh_stamp_menu();
   // 회전 ▸: 고른 우리 도장에만 (update_edit_actions 가 켠다)
-  stamp_rotate_menu_ = annotate_menu->addMenu(tr("Rotate Stam&p"));
+  stamp_rotate_menu_ = annotate_menu->addMenu(tr("Rotate Sta&mp"));  // &P 는 펜·도장
   stamp_rotate_menu_->setObjectName(QStringLiteral("stamp_rotate"));
   stamp_rotate_menu_->menuAction()->setObjectName(QStringLiteral("stamp_rotate"));
   stamp_rotate_menu_->menuAction()->setEnabled(false);
@@ -160,8 +133,7 @@ void MainWindow::refresh_stamp_menu() {
     const QString& path = recent[i];
     auto* a = new QAction(QFileInfo(path).fileName(), stamp_menu_);
     a->setObjectName(QStringLiteral("stamp_recent_%1").arg(i));
-    a->setToolTip(path);
-    a->setStatusTip(tr("Image stamp from %1").arg(path));
+    a->setStatusTip(tr("Image stamp from %1").arg(path));  // QMenu 는 툴팁을 보이지 않는다
     a->setCheckable(true);
     a->setChecked(pending_stamp_.image_path == path);
     connect(a, &QAction::triggered, this, [this, path] { choose_stamp_image(path); });
@@ -259,25 +231,24 @@ bool MainWindow::place_stamp(int page, onpdf::Rect rect) {
   double w = 0.0, h = 0.0;
   if (!pending_stamp_.image_path.isEmpty()) {  // 이미지 도장
     const QString path = pending_stamp_.image_path;
-    auto imported = import_image_file(path);
-    if (!imported) {
-      QMessageBox box(
-          QMessageBox::Warning, tr("Stamp"),
-          tr("Cannot open this image: %1\n%2")
-              .arg(QFileInfo(path).fileName(), QString::fromStdString(imported.error().message)),
-          QMessageBox::Ok, this);
+    // 못 읽는 파일은 안내하고 프리셋으로 돌아간다 (다음 클릭마다 같은 상자가 뜨지 않게)
+    const auto fail_image = [&](const std::string& why) {
+      pending_stamp_.image_path.clear();
+      settings_->remove_stamp_recent_image(path);
+      refresh_stamp_menu();
+      QMessageBox box(QMessageBox::Warning, tr("Stamp"),
+                      tr("Cannot open this image: %1\n%2")
+                          .arg(QFileInfo(path).fileName(), QString::fromStdString(why)),
+                      QMessageBox::Ok, this);
       box.setObjectName(QStringLiteral("stamp_image_failed"));
       box.exec();
       return false;
-    }
+    };
+    auto imported = import_image_file(path, false, kStampImageMaxPx);
+    if (!imported) return fail_image(imported.error().message);
     engine::ImageSource source = std::move(imported->spec.source);
-    int pw = imported->pixel_width, ph = imported->pixel_height;
-    if (auto* px = std::get_if<engine::ImagePixels>(&source)) {
-      shrink_pixels(*px);
-      pw = px->width;
-      ph = px->height;
-    }
-    if (pw <= 0 || ph <= 0) return false;
+    const int pw = imported->pixel_width, ph = imported->pixel_height;
+    if (pw <= 0 || ph <= 0) return fail_image("empty image");
     const double aspect = static_cast<double>(ph) / static_cast<double>(pw);
     if (click) {
       w = size.width * kStampImagePageFraction;
@@ -389,7 +360,7 @@ void MainWindow::rotate_selected_stamp(double delta_deg, bool reset) {
   const auto selected = view_->selected_annotation();
   if (!selected || !selected->stamp) return;
   engine::StampUpdate update;
-  update.angle = reset ? 0.0 : normalize_angle(selected->stamp->angle + delta_deg);
+  update.angle = reset ? 0.0 : edit::normalize_stamp_angle(selected->stamp->angle + delta_deg);
   if (std::abs(*update.angle - selected->stamp->angle) < 1e-6) return;  // 같은 각도
   set_selected_stamp(std::move(update), tr("Rotated the stamp"));
 }

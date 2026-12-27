@@ -230,5 +230,25 @@ TEST(StampAppearance, RejectsBadInputs) {
   EXPECT_NE(ok->find("/Label (" + engine::stamp_hex_encode("한글 제목") + ")"), std::string::npos);
 }
 
+TEST(StampAppearance, NormalizesAnglesIntoHalfOpenRange) {
+  EXPECT_DOUBLE_EQ(normalize_stamp_angle(370.0), 10.0);
+  EXPECT_DOUBLE_EQ(normalize_stamp_angle(-190.0), 170.0);
+  EXPECT_DOUBLE_EQ(normalize_stamp_angle(180.0), 180.0);
+  EXPECT_DOUBLE_EQ(normalize_stamp_angle(-180.0), 180.0);
+  EXPECT_DOUBLE_EQ(normalize_stamp_angle(720.0), 0.0);
+  EXPECT_DOUBLE_EQ(normalize_stamp_angle(-1e-12), 0.0);
+  EXPECT_DOUBLE_EQ(normalize_stamp_angle(NAN), 0.0);
+  EXPECT_DOUBLE_EQ(normalize_stamp_angle(INFINITY), 0.0);
+  // 빌더도 같은 값을 마크에 쓴다 (370° 의 Angle 마크 = 10° 의 것)
+  auto face = test_font();
+  ASSERT_NE(face, nullptr);
+  auto a = build_text_stamp_appearance(approved(), 100, 40, 370.0, 255, *face);
+  auto b = build_text_stamp_appearance(approved(), 100, 40, 10.0, 255, *face);
+  ASSERT_TRUE(a && b);
+  EXPECT_EQ(*a, *b);
+  // 테두리보다 작은 상자는 거절 (clamp 가 뒤집히지 않게)
+  EXPECT_FALSE(build_text_stamp_appearance(approved(), 1.0, 1.0, 0, 255, *face));
+}
+
 }  // namespace
 }  // namespace onpdf::edit

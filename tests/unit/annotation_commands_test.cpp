@@ -1297,8 +1297,8 @@ TEST(StampCommands, ExecuteUndoRedoOnFake) {
   EXPECT_NEAR(doc.annotation(0, id)->rect.w, before_rect.w, 1e-9);
   ASSERT_TRUE(resize.execute(doc));
   ASSERT_TRUE(resize.undo(doc));
-  ResizeAnnotationCommand skew(0, id, {before_rect.x, before_rect.y, before_rect.w, before_rect.h * 2},
-                               nullptr);
+  ResizeAnnotationCommand skew(
+      0, id, {before_rect.x, before_rect.y, before_rect.w, before_rect.h * 2}, nullptr);
   EXPECT_FALSE(skew.execute(doc));
 
   // 이동: /Rect 만 — 본문 불변

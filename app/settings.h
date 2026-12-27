@@ -132,6 +132,7 @@ class Settings : public QObject {
   void set_stamp_with_author(bool with_author);
   [[nodiscard]] QStringList stamp_recent_images() const;
   void add_stamp_recent_image(const QString& path);
+  void remove_stamp_recent_image(const QString& path);  // 못 읽은 파일을 뺀다
   static constexpr int kMaxStampRecentImages = 8;
   [[nodiscard]] QString author() const;  // 앞뒤 공백 제거, 256자
   void set_author(const QString& author);

@@ -3745,8 +3745,8 @@ The current file was not changed.</source>
         <translation>텍스트 도장에 작성자 이름과 오늘 날짜를 둘째 줄로 넣습니다</translation>
     </message>
     <message>
-        <source>Rotate Stam&amp;p</source>
-        <translation>도장 회전(&amp;P)</translation>
+        <source>Rotate Sta&amp;mp</source>
+        <translation>도장 회전(&amp;M)</translation>
     </message>
     <message>
         <source>Rotate Left 15°</source>

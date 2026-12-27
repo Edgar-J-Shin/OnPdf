@@ -495,10 +495,17 @@ QStringList Settings::stamp_recent_images() const {
 void Settings::add_stamp_recent_image(const QString& path) {
   if (path.isEmpty()) return;
   const QString absolute = QFileInfo(path).absoluteFilePath();
-  QStringList list = store_->value(QLatin1String(kKeyStampRecentImages)).toStringList();
+  QStringList list = stamp_recent_images();  // 없어진 파일이 자리를 차지하지 않게 (리뷰)
   list.removeAll(absolute);
   list.prepend(absolute);
   while (list.size() > kMaxStampRecentImages) list.removeLast();
+  write(kKeyStampRecentImages, list);
+}
+
+void Settings::remove_stamp_recent_image(const QString& path) {
+  if (path.isEmpty()) return;
+  QStringList list = stamp_recent_images();
+  if (list.removeAll(QFileInfo(path).absoluteFilePath()) == 0) return;
   write(kKeyStampRecentImages, list);
 }
 

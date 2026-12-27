@@ -2489,7 +2489,8 @@ void DocumentView::update_hover(QPointF viewport_pos) {
   std::optional<std::pair<int, std::string>> erase_now;
   if (tool_ == AnnotationTool::kNote || tool_ == AnnotationTool::kPen ||
       tool_ == AnnotationTool::kSquare || tool_ == AnnotationTool::kCircle ||
-      tool_ == AnnotationTool::kImage || tool_ == AnnotationTool::kEraser || is_line_tool(tool_)) {
+      tool_ == AnnotationTool::kImage || tool_ == AnnotationTool::kEraser || is_line_tool(tool_) ||
+      tool_ == AnnotationTool::kStamp) {
     cursor = Qt::CrossCursor;
   }
   if (tool_ == AnnotationTool::kText || tool_ == AnnotationTool::kFreeText ||
