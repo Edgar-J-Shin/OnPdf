@@ -118,6 +118,7 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] QAction* one_page_action() const noexcept { return one_page_action_; }
   [[nodiscard]] QAction* zoom_in_action() const noexcept { return zoom_in_action_; }
   [[nodiscard]] QAction* zoom_out_action() const noexcept { return zoom_out_action_; }
+  [[nodiscard]] QAction* copy_action() const noexcept { return copy_action_; }  // (#395)
   [[nodiscard]] OutlinePanel* outline_panel() const noexcept { return outline_panel_; }
   [[nodiscard]] ThumbnailPanel* thumbnail_panel() const noexcept { return thumbnail_panel_; }
   [[nodiscard]] AnnotationPanel* annotation_panel() const noexcept { return annotation_panel_; }
@@ -229,6 +230,30 @@ class MainWindow : public QMainWindow {
   void edit_reply(int page, const std::string& reply_id);
   bool delete_reply(int page, const std::string& reply_id);
   [[nodiscard]] bool reply_allowed() const noexcept { return reply_allowed_; }
+  // 텍스트 상자 (#390): 주석 권한 ∧ 번들 글꼴 ∧ idle. 새 상자의 기본 스타일과 채움 ▾ 메뉴
+  [[nodiscard]] bool freetext_allowed() const noexcept { return freetext_allowed_; }
+  [[nodiscard]] const engine::FreeTextStyle& freetext_style() const noexcept {
+    return freetext_style_;
+  }
+  [[nodiscard]] QMenu* fill_menu() const noexcept { return fill_menu_; }
+  // 선·화살표 (#391): 주석 권한 ∧ reply_block 없음(저장이 /Subtype 을 다시 쓴다). 새 화살표의 끝
+  // 모양·점선 기본값과 끝 모양 ▸·선 모양 ▸ 메뉴
+  [[nodiscard]] bool line_allowed() const noexcept { return line_allowed_; }
+  [[nodiscard]] engine::LineEnding arrow_end() const noexcept { return arrow_end_; }
+  [[nodiscard]] bool line_dashed() const noexcept { return line_dashed_; }
+  [[nodiscard]] QMenu* line_ending_menu() const noexcept { return line_ending_menu_; }
+  [[nodiscard]] QMenu* line_dash_menu() const noexcept { return line_dash_menu_; }
+  // 도장 (#392): 주석 권한 ∧ idle (텍스트 프리셋은 번들 글꼴도). 도장 ▾ 메뉴(프리셋·이미지·최근·
+  // 작성자 표시)와 회전 ▸ 메뉴, 새 도장의 불투명도 기본값. add_stamp_image_file 은 테스트·드롭
+  // 진입점 — 파일 대화상자 없이 그 이미지를 도장으로 찍는다 (rect.w·h 0 이면 기본 크기)
+  [[nodiscard]] bool stamp_allowed() const noexcept { return stamp_allowed_; }
+  [[nodiscard]] QMenu* stamp_menu() const noexcept { return stamp_menu_; }
+  [[nodiscard]] QMenu* stamp_rotate_menu() const noexcept { return stamp_rotate_menu_; }
+  [[nodiscard]] std::uint8_t stamp_alpha() const noexcept { return stamp_alpha_; }
+  [[nodiscard]] const std::string& stamp_preset_key() const noexcept {
+    return pending_stamp_.preset_key;
+  }
+  bool add_stamp_image_file(const QString& path, int page, onpdf::Rect rect);
   [[nodiscard]] ToolStrip* tool_strip() const noexcept { return tool_strip_; }
   [[nodiscard]] engine::Color annotation_color() const noexcept { return annotation_color_; }
   [[nodiscard]] double shape_border_width() const noexcept {
@@ -388,6 +413,10 @@ class MainWindow : public QMainWindow {
   // 렌더 자식 프로세스 (#137). 다음 문서를 열 때 설정에 따라 만들거나 뗀다. 테스트·점검용 훅
   void set_render_child_exe(std::filesystem::path exe) { render_child_exe_ = std::move(exe); }
   void set_render_child_system_fonts(bool on) { render_child_system_fonts_ = on; }
+  // 설정 하한(5초)보다 짧은 렌더 예산 — 멈춤 테스트가 10초 넘게 기다리지 않게 (#396). 다음 문서부터
+  void set_render_timeout_for_testing(std::chrono::milliseconds timeout) {
+    render_timeout_override_ = timeout;
+  }
   // 테스트 진입점이 한 번 끈다 (워커도 내장 글꼴만 쓰므로 자식도 같게)
   static void set_default_render_child_system_fonts(bool on);
   // --self-test: 설정과 무관하게 자식 경로를 켜고 첫 쪽이 자식에서 왔는지 확인한다 (코드 4)
@@ -536,6 +565,54 @@ class MainWindow : public QMainWindow {
   void on_annotation_move_requested(int page, const QString& id, onpdf::Point delta);
   void on_annotation_nudge_requested(int page, const QString& id, onpdf::Point delta);
   void run_annotation_move(int page, const std::string& id, onpdf::Point delta, bool keyboard);
+  // 텍스트 상자 (#390)
+  void on_freetext_requested(int page, onpdf::Rect rect, bool typewriter);
+  void on_annotation_resize_requested(int page, const QString& id, onpdf::Rect rect);
+  // 상자의 AP 를 그릴 글꼴: 우리 상자(onpdf- NM)는 번들 글꼴, 다른 프로그램 상자는 /DA 글꼴 이름의
+  // 대체 글꼴(없으면 번들)
+  [[nodiscard]] std::shared_ptr<const edit::FontFace> freetext_face_for(
+      const engine::AnnotationInfo& info, const QString& text);
+  [[nodiscard]] std::shared_ptr<const edit::FontFace> freetext_face_for(
+      const std::string& id, const engine::FreeTextStyle& style, const QString& text);
+  // 선택한 텍스트 상자의 스타일을 한 항목 바꾼다 (SetFreeTextCommand). 선택이 상자가 아니면 false
+  bool set_selected_freetext_style(const std::function<void(engine::FreeTextStyle&)>& change,
+                                   const QString& message);
+  void set_annotation_fill(std::optional<engine::Color> fill);
+  [[nodiscard]] bool freetext_tool_active() const noexcept;
+  // 선·화살표 (#391)
+  void on_line_requested(int page, onpdf::Point from, onpdf::Point to, bool arrow);
+  void on_line_endpoints_requested(int page, const QString& id,
+                                   const std::vector<onpdf::Point>& points);
+  // 선택한 선의 상태(스타일·색·굵기)를 한 항목 바꾼다 (SetLineCommand). 선택이 선이 아니면 false
+  bool set_selected_line_style(const std::function<void(engine::LineState&)>& change,
+                               const QString& message);
+  void set_line_ending(bool start, engine::LineEnding ending);
+  void set_line_dashed(bool dashed);
+  void sync_line_menus();  // 체크 표시 = 선택한 선(없으면 새 화살표 기본값)
+  [[nodiscard]] bool line_tool_active() const noexcept;
+  [[nodiscard]] QString line_block_text(const std::string& block) const;
+  void explain_line_block();  // 선을 바꿀 수 없는 이유를 상태 표시줄에
+  // 도장 (#392, app/main_window_stamps.cpp)
+  void build_stamp_menus(QMenu* annotate_menu);  // 도장 ▾ 와 회전 ▸
+  void refresh_stamp_menu();                     // 최근 이미지 항목을 설정에서 다시 채운다
+  void choose_stamp_preset(const std::string& key);  // 프리셋을 고르고 도장 도구로
+  void choose_stamp_image(const QString& path);      // 이미지를 고르고 도장 도구로 (빈 = 대화상자)
+  void on_stamp_requested(int page, onpdf::Rect rect);
+  // 스냅숏 (#395): 끌어 고른 영역(쪽 포인트)을 화면 배율 × 2(16M px 상한)로 렌더해 리댁션
+  // 표시를 덧그린 뒤 클립보드에 이미지로 넣는다. 복사 권한(비트 5)이 없으면 안내만
+  void on_snapshot_requested(int page, onpdf::Rect rect);
+  void copy_region_image(int page, onpdf::Rect rect, bool may_retry);
+  bool place_stamp(int page, onpdf::Rect rect);  // 지금 고른 프리셋·이미지를 찍는다 (성공이면 true)
+  // 선택한 도장을 한 번 바꾼다 (SetStampCommand). 선택이 도장이 아니면 false, 도장이지만 지금은
+  // 못 하면 안내 뒤 true
+  bool set_selected_stamp(engine::StampUpdate update, const QString& message);
+  void rotate_selected_stamp(double delta_deg, bool reset);
+  [[nodiscard]] bool stamp_tool_active() const noexcept;
+  [[nodiscard]] QString stamp_subtitle() const;  // "<작성자> · <날짜>" (설정에 따라)
+  // 선택한 도장을 바꿀 수 없는 이유 (다른 프로그램 도장·소스 없는 이미지·서명 문서). 없으면 빈 글
+  [[nodiscard]] QString stamp_change_block(const engine::AnnotationInfo& info) const;
+  [[nodiscard]] bool stamp_delete_blocked(const engine::AnnotationInfo& info) const;
+  [[nodiscard]] const engine::AnnotationInfo* annotation_info(int page, const std::string& id) const;
   void explain_locked_object();  // 기존 이미지 편집을 막은 이유 (#57)
   void on_form_field_clicked(int page, const onpdf::engine::FormWidgetInfo& widget);
   void on_form_text_committed(int page, const onpdf::engine::FormWidgetInfo& widget,
@@ -693,6 +770,10 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] std::shared_ptr<const edit::FontFace> load_catalog_font(
       const edit::FontEntry& entry);
   void on_ink_requested(int page, const std::vector<onpdf::Point>& points, onpdf::Rect bbox);
+  // 지우개 끌기 (#395): 펜 획을 지우개 경로(반지름 radius_pt)로 자른다 — 닿지 않으면 끝,
+  // 전부 지워지면 주석 삭제, 아니면 SetInkStrokesCommand
+  void on_ink_erase_requested(int page, const QString& id, const std::vector<onpdf::Point>& path,
+                              double radius_pt);
   void on_shape_requested(int page, onpdf::engine::AnnotationKind kind, onpdf::Rect rect);
   void update_property_buttons();
   void on_annotation_selected(bool has, const onpdf::engine::AnnotationInfo& info);
@@ -865,6 +946,41 @@ class MainWindow : public QMainWindow {
     std::function<std::string()> parent_id;  // 실행 뒤의 부모 id (Command 가 안다)
   };
   std::optional<ReplyReselect> reply_reselect_;
+  std::optional<ReplyReselect> freetext_reselect_;  // 새 텍스트 상자·NM 을 받은 상자 (#390)
+  bool freetext_allowed_ = false;                   // annotation_edits_allowed_ ∧ 번들 글꼴
+  engine::FreeTextStyle freetext_style_;            // 새 상자의 기본값 (설정 edit/freetext_*)
+  QMenu* fill_menu_ = nullptr;                      // 채움 ▾ (없음·팔레트·다른 색…)
+  // 선·화살표 (#391)
+  std::optional<ReplyReselect> line_reselect_;  // NM 을 받은 "#index" 선을 다시 고른다
+  bool line_allowed_ = false;                   // annotation_edits_allowed_ ∧ reply_block 없음
+  engine::LineEnding arrow_end_ = engine::LineEnding::kOpenArrow;  // 새 화살표의 끝 (설정)
+  bool line_dashed_ = false;                                       // 새 선의 점선 (설정)
+  QMenu* line_ending_menu_ = nullptr;  // 끝 모양 ▸ (시작 ▸ · 끝 ▸)
+  QMenu* line_start_menu_ = nullptr;
+  QMenu* line_end_menu_ = nullptr;
+  static constexpr int kLineEndingChoices = 5;  // 없음·열린 화살표·닫힌 화살표·원·사각
+  QAction* line_start_actions_[kLineEndingChoices] = {};
+  QAction* line_end_actions_[kLineEndingChoices] = {};
+  QMenu* line_dash_menu_ = nullptr;  // 선 모양 ▸ (실선·점선)
+  QAction* line_dash_actions_[2] = {};
+  // 도장 (#392)
+  struct PendingStamp {  // 도장 도구가 다음 끌기에 찍을 것: 프리셋(key) 또는 이미지 파일
+    std::string preset_key = "approved";
+    QString image_path;  // 비어 있지 않으면 이미지 도장
+  };
+  PendingStamp pending_stamp_;
+  std::optional<ReplyReselect> stamp_reselect_;  // 새 도장·NM 을 받은 "#index" 도장을 고른다
+  bool stamp_allowed_ = false;                   // annotation_edits_allowed_
+  std::uint8_t stamp_alpha_ = 255;               // 새 도장의 불투명도 (설정 edit/stamp_opacity)
+  bool stamp_with_author_ = true;                // 텍스트 도장 부제에 작성자·날짜 (설정)
+  QMenu* stamp_menu_ = nullptr;                  // 도장 ▾: 프리셋 5 · 이미지… · 최근 · 작성자 표시
+  QAction* stamp_preset_actions_[5] = {};
+  QAction* stamp_image_pick_action_ = nullptr;
+  QAction* stamp_with_author_action_ = nullptr;
+  QAction* stamp_recent_separator_ = nullptr;
+  std::vector<QAction*> stamp_recent_actions_;  // stamp_recent_<n>, 설정의 최근 이미지
+  QMenu* stamp_rotate_menu_ = nullptr;          // 회전 ▸: ↺15° · ↻15° · ↺90° · ↻90° · 되돌리기
+  QAction* stamp_rotate_actions_[5] = {};
   UndoNotice* undo_notice_ = nullptr;  // 지운 뒤 5초 "실행 취소" 안내 (UX 5단계)
   std::weak_ptr<const edit::Command> undo_notice_command_;  // 안내가 되돌릴 Command
   SelectionToolbar* selection_toolbar_ = nullptr;           // 선택 옆 도구 막대 (UX 4단계)
@@ -918,7 +1034,8 @@ class MainWindow : public QMainWindow {
   static bool default_render_child_system_fonts();
   bool screenshot_requires_render_process_ = false;  // --self-test: 자식이 그렸는지 확인 (코드 4)
   bool render_process_forced_ = false;               // 설정이 꺼져 있어도 자식 사용 (점검 모드)
-  int render_process_timeout_applied_ = -1;          // 설정이 바뀌면 다음 문서부터 새 자식
+  std::chrono::milliseconds render_process_timeout_applied_{-1};  // 바뀌면 다음 문서부터 새 자식
+  std::optional<std::chrono::milliseconds> render_timeout_override_;  // 테스트 (#396)
   QAction* print_action_ = nullptr;
   QAction* save_action_ = nullptr;
   QAction* save_as_action_ = nullptr;
@@ -1017,6 +1134,7 @@ class MainWindow : public QMainWindow {
   ToolStrip* tool_strip_ = nullptr;  // 탭별 떠 있는 도구 줄 (#330)
   QActionGroup* tool_group_ = nullptr;
   QAction* tool_actions_[kAnnotationToolCount] = {};  // AnnotationTool 순서
+  QMenu* view_menu_ = nullptr;  // 보기 메뉴 — 스냅숏 도구(#395)를 뒤에서 끼운다
   QMenu* color_menu_ = nullptr;
   QMenu* width_menu_ = nullptr;
   QMenu* opacity_menu_ = nullptr;
@@ -1179,6 +1297,8 @@ class MainWindow : public QMainWindow {
   QPointer<QMessageBox> stall_box_;
   std::optional<std::chrono::steady_clock::time_point> warned_since_;  // 경고한 작업의 시작 시각
   engine::TaskHandle outline_task_;  // 진행 중인 목차 로드 (문서 교체 시 취소)
+  engine::TaskHandle snapshot_task_;  // 진행 중인 스냅숏 렌더 (#395) — 새 요청이 앞 것을 취소
+  int snapshot_ticket_ = 0;           // 늦게 온 스냅숏 결과를 버린다
   int outline_generation_ =
       0;  // 목차 로드마다 증가 (문서 열기·구조 편집 뒤 재로드). 늦게 온 목차를 버린다
   int edit_generation_ = 0;  // 문서가 바뀔 때마다 증가 (편집·취소) — 줄 id 를 쓰는 비동기 요청용

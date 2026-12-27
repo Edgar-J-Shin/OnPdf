@@ -129,9 +129,97 @@ class EditableDocument {
                                                                  double width) = 0;
   // 주석을 쪽 포인트 delta 만큼 옮긴다 (#217, annotation_movable 종류만 — 그 밖은 kUnsupported).
   // /Rect·InkList 를 같은 사용자 좌표 Δ 만큼 옮기고(회전 쪽에서도 화면 방향) AP 는 지운다 — PDFium
-  // 이 다시 그린다. NM 이 없으면 부여한다: 돌려주는 값이 그 뒤의 id
+  // 이 다시 그린다. NM 이 없으면 부여한다: 돌려주는 값이 그 뒤의 id.
+  // 텍스트 상자(kFreeText, #390)는 appearance(상자 로컬 좌표 AP 본문)가 필수다 — PDFium 이 다시
+  // 그리지 못하므로 Command 가 edit 에서 만들어 넘긴다. 비어 있으면 kInvalidArgument. 말풍선(/CL)
+  // 상자는 kUnsupported "callout" (/CL 좌표를 옮길 API 가 없다 — annotation_movable(info) 가 거른다)
   [[nodiscard]] virtual Result<std::string> move_annotation(int page_index, std::string_view id,
-                                                            Point delta_pt) = 0;
+                                                            Point delta_pt,
+                                                            std::string_view appearance = {}) = 0;
+
+  // ---- 텍스트 상자 (FreeText, #390) ----
+  // 현재 상자·글·스타일 (Command 가 새 AP 계획을 만들 때 읽는다). kFreeText 가 아니면
+  // kInvalidArgument
+  [[nodiscard]] virtual Result<FreeTextState> freetext_info(int page_index,
+                                                            std::string_view id) const {
+    (void)page_index;
+    (void)id;
+    return std::unexpected(Error{ErrorCode::kUnsupported, "freetext_info"});
+  }
+  // 글·스타일·상자를 바꾸고 AP 를 update.appearance 로 다시 쓴다. 말풍선(/CL) 상자는 kUnsupported.
+  // 채움을 끄거나 /RC 가 있으면 같은 NM 으로 다시 만든다(/Annots 끝으로 간다). 돌려주는 값 = 그
+  // 상자의 /NM ("#index" 였으면 여기서 붙는다 — Command 가 이후 이 id 를 쓴다)
+  [[nodiscard]] virtual Result<std::string> set_freetext(int page_index, std::string_view id,
+                                                         const FreeTextUpdate& update) {
+    (void)page_index;
+    (void)id;
+    (void)update;
+    return std::unexpected(Error{ErrorCode::kUnsupported, "set_freetext"});
+  }
+
+  // ---- 선·화살표 (Line·PolyLine, #391) ----
+  // 메모리 문서에서 우리 선은 /Square 운반체 + 우리 AP 이고 엔진 표가 기하·스타일의 진실이다(저장
+  // 재작성이 /Subtype /Line·/L·/LE·/BS·/IC 를 쓴다 — 증분 저장은 kUnsupported). 현재 값 (Command 가
+  // 이전 값으로 보관). kLine·kPolyLine 이 아니면 kInvalidArgument
+  [[nodiscard]] virtual Result<LineState> line_info(int page_index, std::string_view id) const {
+    (void)page_index;
+    (void)id;
+    return std::unexpected(Error{ErrorCode::kUnsupported, "line_info"});
+  }
+  // 점·스타일·색·굵기를 바꾸고 /Rect 를 update.rect 로, AP 를 update.appearance 로 다시 쓴다.
+  // 지시선·캡션(/LL·/Cap) 선은 kUnsupported "leader". 다른 프로그램 선도 같은 호출로 우리 AP 로
+  // 바뀐다(원래 AP 효과는 잃는다). 돌려주는 값 = /NM ("#index" 였으면 여기서 붙는다)
+  [[nodiscard]] virtual Result<std::string> set_line(int page_index, std::string_view id,
+                                                     const LineUpdate& update) {
+    (void)page_index;
+    (void)id;
+    (void)update;
+    return std::unexpected(Error{ErrorCode::kUnsupported, "set_line"});
+  }
+
+  // ---- 도장 (Stamp, #392) ----
+  // /Subtype /Stamp + 우리 AP(운반체 없음). 엔진 표가 각도·회전 전 크기·불투명도·소스의 진실이고 다시
+  // 연 문서는 AP 의 "/OnPdf" 마크에서 되읽는다. 현재 값 (Command 가 이전 값으로 보관). kStamp 가
+  // 아니면 kInvalidArgument
+  [[nodiscard]] virtual Result<StampState> stamp_info(int page_index, std::string_view id) const {
+    (void)page_index;
+    (void)id;
+    return std::unexpected(Error{ErrorCode::kUnsupported, "stamp_info"});
+  }
+  // rect 만 있으면 /Rect 만 바꾼다(비율 고정 — 1% 넘게 어긋나면 kInvalidArgument "stamp-aspect").
+  // angle·opacity·color 가 있으면 AP 를 다시 쓴다: 텍스트 도장은 update.appearance(새 회전 경계
+  // 상자의 로컬 본문) 필수, 이미지 도장은 소스(표 또는 JPEG 되읽기)로 같은 NM·같은 자리에 다시
+  // 만든다(없으면 kUnsupported "stamp-source"). 다른 프로그램 도장(ours=false)의 angle·opacity·
+  // color 는 kUnsupported "foreign-stamp", AP 없는(이름만) 도장은 모두 kUnsupported. 돌려주는 값 =
+  // /NM ("#index" 였으면 여기서 붙는다)
+  [[nodiscard]] virtual Result<std::string> set_stamp(int page_index, std::string_view id,
+                                                      const StampUpdate& update) {
+    (void)page_index;
+    (void)id;
+    (void)update;
+    return std::unexpected(Error{ErrorCode::kUnsupported, "set_stamp"});
+  }
+  // ---- 펜 획 (#395 지우개) ----
+  // 펜 주석의 InkList 를 통째로 바꾼다 (쪽 포인트). 같은 사전(NM·/T·/Contents·색·굵기)을 유지하고
+  // AP 는 지운 뒤 #236 규칙(/Rect = 획 경계)으로 다시 만든다. 빈 목록·점 1개 획·비유한 좌표는
+  // kInvalidArgument "ink-strokes", 펜이 아니면 kUnsupported. 돌려주는 값 = /NM ("#index" 였으면
+  // 여기서 붙는다)
+  [[nodiscard]] virtual Result<std::string> set_ink_strokes(
+      int page_index, std::string_view id, const std::vector<std::vector<Point>>& strokes) {
+    (void)page_index;
+    (void)id;
+    (void)strokes;
+    return std::unexpected(Error{ErrorCode::kUnsupported, "set_ink_strokes"});
+  }
+  // 주석을 지우되 지우기 전 문서 상태를 토큰으로 남긴다 — 스냅샷으로 되살릴 수 없는 주석(다른
+  // 프로그램 도장: GetAP→SetAP 는 /Resources 를 잃는다, 소스 없는 이미지 도장) 의 삭제 취소용.
+  // 취소 = restore_document_state(token), 호출자가 drop. 서명 문서는 kUnsupported(상태 토큰 거절)
+  [[nodiscard]] virtual Result<DocumentStateId> remove_annotation_keeping_state(
+      int page_index, std::string_view id) {
+    (void)page_index;
+    (void)id;
+    return std::unexpected(Error{ErrorCode::kUnsupported, "remove_annotation_keeping_state"});
+  }
 
   // ---- 텍스트 객체 (쪽 콘텐츠, #45). 정체성은 마크 콘텐츠 "OnPdf" 의 id 파라미터 ----
   // 줄마다 텍스트 객체를 만들고 쪽 콘텐츠를 다시 생성한다. 폰트는 spec.font.key 로 문서가 캐시해

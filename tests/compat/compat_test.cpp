@@ -10,6 +10,7 @@
 #include "onpdf/core/platform/path.h"
 #include "onpdf/edit/add_text_command.h"
 #include "onpdf/edit/annotation_commands.h"
+#include "onpdf/edit/line_appearance.h"
 #include "onpdf/edit/delete_pages.h"
 #include "onpdf/edit/form_appearance.h"
 #include "onpdf/edit/form_commands.h"
@@ -28,6 +29,7 @@
 #include <iostream>
 #include <set>
 #include <string>
+#include <tuple>
 
 namespace onpdf::engine {
 namespace {
@@ -240,6 +242,35 @@ TEST_P(CompatTest, EditedLines) {
     expect_same_rendering(saved, c.file);
     expect_inserted_text_drawn(saved, c.file);
   }
+}
+
+// E-1: 글자 수가 같은 수정 (#394) — 문자열 안의 코드만 바꾼 줄도 다른 엔진이 새 글로 읽는다
+TEST_P(CompatTest, SwappedLineCodes) {
+  auto doc = PdfiumDocument::open(testdata("text-lines-cells.pdf"));
+  ASSERT_TRUE(doc);
+  for (const auto& [from, to] : {std::pair<std::string, std::string>{"Item (1)", "Item (7)"},
+                                 std::pair<std::string, std::string>{"640", "840"}}) {
+    auto lines = doc->text_lines(0);
+    ASSERT_TRUE(lines);
+    const auto line = std::find_if(lines->begin(), lines->end(), [&](const auto& l) {
+      return l.text.find(from) != std::string::npos;
+    });
+    ASSERT_NE(line, lines->end()) << from;
+    engine::LineReplacement r;
+    r.utf8 = line->text;
+    r.utf8.replace(r.utf8.find(from), from.size(), to);
+    auto result = doc->replace_text_line(0, line->id, r);
+    ASSERT_TRUE(result) << result.error().message;
+    EXPECT_TRUE(result->box.empty()) << "코드 치환 경로가 아니다";
+  }
+  const auto saved = out("swapped.pdf");
+  ASSERT_TRUE(save_document_safely(*doc, saved, {}));
+  const std::string text = text_of(saved, 1);
+  for (const char* now : {"Item (7)", "840", "1200", "900"})
+    EXPECT_TRUE(contains(text, now)) << now << ":\n" << text;
+  for (const char* gone : {"Item (1)", "640"}) EXPECT_FALSE(contains(text, gone)) << gone;
+  expect_no_new_syntax_problems(testdata("text-lines-cells.pdf"), saved);
+  expect_same_rendering(saved, "swapped");
 }
 
 // 서식 구간 보존 (#239): 굵게·보통 두 임베딩 글꼴 구간을 고친 줄 — 구간마다 자기 글꼴, 추출 문장
@@ -527,6 +558,15 @@ TEST_P(CompatTest, Annotations) {
   items.emplace_back(1, circle);
   edit::AddAnnotationsCommand add(items);
   ASSERT_TRUE(add.execute(*doc));
+  // 잉크 지우개 (#395): 둘째 펜을 가운데에서 잘라 두 조각으로 — 세 엔진이 같은 조각을 그린다
+  AnnotationSpec pen2 = ink;
+  pen2.ink = {{{300, 300}, {350, 280}, {400, 300}}};
+  pen2.rect = {298, 278, 104, 24};
+  edit::AddAnnotationsCommand add_pen({{0, pen2}});
+  ASSERT_TRUE(add_pen.execute(*doc));
+  edit::SetInkStrokesCommand cut(0, add_pen.items()[0].second.id,
+                                 {{{300, 300}, {330, 288}}, {{370, 288}, {400, 300}}});
+  ASSERT_TRUE(cut.execute(*doc));
   const auto saved = out("annotations.pdf");
   ASSERT_TRUE(save_document_safely(*doc, saved, {}));  // save_to 가 AP 를 만든다 (#53)
   expect_no_new_syntax_problems(testdata("simple.pdf"), saved);
@@ -571,6 +611,229 @@ TEST_P(CompatTest, AnnotationReplies) {
   std::sort(expected.begin(), expected.end());
   std::sort(actual.begin(), actual.end());
   EXPECT_EQ(actual, expected) << engine().name();
+}
+
+// E-15: 텍스트 상자(#390). 다른 프로그램 상자 4종이 든 픽스처에 OnPdf 상자 둘(채움·테두리·가운데 라틴,
+// 50% 채움 한글)을 더하고 Reader 식 AP 상자를 옮겨 저장 → 세 엔진이 글리프 외곽선 AP 를 같은 그림으로
+// 그리고(글꼴 자원 없음), PDFKit 이 /Contents 를 읽는다. 저장본엔 우리 글꼴이 들어가지 않는다
+TEST_P(CompatTest, FreeTextBoxes) {
+  auto doc = PdfiumDocument::open(testdata("annotation-freetext.pdf"));
+  ASSERT_TRUE(doc);
+  FreeTextStyle latin;
+  latin.text_color = {180, 0, 0, 255};
+  latin.font_size = 14.0;
+  latin.fill = Color{255, 250, 200, 255};
+  latin.border_width = 2.0;
+  latin.align = TextAlign::kCenter;
+  FreeTextStyle korean;
+  korean.text_color = {0, 0, 160, 255};
+  korean.font_size = 16.0;
+  korean.fill = Color{200, 230, 255, 255};
+  korean.border_width = 0.0;
+  korean.opacity = 128;
+  std::vector<std::pair<int, AnnotationSpec>> items;
+  for (const auto& [style, rect, text] :
+       {std::tuple{latin, Rect{72, 380, 240, 50}, std::string("Text box by OnPdf")},
+        std::tuple{korean, Rect{320, 380, 220, 60}, std::string("한글 텍스트\n둘째 줄")}}) {
+    AnnotationSpec spec;
+    spec.kind = AnnotationKind::kFreeText;
+    spec.rect = rect;
+    spec.contents = text;
+    spec.flags = kAnnotFlagPrint;
+    spec.freetext = style;
+    items.emplace_back(0, spec);
+  }
+  edit::AddAnnotationsCommand add(items, korean_font());
+  ASSERT_TRUE(add.execute(*doc));
+  edit::MoveAnnotationCommand move(0, "ft-ap", {0, 200}, false, korean_font());  // 쪽 포인트(아래로)
+  ASSERT_TRUE(move.execute(*doc));
+  const auto saved = out("freetext.pdf");
+  auto result = save_document_safely(*doc, saved, {});
+  ASSERT_TRUE(result) << result.error().message;
+  expect_no_new_syntax_problems(testdata("annotation-freetext.pdf"), saved);
+  // AP 없는 외부 상자(ft-plain·ft-callout·ft-rich)는 엔진마다 제 방식으로 그려 원본부터 블록 차이가
+  // 한도를 넘는다(CoreGraphics 94.7) — 쪽 전체는 "원본보다 나빠지지 않음", 우리가 AP 를 쓴 상자
+  // 세 개의 영역은 엔진 한도로 본다
+  {
+    const cx::Limits limits = engine().limits();
+    auto diff_of = [&](const std::filesystem::path& pdf) {
+      auto d = PdfiumDocument::open(pdf);
+      EXPECT_TRUE(d);
+      RenderOptions o;
+      o.scale = 1.0f;
+      auto ours = d->render_page(0, o);
+      EXPECT_TRUE(ours);
+      const Bitmap theirs = render_of(pdf, 1);
+      EXPECT_FALSE(theirs.empty());
+      return std::tuple{std::move(*ours), theirs, pp::block_diff(*ours, theirs)};
+    };
+    const auto [before_ours, before_theirs, before] = diff_of(testdata("annotation-freetext.pdf"));
+    const auto [ours, theirs, after] = diff_of(saved);
+    std::cout << "[compat:" << engine().name() << "] freetext p0 mean " << after.mean << " max "
+              << after.max << " (original " << before.mean << " / " << before.max << ")\n";
+    EXPECT_LE(std::abs(after.width_delta), 2);
+    EXPECT_LE(std::abs(after.height_delta), 2);
+    EXPECT_LE(after.mean, std::max(limits.mean, before.mean + 0.2));
+    EXPECT_LE(after.max, std::max(limits.max, before.max + 2.0));
+    // 우리 상자 영역: 8×8 블록 평균 차
+    const auto region_max = [&](const Rect& r) {
+      double worst = 0.0;
+      for (int by = static_cast<int>(r.y); by + 8 <= static_cast<int>(r.bottom()); by += 8)
+        for (int bx = static_cast<int>(r.x); bx + 8 <= static_cast<int>(r.right()); bx += 8) {
+          long sa = 0, sb = 0;
+          for (int y = by; y < by + 8; ++y)
+            for (int x = bx; x < bx + 8; ++x) {
+              sa += pp::gray_at(ours, x, y);
+              sb += pp::gray_at(theirs, x, y);
+            }
+          worst = std::max(worst, std::abs(static_cast<double>(sa - sb)) / 64.0);
+        }
+      return worst;
+    };
+    for (const Rect& r : {Rect{72, 380, 240, 50}, Rect{320, 380, 220, 60},
+                          Rect{320, 792 - 540 + 200, 220, 60}})  // 새 상자 둘 + 옮긴 ft-ap
+      EXPECT_LE(region_max(r), limits.max) << engine().name() << " box at " << r.x << "," << r.y;
+  }
+  if (lists_fonts()) {
+    for (const auto& f : fonts_of(saved))
+      EXPECT_FALSE(f.embedded) << "텍스트 상자는 글꼴을 넣지 않는다: " << f.name;
+  }
+  pp::Result annots_result;
+  bool supported = false;
+  auto actual = engine().annots(saved, scratch_.path(), &annots_result, &supported);
+  if (!supported) return;
+  ASSERT_TRUE(annots_result.ok) << engine().name() << ": " << annots_result.stderr_text;
+  std::erase_if(actual, [](const std::string& line) { return !line.starts_with("1|FreeText|"); });
+  EXPECT_EQ(actual.size(), 6u) << engine().name();
+  const auto has_contents = [&](std::string_view contents) {
+    return std::any_of(actual.begin(), actual.end(), [&](const std::string& line) {
+      return line.ends_with(std::string("|") + std::string(contents));
+    });
+  };
+  EXPECT_TRUE(has_contents("Text box by OnPdf")) << engine().name();
+  EXPECT_TRUE(has_contents("한글 텍스트 둘째 줄")) << engine().name();  // 도구가 개행을 공백으로
+  EXPECT_TRUE(has_contents("Box with appearance")) << engine().name();
+}
+
+// E-16: 선·화살표 주석(#391) — 우리가 만든 선(열린 화살표·점선 반투명 닫힌 화살표·폴리라인)과
+// 끝점을 옮긴 다른 프로그램 화살표(ln-plain)를 저장하면 /Square 운반체가 /Line·/PolyLine 으로
+// 재작성되고, Poppler·CoreGraphics 가 우리 AP 를 PDFium 과 같게 그린다. 선 영역별 블록 비교 + 주석
+// 목록(쪽|Subtype|NM)에 /Line·/PolyLine 로 보인다
+TEST_P(CompatTest, LineAnnotations) {
+  auto doc = PdfiumDocument::open(testdata("annotation-lines.pdf"));
+  ASSERT_TRUE(doc);
+  const auto line_spec = [](std::vector<Point> points, engine::LineStyle style, Color color,
+                            double width) {
+    AnnotationSpec spec;
+    spec.kind = points.size() > 2 ? AnnotationKind::kPolyLine : AnnotationKind::kLine;
+    spec.line_points = std::move(points);
+    spec.line_style = std::move(style);
+    spec.color = color;
+    spec.border_width = width;
+    spec.flags = kAnnotFlagPrint;
+    spec.contents = "OnPdf line";
+    return spec;
+  };
+  engine::LineStyle arrow;
+  arrow.end = engine::LineEnding::kOpenArrow;
+  engine::LineStyle dashed;
+  dashed.start = engine::LineEnding::kCircle;
+  dashed.end = engine::LineEnding::kClosedArrow;
+  dashed.dash = {6, 3};
+  dashed.interior = Color{255, 255, 0, 255};
+  const std::vector<std::vector<Point>> points = {
+      {{72, 380}, {300, 420}}, {{72, 470}, {300, 470}}, {{350, 380}, {420, 430}, {490, 380}, {560, 430}}};
+  edit::AddAnnotationsCommand add({{0, line_spec(points[0], arrow, {200, 0, 0, 255}, 2.0)},
+                                   {0, line_spec(points[1], dashed, {0, 0, 200, 128}, 4.0)},
+                                   {0, line_spec(points[2], {}, {0, 120, 0, 255}, 1.5)}});
+  ASSERT_TRUE(add.execute(*doc));
+  auto plain = doc->line_info(0, "ln-plain");
+  ASSERT_TRUE(plain);
+  engine::LineUpdate update;
+  update.points = plain->info.points;
+  (*update.points)[1].y += 40;
+  edit::SetLineCommand move_end(0, "ln-plain", update);
+  ASSERT_TRUE(move_end.execute(*doc));
+  const auto saved = out("lines.pdf");
+  auto result = save_document_safely(*doc, saved, {});
+  ASSERT_TRUE(result) << result.error().message;
+  EXPECT_TRUE(result->lines_written);
+  expect_no_new_syntax_problems(testdata("annotation-lines.pdf"), saved);
+  // AP 없는 외부 선(ln-noap)은 엔진마다 다르게(또는 안) 그릴 수 있다 — 쪽 전체는 "원본보다 나빠지지
+  // 않음", 우리가 AP 를 쓴 선 네 개의 영역은 엔진 한도로 본다
+  {
+    const cx::Limits limits = engine().limits();
+    auto diff_of = [&](const std::filesystem::path& pdf) {
+      auto d = PdfiumDocument::open(pdf);
+      EXPECT_TRUE(d);
+      RenderOptions o;
+      o.scale = 1.0f;
+      auto ours = d->render_page(0, o);
+      EXPECT_TRUE(ours);
+      const Bitmap theirs = render_of(pdf, 1);
+      EXPECT_FALSE(theirs.empty());
+      return std::tuple{std::move(*ours), theirs, pp::block_diff(*ours, theirs)};
+    };
+    const auto [before_ours, before_theirs, before] = diff_of(testdata("annotation-lines.pdf"));
+    const auto [ours, theirs, after] = diff_of(saved);
+    std::cout << "[compat:" << engine().name() << "] lines p0 mean " << after.mean << " max "
+              << after.max << " (original " << before.mean << " / " << before.max << ")\n";
+    EXPECT_LE(std::abs(after.width_delta), 2);
+    EXPECT_LE(std::abs(after.height_delta), 2);
+    EXPECT_LE(after.mean, std::max(limits.mean, before.mean + 0.2));
+    EXPECT_LE(after.max, std::max(limits.max, before.max + 2.0));
+    const auto region_max = [&](const Rect& r) {
+      double worst = 0.0;
+      for (int by = static_cast<int>(r.y); by + 8 <= static_cast<int>(r.bottom()); by += 8)
+        for (int bx = static_cast<int>(r.x); bx + 8 <= static_cast<int>(r.right()); bx += 8) {
+          long sa = 0, sb = 0;
+          for (int y = by; y < by + 8; ++y)
+            for (int x = bx; x < bx + 8; ++x) {
+              sa += pp::gray_at(ours, x, y);
+              sb += pp::gray_at(theirs, x, y);
+            }
+          worst = std::max(worst, std::abs(static_cast<double>(sa - sb)) / 64.0);
+        }
+      return worst;
+    };
+    std::vector<Rect> regions;
+    regions.push_back(edit::line_rect(points[0], 2.0, arrow));
+    regions.push_back(edit::line_rect(points[1], 4.0, dashed));
+    regions.push_back(edit::line_rect(points[2], 1.5, {}));
+    regions.push_back(edit::line_rect(*update.points, plain->border_width,
+                                      static_cast<const engine::LineStyle&>(plain->info)));
+    for (const Rect& r : regions) {
+      const int ink = pp::ink(theirs, static_cast<int>(r.x), static_cast<int>(r.y),
+                              static_cast<int>(r.right()), static_cast<int>(r.bottom()));
+      EXPECT_GT(ink, 20) << engine().name() << " draws nothing at " << r.x << "," << r.y;
+      EXPECT_LE(region_max(r), limits.max) << engine().name() << " line at " << r.x << "," << r.y;
+    }
+  }
+  if (lists_fonts()) {
+    for (const auto& f : fonts_of(saved))
+      EXPECT_FALSE(f.embedded) << "선은 글꼴을 넣지 않는다: " << f.name;
+  }
+  pp::Result annots_result;
+  bool supported = false;
+  auto actual = engine().annots(saved, scratch_.path(), &annots_result, &supported);
+  if (!supported) return;
+  ASSERT_TRUE(annots_result.ok) << engine().name() << ": " << annots_result.stderr_text;
+  int lines = 0, polylines = 0, squares = 0;
+  for (const std::string& row : actual) {
+    if (row.starts_with("1|Line|")) ++lines;
+    if (row.starts_with("1|PolyLine|")) ++polylines;
+    if (row.starts_with("1|Square|")) ++squares;
+  }
+  EXPECT_EQ(lines, 4 + 2) << engine().name();  // 픽스처 4 + 우리 선 2
+  EXPECT_EQ(polylines, 1 + 1) << engine().name();
+  EXPECT_EQ(squares, 0) << engine().name() << ": 운반체가 남았다";
+  const auto has_nm = [&](std::string_view nm) {
+    return std::any_of(actual.begin(), actual.end(), [&](const std::string& row) {
+      return row.find("|" + std::string(nm) + "|") != std::string::npos;
+    });
+  };
+  EXPECT_TRUE(has_nm("ln-plain")) << engine().name();
+  EXPECT_TRUE(has_nm(add.items()[0].second.id)) << engine().name();
 }
 
 // E-4: 대체 글꼴이 OTF(CFF) — 저장 후처리가 FontFile3/OpenType + CIDFontType0 으로 바꾼다(#71).
@@ -696,6 +959,160 @@ TEST_P(CompatTest, AddedImages) {
 }
 
 // 이미지 교체·회전·맨 뒤로 (#331). 쪽 0 은 닫히지 않은 cm, 쪽 1 은 흰 배경(뒤로 보내면 가려진다)
+// E-17 도장 (#392): 텍스트 도장(15°, 반투명)·JPEG 도장(−30°)·PNG 알파 도장·다른 프로그램 도장 이동·
+// 1.3배 균등 크기. /Subtype /Stamp 를 직접 쓰고 AP 는 우리 것(텍스트 = 글리프 외곽선, 이미지 =
+// AppendObject 이미지)이라 세 엔진이 같은 그림을 그려야 한다
+TEST_P(CompatTest, StampAnnotations) {
+  auto doc = PdfiumDocument::open(testdata("annotation-stamps.pdf"));
+  ASSERT_TRUE(doc);
+  engine::StampTextStyle style;
+  style.label = "APPROVED";
+  style.subtitle = "reviewer";
+  style.color = Color{0x2E, 0x7D, 0x32, 255};
+  style.name = "Approved";
+  AnnotationSpec text;
+  text.kind = AnnotationKind::kStamp;
+  text.rect = {72, 300, 180, 48};
+  text.stamp_text = style;
+  text.stamp_angle = 15;
+  text.stamp_base_width = 180;
+  text.stamp_base_height = 48;
+  text.color = style.color;
+  text.color.a = 160;
+  text.flags = kAnnotFlagPrint;
+  text.contents = "APPROVED";
+  // 80×60 초록 JPEG, 64×32 파랑(왼쪽)·투명(오른쪽) 픽셀
+  Bitmap jpeg_bmp;
+  jpeg_bmp.width = 80;
+  jpeg_bmp.height = 60;
+  jpeg_bmp.stride = 80 * 4;
+  jpeg_bmp.pixels.resize(80 * 60 * 4);
+  for (std::size_t i = 0; i < jpeg_bmp.pixels.size(); i += 4) {
+    jpeg_bmp.pixels[i] = 40;
+    jpeg_bmp.pixels[i + 1] = 160;
+    jpeg_bmp.pixels[i + 2] = 40;
+    jpeg_bmp.pixels[i + 3] = 255;
+  }
+  auto jpeg_bytes = image::encode_jpeg(jpeg_bmp);
+  ASSERT_TRUE(jpeg_bytes);
+  AnnotationSpec jpeg;
+  jpeg.kind = AnnotationKind::kStamp;
+  jpeg.rect = {330, 300, 160, 120};
+  jpeg.stamp_image = std::make_shared<const ImageSource>(JpegBytes{*jpeg_bytes, 80, 60});
+  jpeg.stamp_image_px[0] = 80;
+  jpeg.stamp_image_px[1] = 60;
+  jpeg.stamp_angle = -30;
+  jpeg.color = {0, 0, 0, 255};
+  jpeg.flags = kAnnotFlagPrint;
+  ImagePixels px;
+  px.width = 64;
+  px.height = 32;
+  px.bgra.resize(64 * 32 * 4);
+  for (int y = 0; y < 32; ++y)
+    for (int x = 0; x < 64; ++x) {
+      std::uint8_t* p = px.bgra.data() + (y * 64 + x) * 4;
+      if (x < 32) {
+        p[0] = 220;
+        p[1] = 0;
+        p[2] = 0;
+        p[3] = 255;
+      } else {
+        p[0] = p[1] = p[2] = p[3] = 0;
+      }
+    }
+  AnnotationSpec png;
+  png.kind = AnnotationKind::kStamp;
+  png.rect = {72, 450, 192, 96};
+  png.stamp_image = std::make_shared<const ImageSource>(std::move(px));
+  png.stamp_image_px[0] = 64;
+  png.stamp_image_px[1] = 32;
+  png.color = {0, 0, 0, 200};
+  png.flags = kAnnotFlagPrint;
+  edit::AddAnnotationsCommand add({{0, text}, {0, jpeg}, {0, png}}, korean_font());
+  ASSERT_TRUE(add.execute(*doc)) << add.execute(*doc).error().message;
+  // 다른 프로그램 도장을 아래로 옮기고(/Rect 만), PNG 도장을 1.3배로
+  edit::MoveAnnotationCommand move(0, "st-image", {0, 500});
+  ASSERT_TRUE(move.execute(*doc)) << move.execute(*doc).error().message;
+  const std::string png_id = add.items()[2].second.id;
+  auto png_info = doc->stamp_info(0, png_id);
+  ASSERT_TRUE(png_info);
+  const Rect grown{png_info->rect.x, png_info->rect.y, png_info->rect.w * 1.3,
+                   png_info->rect.h * 1.3};
+  edit::ResizeAnnotationCommand resize(0, png_id, grown, nullptr);
+  ASSERT_TRUE(resize.execute(*doc)) << resize.execute(*doc).error().message;
+  const auto saved = out("stamps.pdf");
+  auto result = save_document_safely(*doc, saved, {});
+  ASSERT_TRUE(result) << result.error().message;
+  EXPECT_TRUE(result->stamps_named);
+  expect_no_new_syntax_problems(testdata("annotation-stamps.pdf"), saved);
+  // 쪽 전체는 "원본보다 나빠지지 않음", 우리 도장 세 개 + 옮긴 외부 도장의 영역은 엔진 한도로
+  {
+    const cx::Limits limits = engine().limits();
+    auto diff_of = [&](const std::filesystem::path& pdf) {
+      auto d = PdfiumDocument::open(pdf);
+      EXPECT_TRUE(d);
+      RenderOptions o;
+      o.scale = 1.0f;
+      auto ours = d->render_page(0, o);
+      EXPECT_TRUE(ours);
+      const Bitmap theirs = render_of(pdf, 1);
+      EXPECT_FALSE(theirs.empty());
+      return std::tuple{std::move(*ours), theirs, pp::block_diff(*ours, theirs)};
+    };
+    const auto [before_ours, before_theirs, before] = diff_of(testdata("annotation-stamps.pdf"));
+    const auto [ours, theirs, after] = diff_of(saved);
+    std::cout << "[compat:" << engine().name() << "] stamps p0 mean " << after.mean << " max "
+              << after.max << " (original " << before.mean << " / " << before.max << ")\n";
+    EXPECT_LE(std::abs(after.width_delta), 2);
+    EXPECT_LE(std::abs(after.height_delta), 2);
+    EXPECT_LE(after.mean, std::max(limits.mean, before.mean + 0.2));
+    EXPECT_LE(after.max, std::max(limits.max, before.max + 2.0));
+    const auto region_max = [&](const Rect& r) {
+      double worst = 0.0;
+      for (int by = static_cast<int>(r.y); by + 8 <= static_cast<int>(r.bottom()); by += 8)
+        for (int bx = static_cast<int>(r.x); bx + 8 <= static_cast<int>(r.right()); bx += 8) {
+          long sa = 0, sb = 0;
+          for (int y = by; y < by + 8; ++y)
+            for (int x = bx; x < bx + 8; ++x) {
+              sa += pp::gray_at(ours, x, y);
+              sb += pp::gray_at(theirs, x, y);
+            }
+          worst = std::max(worst, std::abs(static_cast<double>(sa - sb)) / 64.0);
+        }
+      return worst;
+    };
+    std::vector<Rect> regions;
+    for (const auto& [page, spec] : add.items()) {
+      auto info = doc->stamp_info(0, spec.id);
+      ASSERT_TRUE(info);
+      regions.push_back(info->rect);
+    }
+    auto moved = doc->stamp_info(0, "st-image");
+    ASSERT_TRUE(moved);
+    EXPECT_NEAR(moved->rect.y, 108 + 500, 0.5);
+    regions.push_back(moved->rect);
+    for (const Rect& r : regions) {
+      const int ink = pp::ink(theirs, static_cast<int>(r.x), static_cast<int>(r.y),
+                              static_cast<int>(r.right()), static_cast<int>(r.bottom()));
+      EXPECT_GT(ink, 20) << engine().name() << " draws nothing at " << r.x << "," << r.y;
+      EXPECT_LE(region_max(r), limits.max) << engine().name() << " stamp at " << r.x << "," << r.y;
+    }
+  }
+  if (lists_fonts()) {
+    for (const auto& f : fonts_of(saved))
+      EXPECT_FALSE(f.embedded) << "도장은 글꼴을 넣지 않는다(글리프 외곽선): " << f.name;
+  }
+  pp::Result annots_result;
+  bool supported = false;
+  auto actual = engine().annots(saved, scratch_.path(), &annots_result, &supported);
+  if (!supported) return;
+  ASSERT_TRUE(annots_result.ok) << engine().name() << ": " << annots_result.stderr_text;
+  int stamps = 0;
+  for (const std::string& row : actual)
+    if (row.starts_with("1|Stamp|")) ++stamps;
+  EXPECT_EQ(stamps, 3 + 3) << engine().name();  // 픽스처 3 + 우리 도장 3
+}
+
 TEST_P(CompatTest, RearrangedImages) {
   auto doc = PdfiumDocument::open(testdata("image-order.pdf"));
   ASSERT_TRUE(doc);

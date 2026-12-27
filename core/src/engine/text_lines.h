@@ -138,6 +138,8 @@ struct GlyphInfo {
   double left = 0, bottom = 0, right = 0, top = 0;  // 글자 상자 (쪽 사용자 좌표). 공백은 전진 폭
   bool has_box = false;
   bool space = false;  // 유니코드 U+0020 — PDFium 추출은 연속 공백을 하나로 접는다 (CloseTempLine)
+  int char_index = -1;  // 첫 글자의 추출 순번 (FPDFText 글자 index)
+  int char_count = 1;   // 이 글리프가 풀린 유니코드 글자 수 (합자 등은 2 이상)
   double origin_x = 0, origin_y = 0;  // 글자 원점 (쪽 사용자 좌표)
   // PDFium m_CharPos 와 같은 값: 객체 첫 글리프 원점에서 텍스트 x 축을 따라 잰 거리(Th 없는 Tfs
   // 배율 텍스트 공간). TJ 보정 수치 = −Δpos × 1000 / Tfs
@@ -146,6 +148,15 @@ struct GlyphInfo {
 std::vector<GlyphInfo> collect_glyphs(FPDF_TEXTPAGE text_page, const PageAnalysis& analysis);
 // 객체의 글리프 수 (collect_glyphs 결과에서)
 int glyph_count_of(const std::vector<GlyphInfo>& glyphs, int object);
+
+// 줄 글자(AnalyzedLine::text 와 같은 순서·길이)가 나온 글리프 (#394). glyph 는 collect_glyphs
+// 결과의 index, 객체 사이에 끼운 공백처럼 글리프가 없으면 -1
+struct LineChar {
+  char32_t c = 0;
+  int glyph = -1;
+};
+std::vector<LineChar> line_chars(FPDF_TEXTPAGE text_page, const PageAnalysis& analysis,
+                                 const AnalyzedLine& line, const std::vector<GlyphInfo>& glyphs);
 
 // 줄 id ("<p|fN>/<첫 객체 index>/<fnv1a(text)>")
 std::string line_id_of(const PageAnalysis& analysis, const AnalyzedLine& line);

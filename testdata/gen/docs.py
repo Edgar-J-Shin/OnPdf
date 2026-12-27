@@ -778,6 +778,58 @@ def make_annotation_replies() -> bytes:
     return w.write(root=root, info=info, file_id=g.file_id_for("annotation-replies.pdf"))
 
 
+def make_annotation_reply_icons() -> bytes:
+    """Adobe Reader 가 단 답글 (#417): 답글마다 부모 왼쪽 위에 24×24 아이콘 AP(보라)·/F 28·/Popup, /RT 는
+    없다(Reader 실측). 검토 상태도 같은 아이콘. Acrobat 은 /IRT 주석을 쪽에 그리지 않지만 PDFium·PDFKit 은
+    그린다 → 뷰어는 답글(Text ∧ /IRT ∧ /RT ≠ Group)을 숨긴다. 그대로 보여야 하는 것: 최상위 메모(주황),
+    /RT /Group 멤버(주황)."""
+    w = PdfWriter()
+    pages = w.reserve()
+    helv = g.simple_font(w)
+    page_num = w.reserve()
+    hl_num, reply_num, popup_num, state_num, note_num, group_num = (w.reserve() for _ in range(6))
+    gs = w.add(b"<< /Type /ExtGState /BM /Multiply >>")
+    hl_ap = w.stream(b"/Type /XObject /Subtype /Form /BBox [70 696 330 722] /Resources << /ExtGState << /GS0 %d 0 R >> >>" % gs,
+                     content("/GS0 gs 1 1 0 rg 70 696 260 26 re f"))
+    # Reader 의 답글 아이콘(말풍선)을 단색 사각형으로 — 픽셀 세기 쉽게
+    purple_ap = w.stream(b"/Type /XObject /Subtype /Form /BBox [0 0 24 24]", content("0.6 0.28 0.89 rg 2 2 20 20 re f"))
+    orange_ap = w.stream(b"/Type /XObject /Subtype /Form /BBox [0 0 24 24]", content("1 0.5 0 rg 2 2 20 20 re f"))
+
+    def text_annot(num: int, rect: bytes, nm: bytes, author: str, text: str, date: str, ap: int, extra: bytes = b"") -> None:
+        w.set(num, b"<< /Type /Annot /Subtype /Text /Rect " + rect + b" /F 28 /P %d 0 R /NM (" % page_num + nm
+              + b") /T " + text_string(author) + b" /Contents " + text_string(text)
+              + b" /M (D:" + date.encode() + b") /CreationDate (D:" + date.encode() + b") /AP << /N %d 0 R >> " % ap
+              + extra + b">>")
+
+    w.set(hl_num, b"<< /Type /Annot /Subtype /Highlight /Rect [70 696 330 722] /QuadPoints [70 722 330 722 70 696 330 696] "
+          b"/C [1 1 0] /CA 1 /F 4 /P %d 0 R /NM (hl) /T " % page_num + text_string("검토자")
+          + b" /Contents " + text_string("이 문장을 확인해 주세요") + b" /M (D:20260101090000Z) /CreationDate (D:20260101090000Z) /AP << /N %d 0 R >> >>" % hl_ap)
+    # Reader 답글: /RT 없음, 부모 왼쪽 위 24×24, /C 보라, Popup 딸림
+    text_annot(reply_num, b"[70 698 94 722]", b"reader-reply", "edgar", "댓글 추가", "20260226120000Z", purple_ap,
+               b"/IRT %d 0 R /C [0.6 0.28 0.89] /Popup %d 0 R " % (hl_num, popup_num))
+    w.set(popup_num, b"<< /Type /Annot /Subtype /Popup /Rect [370 500 560 600] /Open false /F 28 /P %d 0 R /Parent %d 0 R >>"
+          % (page_num, reply_num))
+    # 검토 상태(Review/Completed) — Acrobat 은 /RT /R 을 쓴다
+    text_annot(state_num, b"[70 698 94 722]", b"reader-state", "edgar", "Completed set by edgar", "20260226120100Z", purple_ap,
+               b"/IRT %d 0 R /RT /R /State (Completed) /StateModel (Review) /C [0.6 0.28 0.89] " % hl_num)
+    # 최상위 메모(주황) 와 그 묶음(/RT /Group) 멤버(주황) — 숨기면 안 된다
+    text_annot(note_num, b"[340 580 364 604]", b"note", "작성자", "메모 주석입니다", "20260101120000Z", orange_ap,
+               b"/C [1 0.5 0] /Name /Comment /Open false ")
+    text_annot(group_num, b"[400 580 424 604]", b"group-member", "작성자", "묶음 멤버", "20260101120100Z", orange_ap,
+               b"/IRT %d 0 R /RT /Group /C [1 0.5 0] " % note_num)
+    c = w.stream(b"", content(
+        _label(72, 740, 18, "Annotation reply icons test"),
+        _label(72, 702, 14, "This sentence is highlighted; Reader added a reply."),
+        _label(72, 560, 11, "The orange note and its group member must stay visible."),
+    ))
+    g.page(w, pages, g.LETTER, c, _helv_resources(helv),
+           annots=[hl_num, reply_num, popup_num, state_num, note_num, group_num], num=page_num)
+    g.pages_tree(w, pages, [page_num])
+    root = g.catalog(w, pages)
+    info = g.info_dict(w, "Annotation reply icons")
+    return w.write(root=root, info=info, file_id=g.file_id_for("annotation-reply-icons.pdf"))
+
+
 # ----------------------------------------------------------------- 18~20
 
 
@@ -1112,6 +1164,28 @@ def make_text_lines_basic(*, encrypt: g.Encryption | None = None, file_id_name: 
     return w.write(root=root, info=info, file_id=g.file_id_for(file_id_name), encrypt=encrypt)
 
 
+def make_text_lines_shifted() -> bytes:
+    """순번이 밀린 콘텐츠(#393): 글꼴을 정하기 전의 Tj 는 qpdf 만 세고(PDFium 은 객체를 만들지 않는다), 피연산자가
+    이름인 Tj 는 PDFium 만 센다 — 텍스트 객체 수는 같지만 첫 세 줄의 순번이 하나씩 어긋난다."""
+    w = PdfWriter()
+    pages = w.reserve()
+    helv = g.simple_font(w)
+    c = w.stream(b"", content(
+        "BT 72 730 Td (No font yet) Tj ET",
+        "BT /F1 12 Tf 72 700 Td (First visible line) Tj ET",
+        "BT /F1 12 Tf 72 670 Td (Second visible line) Tj ET",
+        "BT /F1 12 Tf 72 640 Td (Third visible line) Tj ET",
+        "BT /F1 12 Tf 72 610 Td /Ghost Tj ET",
+        "BT /F1 12 Tf 72 580 Td (Line after the shift) Tj ET",
+    ), compress=False)
+    p = g.page(w, pages, g.LETTER, c, b"<< /Font << /F1 %d 0 R >> >>" % helv)
+    g.pages_tree(w, pages, [p])
+    root = g.catalog(w, pages)
+    info = w.reserve()
+    g.info_dict(w, "Text lines with shifted ordinals", num=info)
+    return w.write(root=root, info=info, file_id=g.file_id_for("text-lines-shifted.pdf"))
+
+
 def make_text_lines_kern() -> bytes:
     """줄 폭 맞춤(#77): TJ 로 넓힌 줄, Tc 자간 줄, 끝 공백 줄, 음수 방향(좁힘) 커닝 줄, 보통 줄, 큰 자간 줄(한계),
     배열 문자열 하나인 TJ 줄(qpdf 치환 단위 테스트)."""
@@ -1232,6 +1306,51 @@ def make_text_lines_runs() -> bytes:
     root = g.catalog(w, pages)
     info = g.info_dict(w, "Text lines with format runs")
     return w.write(root=root, info=info, file_id=g.file_id_for("text-lines-runs.pdf"))
+
+
+def make_text_lines_cells() -> bytes:
+    """글자 수가 같은 수정(#394): TJ 커닝으로 열을 벌린 표 줄. 1) /F0 CID(Identity-H + ToUnicode) 16진 문자열
+    2) /F1 단순 TrueType(WinAnsi, ToUnicode 없음) 리터럴 문자열 — 괄호·숫자를 8진·역슬래시로 적었다
+    3) 같은 BT 에서 위치 연산자 없이 이어지는 두 TJ 4) 폭이 크게 다른 글자가 든 줄 5) Form XObject 안의 표 줄."""
+    meta = _load_font_meta()
+    used: set[int] = set()
+
+    def cid(text: str) -> str:
+        hexs, gids = _cid_text(meta, text)
+        used.update(gids)
+        return hexs
+
+    ops = [
+        f"BT /F0 12 Tf 72 700 Td [{cid('항목')} -4000 {cid('1200')} -3000 {cid('35')}] TJ ET",
+        r"BT /F1 12 Tf 72 670 Td [(Item \(1\)) -2500 (12\0600) -2500 (3\65)] TJ ET",
+        "BT /F1 12 Tf 72 640 Td [(Sum) -2500 (480)] TJ [(77) -2500 (91)] TJ ET",
+        "BT /F1 12 Tf 72 610 Td [(ill) -2500 (900)] TJ ET",
+    ]
+    form_row = f"BT /F0 12 Tf 0 10 Td [{cid('전체')} -3000 {cid('640')}] TJ ET"
+    cid("0123456789항목전체제목")
+    w = PdfWriter()
+    pages = w.reserve()
+    f0 = _embed_cid_font(w, meta, used, "ABCDEF", meta["family"])
+    ttf = FONT_TTF.read_bytes()
+    font_file = w.stream(b"/Length1 %d" % len(ttf), ttf)
+    bbox = b" ".join(b"%d" % v for v in meta["bbox"])
+    simple_name = b"MNOPQR+" + meta["family"].encode() + b"-Latin"
+    descriptor = w.add(
+        b"<< /Type /FontDescriptor /FontName /%s /Flags 32 /FontBBox [%s] /ItalicAngle 0 /Ascent %d "
+        b"/Descent %d /CapHeight %d /StemV 80 /FontFile2 %d 0 R >>"
+        % (simple_name, bbox, meta["ascent"], meta["descent"], meta["cap_height"], font_file))
+    widths = b" ".join(b"%d" % meta["glyphs"].get(chr(c), {"width": 0})["width"] for c in range(32, 127))
+    f1 = w.add(b"<< /Type /Font /Subtype /TrueType /BaseFont /%s /Encoding /WinAnsiEncoding /FirstChar 32 "
+               b"/LastChar 126 /Widths [%s] /FontDescriptor %d 0 R >>" % (simple_name, widths, descriptor))
+    form = w.stream(b"/Type /XObject /Subtype /Form /BBox [0 0 400 40] /Matrix [1 0 0 1 2 3] "
+                    b"/Resources << /Font << /F0 %d 0 R >> >>" % f0, form_row.encode("latin-1"))
+    c = w.stream(b"", content(*ops, "q 1 0 0 1 70 560 cm /Fm0 Do Q", "0 0 1 rg 72 500 200 20 re f"), compress=False)
+    p = g.page(w, pages, g.LETTER, c, b"<< /Font << /F0 %d 0 R /F1 %d 0 R >> /XObject << /Fm0 %d 0 R >> >>"
+               % (f0, f1, form))
+    g.pages_tree(w, pages, [p])
+    root = g.catalog(w, pages)
+    info = g.info_dict(w, "Table rows spaced with TJ kerning")
+    return w.write(root=root, info=info, file_id=g.file_id_for("text-lines-cells.pdf"))
 
 
 def make_text_paragraphs() -> bytes:
@@ -1846,3 +1965,149 @@ def make_deco_pages() -> bytes:
     root = g.catalog(w, pages)
     info = g.info_dict(w, "Page decorations test")
     return w.write(root=root, info=info, file_id=g.file_id_for("deco-pages.pdf"))
+
+
+# ----------------------------------------------------------------- annotation-freetext (#390)
+
+
+def make_annotation_lines() -> bytes:
+    """다른 프로그램이 만든 선·화살표 주석 5종 (#391). ① ln-plain — /Line /LE [/None /ClosedArrow] /BS W 3 빨강
+    + /IC + AP(선 + 삼각형) ② ln-dash — 점선 /BS /S /D /D [6 3] 파랑, /LE [/Circle /Square] + AP ③ ln-leader —
+    지시선 /LL 12 /LLE 4 /Cap true (치수선, 수정 불가) + AP ④ pl-plain — /PolyLine 4점 초록 + AP ⑤ ln-noap —
+    AP 없는 검정 선: PDFium 은 그리지 않는다(기준 PNG 에 없음). 색을 바꾸면 우리 AP 가 생긴다."""
+    w = PdfWriter()
+    pages = w.reserve()
+    helv = g.simple_font(w)
+    page_num = w.reserve()
+    plain, dash, leader, poly, noap = (w.reserve() for _ in range(5))
+    # ① 빨강 선 + 닫힌 화살표 머리 (끝점 300,700 방향 (228,50) 정규화 ≈ (0.977,0.214); 머리 길이 15)
+    ap_plain = w.stream(b"/Type /XObject /Subtype /Form /BBox [56 634 316 716]",
+                        content("1 0 0 RG 1 0 0 rg 3 w 0 J 0 j",
+                                "72 650 m 285.3 696.8 l S",
+                                "300 700 m 283.7 700.9 l 287.0 692.7 l h B"))
+    w.set(plain, b"<< /Type /Annot /Subtype /Line /Rect [56 634 316 716] /F 4 /P %d 0 R /NM (ln-plain) "
+          b"/L [72 650 300 700] /LE [/None /ClosedArrow] /BS << /W 3 >> /C [1 0 0] /IC [1 0 0] "
+          b"/Contents (Red arrow) /T (reviewer) /M (D:20260101090000Z) /AP << /N %d 0 R >> >>" % (page_num, ap_plain))
+    # ② 파랑 점선, 시작 원·끝 사각 (지름 12)
+    ap_dash = w.stream(b"/Type /XObject /Subtype /Form /BBox [58 586 314 614]",
+                       content("0 0 1 RG 0 0 1 rg 2 w 0 J 0 j [6 3] 0 d",
+                               "78 600 m 294 600 l S",
+                               "[] 0 d",
+                               "78 600 m 78 603.3 75.3 606 72 606 c 68.7 606 66 603.3 66 600 c "
+                               "66 596.7 68.7 594 72 594 c 75.3 594 78 596.7 78 600 c B",
+                               "294 594 12 12 re B"))
+    w.set(dash, b"<< /Type /Annot /Subtype /Line /Rect [58 586 314 614] /F 4 /P %d 0 R /NM (ln-dash) "
+          b"/L [72 600 300 600] /LE [/Circle /Square] /BS << /W 2 /S /D /D [6 3] >> /C [0 0 1] "
+          b"/Contents (Blue dashed) /AP << /N %d 0 R >> >>" % (page_num, ap_dash))
+    # ③ 치수선: 지시선 /LL 12 (위로), /LLE 4, 캡션 — 우리 빌더가 못 그리므로 수정 불가
+    ap_leader = w.stream(b"/Type /XObject /Subtype /Form /BBox [66 544 306 572] /Resources << /Font << /Helv %d 0 R >> >>" % helv,
+                         content("0 0 0 RG 1 w 0 J 0 j",
+                                 "72 562 m 300 562 l S",
+                                 "72 550 m 72 566 l S 300 550 m 300 566 l S",
+                                 "BT 0 0 0 rg /Helv 9 Tf 168 565 Td (12.3 cm) Tj ET"))
+    w.set(leader, b"<< /Type /Annot /Subtype /Line /Rect [66 544 306 572] /F 4 /P %d 0 R /NM (ln-leader) "
+          b"/L [72 550 300 550] /LL 12 /LLE 4 /Cap true /C [0 0 0] /BS << /W 1 >> "
+          b"/Contents (12.3 cm) /AP << /N %d 0 R >> >>" % (page_num, ap_leader))
+    # ④ 초록 폴리라인 4점
+    ap_poly = w.stream(b"/Type /XObject /Subtype /Form /BBox [346 646 564 704]",
+                       content("0 0.5 0 RG 2 w 0 J 0 j",
+                               "350 650 m 420 700 l 490 650 l 560 700 l S"))
+    w.set(poly, b"<< /Type /Annot /Subtype /PolyLine /Rect [346 646 564 704] /F 4 /P %d 0 R /NM (pl-plain) "
+          b"/Vertices [350 650 420 700 490 650 560 700] /BS << /W 2 >> /C [0 0.5 0] "
+          b"/Contents (Green polyline) /AP << /N %d 0 R >> >>" % (page_num, ap_poly))
+    # ⑤ AP 없는 검정 선 — PDFium 이 그리지 않는다
+    w.set(noap, b"<< /Type /Annot /Subtype /Line /Rect [346 596 564 604] /F 4 /P %d 0 R /NM (ln-noap) "
+          b"/L [350 600 560 600] /C [0 0 0] /Contents (No appearance) >>" % page_num)
+    c = w.stream(b"", content(
+        _label(72, 740, 18, "Line annotations test"),
+        _label(72, 710, 11, "Five lines made by other programs: arrow, dashed, dimension, polyline, no appearance."),
+    ))
+    g.page(w, pages, g.LETTER, c, _helv_resources(helv), annots=[plain, dash, leader, poly, noap], num=page_num)
+    g.pages_tree(w, pages, [page_num])
+    root = g.catalog(w, pages)
+    info = g.info_dict(w, "Line annotations")
+    return w.write(root=root, info=info, file_id=g.file_id_for("annotation-lines.pdf"))
+
+
+def make_annotation_stamps() -> bytes:
+    """다른 프로그램이 만든 도장(Stamp) 주석 3종 (#392). ① st-image — 64×32 RGB 이미지 XObject 를 그리는
+    AP(왼쪽 초록·오른쪽 파랑) + /Name /Approved, 한글 /Contents ② st-vector — 벡터 경로 AP(파란 둥근 테두리 +
+    대각선) + /Name /Draft + /CA 0.6 ③ st-name-only — /Name /Confidential 만 있고 AP 없음: 어느 뷰어도
+    그리지 않는다(기준 PNG 에 없음, 이동·회전 불가). 셋 다 ours=false: 이동·크기·삭제만, 회전·불투명도 거절."""
+    w = PdfWriter()
+    pages = w.reserve()
+    helv = g.simple_font(w)
+    page_num = w.reserve()
+    image, vector, name_only = (w.reserve() for _ in range(3))
+    # ① 64×32 RGB: 왼쪽 절반 초록(0,160,0), 오른쪽 절반 파랑(0,0,200)
+    px = bytearray()
+    for _y in range(32):
+        for x in range(64):
+            px += bytes((0, 160, 0) if x < 32 else (0, 0, 200))
+    img = w.stream(b"/Type /XObject /Subtype /Image /Width 64 /Height 32 /ColorSpace /DeviceRGB /BitsPerComponent 8",
+                   bytes(px))
+    ap_image = w.stream(b"/Type /XObject /Subtype /Form /BBox [0 0 128 64] /Resources << /XObject << /Im1 %d 0 R >> >>" % img,
+                        content("q 128 0 0 64 0 0 cm /Im1 Do Q"))
+    w.set(image, b"<< /Type /Annot /Subtype /Stamp /Rect [72 620 200 684] /F 4 /P %d 0 R /NM (st-image) "
+          b"/Name /Approved /Contents " % page_num + text_string("승인 도장") + b" /T (reviewer) "
+          b"/M (D:20260101090000Z) /AP << /N %d 0 R >> >>" % ap_image)
+    # ② 벡터 AP: 파란 둥근 테두리 + 대각선 두 줄, /CA 0.6 (AP 안에 ExtGState 없음 — 뷰어가 /CA 를 곱한다)
+    ap_vector = w.stream(b"/Type /XObject /Subtype /Form /BBox [0 0 160 64]",
+                         content("0 0 1 RG 3 w 1 j",
+                                 "8 1.5 m 152 1.5 l 156.4 1.5 158.5 3.6 158.5 8 c 158.5 56 l "
+                                 "158.5 60.4 156.4 62.5 152 62.5 c 8 62.5 l 3.6 62.5 1.5 60.4 1.5 56 c "
+                                 "1.5 8 l 1.5 3.6 3.6 1.5 8 1.5 c h S",
+                                 "1.5 w 20 12 m 140 52 l S 20 52 m 140 12 l S"))
+    w.set(vector, b"<< /Type /Annot /Subtype /Stamp /Rect [250 620 410 684] /F 4 /P %d 0 R /NM (st-vector) "
+          b"/Name /Draft /CA 0.6 /Contents (Draft stamp) /AP << /N %d 0 R >> >>" % (page_num, ap_vector))
+    # ③ 이름만 — AP 없음
+    w.set(name_only, b"<< /Type /Annot /Subtype /Stamp /Rect [450 620 540 684] /F 4 /P %d 0 R /NM (st-name-only) "
+          b"/Name /Confidential /Contents (Name only) >>" % page_num)
+    c = w.stream(b"", content(
+        _label(72, 740, 18, "Stamp annotations test"),
+        _label(72, 710, 11, "Three stamps made by other programs: image, vector, name only."),
+    ))
+    g.page(w, pages, g.LETTER, c, _helv_resources(helv), annots=[image, vector, name_only], num=page_num)
+    g.pages_tree(w, pages, [page_num])
+    root = g.catalog(w, pages)
+    info = g.info_dict(w, "Stamp annotations")
+    return w.write(root=root, info=info, file_id=g.file_id_for("annotation-stamps.pdf"))
+
+
+def make_annotation_freetext() -> bytes:
+    """다른 프로그램이 만든 FreeText(텍스트 상자) 4종 (#390). ① AP 없는 보통 상자(NM ft-plain — /DA 빨강,
+    /C 노랑, /BS W 2, /Q 1 가운데) ② 말풍선(ft-callout — /IT /FreeTextCallout + /CL, AP 없음) ③ 리치 텍스트
+    (ft-rich — /RC + /DS, AP 없음) ④ Reader 식 AP 있는 상자(ft-ap — /BBox = /Rect, 채움 + Helv 글).
+    PDFium 은 AP 없는 상자에 /Helv 자동 AP 를 만든다(스파이크 E1)."""
+    w = PdfWriter()
+    pages = w.reserve()
+    helv = g.simple_font(w)
+    page_num = w.reserve()
+    plain, callout, rich, with_ap = (w.reserve() for _ in range(4))
+    w.set(plain, b"<< /Type /Annot /Subtype /FreeText /Rect [72 600 300 650] /F 4 /P %d 0 R /NM (ft-plain) "
+          b"/DA (1 0 0 rg /Helv 12 Tf) /C [1 1 0] /BS << /W 2 >> /Q 1 /CA 1 "
+          b"/Contents (Plain text box) /T (reviewer) /M (D:20260101090000Z) >>" % page_num)
+    w.set(callout, b"<< /Type /Annot /Subtype /FreeText /Rect [72 480 250 540] /F 4 /P %d 0 R /NM (ft-callout) "
+          b"/DA (0 0 0 rg /Helv 11 Tf) /C [0.9 0.9 1] /IT /FreeTextCallout /CL [40 440 60 470 72 500] /LE /OpenArrow "
+          b"/Contents (Callout box) >>" % page_num)
+    w.set(rich, b"<< /Type /Annot /Subtype /FreeText /Rect [320 600 540 650] /F 4 /P %d 0 R /NM (ft-rich) "
+          b"/DA (0 0 1 rg /Helv 12 Tf) /DS (font: Helvetica 12pt; color:#0000FF) "
+          b"/RC (<?xml version=\"1.0\"?><body xmlns=\"http://www.w3.org/1999/xhtml\"><p>Rich text box</p></body>) "
+          b"/Contents (Rich text box) >>" % page_num)
+    # Reader 식: AP 가 쪽 좌표(/BBox = /Rect)로 채움 + 테두리 + Helv 글
+    ap = w.stream(b"/Type /XObject /Subtype /Form /BBox [320 480 540 540] /Resources << /Font << /Helv %d 0 R >> >>" % helv,
+                  content("0.85 1 0.85 rg 320 480 220 60 re f",
+                          "0 0.5 0 RG 1 w 320.5 480.5 219 59 re S",
+                          "BT 0 0.4 0 rg /Helv 12 Tf 324 523 Td (Box with appearance) Tj ET"))
+    w.set(with_ap, b"<< /Type /Annot /Subtype /FreeText /Rect [320 480 540 540] /F 4 /P %d 0 R /NM (ft-ap) "
+          b"/DA (0 0.4 0 rg /Helv 12 Tf) /C [0.85 1 0.85] /Contents (Box with appearance) "
+          b"/AP << /N %d 0 R >> >>" % (page_num, ap))
+    c = w.stream(b"", content(
+        _label(72, 740, 18, "FreeText annotations test"),
+        _label(72, 710, 11, "Four text boxes made by other programs: plain, callout, rich text, with appearance."),
+    ))
+    g.page(w, pages, g.LETTER, c, _helv_resources(helv), annots=[plain, callout, rich, with_ap], num=page_num)
+    g.pages_tree(w, pages, [page_num])
+    root = g.catalog(w, pages)
+    info = g.info_dict(w, "FreeText annotations")
+    return w.write(root=root, info=info, file_id=g.file_id_for("annotation-freetext.pdf"))

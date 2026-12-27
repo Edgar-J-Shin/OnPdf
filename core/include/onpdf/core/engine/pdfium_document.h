@@ -36,6 +36,7 @@ namespace onpdf::engine {
 namespace detail {
 class OutlineOverlay;
 struct FormEnvironment;
+struct PageSpace;
 }  // namespace detail
 
 // 열린 PDF 문서. 이동만 가능하며 PDFium 워커 스레드에서만 사용한다.
@@ -64,11 +65,17 @@ class PdfiumDocument final : public EditableDocument {
   [[nodiscard]] Result<int> ensure_annotation_appearances() const;
   // 테스트용 (#223): 마지막 ensure_annotation_appearances 가 연 쪽 수
   [[nodiscard]] int appearance_pages_checked() const noexcept { return ap_pages_checked_; }
+  // 테스트용 (#415): 이 문서가 자기 바이트를 qpdf 로 파싱한 횟수 — 연 뒤 첫 저장까지 1이어야 한다
+  [[nodiscard]] int qpdf_scans() const noexcept { return qpdf_scans_; }
 
   // 렌더(render_page·render_region)가 최근 쪽 핸들을 capacity 개까지 다시 쓴다 (#375). 타일마다
   // 쪽을 다시 해석하지 않아 도면처럼 무거운 쪽이 몇 배 빠르다. 기본 0 = 끔. 보관한 핸들은 편집을
   // 모르므로 편집하지 않는 문서(렌더 자식·CLI 측정)에서만 켠다
   void set_render_page_cache(int capacity);
+  // 렌더 전용 문서(렌더 자식, #417): 저장·편집하지 않으므로 RenderOptions::hide_replies 의 Hidden
+  // 을 쪽 핸들을 만들 때 답글 /F 에 영구로 건다 — 타일마다 주석을 걷지 않는다. 끄면(기본, 워커
+  // 문서) 렌더 동안만 걸고 원래 플래그로 되돌려 저장본의 /F 가 바뀌지 않는다
+  void set_render_only(bool on = true) noexcept { render_only_ = on; }
 
   [[nodiscard]] int page_count() const noexcept override;
   [[nodiscard]] Result<PageSize> page_size(int page_index) const override;
@@ -107,7 +114,42 @@ class PdfiumDocument final : public EditableDocument {
   [[nodiscard]] Result<void> set_annotation_border_width(int page_index, std::string_view id,
                                                          double width) override;
   [[nodiscard]] Result<std::string> move_annotation(int page_index, std::string_view id,
-                                                    Point delta_pt) override;
+                                                    Point delta_pt,
+                                                    std::string_view appearance = {}) override;
+  // ---- 텍스트 상자 (FreeText, #390) ----
+  [[nodiscard]] Result<FreeTextState> freetext_info(int page_index,
+                                                    std::string_view id) const override;
+  [[nodiscard]] Result<std::string> set_freetext(int page_index, std::string_view id,
+                                          const FreeTextUpdate& update) override;
+  // ---- 선·화살표 (Line·PolyLine, #391) ----
+  // 메모리 문서에서 우리 선은 /Square 운반체 + 우리 AP 이고 line_geometry_ 가 기하·스타일의 진실이다.
+  // AP 를 지우는 모든 경로는 is_custom_appearance_kind·is_line_annot 를 보고 건너뛴다
+  [[nodiscard]] Result<LineState> line_info(int page_index, std::string_view id) const override;
+  [[nodiscard]] Result<std::string> set_line(int page_index, std::string_view id,
+                                             const LineUpdate& update) override;
+  // 저장 재작성 계획 (#391, reply_plan 과 같은 규칙): 이번 세션에 우리 AP 를 쓴 선 가운데 지금 문서의
+  // 건드린 쪽에 있는 것만. 없으면 nullopt. 쪽 삭제·상태 토큰 복원으로 사라진 항목은 표에서 지운다
+  [[nodiscard]] std::optional<std::vector<LinePlanEntry>> line_plan() const;
+  // ---- 도장 (Stamp, #392) ----
+  // /Subtype /Stamp + 우리 AP(운반체 없음). stamp_table_ 이 각도·회전 전 크기·불투명도·소스의 진실이고
+  // 표에 없는 도장(다시 연 문서)은 AP 의 "/OnPdf" 마크를 PDFium 마크 API 로 되읽어 표에 넣는다
+  [[nodiscard]] Result<StampState> stamp_info(int page_index, std::string_view id) const override;
+  [[nodiscard]] Result<std::string> set_stamp(int page_index, std::string_view id,
+                                              const StampUpdate& update) override;
+  [[nodiscard]] Result<std::string> set_ink_strokes(
+      int page_index, std::string_view id,
+      const std::vector<std::vector<Point>>& strokes) override;  // #395
+  [[nodiscard]] Result<DocumentStateId> remove_annotation_keeping_state(
+      int page_index, std::string_view id) override;
+  // 저장 재작성 계획 (#392, 최선 노력): 건드린 쪽에 있는 우리 도장 가운데 /Name 이 있는 것. 없으면
+  // nullopt. 지금 문서에 없는 우리 항목은 표에서 지운다(line_plan 과 같다)
+  [[nodiscard]] std::optional<std::vector<StampPlanEntry>> stamp_plan() const;
+  // 저장 뒤 비증분 정리 재작성이 필요한가 (#61·#390): 미참조 서브셋 글꼴, 또는 FPDFAnnot_SetAP 가
+  // 남긴 고아 AP 스트림(부를 때마다 새 스트림 객체를 만들고 옛 것은 그대로 써진다)
+  [[nodiscard]] bool needs_cleanup_rewrite() const {
+    return appearance_rewrites_ > 0 || has_unreferenced_fonts();
+  }
+  [[nodiscard]] int appearance_rewrites() const noexcept { return appearance_rewrites_; }  // 테스트용
   [[nodiscard]] Result<TextObjectsResult> add_text_objects(int page_index,
                                                            const TextObjectsSpec& spec) override;
   [[nodiscard]] Result<void> remove_text_objects(int page_index,
@@ -171,6 +213,16 @@ class PdfiumDocument final : public EditableDocument {
   [[nodiscard]] Result<std::vector<TextLineInfo>> text_lines(int page_index) const override;
   // 테스트용 (#252): 쪽의 텍스트 객체 가운데 한 번 훑기 글이 FPDFTextObj_GetText 와 다른 객체 수
   [[nodiscard]] Result<int> debug_check_object_texts(int page_index) const;
+  // 테스트·측정용 (#393): 쪽의 모든 객체(Form 1단계 포함)를 qpdf 가 계산한 위치와 대조한다
+  struct ObjectMapCheck {
+    int checked = 0;           // 대조한 객체 수 (개수가 다른 컨테이너는 빼고)
+    int count_mismatches = 0;  // 종류별 개수가 달라 원래도 거절하는 컨테이너 수
+    int mismatches = 0;        // 허용 오차 밖
+    double worst = 0.0;        // 가장 큰 어긋남 ÷ 허용 오차
+    std::string first;         // 처음 어긋난 것
+  };
+  [[nodiscard]] Result<ObjectMapCheck> debug_check_object_map(
+      int page_index, const std::vector<std::uint8_t>& bytes) const;
   [[nodiscard]] Result<bool> line_font_covers(int page_index, std::string_view line_id,
                                               std::string_view utf8) const override;
   [[nodiscard]] Result<TextParagraphInfo> text_paragraph(int page_index,
@@ -330,7 +382,10 @@ class PdfiumDocument final : public EditableDocument {
   Result<ScopedPage> load_page(int page_index);
   void note_touched(int page_index) const;
   // 렌더할 쪽: 보관한 핸들이 있으면 그것을, 없으면 연다. 보관을 껐으면 owned 가 소유한다 (#375)
-  [[nodiscard]] Result<FPDF_PAGE> page_for_render(int page_index, ScopedPage& owned) const;
+  // hide_replies 면 답글을 Hidden 으로 — 렌더 전용 문서는 영구(핸들에 표시), 아니면 호출자가 RAII
+  // 로 걸고 되돌린다 (#417)
+  [[nodiscard]] Result<FPDF_PAGE> page_for_render(int page_index, ScopedPage& owned,
+                                                  bool hide_replies) const;
   [[nodiscard]] static EditPermissions permissions_of(FPDF_DOCUMENT doc);
   [[nodiscard]] FPDF_FORMHANDLE form_handle() const noexcept;
   // 구조 편집(쪽 삭제·이동·삽입) 뒤 필드·페이지 뷰를 다시 맞춘다
@@ -353,10 +408,80 @@ class PdfiumDocument final : public EditableDocument {
   // 스냅샷 하나를 주석으로 되살린다 (후손은 restore_annotation 이 차례로). 실패하면 반만 만든
   // 주석을 지운다
   [[nodiscard]] Result<void> restore_one(FPDF_PAGE page, const AnnotationSnapshot& snap);
+  // ---- 우리가 그리는 AP 의 공용 뼈대 (#390 FreeText · #391 Line) ----
+  // 1단계: 옛 AP 를 지우고(SetColor 는 AP 가 있으면 실패하고, SetAP 는 그 시점의 /Rect 를 /BBox 로,
+  // /CA 를 ExtGState 로 쓴다 — 스파이크 E4·E6) → (있으면) /Rect → /Border → /C(+/CA = color.a) →
+  // /IC(알파는 color.a 와 같다 — 불투명도는 주석당 하나). rect_pt 는 쪽 포인트
+  [[nodiscard]] Result<void> begin_custom_appearance(FPDF_ANNOTATION annot,
+                                                     const detail::PageSpace& space,
+                                                     const std::optional<Rect>& rect_pt,
+                                                     double border_width,
+                                                     const std::optional<Color>& color,
+                                                     const std::optional<Color>& interior);
+  // 마지막 단계: /M → SetAP(q <user_matrix_at(rect 왼쪽 아래)> cm body Q) → appearance_rewrites_.
+  // body 는 상자 로컬 좌표(원점 = 상자 왼쪽 아래, y 위) 본문. 실패하면 호출자가 되돌린다
+  [[nodiscard]] Result<void> finish_custom_appearance(const detail::PageSpace& space,
+                                                      FPDF_ANNOTATION annot, const Rect& rect_pt,
+                                                      std::string_view body);
+  // ---- FreeText (#390) ----
+  // 상자 사전 + AP 를 한 번에 쓴다: begin_custom_appearance → /Contents·/DA·/DS →
+  // finish_custom_appearance. 실패하면 상자가 반만 바뀐 채 남을 수 있어 호출자가 되돌린다
+  // 텍스트 상자 만들기 (add_annotation 의 kFreeText 경로): 사전 + 우리 AP. 실패하면 만든 주석을
+  // 지운다
+  [[nodiscard]] Result<std::string> add_freetext(FPDF_PAGE page, const AnnotationSpec& spec);
+  // NM 을 막 붙인 외부 상자의 스타일을 표에 둔다 — 스캔 표는 NM 없는 (쪽, index) 로만 찾으므로 (리뷰 W4)
+  void remember_freetext_style(const std::string& nm, const FreeTextStyle& style);
+  [[nodiscard]] Result<void> write_freetext(FPDF_PAGE page, FPDF_ANNOTATION annot,
+                                            const Rect& rect_pt, const FreeTextStyle& style,
+                                            std::string_view text, std::string_view body,
+                                            bool set_rect);
+  // 상자의 현재 스타일·성질: /DA(글자색·크기·글꼴 이름)·/Q 는 PDFium 으로, 채움·/BS W·/IT·/CL·/RC
+  // 는 freetext_styles_(이번 세션에 쓴 값) → 열 때 qpdf 스캔(scanned_freetexts_) → HasKey 순
+  [[nodiscard]] FreeTextInfo freetext_info_of(int page_index, FPDF_ANNOTATION annot,
+                                              int index) const;
+  // ---- 선·화살표 (#391) ----
+  // 이 주석이 선인가: /Line·/PolyLine 이거나 운반체(/Square)의 NM 이 표에 있다
+  [[nodiscard]] bool is_line_annot(FPDF_ANNOTATION annot) const;
+  // 선의 현재 값: 표(NM, ours 면 점도 표에서) → /Line·/PolyLine 이면 GetLine/GetVertices + 열 때 qpdf
+  // 스캔(scanned_lines_, (쪽, index)) → 기본값(끝 모양 없음, 검정, 폭 /Border 또는 1). 선이 아니면 nullopt
+  [[nodiscard]] std::optional<LineState> line_annot_info_of(int page_index, FPDF_ANNOTATION annot,
+                                                            int index,
+                                                            const detail::PageSpace& space) const;
+  // NM 을 막 붙인 외부 선의 값을 표에 둔다(ours=false) — 스캔 표는 NM 없는 (쪽, index) 로만 찾으므로
+  void remember_line(const std::string& nm, const LineState& state);
+  // 선 사전 + AP 를 한 번에 쓴다: begin_custom_appearance(rect, 굵기, 색, 내부색) →
+  // finish_custom_appearance(body) → 표 ours=true. points_pt 는 쪽 포인트(표에는 사용자 좌표로)
+  [[nodiscard]] Result<void> write_line(FPDF_PAGE page, FPDF_ANNOTATION annot, const Rect& rect_pt,
+                                        const std::vector<Point>& points_pt, bool polyline,
+                                        const LineStyle& style, Color color, double width,
+                                        std::string_view body);
+  // 선 만들기 (add_annotation 의 kLine·kPolyLine 경로): /Square 운반체 + 우리 AP. 실패하면 지운다
+  [[nodiscard]] Result<std::string> add_line(FPDF_PAGE page, const AnnotationSpec& spec);
+  // ---- 도장 (#392) ----
+  // 도장의 현재 값: 표(NM) → AP 첫 객체의 "/OnPdf" 마크(우리 도장 — 다시 연 문서) → /Name·AP 유무만
+  // (다른 프로그램 도장, ours=false). 도장이 아니면 nullopt. NM 이 있으면 표에 캐시한다
+  [[nodiscard]] std::optional<StampState> stamp_annot_info_of(FPDF_ANNOTATION annot,
+                                                              const detail::PageSpace& space) const;
+  // 텍스트 도장 AP: begin_custom_appearance(rect, 0, color(a = 불투명도)) → finish_custom_appearance
+  [[nodiscard]] Result<void> write_text_stamp(FPDF_PAGE page, FPDF_ANNOTATION annot,
+                                              const Rect& rect_pt, Color color,
+                                              std::string_view body);
+  // 이미지 도장 AP: /Annots 의 index 번째 주석에 SetAP(nullptr) → SetRect → 핸들을 닫고 다시 열어
+  // (스파이크 S10 — 옛 핸들의 CPDF_Form 에 붙이면 안 된다) 새 이미지 객체(마크 + 행렬 + 채움 알파)를
+  // FPDFAnnot_AppendObject. base_w·base_h 는 회전 전 크기(쪽 포인트), rect_pt 는 회전 경계
+  [[nodiscard]] Result<void> write_image_stamp(FPDF_PAGE page, int index, const Rect& rect_pt,
+                                               const StampInfo& info,
+                                               std::shared_ptr<const ImageSource> source);
+  // 도장 만들기 (add_annotation 의 kStamp 경로). 실패하면 만든 주석을 지운다
+  [[nodiscard]] Result<std::string> add_stamp(FPDF_PAGE page, const AnnotationSpec& spec);
   // 줄 삭제·교체 공용 (replacement == nullptr 이면 삭제)
   [[nodiscard]] Result<LineEditResult> edit_line(int page_index, std::string_view line_id,
                                                  const LineReplacement* replacement,
                                                  const ParagraphReplacement* paragraph = nullptr);
+  // 글자 수가 같은 줄 수정을 코드 치환으로 (#394). nullopt 면 문서는 그대로 — edit_line 의 수술로
+  [[nodiscard]] Result<std::optional<LineEditResult>> swap_line_codes(int page_index,
+                                                                      std::string_view line_id,
+                                                                      const std::string& utf8);
   // 문서를 새 바이트로 다시 연다 (같은 객체 안에서). 실패하면 옛 문서 유지. 폼 환경·폰트 캐시·필드
   // 지도는 재설정
   [[nodiscard]] Result<void> replace_bytes(std::vector<std::uint8_t> bytes);
@@ -422,17 +547,66 @@ class PdfiumDocument final : public EditableDocument {
   // 항목은 reply_plan 이 정리한다
   mutable std::map<std::string, std::string>
       reply_links_;                              // reply_plan(const 저장 경로)이 정리한다
+  // 텍스트 상자 스타일 표 (#390): NM → 이번 세션에 쓴(또는 열 때 qpdf 가 읽은) 채움·테두리·타자기.
+  // /C 는 AP 가 있으면 PDFium 으로 못 읽고 /BS W·/IT 는 아예 못 읽어서 메모리 진실은 여기다.
+  // 바이트 교체 뒤 재스캔은 아는 NM 을 덮지 않는다
+  struct FreeTextEntry {
+    FreeTextStyle style;
+    bool ours = false;  // 이번 세션에 우리 AP(외곽선 본문)를 썼다 → 스냅샷이 AP 를 보관한다
+  };
+  mutable std::map<std::string, FreeTextEntry> freetext_styles_;
+  // 열 때 qpdf 가 읽은 FreeText 사전 값 (#390). NM 없는 다른 프로그램 상자는 (쪽, index) 로
+  // 찾는다 — 쪽 구조 편집 뒤(ap_unknown_ == kAll)에는 쪽 번호가 바이트와 달라 쓰지 않는다
+  mutable std::optional<std::vector<FreeTextScan>> scanned_freetexts_;
+  // 선 표 (#391): NM → 기하·스타일·색·굵기. 메모리 문서의 운반체(/Square)에는 /L·/LE 가 없고
+  // 다른 프로그램 /Line 의 /C·/LE·/BS 는 PDFium 으로 못 읽어 진실은 여기다. ours 면 점도 표가
+  // 진실(운반체의 /Rect 만 PDFium 에 있다)이고 저장 재작성(line_plan)이 /Subtype /Line·/L·/LE·/BS·/IC
+  // 를 쓴다; ours 가 아니면(열 때 스캔·첫 편집 전 외부 선) 점은 GetLine/GetVertices 로 읽는다.
+  // 바이트 교체·상태 토큰과 무관 — 사라진 항목은 line_plan 이 정리한다
+  struct LineEntry {
+    bool polyline = false;
+    std::vector<double> points;  // 사용자 좌표 x0 y0 x1 y1 … (ours 일 때만 채운다)
+    LineStyle style;
+    Color color;
+    double width = 1.0;  // < 0 = 모른다 (외부 선: /Border 로 본다)
+    bool has_leader = false;
+    bool has_bs = false;
+    bool ours = false;  // 이번 세션에 우리 AP 를 썼다 → 저장 재작성 대상
+  };
+  mutable std::map<std::string, LineEntry> line_geometry_;
+  // 열 때 qpdf 가 읽은 Line·PolyLine 사전 값 (#391). NM 없는 외부 선은 (쪽, index) 로 찾는다 —
+  // scanned_freetexts_ 와 같은 수명
+  mutable std::optional<std::vector<LineScan>> scanned_lines_;
+  // 도장 표 (#392): NM → 각도·회전 전 크기·불투명도·텍스트 스타일·이미지 소스. 다시 연 문서의 우리
+  // 도장은 AP 마크에서 되읽어 채우고(소스 없음 — JPEG 은 되읽기 가능), 다른 프로그램 도장은
+  // ours=false 로 캐시한다. 바이트 교체·상태 토큰과 무관 — 사라진 우리 항목은 stamp_plan 이 정리한다
+  struct StampEntry {
+    StampInfo info;
+    std::shared_ptr<const ImageSource> source;  // 이번 세션에 넣은 이미지 (재생성용)
+  };
+  mutable std::map<std::string, StampEntry> stamp_table_;
+  // FPDFAnnot_SetAP 로 AP 를 쓴 횟수 (#390). > 0 이면 저장 뒤 고아 스트림 정리 재작성(#61)
+  int appearance_rewrites_ = 0;
   mutable std::vector<std::uint64_t> page_ids_;  // 쪽 순서대로 (비면 처음 쓸 때 1..N)
   mutable std::uint64_t next_page_id_ = 1;
   // 연 뒤 건드린 쪽의 쪽 id (#376). 줄지 않는다 — 저장 검증이 이 쪽들을 자세히 본다
   mutable std::unordered_set<std::uint64_t> touched_pages_;
   bool all_touched_ = false;  // 쪽 정체성을 잃었다 (방어)
 
+  // 현재 바이트(data_)의 qpdf 한 파싱 (#415): 렌더 위험(#121)·서명(#165)·소유자 암호(#185)·목차
+  // 제목(#256)·건강(#281)·AP 없는 OnPdf 주석 쪽(#376)을 QpdfTools::scan_document 한 번으로 채운다
+  // — 어느 값이 먼저 필요하든 같은 바이트를 두 번 열지 않는다(파싱이 비용의 전부: 65k 객체 문서가
+  // 디버그 1초). 이미 아는 값은 덮지 않는다. replace_bytes 가 bytes_scanned_ 를 되돌린다
+  void scan_bytes() const;
+  mutable bool bytes_scanned_ = false;
+  mutable int qpdf_scans_ = 0;  // 테스트용 계수
   // 렌더 위험 캐시 (#121). nullopt = 아직 검사 안 함. 렌더는 const 라 mutable
   void ensure_hazards() const;
   [[nodiscard]] const RenderHazard* hazard_for(int page_index) const;
   mutable std::optional<std::unordered_map<int, RenderHazard>> hazards_;
   mutable std::optional<int> signature_count_;  // 서명 판정 캐시 (#165)
+  mutable std::optional<SignatureScan>
+      signature_scan_;  // scan_bytes 의 qpdf 서명 판정 (실패면 없음)
   // qpdf 소유자(권한) 암호 판정 캐시 (#185) — 열 때 서명 판정과 같은 파싱으로 채운다. 같은
   // 암호·같은 보안이라 줄 수술의 replace_bytes 뒤에도 유효
   mutable std::optional<bool> owner_matched_;
@@ -447,6 +621,9 @@ class PdfiumDocument final : public EditableDocument {
   // 또는 모든 쪽(쪽 구조 편집 — 쪽 번호가 바이트와 다르다)
   enum class ApUnknown { kNone, kBytes, kAll };
   mutable ApUnknown ap_unknown_ = ApUnknown::kBytes;
+  // scan_bytes 가 kBytes 일 때 읽어 둔 "AP 없는 OnPdf 주석이 있는 쪽" (#415). 첫 AP 확인이
+  // 쓰고 비운다. 없으면(qpdf 가 못 읽음) 모든 쪽
+  mutable std::optional<MissingAppearances> scanned_missing_ap_;
   mutable int ap_pages_checked_ = 0;
   void note_appearance_pending(int page_index) const { ap_pending_.insert(page_index); }
   mutable bool owner_checked_ = false;  // qpdf 판정을 이미 시도했다 (실패해도 — 같은 바이트면 같다)
@@ -514,10 +691,12 @@ class PdfiumDocument final : public EditableDocument {
   struct RenderPage {
     int index = -1;
     int objects = 0;
+    bool replies_hidden = false;  // 렌더 전용 문서에서 답글 Hidden 을 걸었다 (#417)
     ScopedPage page;
   };
   mutable std::vector<RenderPage> render_pages_;
   std::size_t render_page_capacity_ = 0;
+  bool render_only_ = false;
   mutable std::unordered_map<std::string, std::vector<int>> field_pages_;
   mutable bool field_pages_ready_ = false;
 };

@@ -18,6 +18,7 @@ onpdf_app (부모)                                  onpdf_app --render-child <in
 - **자식 실행 파일은 앱 자신**이다. `main()` 첫 줄에서 `--render-child` 를 보고 QApplication·설정·GUI 를 건드리지 않은 채 `engine::run_render_child` 로 간다. 배포물·서명·설치기·DMG 에 추가 실행 파일이 없다. 시작 비용은 약 40~60ms(Qt 라이브러리 로드 포함).
 - **IPC**(`core/platform/ipc.h`): 익명 파이프 2개 + 공유 메모리. POSIX 는 `posix_spawn`·`pipe`·`shm_open`, Windows 는 `CreateProcessW`(핸들 2개만 상속) + `CreateFileMappingW` + Job 객체(`KILL_ON_JOB_CLOSE` — 부모가 죽으면 자식도 끝난다). 플랫폼 분기는 이 파일 안에만.
 - **프로토콜**(`core/engine/render_protocol.h`): 고정 24바이트 헤더(`OPRC`, 버전, 종류, 페이로드 길이, 요청 id) + 가변 페이로드. 부모→자식 `Open{경로, 암호, 시스템 글꼴}`·`Replace{세대, 공유 메모리 이름, 바이트}`·`Render{세대, 쪽, 배율, 회전, 플래그, 영역, 공유 메모리}`·`Close`·`Ping`, 자식→부모 `Ok`·`Rendered{w, h, stride, 소요}`·`Error{코드, 메시지}`. 큰 데이터(픽셀·문서 바이트)는 공유 메모리로. 버전이 다르면 자식이 `Error{kUnsupported}` 를 돌려주고 끝난다.
+- **자식 문서는 렌더 전용**이다(`PdfiumDocument::set_render_only`, #417): 저장·편집하지 않으므로 `Render` 플래그 `kFlagHideReplies`(앱은 늘 켠다)가 가리키는 답글(Text ∧ `/IRT`, `/RT /Group` 제외)에는 쪽 핸들을 만들 때 Hidden 을 영구로 건다 — 타일마다 주석을 걷지 않는다. `Replace` 로 새 문서를 받으면 다시 건다. 워커 폴백 렌더는 같은 플래그를 렌더 동안만 걸고 되돌린다(저장본 `/F` 불변).
 
 ## 수명
 

@@ -3,6 +3,8 @@
 // 지금까지의 Command(ReplaceTextLine·ReplaceParagraph·ReplaceTextBox)를 그대로 쓴다. 회전 쪽·세로
 // 글은 모달 입력 창(edit_text_modal)
 
+#include "onpdf/edit/annotation_commands.h"
+#include "onpdf/edit/freetext_appearance.h"
 #include "onpdf/edit/paragraph_layout.h"
 #include "onpdf/edit/text_layout.h"
 
@@ -40,7 +42,9 @@ InlineTextEditor* MainWindow::inline_editor() const {
 // ---- 입구 ----
 
 void MainWindow::begin_text_edit(TextEditTarget target) {
-  if (!text_edits_allowed_ || text_font_ == nullptr) return;
+  const bool freetext = target.kind == TextEditTarget::Kind::kFreeText;  // (#390)
+  if ((freetext ? !freetext_allowed_ : !text_edits_allowed_) || text_font_ == nullptr) return;
+  if (freetext && !target.freetext) return;
   if (settle_inline_edit() == InlineSettle::kBlocked) return;  // 앞 편집기가 아직 열려 있다
   // 두 번 클릭 자리 (대상 안일 때만 — 수정 요청이 아니었던 클릭이 남아 있을 수 있다)
   std::optional<onpdf::Point> caret;
@@ -96,6 +100,31 @@ void MainWindow::begin_text_edit(TextEditTarget target) {
             InlineEditModel::box(face, box.font_size, 1.2, box.width, box.align));
       break;
     }
+    case TextEditTarget::Kind::kFreeText: {  // 텍스트 상자 주석 (#390)
+      const engine::FreeTextStyle& style = *target.freetext;
+      const auto face = freetext_face_for(target.id, style, text);
+      const double inset = edit::freetext_inset(style);
+      if (target.typewriter) {
+        // 타자기: 글에 맞는 상자 — 비어 있으면 한 줄 높이에 입력할 자리를 넉넉히
+        if (target.id.empty() || target.bbox.w < 1.0) {
+          onpdf::Rect r = edit::typewriter_rect(style, {target.bbox.x, target.bbox.y},
+                                                target.text, *face);
+          r.w = std::max(r.w, 120.0);
+          target.bbox = r;
+        }
+        model = std::make_shared<InlineEditModel>(InlineEditModel::single(inset + style.font_size * 0.88));
+      } else {
+        model = std::make_shared<InlineEditModel>(
+            InlineEditModel::box(face, style.font_size, edit::kFreeTextLineSpacing,
+                                 std::max(0.0, target.bbox.w - 2.0 * inset),
+                                 edit::to_paragraph_align(style.align)));
+      }
+      // 편집기는 글 영역(테두리·여백 안쪽)에 맞춘다
+      target.bbox = {target.bbox.x + inset, target.bbox.y + inset,
+                     std::max(1.0, target.bbox.w - 2.0 * inset),
+                     std::max(1.0, target.bbox.h - 2.0 * inset)};
+      break;
+    }
   }
   auto* editor =
       new InlineTextEditor(target.page, target.bbox, model, target.multiline(), view_->viewport());
@@ -143,6 +172,17 @@ std::vector<InlineTextEditor::Span> MainWindow::editor_spans(const TextEditTarge
   };
   std::vector<InlineTextEditor::Span> spans;
   const QString text = QString::fromStdString(target.text);
+  if (target.kind == TextEditTarget::Kind::kFreeText && target.freetext) {  // (#390)
+    const engine::FreeTextStyle& style = *target.freetext;
+    engine::TextRunInfo run;
+    run.font_name = style.font_name;
+    run.font_size = style.font_size;
+    run.color = style.text_color;
+    spans.push_back(
+        {static_cast<int>(text.size()),
+         format_for(run, freetext_face_for(target.id, style, text), style.font_size)});
+    return spans;
+  }
   if (target.kind == TextEditTarget::Kind::kBox && target.runs.size() <= 1) {
     const auto& box = *target.box;
     engine::TextRunInfo run;
@@ -270,6 +310,9 @@ std::u32string MainWindow::missing_chars(const TextEditTarget& target, const QSt
     }
     case TextEditTarget::Kind::kBox:
       return fallback_font_for(target.font_name, text)->missing(utf8);
+    case TextEditTarget::Kind::kFreeText:  // (#390)
+      if (!target.freetext) return {};
+      return freetext_face_for(target.id, *target.freetext, text)->missing(utf8);
   }
   return {};
 }
@@ -343,6 +386,67 @@ MainWindow::TextCommit MainWindow::commit_text_edit(const TextEditTarget& target
       if (box.original_font)  // 원본 글꼴로 고친 줄은 다시 원본 글꼴로 (#65)
         return started(run_line_replace(box.page, box.box, text, std::nullopt, std::nullopt, face));
       return started(replace_text_box(box, text, std::nullopt, std::nullopt, face));
+    }
+    case TextEditTarget::Kind::kFreeText: {  // 텍스트 상자 주석 (#390)
+      if (!target.freetext || !freetext_allowed_) return {};
+      engine::FreeTextStyle style = *target.freetext;
+      if (target.typewriter)  // 한 줄
+        text = text.replace(QLatin1Char('\n'), QLatin1Char(' '));
+      text = text.trimmed();
+      const auto face = freetext_face_for(target.id, style, text);
+      if (face == nullptr) return {};
+      const std::string utf8 = text.toUtf8().toStdString();
+      if (const std::u32string missing = face->missing(utf8); !missing.empty())
+        return {Status::kMissing, missing};
+      if (target.id.empty()) {  // 새 상자: 빈 글은 만들지 않는다 (편집기만 닫힌다)
+        if (text.isEmpty()) return {};
+        if (!warn_signature_once()) return {Status::kDeclined, {}};
+        engine::AnnotationSpec spec;
+        spec.kind = engine::AnnotationKind::kFreeText;
+        // 편집기 사각형은 글 영역이라 테두리·여백만큼 다시 넓힌다. 타자기는 글에 맞는 크기
+        const double inset = edit::freetext_inset(style);
+        spec.rect = target.typewriter
+                        ? edit::typewriter_rect(style, {target.bbox.x - inset, target.bbox.y - inset},
+                                                utf8, *face)
+                        : onpdf::Rect{target.bbox.x - inset, target.bbox.y - inset,
+                                      target.bbox.w + 2.0 * inset, target.bbox.h + 2.0 * inset};
+        spec.contents = utf8;
+        spec.flags = engine::kAnnotFlagPrint;
+        spec.author = annotation_author();
+        spec.freetext = style;
+        auto command = std::make_shared<edit::AddAnnotationsCommand>(
+            std::vector<std::pair<int, engine::AnnotationSpec>>{{target.page, std::move(spec)}},
+            face);
+        const bool ok = edit_->run(command);
+        if (ok) {
+          // 선택 도구로 돌아가 새 상자를 고른다 (핸들·속성을 바로 다룰 수 있게 — 줄 수정과 같다)
+          tool_actions_[0]->setChecked(true);
+          view_->set_tool(AnnotationTool::kSelect);
+          freetext_reselect_ = ReplyReselect{
+              target.page, [command] { return command->items().front().second.id; }};
+        }
+        return started(ok);
+      }
+      if (utf8 == target.text) return {};
+      if (text.isEmpty()) {
+        show_transient(empty_text_hint());
+        return {};
+      }
+      if (!warn_signature_once()) return {Status::kDeclined, {}};
+      engine::FreeTextUpdate update;
+      update.text = utf8;
+      if (target.typewriter) {  // 타자기 상자는 글에 맞춰 다시 잰다
+        const double inset = edit::freetext_inset(style);
+        update.rect = edit::typewriter_rect(style, {target.bbox.x - inset, target.bbox.y - inset},
+                                            utf8, *face);
+      }
+      auto command =
+          std::make_shared<edit::SetFreeTextCommand>(target.page, target.id, std::move(update), face);
+      const bool ok = edit_->run(command);
+      if (ok && target.id.starts_with('#'))
+        freetext_reselect_ =
+            ReplyReselect{target.page, [command] { return command->annotation_id(); }};
+      return started(ok);
     }
   }
   return {};
@@ -428,6 +532,7 @@ void MainWindow::wait_for_edit(int timeout_ms) {
 void MainWindow::edit_text_modal(const TextEditTarget& target) {
   const QString title = target.kind == TextEditTarget::Kind::kLine        ? tr("Edit Line")
                         : target.kind == TextEditTarget::Kind::kParagraph ? tr("Edit Paragraph")
+                        : target.kind == TextEditTarget::Kind::kFreeText  ? tr("Text Box")
                                                                           : tr("Edit Text");
   QString current = QString::fromStdString(target.text);
   for (;;) {

@@ -205,6 +205,16 @@ PropertiesPanel::PropertiesPanel(QWidget* parent) : QWidget(parent) {
   form->addRow(tr("Author"), author_);
   form->addRow(tr("Modified"), modified_);
   form->addRow(tr("Contents"), contents_);
+  freetext_style_ = selectable_label(annotation);  // 텍스트 상자 (#390)
+  freetext_style_->setObjectName(QStringLiteral("properties_freetext_style"));
+  form->addRow(tr("Style"), freetext_style_);
+  line_style_ = selectable_label(annotation);  // 선·화살표 (#391)
+  line_style_->setObjectName(QStringLiteral("properties_line_style"));
+  form->addRow(tr("Line"), line_style_);
+  stamp_style_ = selectable_label(annotation);  // 도장 (#392)
+  stamp_style_->setObjectName(QStringLiteral("properties_stamp"));
+  form->addRow(tr("Stamp"), stamp_style_);
+  annotation_form_ = form;
   // 답글·검토 상태 (#389)
   replies_ = new QLabel(annotation);
   replies_->setObjectName(QStringLiteral("properties_replies"));
@@ -428,6 +438,37 @@ void PropertiesPanel::show_annotation(int page, const engine::AnnotationInfo& in
   author_->setText(or_dash(QString::fromStdString(info.author)));
   modified_->setText(or_dash(format_pdf_date(info.modified)));
   contents_->setText(or_dash(QString::fromStdString(info.contents)));
+  if (info.freetext) {  // (#390)
+    const engine::FreeTextStyle& s = *info.freetext;
+    const QString fill = s.fill ? QColor(s.fill->r, s.fill->g, s.fill->b).name(QColor::HexRgb)
+                                : tr("no fill");
+    freetext_style_->setText(tr("%1 pt · border %2 pt · %3 · %4%")
+                                 .arg(QString::number(s.font_size, 'g', 4))
+                                 .arg(QString::number(s.border_width, 'g', 3))
+                                 .arg(fill)
+                                 .arg(std::lround(s.opacity * 100.0 / 255.0)));
+  }
+  annotation_form_->setRowVisible(freetext_style_, info.freetext.has_value());
+  if (info.line) {  // (#391): 굵기 · 시작 → 끝 · 실선/점선
+    const double width = info.border_width > 0.0f ? info.border_width : 1.0;
+    line_style_->setText(tr("%1 pt · %2 → %3 · %4")
+                             .arg(QString::number(width, 'g', 3))
+                             .arg(line_ending_text(info.line->start))
+                             .arg(line_ending_text(info.line->end))
+                             .arg(info.line->dash.empty() ? tr("solid") : tr("dashed")));
+  }
+  annotation_form_->setRowVisible(line_style_, info.line.has_value());
+  if (info.stamp) {  // (#392): 이름(없으면 종류) · 각도 · 불투명도
+    const engine::StampInfo& st = *info.stamp;
+    const QString name = !st.name.empty() ? QString::fromStdString(st.name)
+                         : st.kind == engine::StampKind::kImage ? tr("Image")
+                                                                 : tr("Text");
+    stamp_style_->setText(tr("%1 · %2° · %3%")
+                              .arg(name)
+                              .arg(QString::number(st.angle, 'g', 4))
+                              .arg(std::lround(st.opacity * 100.0 / 255.0)));
+  }
+  annotation_form_->setRowVisible(stamp_style_, info.stamp.has_value());
   shown_state_ = thread != nullptr ? thread->state : engine::ReviewState::kNone;
   replies_->setText(thread != nullptr ? QString::number(thread->reply_count())
                                       : or_dash(QString()));

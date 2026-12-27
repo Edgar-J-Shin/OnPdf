@@ -63,6 +63,8 @@ struct SaveResult {
   bool security_changed = false;  // 출력 보안을 적용했다 (#181)
   bool outline_written = false;   // 편집한 목차를 다시 썼다 (#256)
   bool replies_written = false;   // 이번 세션 답글의 /IRT 를 썼다 (#389)
+  bool lines_written = false;     // 이번 세션 선의 /Subtype /Line·/L·/LE·/BS 를 썼다 (#391)
+  int stamps_named = 0;           // 우리 도장에 /Name 을 쓴 수 (#392, 최선 노력 — 증분 저장은 0)
   int pages_verified = 0;         // 저장본에서 자세히 확인한 쪽 수 (#376)
 };
 

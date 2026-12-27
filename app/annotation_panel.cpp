@@ -54,11 +54,50 @@ QString kind_text(engine::AnnotationKind kind) {
     case engine::AnnotationKind::kCircle:
       source = "Ellipse";
       break;
+    case engine::AnnotationKind::kFreeText:
+      source = "Text Box";
+      break;
+    case engine::AnnotationKind::kLine:
+      source = "Line";
+      break;
+    case engine::AnnotationKind::kPolyLine:
+      source = "Polyline";
+      break;
+    case engine::AnnotationKind::kStamp:  // (#392)
+      source = "Stamp";
+      break;
     case engine::AnnotationKind::kLink:
     case engine::AnnotationKind::kOther:
       break;
   }
   return QCoreApplication::translate("onpdf::app::MainWindow", source);
+}
+
+// 끝 모양 이름 (#391). lupdate 가 찾도록 MainWindow 문맥의 QT_TRANSLATE_NOOP
+const char* ending_source(engine::LineEnding ending) {
+  switch (ending) {
+    case engine::LineEnding::kSquare:
+      return QT_TRANSLATE_NOOP("onpdf::app::MainWindow", "Square");
+    case engine::LineEnding::kCircle:
+      return QT_TRANSLATE_NOOP("onpdf::app::MainWindow", "Circle");
+    case engine::LineEnding::kDiamond:
+      return QT_TRANSLATE_NOOP("onpdf::app::MainWindow", "Diamond");
+    case engine::LineEnding::kOpenArrow:
+      return QT_TRANSLATE_NOOP("onpdf::app::MainWindow", "Open Arrow");
+    case engine::LineEnding::kClosedArrow:
+      return QT_TRANSLATE_NOOP("onpdf::app::MainWindow", "Closed Arrow");
+    case engine::LineEnding::kButt:
+      return QT_TRANSLATE_NOOP("onpdf::app::MainWindow", "Butt");
+    case engine::LineEnding::kROpenArrow:
+      return QT_TRANSLATE_NOOP("onpdf::app::MainWindow", "Reverse Open Arrow");
+    case engine::LineEnding::kRClosedArrow:
+      return QT_TRANSLATE_NOOP("onpdf::app::MainWindow", "Reverse Closed Arrow");
+    case engine::LineEnding::kSlash:
+      return QT_TRANSLATE_NOOP("onpdf::app::MainWindow", "Slash");
+    case engine::LineEnding::kNone:
+      break;
+  }
+  return QT_TRANSLATE_NOOP("onpdf::app::MainWindow", "None");
 }
 
 QString item_text(const engine::AnnotationInfo& a) {
@@ -73,6 +112,10 @@ QString item_text(const engine::AnnotationInfo& a) {
 
 QString annotation_kind_text(engine::AnnotationKind kind) {
   return kind_text(kind);
+}
+
+QString line_ending_text(engine::LineEnding ending) {
+  return QCoreApplication::translate("onpdf::app::MainWindow", ending_source(ending));
 }
 
 AnnotationPanel::AnnotationPanel(QWidget* parent) : QWidget(parent) {

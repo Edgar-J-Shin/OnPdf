@@ -412,6 +412,28 @@ TEST_F(RenderProcessTest, MissingExecutableBecomesUnavailable) {
   }));
 }
 
+// 답글 숨기기(#417)가 프로토콜 플래그로 자식에 건너간다. 자식 문서는 렌더 전용이라 한 번 숨긴
+// 답글은 그 뒤 숨기지 않는 요청에도 그려지지 않는다(영구 Hidden — 앱은 늘 숨기므로 섞이지 않는다)
+TEST_F(RenderProcessTest, HidesRepliesWhenAsked) {
+  RenderProcess rp(options_for());
+  rp.open(testdata("annotation-reply-icons.pdf"), "");
+  auto shown = render_sync(rp, 0, RenderOptions{}, std::nullopt);
+  ASSERT_TRUE(shown.has_value()) << shown.error().message;
+  EXPECT_EQ(onpdf::test::count_pixels_near(*shown, 153, 71, 227), 400);  // 보라 아이콘(겹침)
+  RenderOptions hide;
+  hide.hide_replies = true;
+  auto hidden = render_sync(rp, 0, hide, std::nullopt);
+  ASSERT_TRUE(hidden.has_value()) << hidden.error().message;
+  EXPECT_EQ(onpdf::test::count_pixels_near(*hidden, 153, 71, 227), 0);
+  EXPECT_EQ(onpdf::test::count_pixels_near(*hidden, 255, 128, 0), 800);  // 메모·묶음 멤버는 그대로
+  auto tile = render_sync(rp, 0, hide, Rect{0, 0, 256, 256});
+  ASSERT_TRUE(tile.has_value()) << tile.error().message;
+  EXPECT_EQ(onpdf::test::count_pixels_near(*tile, 153, 71, 227), 0);
+  auto again = render_sync(rp, 0, RenderOptions{}, std::nullopt);
+  ASSERT_TRUE(again.has_value()) << again.error().message;
+  EXPECT_EQ(onpdf::test::count_pixels_near(*again, 153, 71, 227), 0);
+}
+
 TEST_F(RenderProcessTest, HazardPagesAreRefusedByChildToo) {
   RenderProcess rp(options_for());
   rp.open(testdata("pattern-bomb.pdf"), "");

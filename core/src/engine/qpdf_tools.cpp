@@ -35,6 +35,7 @@
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <functional>
 #include <locale>
 #include <map>
 #include <memory>
@@ -43,6 +44,7 @@
 #include <span>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 
@@ -962,6 +964,116 @@ int rewrite_reply_links(QPDF& q, const std::vector<ReplyLink>& links) {
   return written;
 }
 
+// 선 주석 (#391): 메모리 문서의 운반체(/Square — PDFium 은 /Line 을 만들지 못한다)를 저장본에서
+// /Line·/PolyLine 으로 바꾸고 /L(또는 /Vertices)·/LE·/BS·/IC 를 쓴다. 쪽마다 /NM → 사전 지도를
+// 만들고(직접 사전은 간접 객체로), 없는 NM·쪽 범위 밖은 예외 (안전 쪽: 선이 사각형으로 남은 저장본을
+// 만들지 않는다). 숫자는 newReal(로캘 무관)
+int rewrite_line_annots(QPDF& q, const std::vector<LinePlanEntry>& entries) {
+  if (entries.empty()) return 0;
+  const std::vector<QPDFPageObjectHelper> pages = QPDFPageDocumentHelper(q).getAllPages();
+  std::map<int, std::map<std::string, QPDFObjectHandle>> by_page;
+  for (const LinePlanEntry& entry : entries) {
+    if (entry.page < 0 || entry.page >= static_cast<int>(pages.size()))
+      throw std::runtime_error("line annotation page out of range: " + std::to_string(entry.page));
+    if (by_page.contains(entry.page)) continue;
+    QPDFObjectHandle annots =
+        pages[static_cast<std::size_t>(entry.page)].getObjectHandle().getKey("/Annots");
+    std::map<std::string, QPDFObjectHandle>& names = by_page[entry.page];
+    if (!annots.isArray()) continue;
+    for (int i = 0; i < annots.getArrayNItems(); ++i) {
+      QPDFObjectHandle annot = annots.getArrayItem(i);
+      if (!annot.isDictionary()) continue;
+      if (!annot.isIndirect()) {  // 규격 표 30: 주석 사전은 간접 참조
+        annot = q.makeIndirectObject(annot.shallowCopy());
+        annots.setArrayItem(i, annot);
+      }
+      QPDFObjectHandle nm = annot.getKey("/NM");
+      if (nm.isString()) names.emplace(nm.getUTF8Value(), annot);
+    }
+  }
+  const auto real = [](double v) { return QPDFObjectHandle::newReal(v, 4); };
+  int written = 0;
+  for (const LinePlanEntry& entry : entries) {
+    std::map<std::string, QPDFObjectHandle>& names = by_page[entry.page];
+    const auto found = names.find(entry.nm);
+    if (found == names.end()) throw std::runtime_error("line annotation not found: " + entry.nm);
+    if (entry.points.size() < 4 || entry.points.size() % 2 != 0 ||
+        (!entry.polyline && entry.points.size() != 4)) {
+      throw std::runtime_error("line annotation has bad points: " + entry.nm);
+    }
+    QPDFObjectHandle dict = found->second;  // 핸들은 공유 포인터 — 사본으로 고쳐도 같은 객체
+    dict.replaceKey("/Subtype", QPDFObjectHandle::newName(entry.polyline ? "/PolyLine" : "/Line"));
+    QPDFObjectHandle coords = QPDFObjectHandle::newArray();
+    for (const double v : entry.points) coords.appendItem(real(v));
+    if (entry.polyline) {
+      dict.replaceKey("/Vertices", coords);
+      dict.removeKey("/L");
+    } else {
+      dict.replaceKey("/L", coords);
+      dict.removeKey("/Vertices");
+    }
+    QPDFObjectHandle le = QPDFObjectHandle::newArray();
+    le.appendItem(QPDFObjectHandle::newName("/" + entry.le_start));
+    le.appendItem(QPDFObjectHandle::newName("/" + entry.le_end));
+    dict.replaceKey("/LE", le);
+    QPDFObjectHandle bs = QPDFObjectHandle::newDictionary();
+    bs.replaceKey("/W", real(entry.width));
+    if (entry.dash.empty()) {
+      bs.replaceKey("/S", QPDFObjectHandle::newName("/S"));
+    } else {
+      bs.replaceKey("/S", QPDFObjectHandle::newName("/D"));
+      QPDFObjectHandle dash = QPDFObjectHandle::newArray();
+      for (const double v : entry.dash) dash.appendItem(real(v));
+      bs.replaceKey("/D", dash);
+    }
+    dict.replaceKey("/BS", bs);
+    dict.removeKey("/Border");  // /BS 가 있으면 /Border 는 무시되지만 둘이 다르면 뷰어마다 다르다
+    if (entry.interior) {
+      QPDFObjectHandle ic = QPDFObjectHandle::newArray();
+      ic.appendItem(real(entry.interior->r / 255.0));
+      ic.appendItem(real(entry.interior->g / 255.0));
+      ic.appendItem(real(entry.interior->b / 255.0));
+      dict.replaceKey("/IC", ic);
+    } else {
+      dict.removeKey("/IC");
+    }
+    ++written;
+  }
+  return written;
+}
+
+// 도장 /Name (#392): 쪽의 /Annots 에서 /NM 이 같은 /Subtype /Stamp 사전에 /Name /<name> 을 쓴다.
+// 선과 달리 **최선 노력** — 없는 NM·Stamp 아님·쪽 범위 밖은 건너뛴다(/Name 은 모양이 아니라 분류
+// 힌트라 빠져도 저장본이 틀리지 않는다). 직접 사전은 간접 객체로(규격 표 30)
+int rewrite_stamp_names(QPDF& q, const std::vector<StampPlanEntry>& entries) {
+  if (entries.empty()) return 0;
+  const std::vector<QPDFPageObjectHelper> pages = QPDFPageDocumentHelper(q).getAllPages();
+  int written = 0;
+  for (const StampPlanEntry& entry : entries) {
+    if (entry.page < 0 || entry.page >= static_cast<int>(pages.size()) || entry.name.empty())
+      continue;
+    QPDFObjectHandle annots =
+        pages[static_cast<std::size_t>(entry.page)].getObjectHandle().getKey("/Annots");
+    if (!annots.isArray()) continue;
+    for (int i = 0; i < annots.getArrayNItems(); ++i) {
+      QPDFObjectHandle annot = annots.getArrayItem(i);
+      if (!annot.isDictionary()) continue;
+      QPDFObjectHandle nm = annot.getKey("/NM");
+      if (!nm.isString() || nm.getUTF8Value() != entry.nm) continue;
+      QPDFObjectHandle subtype = annot.getKey("/Subtype");
+      if (!subtype.isName() || subtype.getName() != "/Stamp") break;
+      if (!annot.isIndirect()) {
+        annot = q.makeIndirectObject(annot.shallowCopy());
+        annots.setArrayItem(i, annot);
+      }
+      annot.replaceKey("/Name", QPDFObjectHandle::newName("/" + entry.name));
+      ++written;
+      break;
+    }
+  }
+  return written;
+}
+
 }  // namespace
 
 Result<JobReport> QpdfTools::rewrite(const std::filesystem::path& input,
@@ -975,7 +1087,7 @@ Result<JobReport> QpdfTools::rewrite(const std::filesystem::path& input,
   }
   const bool embed_forms = options.form_builder != nullptr && !options.form_fields.empty();
   if (!options.convert_cff_keys.empty() || embed_forms || options.security || options.outline ||
-      options.replies || options.repair) {
+      options.replies || options.lines || options.stamps || options.repair) {
     // 객체 모델 경로: 글꼴 사전을 고친 뒤 쓴다. QPDFWriter 는 트레일러에서 닿는 객체만 쓰므로
     // 미참조 폐기는 같다. repair(#281)도 이 경로 — #264 재시도·경고 수집이 여기에만 있다
     std::unique_ptr<QPDF> owned;
@@ -998,6 +1110,8 @@ Result<JobReport> QpdfTools::rewrite(const std::filesystem::path& input,
             embed_form_appearances(q, options.form_fields, *options.form_builder);
       if (options.outline) report.outline_items = rewrite_outline(q, *options.outline);    // (#256)
       if (options.replies) report.reply_links = rewrite_reply_links(q, *options.replies);  // (#389)
+      if (options.lines) report.line_annots = rewrite_line_annots(q, *options.lines);      // (#391)
+      if (options.stamps) report.stamp_names = rewrite_stamp_names(q, *options.stamps);    // (#392)
       const std::string output_utf8 = path_to_utf8(output);  // qpdf 가 포인터를 쓰기 끝까지 쥔다
       QPDFWriter w(q, output_utf8.c_str());
       w.setObjectStreamMode(qpdf_o_preserve);
@@ -1211,6 +1325,7 @@ struct RewriteResult {
   std::vector<ContentEdit> edits;
   int show_ops = 0;
   bool dangling = false;
+  std::vector<ContentOp> ops;  // 위치 대조용 (#393)
 };
 
 // data[from, to) 에 치환을 적용한 결과. 범위가 조각을 넘어가면 조각 안 부분만 지우고 text 는 끝나는
@@ -1423,6 +1538,208 @@ std::string shift_edits(const std::vector<ContentOp>& ops, const std::string& da
   return {};
 }
 
+// ---- 순번 ↔ 위치 대조 (#393) ----
+Mat6 matrix_of(QPDFObjectHandle h) {  // 사전의 /Matrix. 없거나 잘못됐으면 단위 행렬
+  Mat6 m{1, 0, 0, 1, 0, 0};
+  if (!h.isArray() || h.getArrayNItems() != 6) return m;
+  for (int k = 0; k < 6; ++k) {
+    QPDFObjectHandle v = h.getArrayItem(k);
+    m[static_cast<std::size_t>(k)] = v.isNumber() ? v.getNumericValue() : 0.0;
+  }
+  return m;
+}
+std::pair<double, double> mat_apply(const Mat6& m, double x, double y) {
+  return {x * m[0] + y * m[2] + m[4], x * m[1] + y * m[3] + m[5]};
+}
+PlaceBox mat_box(const Mat6& m, const PlaceBox& r) {
+  PlaceBox out{1e300, 1e300, -1e300, -1e300};
+  for (const double x : {r[0], r[2]}) {
+    for (const double y : {r[1], r[3]}) {
+      const auto [px, py] = mat_apply(m, x, y);
+      out = {std::min(out[0], px), std::min(out[1], py), std::max(out[2], px),
+             std::max(out[3], py)};
+    }
+  }
+  return out;
+}
+
+// Do 이름 → 1 이미지, 2 Form, 0 그 밖
+std::function<int(const std::string&)> do_kind_of(QPDFObjectHandle resources) {
+  QPDFObjectHandle xobjects =
+      resources.isDictionary() ? resources.getKey("/XObject") : QPDFObjectHandle::newNull();
+  return [xobjects](const std::string& name) mutable {
+    QPDFObjectHandle x =
+        xobjects.isDictionary() ? xobjects.getKey(name) : QPDFObjectHandle::newNull();
+    if (!x.isStream()) return 0;
+    QPDFObjectHandle subtype = x.getDict().getKey("/Subtype");
+    return subtype.isNameAndEquals("/Image") ? 1 : subtype.isNameAndEquals("/Form") ? 2 : 0;
+  };
+}
+
+QPDFObjectHandle font_resource(QPDFObjectHandle resources, const std::string& name) {
+  if (!resources.isDictionary()) return QPDFObjectHandle::newNull();
+  QPDFObjectHandle fonts = resources.getKey("/Font");
+  if (!fonts.isDictionary()) return QPDFObjectHandle::newNull();
+  return fonts.getKey(name);
+}
+
+// 세로쓰기 글꼴인가 (Type0 의 CMap 이 WMode 1). 이어지는 글이 y 축으로 나아간다
+bool is_vertical_font(QPDFObjectHandle font) {
+  if (!font.isDictionary() || !font.getKey("/Subtype").isNameAndEquals("/Type0")) return false;
+  QPDFObjectHandle encoding = font.getKey("/Encoding");
+  if (encoding.isName()) return encoding.getName() == "/V" || encoding.getName().ends_with("-V");
+  if (!encoding.isStream()) return false;
+  QPDFObjectHandle mode = encoding.getDict().getKey("/WMode");
+  return mode.isInteger() && mode.getIntValue() == 1;
+}
+
+// 연산자를 따라가며 종류별 순번의 위치를 계산한다. 상태 규칙은 PDFium 과 같다: 글 행렬·줄 위치도
+// q/Q 로 저장·복원되고, 모자란 피연산자는 0 이다. base = 컨테이너의 첫 CTM (Form 은 /Matrix)
+ContentPlaces trace_places(const std::vector<ContentOp>& ops, const Mat6& base,
+                           QPDFObjectHandle resources) {
+  const std::function<int(const std::string&)> do_kind = do_kind_of(resources);
+  std::map<std::string, bool> vertical_fonts;
+  struct State {
+    Mat6 ctm{1, 0, 0, 1, 0, 0};
+    Mat6 tm{1, 0, 0, 1, 0, 0};
+    double line_x = 0, line_y = 0;  // 줄 시작 (글 행렬 안)
+    double leading = 0, rise = 0, font_size = 1, h_scale = 1;
+    bool vertical = false;
+    bool fresh = true;  // 위치 지정 뒤 표시 연산자가 없었다
+  };
+  ContentPlaces out;
+  State s;
+  s.ctm = base;
+  std::vector<State> saved;
+  std::optional<PlaceBox> path;
+  std::optional<std::pair<double, double>> pending_move;  // 뒤에 선이 없는 m 은 PDFium 이 버린다
+  bool inline_image = false;
+  const auto grow = [&](double x, double y) {
+    if (!path) path = PlaceBox{x, y, x, y};
+    *path = {std::min((*path)[0], x), std::min((*path)[1], y), std::max((*path)[2], x),
+             std::max((*path)[3], y)};
+  };
+  const auto next_line = [&](double tx, double ty) {
+    s.line_x += tx;
+    s.line_y += ty;
+    s.fresh = true;
+  };
+  for (const ContentOp& op : ops) {
+    const std::string& nm = op.name;
+    // 끝에서 k 번째 피연산자의 수
+    const auto num = [&](std::size_t k) {
+      if (k >= op.operands.size()) return 0.0;
+      const QPDFObjectHandle& h = op.operands[op.operands.size() - 1 - k];
+      return h.isNumber() ? h.getNumericValue() : 0.0;
+    };
+    const auto matrix = [&] { return Mat6{num(5), num(4), num(3), num(2), num(1), num(0)}; };
+    if (nm == "q") {
+      saved.push_back(s);
+    } else if (nm == "Q") {
+      if (!saved.empty()) {
+        s = saved.back();
+        saved.pop_back();
+      }
+    } else if (nm == "cm") {
+      s.ctm = mat_mul(matrix(), s.ctm);
+    } else if (nm == "BT") {
+      s.tm = {1, 0, 0, 1, 0, 0};
+      s.line_x = s.line_y = 0;
+      s.fresh = true;
+    } else if (nm == "Tm") {
+      s.tm = matrix();
+      s.line_x = s.line_y = 0;
+      s.fresh = true;
+    } else if (nm == "Td") {
+      next_line(num(1), num(0));
+    } else if (nm == "TD") {
+      next_line(num(1), num(0));
+      s.leading = -num(0);
+    } else if (nm == "T*" || nm == "'" || nm == "\"") {
+      next_line(0, -s.leading);
+    } else if (nm == "TL") {
+      s.leading = num(0);
+    } else if (nm == "Ts") {
+      s.rise = num(0);
+    } else if (nm == "Tz") {
+      s.h_scale = num(0) / 100.0;
+    } else if (nm == "Tf") {
+      s.font_size = num(0);
+      if (op.operands.size() >= 2 && op.operands[op.operands.size() - 2].isName()) {
+        const std::string name = op.operands[op.operands.size() - 2].getName();
+        const auto [it, added] = vertical_fonts.try_emplace(name, false);
+        if (added) it->second = is_vertical_font(font_resource(resources, name));
+        s.vertical = it->second;
+      }
+    } else if (is_path_construction(nm)) {
+      const auto flush_move = [&] {
+        if (pending_move) grow(pending_move->first, pending_move->second);
+        pending_move.reset();
+      };
+      if (nm == "m") {
+        pending_move = {num(1), num(0)};
+      } else if (nm == "re") {
+        pending_move.reset();
+        grow(num(3), num(2));
+        grow(num(3) + num(1), num(2) + num(0));
+      } else {
+        flush_move();
+        if (nm != "h") grow(num(1), num(0));
+        if (nm == "c" || nm == "v" || nm == "y") grow(num(3), num(2));
+        if (nm == "c") grow(num(5), num(4));
+      }
+    } else if (is_path_paint(nm)) {
+      if (nm != "n") out.paths.push_back(mat_box(s.ctm, path.value_or(PlaceBox{0, 0, 0, 0})));
+      path.reset();
+      pending_move.reset();
+    } else if (nm == "BI") {
+      inline_image = true;
+    } else if (nm == "EI") {
+      if (inline_image) out.images.push_back(mat_box(s.ctm, {0, 0, 1, 1}));
+      inline_image = false;
+    } else if (nm == "Do" && !op.operands.empty() && op.operands.back().isName()) {
+      const int kind = do_kind(op.operands.back().getName());
+      if (kind == 1) out.images.push_back(mat_box(s.ctm, {0, 0, 1, 1}));
+      if (kind == 2) out.forms.push_back(mat_box(s.ctm, {0, 0, 1, 1}));
+    }
+    if (!is_show_op(nm)) continue;
+    if (non_empty_show(nm, op.operands)) {
+      double x = s.line_x, y = s.line_y + s.rise;
+      if (nm == "TJ") {  // 첫 글자 앞의 커닝 수는 시작 자리를 옮긴다
+        for (auto& item : op.operands.back().getArrayAsVector()) {
+          if (item.isString() && !item.getStringValue().empty()) break;
+          if (!item.isNumber()) continue;
+          const double kern = item.getNumericValue() * s.font_size / 1000.0;
+          (s.vertical ? y : x) -= s.vertical ? kern : kern * s.h_scale;
+        }
+      }
+      const Mat6 full = mat_mul(s.tm, s.ctm);
+      TextPlace place;
+      std::tie(place.x, place.y) = mat_apply(full, x, y);
+      const std::size_t axis = s.vertical ? 2 : 0;
+      const double len = std::hypot(full[axis], full[axis + 1]);
+      if (len > 0) {
+        place.dir_x = full[axis] / len;
+        place.dir_y = full[axis + 1] / len;
+      }
+      place.exact = s.fresh;
+      out.text.push_back(place);
+    }
+    // 글자가 없어도 TJ 의 수는 뒤 글을 민다
+    if (!op.operands.empty()) s.fresh = false;
+  }
+  return out;
+}
+
+// 콘텐츠에서 기대한 순번들이 제자리인지. 비면 맞다
+std::string check_places(const std::vector<ContentOp>& ops, const Mat6& base,
+                         QPDFObjectHandle resources, const std::map<int, ExpectedPlaces>& expected,
+                         int container) {
+  const auto it = expected.find(container);
+  if (it == expected.end()) return {};
+  return find_place_mismatch(trace_places(ops, base, resources), it->second);
+}
+
 RewriteResult rewrite_content(QPDF& owner, const std::string& data, const std::set<int>& ordinals,
                               int ordinal_base, int& needs_displacement,
                               std::vector<std::string>* do_names,
@@ -1550,6 +1867,7 @@ RewriteResult rewrite_content(QPDF& owner, const std::string& data, const std::s
   }
   std::sort(r.edits.begin(), r.edits.end(),
             [](const ContentEdit& x, const ContentEdit& y) { return x.start < y.start; });
+  r.ops = std::move(c.ops);
   return r;
 }
 
@@ -1648,16 +1966,7 @@ Result<SurgeryReport> QpdfTools::remove_text_show_ops(const std::vector<std::uin
     }
     // Do 의 종류 (1 이미지, 2 Form, 0 그 밖) — 내리기 순번용 (#252)
     QPDFObjectHandle page_resources = page.getAttribute("/Resources", false);
-    QPDFObjectHandle page_xobjects = page_resources.isDictionary()
-                                         ? page_resources.getKey("/XObject")
-                                         : QPDFObjectHandle::newNull();
-    const std::function<int(const std::string&)> do_kind = [&](const std::string& name) {
-      QPDFObjectHandle x =
-          page_xobjects.isDictionary() ? page_xobjects.getKey(name) : QPDFObjectHandle::newNull();
-      if (!x.isStream()) return 0;
-      QPDFObjectHandle subtype = x.getDict().getKey("/Subtype");
-      return subtype.isNameAndEquals("/Image") ? 1 : subtype.isNameAndEquals("/Form") ? 2 : 0;
-    };
+    const std::function<int(const std::string&)> do_kind = do_kind_of(page_resources);
     RewriteResult r = rewrite_content(q, joined, ops.page_ordinals, 0, report.needs_displacement,
                                       &do_names, page_fits, &report.fitted, &report.already_fitted,
                                       fonts_known ? &known_fonts : nullptr,
@@ -1673,6 +1982,8 @@ Result<SurgeryReport> QpdfTools::remove_text_show_ops(const std::vector<std::uin
         streams[k].replaceStreamData(out, QPDFObjectHandle::newNull(), QPDFObjectHandle::newNull());
     }
     report.page_show_ops = r.show_ops;
+    report.place_mismatch =
+        check_places(r.ops, {1, 0, 0, 1, 0, 0}, page_resources, ops.expected, -1);
     if (!ops.form_ordinals.empty()) {
       // /Resources 는 /Pages 트리에서 상속될 수 있다
       QPDFObjectHandle resources = page.getAttribute("/Resources", false);
@@ -1723,6 +2034,12 @@ Result<SurgeryReport> QpdfTools::remove_text_show_ops(const std::vector<std::uin
         if (fr.dangling)
           return make_error(ErrorCode::kUnsupported, "content stream ends inside an operator");
         report.form_show_ops[form_index] = fr.show_ops;
+        if (report.place_mismatch.empty()) {
+          QPDFObjectHandle form_resources = form.getDict().getKey("/Resources");
+          report.place_mismatch = check_places(
+              fr.ops, matrix_of(form.getDict().getKey("/Matrix")),
+              form_resources.isDictionary() ? form_resources : resources, ops.expected, form_index);
+        }
         bool changed = false;
         const std::string out = apply_edits(form_data, fr.edits, 0, form_data.size(), &changed);
         if (changed)
@@ -1952,13 +2269,6 @@ int code_bytes_of(QPDFObjectHandle font) {
   return 0;
 }
 
-QPDFObjectHandle font_resource(QPDFObjectHandle resources, const std::string& name) {
-  if (!resources.isDictionary()) return QPDFObjectHandle::newNull();
-  QPDFObjectHandle fonts = resources.getKey("/Font");
-  if (!fonts.isDictionary()) return QPDFObjectHandle::newNull();
-  return fonts.getKey(name);
-}
-
 // 표시 연산자 피연산자를 코드·수치 열로 펼친 것
 struct ShowPiece {
   bool is_number = false;
@@ -2133,7 +2443,8 @@ QPDFObjectHandle property_resource(QPDFObjectHandle resources, const std::string
 RedactRewrite rewrite_for_redaction(QPDF& owner, const std::string& data,
                                     QPDFObjectHandle resources, QPDFObjectHandle page_resources,
                                     const std::vector<ShowOpRedaction>& show_ops,
-                                    const std::set<int>& image_ordinals) {
+                                    const std::set<int>& image_ordinals, const Mat6& base,
+                                    const std::map<int, ExpectedPlaces>& expected, int container) {
   CollectOps c;
   auto stream = QPDFObjectHandle::newStream(&owner, data);
   QPDFObjectHandle::parseContentStream(stream, &c);
@@ -2181,6 +2492,13 @@ RedactRewrite rewrite_for_redaction(QPDF& owner, const std::string& data,
   }
   r.show_ops = n;
   r.image_ops = m;
+  // 순번의 위치가 PDFium 과 다르면 글리프 수를 보기 전에 거절 (#393 — 개수 비교는 호출자가 먼저)
+  if (!check_places(c.ops, base, resources.isDictionary() ? resources : page_resources, expected,
+                    container)
+           .empty()) {
+    r.refusal = "object-map-mismatch";
+    return r;
+  }
   auto follower_shifts = [&](std::size_t from) {
     for (std::size_t k = from; k < c.ops.size(); ++k) {
       const std::string& nm = c.ops[k].name;
@@ -2438,7 +2756,8 @@ Result<RedactionReport> QpdfTools::redact_content(const std::vector<std::uint8_t
         return report;
       }
       RedactRewrite pr =
-          rewrite_for_redaction(q, joined, resources, resources, ops_of(-1), images_of(-1));
+          rewrite_for_redaction(q, joined, resources, resources, ops_of(-1), images_of(-1),
+                                {1, 0, 0, 1, 0, 0}, surgery.expected, -1);
       if (pr.dangling) {
         refuse("dangling", surgery.page_index, -1, -1);
         return report;
@@ -2502,8 +2821,9 @@ Result<RedactionReport> QpdfTools::redact_content(const std::vector<std::uint8_t
         }
         QPDFObjectHandle form_resources = form.getDict().getKey("/Resources");
         const std::string form_data = stream_bytes(form);
-        RedactRewrite fr = rewrite_for_redaction(q, form_data, form_resources, resources,
-                                                 ops_of(container), images_of(container));
+        RedactRewrite fr = rewrite_for_redaction(
+            q, form_data, form_resources, resources, ops_of(container), images_of(container),
+            matrix_of(form.getDict().getKey("/Matrix")), surgery.expected, container);
         if (fr.dangling) {
           refuse("dangling", surgery.page_index, container, -1);
           return report;
@@ -2552,6 +2872,530 @@ Result<RedactionReport> QpdfTools::redact_content(const std::vector<std::uint8_t
   return report;
 }
 
+// ---- 글자 코드 치환 (#394) ----
+namespace {
+
+// 문자열 안 바이트 하나와 그 원문 자리 [start, end) (연산자 첫 바이트 기준)
+struct StringByte {
+  std::size_t start = 0;
+  std::size_t end = 0;
+  unsigned char value = 0;
+  bool hex = false;
+};
+
+// 연산자 원문에서 문자열 피연산자들의 바이트를 순서대로. 문법이 이상하면 nullopt
+std::optional<std::vector<StringByte>> string_bytes(std::string_view s) {
+  std::vector<StringByte> out;
+  const auto hex_value = [](char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+  };
+  const auto octal = [&](std::size_t i) { return i < s.size() && s[i] >= '0' && s[i] <= '7'; };
+  for (std::size_t i = 0; i < s.size();) {
+    if (s[i] == '%') {
+      while (i < s.size() && s[i] != '\n' && s[i] != '\r') ++i;
+    } else if (s[i] == '(') {
+      int depth = 1;
+      ++i;
+      while (depth > 0) {
+        if (i >= s.size()) return std::nullopt;
+        const std::size_t from = i;
+        const char c = s[i++];
+        int value = static_cast<unsigned char>(c);
+        if (c == '(') {
+          ++depth;
+        } else if (c == ')') {
+          if (--depth == 0) break;
+        } else if (c == '\r') {  // 줄 끝은 \n 하나로 읽는다
+          if (i < s.size() && s[i] == '\n') ++i;
+          value = '\n';
+        } else if (c == '\\') {
+          if (i >= s.size()) return std::nullopt;
+          const char e = s[i];
+          if (octal(i)) {
+            value = 0;
+            for (int k = 0; k < 3 && octal(i); ++k) value = value * 8 + (s[i++] - '0');
+            value &= 0xFF;
+          } else {
+            ++i;
+            if (e == '\r' || e == '\n') {  // 줄 잇기: 바이트가 없다
+              if (e == '\r' && i < s.size() && s[i] == '\n') ++i;
+              continue;
+            }
+            value = e == 'n'   ? '\n'
+                    : e == 'r' ? '\r'
+                    : e == 't' ? '\t'
+                    : e == 'b' ? '\b'
+                    : e == 'f' ? '\f'
+                               : static_cast<unsigned char>(e);
+          }
+        }
+        out.push_back({from, i, static_cast<unsigned char>(value), false});
+      }
+    } else if (s[i] == '<') {
+      ++i;
+      if (i < s.size() && s[i] == '<') return std::nullopt;  // 사전은 표시 연산자에 없다
+      int high = -1;
+      std::size_t from = i;
+      for (;; ++i) {
+        if (i >= s.size()) return std::nullopt;
+        if (s[i] == '>') break;
+        const int v = hex_value(s[i]);
+        if (v < 0) {
+          if (std::strchr(" \t\r\n\f", s[i]) == nullptr) return std::nullopt;
+          continue;
+        }
+        if (high < 0) {
+          high = v;
+          from = i;
+        } else {
+          out.push_back({from, i + 1, static_cast<unsigned char>(high * 16 + v), true});
+          high = -1;
+        }
+      }
+      if (high >= 0) out.push_back({from, i, static_cast<unsigned char>(high * 16), true});
+      ++i;
+    } else {
+      ++i;
+    }
+  }
+  return out;
+}
+
+std::string encoded_byte(unsigned char value, bool hex, bool raw_allowed) {
+  char text[8];
+  if (hex) {
+    std::snprintf(text, sizeof text, "%02X", static_cast<unsigned>(value));
+    return text;
+  }
+  if (raw_allowed && value > 0x20 && value < 0x7F && value != '(' && value != ')' && value != '\\')
+    return std::string(1, static_cast<char>(value));
+  std::snprintf(text, sizeof text, "\\%03o", static_cast<unsigned>(value));
+  return text;
+}
+
+// ASCII 글자의 표준 글리프 이름 (Differences 용). 글자·숫자 밖
+const std::map<std::string, char32_t>& ascii_glyph_names() {
+  static const std::map<std::string, char32_t> names = [] {
+    std::map<std::string, char32_t> m{
+        {"/exclam", '!'},      {"/quotedbl", '"'},   {"/numbersign", '#'},   {"/dollar", '$'},
+        {"/percent", '%'},     {"/ampersand", '&'},  {"/quotesingle", '\''}, {"/parenleft", '('},
+        {"/parenright", ')'},  {"/asterisk", '*'},   {"/plus", '+'},         {"/comma", ','},
+        {"/hyphen", '-'},      {"/period", '.'},     {"/slash", '/'},        {"/zero", '0'},
+        {"/one", '1'},         {"/two", '2'},        {"/three", '3'},        {"/four", '4'},
+        {"/five", '5'},        {"/six", '6'},        {"/seven", '7'},        {"/eight", '8'},
+        {"/nine", '9'},        {"/colon", ':'},      {"/semicolon", ';'},    {"/less", '<'},
+        {"/equal", '='},       {"/greater", '>'},    {"/question", '?'},     {"/at", '@'},
+        {"/bracketleft", '['}, {"/backslash", '\\'}, {"/bracketright", ']'}, {"/asciicircum", '^'},
+        {"/underscore", '_'},  {"/grave", '`'},      {"/braceleft", '{'},    {"/bar", '|'},
+        {"/braceright", '}'},  {"/asciitilde", '~'}};
+    for (char c = 'A'; c <= 'Z'; ++c) m["/" + std::string(1, c)] = static_cast<char32_t>(c);
+    for (char c = 'a'; c <= 'z'; ++c) m["/" + std::string(1, c)] = static_cast<char32_t>(c);
+    return m;
+  }();
+  return names;
+}
+
+unsigned long string_number(const std::string& bytes) {
+  unsigned long v = 0;
+  for (const char c : bytes) v = (v << 8) | static_cast<unsigned char>(c);
+  return v;
+}
+
+// UTF-16BE 한 글자. 여러 글자(합자)·잘못된 값이면 nullopt
+std::optional<char32_t> single_utf16(const std::string& b) {
+  if (b.size() == 1) return static_cast<unsigned char>(b[0]);
+  if (b.size() == 2) {
+    const auto v = static_cast<char32_t>(string_number(b));
+    if (v >= 0xD800 && v < 0xE000) return std::nullopt;
+    return v;
+  }
+  if (b.size() == 4) {
+    const auto hi = static_cast<char32_t>(string_number(b.substr(0, 2))),
+               lo = static_cast<char32_t>(string_number(b.substr(2)));
+    if (hi >= 0xD800 && hi < 0xDC00 && lo >= 0xDC00 && lo < 0xE000)
+      return 0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00);
+  }
+  return std::nullopt;
+}
+
+// 글꼴의 코드 ↔ 글자 대응과 폭 (천분율). 대응을 확실히 아는 코드만 담는다
+struct FontCodes {
+  int code_bytes = 0;  // code_bytes_of
+  std::map<unsigned long, char32_t> chars;
+  std::map<unsigned long, double> widths;
+  std::optional<double> default_width;
+  [[nodiscard]] std::optional<unsigned long> code_for(char32_t c) const {
+    std::optional<unsigned long> found;
+    for (const auto& [code, ch] : chars) {
+      if (ch != c) continue;
+      if (found) return std::nullopt;  // 모양이 다른 글리프일 수 있다 (작은 대문자 등)
+      found = code;
+    }
+    return found;
+  }
+  [[nodiscard]] std::optional<double> width_of(unsigned long code) const {
+    if (const auto it = widths.find(code); it != widths.end()) return it->second;
+    return default_width;
+  }
+};
+
+FontCodes font_codes(QPDF& owner, QPDFObjectHandle font) {
+  FontCodes out;
+  out.code_bytes = code_bytes_of(font);
+  if (out.code_bytes <= 0) return out;
+  const unsigned long limit = out.code_bytes == 1 ? 0xFF : 0xFFFF;
+  if (QPDFObjectHandle cmap = font.getKey("/ToUnicode"); cmap.isStream()) {
+    CollectOps c;
+    auto stream = QPDFObjectHandle::newStream(&owner, stream_bytes(cmap));
+    QPDFObjectHandle::parseContentStream(stream, &c);
+    const auto put = [&](unsigned long code, const std::string& dst, unsigned long offset) {
+      if (code > limit) return;
+      if (const auto ch = single_utf16(dst)) out.chars[code] = *ch + static_cast<char32_t>(offset);
+    };
+    for (const ContentOp& op : c.ops) {
+      const auto& a = op.operands;
+      if (op.name == "endbfchar") {
+        for (std::size_t i = 0; i + 1 < a.size(); i += 2)
+          if (a[i].isString() && a[i + 1].isString())
+            put(string_number(a[i].getStringValue()), a[i + 1].getStringValue(), 0);
+      } else if (op.name == "endbfrange") {
+        for (std::size_t i = 0; i + 2 < a.size(); i += 3) {
+          if (!a[i].isString() || !a[i + 1].isString()) continue;
+          const unsigned long lo = string_number(a[i].getStringValue()),
+                              hi = std::min(string_number(a[i + 1].getStringValue()), limit);
+          QPDFObjectHandle dst = a[i + 2];
+          for (unsigned long code = lo; code <= hi; ++code) {
+            if (dst.isString()) {
+              put(code, dst.getStringValue(), code - lo);
+            } else if (dst.isArray() && static_cast<int>(code - lo) < dst.getArrayNItems()) {
+              QPDFObjectHandle item = dst.getArrayItem(static_cast<int>(code - lo));
+              if (item.isString()) put(code, item.getStringValue(), 0);
+            }
+          }
+        }
+      }
+    }
+  } else if (out.code_bytes == 1) {
+    // ToUnicode 가 없는 단순 글꼴: 이름 있는 인코딩의 ASCII 와 Differences 의 표준 이름만 안다
+    QPDFObjectHandle encoding = font.getKey("/Encoding");
+    QPDFObjectHandle base = encoding.isDictionary() ? encoding.getKey("/BaseEncoding") : encoding;
+    if (base.isNameAndEquals("/WinAnsiEncoding") || base.isNameAndEquals("/MacRomanEncoding"))
+      for (unsigned long code = 0x21; code < 0x7F; ++code)
+        out.chars[code] = static_cast<char32_t>(code);
+    if (encoding.isDictionary() && encoding.getKey("/Differences").isArray()) {
+      unsigned long code = 0;
+      for (auto& item : encoding.getKey("/Differences").getArrayAsVector()) {
+        if (item.isInteger()) {
+          code = static_cast<unsigned long>(std::clamp(item.getIntValue(), 0LL, 256LL));
+        } else if (item.isName() && code <= limit) {
+          out.chars.erase(code);
+          const auto& names = ascii_glyph_names();
+          if (const auto it = names.find(item.getName()); it != names.end())
+            out.chars[code] = it->second;
+          ++code;
+        }
+      }
+    }
+  }
+  if (out.code_bytes == 1) {
+    QPDFObjectHandle first = font.getKey("/FirstChar"), widths = font.getKey("/Widths");
+    if (first.isInteger() && widths.isArray()) {
+      long long code = first.getIntValue();
+      for (auto& w : widths.getArrayAsVector()) {
+        if (code >= 0 && w.isNumber())
+          out.widths[static_cast<unsigned long>(code)] = w.getNumericValue();
+        ++code;
+      }
+    }
+    return out;
+  }
+  QPDFObjectHandle list = font.getKey("/DescendantFonts");
+  if (!list.isArray() || list.getArrayNItems() < 1 || !list.getArrayItem(0).isDictionary())
+    return out;
+  QPDFObjectHandle cid = list.getArrayItem(0);
+  out.default_width = cid.getKey("/DW").isNumber() ? cid.getKey("/DW").getNumericValue() : 1000.0;
+  if (QPDFObjectHandle w = cid.getKey("/W"); w.isArray()) {
+    const auto items = w.getArrayAsVector();
+    for (std::size_t i = 0; i + 1 < items.size();) {
+      if (!items[i].isInteger()) break;
+      const long long from = std::clamp(items[i].getIntValue(), 0LL, 0xFFFFLL);
+      if (items[i + 1].isArray()) {
+        long long code = from;
+        for (auto& v : items[i + 1].getArrayAsVector()) {
+          if (v.isNumber()) out.widths[static_cast<unsigned long>(code)] = v.getNumericValue();
+          ++code;
+        }
+        i += 2;
+      } else {
+        if (i + 2 >= items.size() || !items[i + 1].isInteger() || !items[i + 2].isNumber()) break;
+        const long long to = std::min(items[i + 1].getIntValue(), 0xFFFFLL);
+        for (long long code = from; code <= to; ++code)
+          out.widths[static_cast<unsigned long>(code)] = items[i + 2].getNumericValue();
+        i += 3;
+      }
+    }
+  }
+  return out;
+}
+
+// 폭이 다른 글자로 바꾸면 같은 연산자의 뒤 글자가 그만큼 밀린다. 표 열이 눈에 띄게 어긋나지 않는
+// 만큼만 받는다: 0.25em 이고 연산자 폭의 5% 이내 (M4 폭 기준과 같다). 단위는 천분율 em
+constexpr double kMaxSwapShift = 250.0;
+constexpr double kMaxSwapShiftRatio = 0.05;
+
+// 연산자 하나의 치환을 edits 에 더한다. 비면 성공, 아니면 거절 사유
+std::string swap_in_op(const ContentOp& op, std::string_view data, const FontCodes& font,
+                       const std::vector<const CodeSwap*>& swaps, bool follower_shifts,
+                       std::vector<ContentEdit>& edits) {
+  if (font.code_bytes < 0) return "vertical";
+  if (font.code_bytes == 0) return "unsupported-encoding";
+  const std::string_view source = data.substr(op.start, op.end - op.start);
+  const auto located = string_bytes(source);
+  std::string decoded;
+  double kerning = 0.0;
+  const std::vector<ShowPiece> pieces = show_pieces(op);
+  const auto unit = static_cast<std::size_t>(font.code_bytes);
+  for (const ShowPiece& p : pieces) {
+    if (p.is_number) {
+      kerning += p.number;
+    } else {
+      if (p.bytes.size() % unit != 0) return "glyph-mismatch";
+      decoded += p.bytes;
+    }
+  }
+  // 원문에서 찾은 바이트가 qpdf 가 읽은 문자열과 같아야 자리를 믿는다
+  const auto same_bytes = [](const std::vector<StringByte>& a, const std::string& b) {
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](auto x, char y) {
+             return x.value == static_cast<unsigned char>(y);
+           });
+  };
+  if (!located || !same_bytes(*located, decoded)) return "syntax";
+  const std::size_t count = decoded.size() / unit;
+  // 글리프 순번 → 코드 순번: PDFium 추출은 공백 뒤의 공백을 접는다 (split_show_op 과 같은 규칙)
+  std::vector<std::size_t> code_of_glyph;
+  for (std::size_t i = 0; i < count; ++i)
+    if (!(unit == 1 && i > 0 && decoded[i] == ' ' && decoded[i - 1] == ' '))
+      code_of_glyph.push_back(i);
+  std::map<std::size_t, unsigned long> changed;  // 코드 순번 → 새 코드
+  for (const CodeSwap* swap : swaps) {
+    if (swap->glyph_count != static_cast<int>(code_of_glyph.size()) || swap->glyph < 0 ||
+        swap->glyph >= swap->glyph_count)
+      return "glyph-mismatch";
+    const std::size_t at = code_of_glyph[static_cast<std::size_t>(swap->glyph)];
+    const unsigned long old_code = string_number(decoded.substr(at * unit, unit));
+    const auto known = font.chars.find(old_code);
+    if (known == font.chars.end() || known->second != swap->from) return "no-code";
+    const auto code = font.code_for(swap->to);
+    if (!code) return "no-code";
+    changed[at] = *code;
+  }
+  double total = -kerning, shift = 0.0, worst = 0.0;
+  for (std::size_t i = 0; i < count; ++i) {
+    const auto width = font.width_of(string_number(decoded.substr(i * unit, unit)));
+    if (!width) return "width";
+    total += *width;
+    if (const auto it = changed.find(i); it != changed.end()) {
+      const auto wide = font.width_of(it->second);
+      if (!wide) return "width";
+      shift += *wide - *width;
+      worst = std::max(worst, std::abs(shift));
+    }
+  }
+  if (worst > kMaxSwapShift || worst > kMaxSwapShiftRatio * std::abs(total)) return "width";
+  if (follower_shifts && std::abs(shift) > 1.0) return "width";  // 뒤 연산자까지 밀린다
+  std::vector<ContentEdit> local;
+  std::string expected = decoded;
+  for (const auto& [at, code] : changed) {
+    for (std::size_t k = 0; k < unit; ++k) {
+      const std::size_t pos = at * unit + k;
+      const auto value = static_cast<unsigned char>(code >> (8 * (unit - 1 - k)));
+      const StringByte& place = (*located)[pos];
+      if (value == place.value) continue;
+      expected[pos] = static_cast<char>(value);
+      // 앞이 짧은 8진 표기(\5)면 숫자를 그대로 이어 쓸 수 없다
+      bool raw = true;
+      if (pos > 0 && value >= '0' && value <= '7') {
+        const StringByte& prev = (*located)[pos - 1];
+        const std::string_view text = source.substr(prev.start, prev.end - prev.start);
+        raw = !(text.size() >= 2 && text.size() < 4 && text[0] == '\\' && text[1] >= '0' &&
+                text[1] <= '7');
+      }
+      local.push_back(
+          {op.start + place.start, op.start + place.end, encoded_byte(value, place.hex, raw)});
+    }
+  }
+  const auto after = string_bytes(apply_edits(std::string(data), local, op.start, op.end, nullptr));
+  if (!after || !same_bytes(*after, expected)) return "syntax";
+  edits.insert(edits.end(), local.begin(), local.end());
+  return {};
+}
+
+// 컨테이너 하나의 치환 목록
+std::string swap_in_content(QPDF& owner, const std::string& data, QPDFObjectHandle resources,
+                            QPDFObjectHandle page_resources, const Mat6& base,
+                            const CodeSwapPlan& plan, int container,
+                            std::vector<ContentEdit>& edits) {
+  CollectOps c;
+  auto stream = QPDFObjectHandle::newStream(&owner, data);
+  QPDFObjectHandle::parseContentStream(stream, &c);
+  if (c.dangling) return "dangling";
+  std::map<int, std::vector<const CodeSwap*>> by_ordinal;
+  for (const CodeSwap& swap : plan.swaps)
+    if (swap.container == container) by_ordinal[swap.ordinal].push_back(&swap);
+  std::vector<int> ordinal_of(c.ops.size(), -1);
+  std::vector<std::string> font_at(c.ops.size());
+  int n = 0;
+  std::string font;
+  std::vector<std::string> saved;
+  for (std::size_t i = 0; i < c.ops.size(); ++i) {
+    const ContentOp& op = c.ops[i];
+    font_at[i] = font;
+    if (is_show_op(op.name) && non_empty_show(op.name, op.operands)) ordinal_of[i] = n++;
+    if (op.name == "Tf" && op.operands.size() >= 2 &&
+        op.operands[op.operands.size() - 2].isName()) {
+      font = op.operands[op.operands.size() - 2].getName();
+    } else if (op.name == "q") {
+      saved.push_back(font);
+    } else if (op.name == "Q" && !saved.empty()) {
+      font = saved.back();
+      saved.pop_back();
+    }
+  }
+  if (const auto it = plan.text_counts.find(container);
+      it == plan.text_counts.end() || it->second != n)
+    return "content-mismatch";
+  if (!check_places(c.ops, base, resources.isDictionary() ? resources : page_resources,
+                    plan.expected, container)
+           .empty())
+    return "object-map-mismatch";
+  const auto follower_shifts = [&](std::size_t from) {
+    for (std::size_t k = from; k < c.ops.size(); ++k) {
+      if (c.ops[k].name == "ET" || sets_text_line(c.ops[k].name)) return false;
+      if (ordinal_of[k] >= 0) return true;
+    }
+    return false;
+  };
+  std::map<std::string, FontCodes> fonts;
+  std::size_t done = 0;
+  for (std::size_t i = 0; i < c.ops.size(); ++i) {
+    const auto swaps = ordinal_of[i] < 0 ? by_ordinal.end() : by_ordinal.find(ordinal_of[i]);
+    if (swaps == by_ordinal.end()) continue;
+    auto codes = fonts.find(font_at[i]);
+    if (codes == fonts.end()) {
+      QPDFObjectHandle dict = font_resource(resources, font_at[i]);
+      if (dict.isNull()) dict = font_resource(page_resources, font_at[i]);
+      codes = fonts.emplace(font_at[i], font_codes(owner, dict)).first;
+    }
+    if (auto why =
+            swap_in_op(c.ops[i], data, codes->second, swaps->second, follower_shifts(i + 1), edits);
+        !why.empty())
+      return why;
+    ++done;
+  }
+  return done == by_ordinal.size() ? std::string() : "content-mismatch";
+}
+
+}  // namespace
+
+Result<CodeSwapReport> QpdfTools::swap_codes(const std::vector<std::uint8_t>& in,
+                                             std::string_view password, int page_index,
+                                             const CodeSwapPlan& plan) {
+  CodeSwapReport report;
+  const auto refuse = [&](std::string why) {
+    report.refusal = std::move(why);
+    return report;
+  };
+  try {
+    const auto owned = open_qpdf_memory(in, password);
+    QPDF& q = *owned;
+    auto pages = QPDFPageDocumentHelper(q).getAllPages();
+    if (page_index < 0 || page_index >= static_cast<int>(pages.size()))
+      return make_error(ErrorCode::kInvalidArgument, "page index out of range");
+    QPDFPageObjectHelper& page = pages[static_cast<std::size_t>(page_index)];
+    QPDFObjectHandle resources = page.getAttribute("/Resources", false);
+    std::vector<QPDFObjectHandle> streams = content_streams_of(page);
+    std::string joined;
+    std::vector<std::pair<std::size_t, std::size_t>> segments;
+    for (QPDFObjectHandle& stream : streams) {
+      if (!joined.empty()) joined += '\n';
+      const std::string data = stream_bytes(stream);
+      segments.emplace_back(joined.size(), joined.size() + data.size());
+      joined += data;
+    }
+    std::set<int> containers;
+    for (const CodeSwap& swap : plan.swaps) containers.insert(swap.container);
+    std::vector<QPDFObjectHandle> forms;  // 쪽의 Form Do 순서
+    if (!containers.empty() && *containers.rbegin() >= 0) {
+      CollectOps c;
+      auto stream = QPDFObjectHandle::newStream(&q, joined);
+      QPDFObjectHandle::parseContentStream(stream, &c);
+      const auto kind = do_kind_of(resources);
+      for (const ContentOp& op : c.ops) {
+        if (op.name != "Do" || op.operands.empty() || !op.operands.back().isName()) continue;
+        const std::string name = op.operands.back().getName();
+        if (kind(name) == 2) forms.push_back(resources.getKey("/XObject").getKey(name));
+      }
+    }
+    for (const int container : containers) {
+      std::vector<ContentEdit> edits;
+      const auto by_start = [](const ContentEdit& a, const ContentEdit& b) {
+        return a.start < b.start;
+      };
+      if (container < 0) {
+        if (any_shared(streams, content_stream_users(pages))) return refuse("shared-content");
+        if (auto why = swap_in_content(q, joined, resources, resources, {1, 0, 0, 1, 0, 0}, plan,
+                                       container, edits);
+            !why.empty())
+          return refuse(std::move(why));
+        std::sort(edits.begin(), edits.end(), by_start);
+        for (std::size_t k = 0; k < streams.size(); ++k) {
+          bool changed = false;
+          const std::string out =
+              apply_edits(joined, edits, segments[k].first, segments[k].second, &changed);
+          if (changed)
+            streams[k].replaceStreamData(out, QPDFObjectHandle::newNull(),
+                                         QPDFObjectHandle::newNull());
+        }
+        continue;
+      }
+      if (container >= static_cast<int>(forms.size())) return refuse("content-mismatch");
+      QPDFObjectHandle form = forms[static_cast<std::size_t>(container)];
+      int users = 0;
+      for (QPDFPageObjectHelper& other : pages)
+        if (resources_use(other.getAttribute("/Resources", false), form)) ++users;
+      for (QPDFObjectHandle& object : q.getAllObjects())
+        if (object.isStream() && resources_use(object.getDict().getKey("/Resources"), form))
+          ++users;
+      const auto drawn = std::count_if(forms.begin(), forms.end(), [&](const auto& f) {
+        return f.isIndirect() && form.isIndirect() && f.getObjGen() == form.getObjGen();
+      });
+      if (users > 1 || drawn > 1) return refuse("shared-form");
+      const std::string data = stream_bytes(form);
+      if (auto why =
+              swap_in_content(q, data, form.getDict().getKey("/Resources"), resources,
+                              matrix_of(form.getDict().getKey("/Matrix")), plan, container, edits);
+          !why.empty())
+        return refuse(std::move(why));
+      std::sort(edits.begin(), edits.end(), by_start);
+      form.replaceStreamData(apply_edits(data, edits, 0, data.size(), nullptr),
+                             QPDFObjectHandle::newNull(), QPDFObjectHandle::newNull());
+    }
+    QPDFWriter w(q);
+    w.setOutputMemory();
+    w.setPreserveEncryption(true);
+    w.setObjectStreamMode(qpdf_o_preserve);
+    w.write();
+    auto result = w.getBufferSharedPointer();
+    report.bytes.assign(result->getBuffer(), result->getBuffer() + result->getSize());
+  } catch (const std::exception& e) {
+    return make_error(ErrorCode::kJobFailed, std::string("qpdf: ") + e.what());
+  }
+  return report;
+}
+
 Result<std::string> QpdfTools::page_content(const std::vector<std::uint8_t>& in,
                                             std::string_view password, int page_index) {
   try {
@@ -2570,6 +3414,49 @@ Result<std::string> QpdfTools::page_content(const std::vector<std::uint8_t>& in,
   } catch (const std::exception& e) {
     return make_error(ErrorCode::kJobFailed, std::string("qpdf: ") + e.what());
   }
+}
+
+Result<std::map<int, ContentPlaces>> QpdfTools::content_places(const std::vector<std::uint8_t>& in,
+                                                               std::string_view password,
+                                                               int page_index) {
+  std::map<int, ContentPlaces> out;
+  try {
+    const auto owned = open_qpdf_memory(in, password);
+    QPDF& q = *owned;
+    auto pages = QPDFPageDocumentHelper(q).getAllPages();
+    if (page_index < 0 || page_index >= static_cast<int>(pages.size()))
+      return make_error(ErrorCode::kInvalidArgument, "page index out of range");
+    QPDFPageObjectHelper& page = pages[static_cast<std::size_t>(page_index)];
+    std::string joined;
+    for (QPDFObjectHandle& stream : content_streams_of(page)) {
+      if (!joined.empty()) joined += '\n';
+      joined += stream_bytes(stream);
+    }
+    const auto collect = [&](const std::string& data) {
+      CollectOps c;
+      auto stream = QPDFObjectHandle::newStream(&q, data);
+      QPDFObjectHandle::parseContentStream(stream, &c);
+      return std::move(c.ops);
+    };
+    QPDFObjectHandle resources = page.getAttribute("/Resources", false);
+    const auto ops = collect(joined);
+    const auto kind = do_kind_of(resources);
+    out[-1] = trace_places(ops, {1, 0, 0, 1, 0, 0}, resources);
+    int form_index = 0;
+    for (const ContentOp& op : ops) {
+      if (op.name != "Do" || op.operands.empty() || !op.operands.back().isName()) continue;
+      const std::string name = op.operands.back().getName();
+      if (kind(name) != 2) continue;
+      QPDFObjectHandle form = resources.getKey("/XObject").getKey(name);
+      QPDFObjectHandle own = form.getDict().getKey("/Resources");
+      out[form_index++] =
+          trace_places(collect(stream_bytes(form)), matrix_of(form.getDict().getKey("/Matrix")),
+                       own.isDictionary() ? own : resources);
+    }
+  } catch (const std::exception& e) {
+    return make_error(ErrorCode::kJobFailed, std::string("qpdf: ") + e.what());
+  }
+  return out;
 }
 
 // ---- 렌더 위험 검사 (#121) ----
@@ -2802,26 +3689,139 @@ Result<std::vector<std::string>> QpdfTools::outline_titles(const std::vector<std
   });
 }
 
-Result<QpdfTools::MissingAppearances> QpdfTools::scan_missing_appearances(
-    const std::vector<std::uint8_t>& bytes, std::string_view password) {
-  return with_memory_document(bytes, password, [](QPDF& q) {
-    MissingAppearances out;
-    for (auto& page : QPDFPageDocumentHelper(q).getAllPages()) {
-      const int index = out.page_count++;
-      QPDFObjectHandle annots = page.getObjectHandle().getKey("/Annots");
-      if (!annots.isArray()) continue;
-      for (auto& annot : annots.getArrayAsVector()) {
-        if (!annot.isDictionary()) continue;
-        QPDFObjectHandle name = annot.getKey("/NM");
-        if (!name.isString() || !name.getUTF8Value().starts_with("onpdf-")) continue;
-        QPDFObjectHandle ap = annot.getKey("/AP");
-        if (ap.isDictionary() && ap.getKey("/N").isStream()) continue;
-        out.pages.push_back(index);
-        break;
-      }
+namespace {
+
+MissingAppearances missing_appearances_of(QPDF& q) {
+  MissingAppearances out;
+  for (auto& page : QPDFPageDocumentHelper(q).getAllPages()) {
+    const int index = out.page_count++;
+    QPDFObjectHandle annots = page.getObjectHandle().getKey("/Annots");
+    if (!annots.isArray()) continue;
+    for (auto& annot : annots.getArrayAsVector()) {
+      if (!annot.isDictionary()) continue;
+      QPDFObjectHandle name = annot.getKey("/NM");
+      if (!name.isString() || !name.getUTF8Value().starts_with("onpdf-")) continue;
+      QPDFObjectHandle ap = annot.getKey("/AP");
+      if (ap.isDictionary() && ap.getKey("/N").isStream()) continue;
+      out.pages.push_back(index);
+      break;
     }
-    return out;
-  });
+  }
+  return out;
+}
+
+// /C·/IC 배열 → 색 (#390): 0개 = 없음(투명), 1 = 회색, 3 = RGB, 4 = CMYK → RGB
+std::optional<Color> color_of_array(QPDFObjectHandle array, std::uint8_t alpha) {
+  if (!array.isArray()) return std::nullopt;
+  std::vector<double> v;
+  for (auto& item : array.getArrayAsVector()) v.push_back(number_or(item, 0.0));
+  const auto to_byte = [](double x) {
+    return static_cast<std::uint8_t>(std::lround(std::clamp(x, 0.0, 1.0) * 255.0));
+  };
+  Color c;
+  c.a = alpha;
+  if (v.size() == 1) {
+    c.r = c.g = c.b = to_byte(v[0]);
+  } else if (v.size() == 3) {
+    c.r = to_byte(v[0]);
+    c.g = to_byte(v[1]);
+    c.b = to_byte(v[2]);
+  } else if (v.size() == 4) {
+    c.r = to_byte((1.0 - v[0]) * (1.0 - v[3]));
+    c.g = to_byte((1.0 - v[1]) * (1.0 - v[3]));
+    c.b = to_byte((1.0 - v[2]) * (1.0 - v[3]));
+  } else {
+    return std::nullopt;
+  }
+  return c;
+}
+
+std::vector<FreeTextScan> freetexts_of(QPDF& q) {
+  std::vector<FreeTextScan> out;
+  int page_index = 0;
+  for (auto& page : QPDFPageDocumentHelper(q).getAllPages()) {
+    const int index = page_index++;
+    QPDFObjectHandle annots = page.getObjectHandle().getKey("/Annots");
+    if (!annots.isArray()) continue;
+    int annot_index = 0;
+    for (auto& annot : annots.getArrayAsVector()) {
+      const int at = annot_index++;
+      if (!annot.isDictionary() || !annot.getKey("/Subtype").isNameAndEquals("/FreeText"))
+        continue;
+      FreeTextScan scan;
+      scan.page = index;
+      scan.index = at;
+      if (QPDFObjectHandle nm = annot.getKey("/NM"); nm.isString()) scan.nm = nm.getUTF8Value();
+      const double ca = number_or(annot.getKey("/CA"), 1.0);
+      scan.fill = color_of_array(
+          annot.getKey("/C"), static_cast<std::uint8_t>(std::lround(std::clamp(ca, 0.0, 1.0) * 255.0)));
+      if (QPDFObjectHandle bs = annot.getKey("/BS"); bs.isDictionary() && bs.getKey("/W").isNumber())
+        scan.bs_width = bs.getKey("/W").getNumericValue();
+      scan.typewriter = annot.getKey("/IT").isNameAndEquals("/FreeTextTypewriter");
+      scan.callout = annot.hasKey("/CL");
+      scan.rich_text = annot.hasKey("/RC");
+      out.push_back(std::move(scan));
+    }
+  }
+  return out;
+}
+
+// /Line·/PolyLine 사전 가운데 PDFium 공개 API 로 못 읽는 값 (#391). 점은 PDFium 이 읽는다
+std::vector<LineScan> lines_of(QPDF& q) {
+  std::vector<LineScan> out;
+  int page_index = 0;
+  for (auto& page : QPDFPageDocumentHelper(q).getAllPages()) {
+    const int index = page_index++;
+    QPDFObjectHandle annots = page.getObjectHandle().getKey("/Annots");
+    if (!annots.isArray()) continue;
+    int annot_index = 0;
+    for (auto& annot : annots.getArrayAsVector()) {
+      const int at = annot_index++;
+      if (!annot.isDictionary()) continue;
+      QPDFObjectHandle subtype = annot.getKey("/Subtype");
+      const bool line = subtype.isNameAndEquals("/Line");
+      const bool polyline = subtype.isNameAndEquals("/PolyLine");
+      if (!line && !polyline) continue;
+      LineScan scan;
+      scan.page = index;
+      scan.index = at;
+      scan.polyline = polyline;
+      if (QPDFObjectHandle nm = annot.getKey("/NM"); nm.isString()) scan.nm = nm.getUTF8Value();
+      if (QPDFObjectHandle le = annot.getKey("/LE"); le.isArray() && le.getArrayNItems() == 2) {
+        QPDFObjectHandle a = le.getArrayItem(0), b = le.getArrayItem(1);
+        if (a.isName()) scan.le_start = a.getName().substr(1);
+        if (b.isName()) scan.le_end = b.getName().substr(1);
+      }
+      if (QPDFObjectHandle bs = annot.getKey("/BS"); bs.isDictionary()) {
+        scan.has_bs = true;
+        if (bs.getKey("/W").isNumber()) scan.bs_width = bs.getKey("/W").getNumericValue();
+        if (bs.getKey("/S").isNameAndEquals("/D")) {
+          QPDFObjectHandle d = bs.getKey("/D");
+          if (d.isArray()) {
+            for (auto& item : d.getArrayAsVector())
+              if (item.isNumber()) scan.dash.push_back(item.getNumericValue());
+          }
+          if (scan.dash.empty()) scan.dash = {3.0};  // 규격 기본값 [3]
+        }
+      }
+      const double ca = number_or(annot.getKey("/CA"), 1.0);
+      const auto alpha = static_cast<std::uint8_t>(std::lround(std::clamp(ca, 0.0, 1.0) * 255.0));
+      scan.color = color_of_array(annot.getKey("/C"), alpha).value_or(Color{0, 0, 0, alpha});
+      scan.interior = color_of_array(annot.getKey("/IC"), alpha);
+      const double ll = number_or(annot.getKey("/LL"), 0.0);
+      QPDFObjectHandle cap = annot.getKey("/Cap");
+      scan.has_leader = std::abs(ll) > 1e-9 || (cap.isBool() && cap.getBoolValue());
+      out.push_back(std::move(scan));
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
+Result<MissingAppearances> QpdfTools::scan_missing_appearances(
+    const std::vector<std::uint8_t>& bytes, std::string_view password) {
+  return with_memory_document(bytes, password, missing_appearances_of);
 }
 
 Result<DocumentScan> QpdfTools::scan_document(const std::vector<std::uint8_t>& bytes,
@@ -2835,6 +3835,18 @@ Result<DocumentScan> QpdfTools::scan_document(const std::vector<std::uint8_t>& b
     try {
       out.signatures = signatures_of(q);
     } catch (const std::exception&) {  // 호출자가 보수적으로(PDFium 원시 개수)
+    }
+    try {  // (#415) 같은 파싱 — 못 읽으면 첫 저장이 모든 쪽을 연다 (#376 이전 동작)
+      out.missing_appearances = missing_appearances_of(q);
+    } catch (const std::exception&) {
+    }
+    try {  // (#390) 같은 파싱 — 못 읽으면 FreeText 의 /C·/BS 를 모른 채 둔다
+      out.freetexts = freetexts_of(q);
+    } catch (const std::exception&) {
+    }
+    try {  // (#391) 같은 파싱 — 못 읽으면 선의 /LE·/BS·/C 는 기본값
+      out.lines = lines_of(q);
+    } catch (const std::exception&) {
     }
     out.owner_password_matched = q.ownerPasswordMatched();  // (#185) 같은 파싱
     try {  // (#256) 같은 파싱 — 못 읽으면 목차를 다시 쓸 수 없다

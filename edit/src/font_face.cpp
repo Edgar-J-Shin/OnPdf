@@ -13,7 +13,9 @@
 #include <hb-subset.h>
 #include <hb.h>
 #include <iterator>
+#include <mutex>
 #include <set>
+#include <unordered_map>
 
 namespace onpdf::edit {
 namespace {
@@ -45,6 +47,57 @@ using Font = std::unique_ptr<hb_font_t, FontDeleter>;
 using Buffer = std::unique_ptr<hb_buffer_t, BufferDeleter>;
 using SubsetInput = std::unique_ptr<hb_subset_input_t, SubsetInputDeleter>;
 using SubsetPlan = std::unique_ptr<hb_subset_plan_t, SubsetPlanDeleter>;
+struct DrawFuncsDeleter {
+  void operator()(hb_draw_funcs_t* f) const noexcept { hb_draw_funcs_destroy(f); }
+};
+using DrawFuncs = std::unique_ptr<hb_draw_funcs_t, DrawFuncsDeleter>;
+
+// hb_font_draw_glyph 콜백 — 외곽선 조각을 벡터에 모은다 (#390)
+void outline_move_to(hb_draw_funcs_t*, void* data, hb_draw_state_t*, float x, float y, void*) {
+  auto* ops = static_cast<std::vector<OutlineOp>*>(data);
+  OutlineOp op;
+  op.kind = OutlineOp::Kind::kMove;
+  op.x[0] = x;
+  op.y[0] = y;
+  ops->push_back(op);
+}
+void outline_line_to(hb_draw_funcs_t*, void* data, hb_draw_state_t*, float x, float y, void*) {
+  auto* ops = static_cast<std::vector<OutlineOp>*>(data);
+  OutlineOp op;
+  op.kind = OutlineOp::Kind::kLine;
+  op.x[0] = x;
+  op.y[0] = y;
+  ops->push_back(op);
+}
+void outline_cubic_to(hb_draw_funcs_t*, void* data, hb_draw_state_t*, float x1, float y1, float x2,
+                      float y2, float x3, float y3, void*) {
+  auto* ops = static_cast<std::vector<OutlineOp>*>(data);
+  OutlineOp op;
+  op.kind = OutlineOp::Kind::kCubic;
+  op.x = {x1, x2, x3};
+  op.y = {y1, y2, y3};
+  ops->push_back(op);
+}
+void outline_close_path(hb_draw_funcs_t*, void* data, hb_draw_state_t*, void*) {
+  auto* ops = static_cast<std::vector<OutlineOp>*>(data);
+  OutlineOp op;
+  op.kind = OutlineOp::Kind::kClose;
+  ops->push_back(op);
+}
+
+const hb_draw_funcs_t* outline_draw_funcs() {
+  // 한 번 만들어 불변으로 공유 (hb_draw_funcs_make_immutable 뒤에는 스레드 안전)
+  static const DrawFuncs funcs = [] {
+    DrawFuncs f(hb_draw_funcs_create());
+    hb_draw_funcs_set_move_to_func(f.get(), outline_move_to, nullptr, nullptr);
+    hb_draw_funcs_set_line_to_func(f.get(), outline_line_to, nullptr, nullptr);
+    hb_draw_funcs_set_cubic_to_func(f.get(), outline_cubic_to, nullptr, nullptr);
+    hb_draw_funcs_set_close_path_func(f.get(), outline_close_path, nullptr, nullptr);
+    hb_draw_funcs_make_immutable(f.get());
+    return f;
+  }();
+  return funcs.get();
+}
 
 }  // namespace
 
@@ -59,6 +112,10 @@ struct FontFace::Impl {
   bool has_wght = false;
   bool cff = false;
   unsigned face_index = 0;
+  // 글리프 외곽선 캐시 (#390). FontFace 는 const 로 공유되므로 mutex 로 보호한다. 참조는 노드 기반
+  // 컨테이너라 삽입 뒤에도 유효하다
+  mutable std::mutex outline_mutex;
+  mutable std::unordered_map<std::uint32_t, std::vector<OutlineOp>> outlines;
 
   // 배치·측정용 폰트 (Regular 고정, 폰트 단위 = upem)
   Font make_font() const {
@@ -139,6 +196,23 @@ int FontFace::advance_1000(std::uint32_t gid) const {
   const Font font = impl_->make_font();
   const hb_position_t advance = hb_font_get_glyph_h_advance(font.get(), gid);
   return static_cast<int>(std::lround(advance * 1000.0 / static_cast<double>(upem())));
+}
+
+const std::vector<OutlineOp>& FontFace::glyph_outline(std::uint32_t gid) const {
+  const std::lock_guard<std::mutex> lock(impl_->outline_mutex);
+  if (const auto it = impl_->outlines.find(gid); it != impl_->outlines.end()) return it->second;
+  std::vector<OutlineOp> ops;
+  if (gid < hb_face_get_glyph_count(impl_->face.get())) {
+    const Font font = impl_->make_font();
+    hb_font_draw_glyph(font.get(), gid, const_cast<hb_draw_funcs_t*>(outline_draw_funcs()), &ops);
+    // 열린 윤곽(마지막 close 없음)은 닫아 둔다 — PDF 채우기는 자동으로 닫지만 명시가 안전
+    if (!ops.empty() && ops.back().kind != OutlineOp::Kind::kClose) {
+      OutlineOp close;
+      close.kind = OutlineOp::Kind::kClose;
+      ops.push_back(close);
+    }
+  }
+  return impl_->outlines.emplace(gid, std::move(ops)).first->second;
 }
 
 FontMetrics FontFace::metrics(const std::vector<std::uint32_t>& gids) const {

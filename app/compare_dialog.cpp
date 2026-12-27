@@ -60,6 +60,18 @@ QString kind_text(engine::AnnotationKind kind) {
     case engine::AnnotationKind::kCircle:
       source = "Ellipse";
       break;
+    case engine::AnnotationKind::kFreeText:
+      source = "Text Box";
+      break;
+    case engine::AnnotationKind::kLine:
+      source = "Line";
+      break;
+    case engine::AnnotationKind::kPolyLine:
+      source = "Polyline";
+      break;
+    case engine::AnnotationKind::kStamp:  // (#392)
+      source = "Stamp";
+      break;
     case engine::AnnotationKind::kLink:
     case engine::AnnotationKind::kOther:
       break;

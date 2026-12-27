@@ -371,7 +371,9 @@ TEST(Annotations, BorderWidthSetterClearsApAndRejectsBs) {
   RenderOptions options;
   options.scale = 0.5f;
   ASSERT_TRUE(doc->render_page(0, options));  // AP 생성
-  EXPECT_FALSE(find_id(*doc->annotations(0), *id)->has_color) << "AP 가 있으면 색을 못 읽는다";
+  const auto with_ap = doc->annotations(0);
+  ASSERT_TRUE(with_ap);
+  EXPECT_FALSE(find_id(*with_ap, *id)->has_color) << "AP 가 있으면 색을 못 읽는다";
   ASSERT_TRUE(doc->set_annotation_border_width(0, *id, 6.0));
   auto snap = doc->snapshot_annotation(0, *id);
   ASSERT_TRUE(snap);
@@ -452,7 +454,9 @@ TEST(Annotations, MoveInkRedrawsAtNewPlace) {
   opt.scale = 1.0f;
   auto before = doc->render_page(0, opt);  // AP 생성
   ASSERT_TRUE(before);
-  const Rect old_rect = find_id(*doc->annotations(0), *id)->rect;
+  const auto listed = doc->annotations(0);
+  ASSERT_TRUE(listed);
+  const Rect old_rect = find_id(*listed, *id)->rect;
   EXPECT_GT(fraction_in(*before, old_rect, 1.0, reddish), 0.02);
   auto moved = doc->move_annotation(0, *id, {30, 200});
   ASSERT_TRUE(moved) << moved.error().message;
@@ -541,6 +545,158 @@ TEST(Annotations, InkRectDoesNotGrowWhenAppearanceIsRebuilt) {
   ASSERT_TRUE(doc->move_annotation(0, *id, {10, 10}));
   ASSERT_TRUE(doc->move_annotation(0, *id, {-10, -10}));
   expect_same(rect_now(), "move");
+}
+
+// 잉크 지우개 (#395): set_ink_strokes 가 InkList 를 통째로 바꾸고 annotations() 가 쪽 포인트 획을
+// 돌려준다. 같은 NM·같은 사전(색·굵기·내용)이 유지된다
+TEST(Annotations, SetInkStrokesReplacesTheInkList) {
+  auto doc = PdfiumDocument::open(testdata("simple.pdf"));
+  ASSERT_TRUE(doc);
+  AnnotationSpec ink;
+  ink.kind = AnnotationKind::kInk;
+  ink.ink = {{{100, 400}, {150, 380}, {200, 400}}, {{100, 450}, {200, 450}}};
+  ink.rect = {98, 378, 104, 74};
+  ink.border_width = 4.0;
+  ink.color = {255, 0, 0, 255};
+  ink.contents = "펜";
+  auto id = doc->add_annotation(0, ink);
+  ASSERT_TRUE(id) << id.error().message;
+  {
+    const auto list = doc->annotations(0);
+    ASSERT_TRUE(list);
+    const AnnotationInfo* a = find_id(*list, *id);
+    ASSERT_NE(a, nullptr);
+    ASSERT_EQ(a->ink.size(), 2u);
+    ASSERT_EQ(a->ink[0].size(), 3u);
+    EXPECT_NEAR(a->ink[0][1].x, 150, 0.01);
+    EXPECT_NEAR(a->ink[0][1].y, 380, 0.01);
+    EXPECT_NEAR(a->ink[1][1].x, 200, 0.01);
+  }
+  RenderOptions opt;
+  opt.scale = 1.0f;
+  ASSERT_TRUE(doc->render_page(0, opt));  // AP 생성
+  const std::vector<std::vector<Point>> cut = {
+      {{100, 400}, {120, 392}}, {{180, 392}, {200, 400}}, {{100, 450}, {200, 450}}};
+  auto nm = doc->set_ink_strokes(0, *id, cut);
+  ASSERT_TRUE(nm) << nm.error().message;
+  EXPECT_EQ(*nm, *id);
+  const auto list = doc->annotations(0);
+  ASSERT_TRUE(list);
+  const AnnotationInfo* a = find_id(*list, *id);
+  ASSERT_NE(a, nullptr);
+  ASSERT_EQ(a->ink.size(), 3u);
+  EXPECT_NEAR(a->ink[0][1].x, 120, 0.01);
+  EXPECT_NEAR(a->ink[0][1].y, 392, 0.01);
+  EXPECT_NEAR(a->ink[1][0].x, 180, 0.01);
+  EXPECT_TRUE(a->has_appearance) << "바로 다시 그린다";
+  EXPECT_EQ(a->contents, "펜");
+  EXPECT_FLOAT_EQ(a->border_width, 4.0f);
+  // /Rect = 획 경계 + 굵기/2 (#236)
+  EXPECT_NEAR(a->rect.x, 98, 0.01);
+  EXPECT_NEAR(a->rect.y, 390, 0.01);
+  EXPECT_NEAR(a->rect.w, 104, 0.01);
+  EXPECT_NEAR(a->rect.h, 62, 0.01);  // 392..450 + 굵기
+  // 가운데 (150, 380) 근처는 비고 끝은 남는다
+  auto after = doc->render_page(0, opt);
+  ASSERT_TRUE(after);
+  EXPECT_LT(fraction_in(*after, {140, 376, 20, 12}, 1.0, reddish), 0.001);
+  EXPECT_GT(fraction_in(*after, {98, 392, 24, 12}, 1.0, reddish), 0.05);
+  // 거절
+  EXPECT_EQ(doc->set_ink_strokes(0, *id, {}).error().code, ErrorCode::kInvalidArgument);
+  EXPECT_EQ(doc->set_ink_strokes(0, *id, {{{1, 1}}}).error().code, ErrorCode::kInvalidArgument);
+  AnnotationSpec sq;
+  sq.kind = AnnotationKind::kSquare;
+  sq.rect = {10, 10, 50, 50};
+  sq.border_width = 1;
+  auto sq_id = doc->add_annotation(0, sq);
+  ASSERT_TRUE(sq_id);
+  EXPECT_EQ(doc->set_ink_strokes(0, *sq_id, cut).error().code, ErrorCode::kUnsupported);
+  // 저장 → 다시 열기: 조각이 그대로이고 AP 가 있다
+  ScopedTempDir dir;
+  ASSERT_TRUE(save_document_safely(*doc, dir / "cut.pdf", {}));
+  auto reopened = PdfiumDocument::open(dir / "cut.pdf");
+  ASSERT_TRUE(reopened);
+  const auto saved = reopened->annotations(0);
+  ASSERT_TRUE(saved);
+  const AnnotationInfo* s = find_id(*saved, *id);
+  ASSERT_NE(s, nullptr);
+  ASSERT_EQ(s->ink.size(), 3u);
+  EXPECT_NEAR(s->ink[1][0].x, 180, 0.01);
+  EXPECT_TRUE(s->has_appearance);
+}
+
+// 자른 펜의 모양 = 같은 조각을 새 펜으로 그린 모양 (PDFium 이 InkList 로만 다시 그린다)
+TEST(Annotations, CutInkRendersLikeAFreshPen) {
+  const std::vector<std::vector<Point>> cut = {{{100, 400}, {120, 392}}, {{180, 392}, {200, 400}}};
+  RenderOptions opt;
+  opt.scale = 2.0f;
+  auto edited = PdfiumDocument::open(testdata("simple.pdf"));
+  ASSERT_TRUE(edited);
+  AnnotationSpec ink;
+  ink.kind = AnnotationKind::kInk;
+  ink.ink = {{{100, 400}, {150, 380}, {200, 400}}};
+  ink.rect = {98, 378, 104, 24};
+  ink.border_width = 4.0;
+  ink.color = {255, 0, 0, 255};
+  auto id = edited->add_annotation(0, ink);
+  ASSERT_TRUE(id);
+  ASSERT_TRUE(edited->render_page(0, opt));
+  ASSERT_TRUE(edited->set_ink_strokes(0, *id, cut));
+  auto a = edited->render_page(0, opt);
+  ASSERT_TRUE(a);
+  auto fresh = PdfiumDocument::open(testdata("simple.pdf"));
+  ASSERT_TRUE(fresh);
+  AnnotationSpec pen = ink;
+  pen.ink = cut;
+  pen.rect = {98, 390, 104, 12};
+  ASSERT_TRUE(fresh->add_annotation(0, pen));
+  auto b = fresh->render_page(0, opt);
+  ASSERT_TRUE(b);
+  ASSERT_EQ(a->width, b->width);
+  ASSERT_EQ(a->height, b->height);
+  std::size_t diff = 0;
+  for (int y = 0; y < a->height; ++y)
+    for (int x = 0; x < a->width * 4; ++x)
+      if (a->row(y)[x] != b->row(y)[x]) ++diff;
+  EXPECT_EQ(diff, 0u) << "픽셀 차이 " << diff;
+}
+
+// 연속으로 잘라도 /Rect 는 획 경계 + 굵기/2 에서 커지지 않는다 (#236), 회전 쪽에서도 쪽 포인트로
+// 넣고 쪽 포인트로 돌아온다
+TEST(Annotations, CutInkKeepsRectTightOnRotatedPages) {
+  for (int rotation = 0; rotation < 4; ++rotation) {
+    auto doc = PdfiumDocument::open(testdata("simple.pdf"));
+    ASSERT_TRUE(doc);
+    ASSERT_TRUE(doc->set_page_rotation(0, rotation));
+    AnnotationSpec ink;
+    ink.kind = AnnotationKind::kInk;
+    ink.ink = {{{100, 400}, {150, 380}, {200, 400}}};
+    ink.rect = {98, 378, 104, 24};
+    ink.border_width = 4.0;
+    ink.color = {255, 0, 0, 255};
+    auto id = doc->add_annotation(0, ink);
+    ASSERT_TRUE(id) << rotation;
+    RenderOptions opt;
+    opt.scale = 0.25f;
+    const std::vector<std::vector<Point>> cut = {{{100, 400}, {120, 392}},
+                                                 {{180, 392}, {200, 400}}};
+    for (int i = 0; i < 3; ++i) {
+      ASSERT_TRUE(doc->set_ink_strokes(0, *id, cut)) << rotation << " " << i;
+      ASSERT_TRUE(doc->render_page(0, opt));  // AP 를 다시 만든다
+      const auto list = doc->annotations(0);
+      ASSERT_TRUE(list);
+      const AnnotationInfo* a = find_id(*list, *id);
+      ASSERT_NE(a, nullptr);
+      ASSERT_EQ(a->ink.size(), 2u) << rotation;
+      EXPECT_NEAR(a->ink[0][1].x, 120, 0.05) << rotation;
+      EXPECT_NEAR(a->ink[0][1].y, 392, 0.05) << rotation;
+      EXPECT_NEAR(a->ink[1][0].x, 180, 0.05) << rotation;
+      EXPECT_NEAR(a->rect.x, 98, 0.05) << rotation << " " << i;
+      EXPECT_NEAR(a->rect.y, 390, 0.05) << rotation << " " << i;
+      EXPECT_NEAR(a->rect.w, 104, 0.05) << rotation << " " << i;
+      EXPECT_NEAR(a->rect.h, 12, 0.05) << rotation << " " << i;
+    }
+  }
 }
 
 // 회전한 쪽에서도 쪽 포인트 Δ 는 화면 방향이다
@@ -657,8 +813,10 @@ TEST(Annotations, AppearanceCheckOpensOnlyTouchedPages) {
   ASSERT_GE(n, 3);
   ASSERT_TRUE(doc->ensure_annotation_appearances());
   EXPECT_EQ(doc->appearance_pages_checked(), 0) << "AP 없는 OnPdf 주석이 없는 파일";
+  EXPECT_EQ(doc->qpdf_scans(), 1) << "바이트를 qpdf 로 한 번 훑는다 (#415)";
   ASSERT_TRUE(doc->ensure_annotation_appearances());
   EXPECT_EQ(doc->appearance_pages_checked(), 0) << "바뀐 것이 없으면 열지 않는다";
+  EXPECT_EQ(doc->qpdf_scans(), 1);
   AnnotationSpec sq;
   sq.kind = AnnotationKind::kSquare;
   sq.rect = {100, 100, 60, 40};
@@ -679,11 +837,47 @@ TEST(Annotations, AppearanceCheckOpensOnlyTouchedPages) {
   ASSERT_TRUE(doc->delete_pages({0}));
   ASSERT_TRUE(doc->ensure_annotation_appearances());
   EXPECT_EQ(doc->appearance_pages_checked(), n - 1);
+  EXPECT_EQ(doc->qpdf_scans(), 1) << "쪽 구조 편집은 바이트를 다시 훑지 않는다";
   // 바이트 교체(줄 수정·리댁션·상태 복원) 뒤에는 새 바이트를 훑는다 — 빈 영역 리댁션도 교체한다
   auto redacted = doc->redact({RedactionMark{0, Rect{400, 700, 30, 20}}}, {});
   ASSERT_TRUE(redacted) << redacted.error().message;
+  const int scans_after_redact = doc->qpdf_scans();  // 리댁션 자체가 새 바이트를 훑을 수 있다
   ASSERT_TRUE(doc->ensure_annotation_appearances());
   EXPECT_EQ(doc->appearance_pages_checked(), 0);
+  EXPECT_LE(doc->qpdf_scans(), scans_after_redact + 1) << "새 바이트는 한 번만";
+}
+
+// 열기(서명·렌더 위험·보안·건강)와 첫 저장의 AP 확인이 같은 바이트를 qpdf 로 한 번만 파싱한다
+// (#415) — 65k 객체 문서(pdfjs/bug1978317.pdf)에서 파싱 한 번이 디버그 1초다
+TEST(Annotations, OpenAndFirstSaveParseBytesOnce) {
+  struct Case {
+    const char* file;
+    const char* password;
+  };
+  for (const Case c : {Case{"text-lines-form.pdf", ""}, Case{"encrypted-aes256.pdf", "owner"}}) {
+    auto doc = PdfiumDocument::open(testdata(c.file), c.password);
+    ASSERT_TRUE(doc) << c.file;
+    // open_on_worker 의 순서: 서명 → 렌더 위험 → 보안 → 건강
+    (void)doc->signature_count();
+    (void)doc->render_hazards();
+    (void)doc->security_info();
+    (void)doc->qpdf_health();
+    EXPECT_EQ(doc->qpdf_scans(), 1) << c.file;
+    AnnotationSpec sq;
+    sq.kind = AnnotationKind::kSquare;
+    sq.rect = {100, 100, 60, 40};
+    ASSERT_TRUE(doc->add_annotation(0, sq));
+    ASSERT_TRUE(doc->ensure_annotation_appearances());
+    EXPECT_EQ(doc->appearance_pages_checked(), 1) << c.file;
+    EXPECT_EQ(doc->qpdf_scans(), 1) << c.file << ": 첫 저장의 AP 확인은 열 때의 파싱을 쓴다";
+  }
+  // 반대 순서(렌더 먼저 — CLI·테스트)도 한 번
+  auto doc = PdfiumDocument::open(testdata("text-lines-form.pdf"));
+  ASSERT_TRUE(doc);
+  (void)doc->render_hazards();
+  (void)doc->signature_count();
+  ASSERT_TRUE(doc->ensure_annotation_appearances());
+  EXPECT_EQ(doc->qpdf_scans(), 1);
 }
 
 // AP 없이 저장된 OnPdf 주석이 있는 파일을 열면 그 쪽만 연다 (#376). 연 뒤 만든 주석도 함께 본다
@@ -697,6 +891,15 @@ TEST(Annotations, AppearanceCheckFindsMissingOnesInOpenedBytes) {
   ASSERT_TRUE(doc->add_annotation(1, sq));
   auto bytes = doc->render_snapshot();  // 저장 전처리 없는 직렬화 = AP 없음
   ASSERT_TRUE(bytes);
+  // 열 때의 한 파싱(scan_document)이 같은 쪽 목록을 준다 (#415)
+  auto scan = QpdfTools::scan_document(*bytes, "");
+  ASSERT_TRUE(scan);
+  ASSERT_TRUE(scan->missing_appearances);
+  EXPECT_EQ(scan->missing_appearances->pages, std::vector<int>{1});
+  EXPECT_EQ(scan->missing_appearances->page_count, doc->page_count());
+  auto only = QpdfTools::scan_missing_appearances(*bytes, "");
+  ASSERT_TRUE(only);
+  EXPECT_EQ(only->pages, scan->missing_appearances->pages);
   auto reopened = PdfiumDocument::open_from_memory(std::move(*bytes), "");
   ASSERT_TRUE(reopened);
   ASSERT_TRUE(reopened->add_annotation(2, sq));

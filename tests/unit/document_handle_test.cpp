@@ -192,6 +192,25 @@ TEST_F(DocumentHandleTest, EmptySignatureFieldSavesNormally) {
   }
 }
 
+// 앱의 렌더(DocumentHandle)는 요청과 무관하게 답글을 숨긴다 (#417) — 워커 렌더 경로. 같은 문서를
+// 직접 그리면 아이콘이 보인다
+TEST_F(DocumentHandleTest, RendersWithoutReplyIcons) {
+  auto f = DocumentHandle::open(worker_, testdata("annotation-reply-icons.pdf"));
+  auto handle = get_or_fail(f);
+  ASSERT_TRUE(handle) << handle.error().message;
+  auto page = handle->render_page(0, RenderOptions{});
+  auto bitmap = get_or_fail(page);
+  ASSERT_TRUE(bitmap) << bitmap.error().message;
+  EXPECT_EQ(onpdf::test::count_pixels_near(*bitmap, 153, 71, 227), 0);   // 답글·검토 상태
+  EXPECT_EQ(onpdf::test::count_pixels_near(*bitmap, 255, 128, 0), 800);  // 메모·묶음 멤버
+  RenderOptions printing;
+  printing.printing = true;
+  auto print_future = handle->render_region(0, printing, Rect{0, 0, 300, 200});
+  auto printed = get_or_fail(print_future);
+  ASSERT_TRUE(printed) << printed.error().message;
+  EXPECT_EQ(onpdf::test::count_pixels_near(*printed, 153, 71, 227), 0);
+}
+
 TEST_F(DocumentHandleTest, OpenReturnsPrintPreferences) {
   auto f = DocumentHandle::open(worker_, testdata("print-flags.pdf"));
   auto r = get_or_fail(f);

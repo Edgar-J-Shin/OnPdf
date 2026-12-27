@@ -33,6 +33,7 @@ ViewControlBar::ViewControlBar(const ViewControlActions& actions, QWidget* paren
   add(actions.fit_width, tr("Fit width"), 1);
   add(actions.one_page, tr("One page"), 1);
   add(actions.two_page, tr("Two pages"), 1);
+  add(actions.snapshot, tr("Copy as image"), 1, 1);
   add(actions.reading_mode, tr("Reading mode"), 2, 1);
   add(actions.dark_paper, tr("Dark paper"), 2, 1);
   set_zoom(1.0, false);

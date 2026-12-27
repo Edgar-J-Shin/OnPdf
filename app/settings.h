@@ -18,6 +18,7 @@
 #include <QString>
 #include <QStringList>
 #include <memory>
+#include <optional>
 #include <vector>
 
 class QSettings;
@@ -106,6 +107,33 @@ class Settings : public QObject {
   void set_text_size(double size);
   [[nodiscard]] engine::Color text_color() const;
   void set_text_color(engine::Color color);
+  // 텍스트 상자(FreeText, #390) 기본값: 글자 크기·글자 색·테두리 두께·채움(없음 = 투명)·불투명도
+  [[nodiscard]] double freetext_size() const;  // 1~500
+  void set_freetext_size(double size);
+  [[nodiscard]] engine::Color freetext_text_color() const;
+  void set_freetext_text_color(engine::Color color);
+  [[nodiscard]] double freetext_border_width() const;  // 0~20
+  void set_freetext_border_width(double width);
+  [[nodiscard]] std::optional<engine::Color> freetext_fill() const;
+  void set_freetext_fill(std::optional<engine::Color> fill);
+  [[nodiscard]] int freetext_opacity_percent() const;  // 1~100
+  void set_freetext_opacity_percent(int percent);
+  // 선·화살표(#391) 기본값: 화살표 도구의 끝 모양(이름 문자열, 깨진 값 → OpenArrow)·점선 여부. 색·
+  // 굵기·불투명도는 도형·펜과 같은 값을 쓴다
+  [[nodiscard]] engine::LineEnding arrow_end() const;
+  void set_arrow_end(engine::LineEnding ending);
+  [[nodiscard]] bool line_dashed() const;
+  void set_line_dashed(bool dashed);
+  // 도장(#392) 기본값: 새 도장의 불투명도(%), 텍스트 도장의 부제에 작성자·날짜를 넣을지, 최근 쓴
+  // 이미지 도장 파일(최근이 앞, 없는 파일은 걸러 낸다, 최대 kMaxStampRecentImages)
+  [[nodiscard]] int stamp_opacity_percent() const;  // 1~100
+  void set_stamp_opacity_percent(int percent);
+  [[nodiscard]] bool stamp_with_author() const;
+  void set_stamp_with_author(bool with_author);
+  [[nodiscard]] QStringList stamp_recent_images() const;
+  void add_stamp_recent_image(const QString& path);
+  void remove_stamp_recent_image(const QString& path);  // 못 읽은 파일을 뺀다
+  static constexpr int kMaxStampRecentImages = 8;
   [[nodiscard]] QString author() const;  // 앞뒤 공백 제거, 256자
   void set_author(const QString& author);
   [[nodiscard]] engine::Color redaction_color() const;  // 리댁션 덮개 색 (#207)
@@ -188,6 +216,10 @@ class Settings : public QObject {
   static constexpr double kDefaultTextSize = 24.0;
   static constexpr double kMinTextSize = 1.0;
   static constexpr double kMaxTextSize = 500.0;
+  static constexpr double kDefaultFreeTextSize = 12.0;
+  static constexpr double kDefaultFreeTextBorderWidth = 1.0;
+  static constexpr double kMaxFreeTextBorderWidth = 20.0;
+  static constexpr int kDefaultFreeTextOpacityPercent = 100;
   static constexpr int kDefaultCacheMb = 256;
   static constexpr int kDefaultStallSeconds = 60;
   static constexpr int kMinCacheMb = 64;

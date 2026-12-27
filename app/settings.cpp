@@ -30,6 +30,16 @@ constexpr const char* kKeyAnnotationColor = "edit/annotation_color";
 constexpr const char* kKeyTextSize = "edit/text_size";
 constexpr const char* kKeyTextColor = "edit/text_color";
 constexpr const char* kKeyAuthor = "edit/author";
+constexpr const char* kKeyFreeTextSize = "edit/freetext_size";  // 텍스트 상자 (#390)
+constexpr const char* kKeyFreeTextColor = "edit/freetext_text_color";
+constexpr const char* kKeyFreeTextBorder = "edit/freetext_border_width";
+constexpr const char* kKeyFreeTextFill = "edit/freetext_fill";  // "" = 채움 없음
+constexpr const char* kKeyFreeTextOpacity = "edit/freetext_opacity";
+constexpr const char* kKeyArrowEnd = "edit/arrow_end";  // 선·화살표 (#391)
+constexpr const char* kKeyLineDashed = "edit/line_dashed";
+constexpr const char* kKeyStampOpacity = "edit/stamp_opacity";  // 도장 (#392)
+constexpr const char* kKeyStampWithAuthor = "edit/stamp_with_author";
+constexpr const char* kKeyStampRecentImages = "edit/stamp_recent_images";
 constexpr const char* kKeyRedactionColor = "edit/redaction_color";
 constexpr const char* kKeyRedactionRemoveImages = "edit/redaction_remove_images";
 constexpr const char* kKeyCacheMb = "advanced/cache_mb";
@@ -386,6 +396,117 @@ engine::Color Settings::text_color() const {
 
 void Settings::set_text_color(engine::Color color) {
   write(kKeyTextColor, color_to_string(color));
+}
+
+double Settings::freetext_size() const {
+  return std::clamp(read_double(kKeyFreeTextSize, kDefaultFreeTextSize), kMinTextSize,
+                    kMaxTextSize);
+}
+
+void Settings::set_freetext_size(double size) {
+  if (!std::isfinite(size)) return;
+  write(kKeyFreeTextSize, std::clamp(size, kMinTextSize, kMaxTextSize));
+}
+
+engine::Color Settings::freetext_text_color() const {
+  return color_from_string(read_string(kKeyFreeTextColor, QString()), kDefaultTextColor);
+}
+
+void Settings::set_freetext_text_color(engine::Color color) {
+  write(kKeyFreeTextColor, color_to_string(color));
+}
+
+double Settings::freetext_border_width() const {
+  return std::clamp(read_double(kKeyFreeTextBorder, kDefaultFreeTextBorderWidth), 0.0,
+                    kMaxFreeTextBorderWidth);
+}
+
+void Settings::set_freetext_border_width(double width) {
+  if (!std::isfinite(width)) return;
+  write(kKeyFreeTextBorder, std::clamp(width, 0.0, kMaxFreeTextBorderWidth));
+}
+
+std::optional<engine::Color> Settings::freetext_fill() const {
+  const QString text = read_string(kKeyFreeTextFill, QString()).trimmed();
+  if (text.isEmpty()) return std::nullopt;
+  // 깨진 값은 "없음" 으로 — 글자 색과 같은 검정 채움이 기본이 되면 글이 보이지 않는다
+  const engine::Color sentinel{1, 2, 3, 4};
+  const engine::Color c = color_from_string(text, sentinel);
+  if (c == sentinel) return std::nullopt;
+  return c;
+}
+
+void Settings::set_freetext_fill(std::optional<engine::Color> fill) {
+  write(kKeyFreeTextFill, fill ? color_to_string(*fill) : QString());
+}
+
+int Settings::freetext_opacity_percent() const {
+  return std::clamp(read_int(kKeyFreeTextOpacity, kDefaultFreeTextOpacityPercent), 1, 100);
+}
+
+engine::LineEnding Settings::arrow_end() const {
+  const std::string name = read_string(kKeyArrowEnd, QString()).trimmed().toStdString();
+  const auto ending = engine::line_ending_from_name(name);
+  return ending && *ending != engine::LineEnding::kNone ? *ending : engine::LineEnding::kOpenArrow;
+}
+
+void Settings::set_arrow_end(engine::LineEnding ending) {
+  write(kKeyArrowEnd, QString::fromLatin1(std::string(engine::line_ending_name(ending))));
+}
+
+bool Settings::line_dashed() const {
+  return read_bool(kKeyLineDashed, false);
+}
+
+void Settings::set_line_dashed(bool dashed) {
+  write(kKeyLineDashed, dashed);
+}
+
+void Settings::set_freetext_opacity_percent(int percent) {
+  write(kKeyFreeTextOpacity, std::clamp(percent, 1, 100));
+}
+
+// ---------------------------------------------------------------- 도장 (#392)
+
+int Settings::stamp_opacity_percent() const {
+  return std::clamp(read_int(kKeyStampOpacity, 100), 1, 100);
+}
+
+void Settings::set_stamp_opacity_percent(int percent) {
+  write(kKeyStampOpacity, std::clamp(percent, 1, 100));
+}
+
+bool Settings::stamp_with_author() const {
+  return read_bool(kKeyStampWithAuthor, true);
+}
+
+void Settings::set_stamp_with_author(bool with_author) {
+  write(kKeyStampWithAuthor, with_author);
+}
+
+QStringList Settings::stamp_recent_images() const {
+  QStringList list = store_->value(QLatin1String(kKeyStampRecentImages)).toStringList();
+  list.erase(std::remove_if(list.begin(), list.end(),
+                            [](const QString& path) { return !QFileInfo::exists(path); }),
+             list.end());
+  return list;
+}
+
+void Settings::add_stamp_recent_image(const QString& path) {
+  if (path.isEmpty()) return;
+  const QString absolute = QFileInfo(path).absoluteFilePath();
+  QStringList list = stamp_recent_images();  // 없어진 파일이 자리를 차지하지 않게 (리뷰)
+  list.removeAll(absolute);
+  list.prepend(absolute);
+  while (list.size() > kMaxStampRecentImages) list.removeLast();
+  write(kKeyStampRecentImages, list);
+}
+
+void Settings::remove_stamp_recent_image(const QString& path) {
+  if (path.isEmpty()) return;
+  QStringList list = stamp_recent_images();
+  if (list.removeAll(QFileInfo(path).absoluteFilePath()) == 0) return;
+  write(kKeyStampRecentImages, list);
 }
 
 QString Settings::author() const {

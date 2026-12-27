@@ -905,6 +905,10 @@
         <translation>글꼴에 없는 글자가 있습니다: %1</translation>
     </message>
     <message>
+        <source>Text Box</source>
+        <translation>텍스트 상자</translation>
+    </message>
+    <message>
         <source>Edit Text</source>
         <translation>텍스트 수정</translation>
     </message>
@@ -2188,6 +2192,50 @@ No files were created.</source>
         <source>Change Image Order</source>
         <translation>이미지 순서 변경</translation>
     </message>
+    <message>
+        <source>Erase Ink</source>
+        <translation>잉크 지우기</translation>
+    </message>
+    <message>
+        <source>Add Text Box</source>
+        <translation>텍스트 상자 추가</translation>
+    </message>
+    <message>
+        <source>Edit Text Box</source>
+        <translation>텍스트 상자 편집</translation>
+    </message>
+    <message>
+        <source>Resize Annotation</source>
+        <translation>주석 크기 변경</translation>
+    </message>
+    <message>
+        <source>Add Line</source>
+        <translation>선 추가</translation>
+    </message>
+    <message>
+        <source>Add Polyline</source>
+        <translation>폴리라인 추가</translation>
+    </message>
+    <message>
+        <source>Move Line Endpoint</source>
+        <translation>선 끝점 이동</translation>
+    </message>
+    <message>
+        <source>Change Line Style</source>
+        <translation>선 모양 변경</translation>
+    </message>
+    <message>
+        <source>Add Stamp</source>
+        <translation>도장 추가</translation>
+    </message>
+    <message>
+        <source>Rotate Stamp</source>
+        <translation>도장 회전</translation>
+    </message>
+    <message>
+        <source>Change Stamp Style</source>
+        <translation>도장 모양 변경</translation>
+    </message>
     <message numerus="yes">
         <source>Font substituted: %n character(s)</source>
         <translation>
@@ -2205,6 +2253,14 @@ No files were created.</source>
     <message>
         <source>Reply to the selected annotation</source>
         <translation>선택한 주석에 답글을 답니다</translation>
+    </message>
+    <message>
+        <source>The bundled font is missing, so text boxes cannot be made</source>
+        <translation>번들 글꼴이 없어 텍스트 상자를 만들 수 없습니다</translation>
+    </message>
+    <message>
+        <source>Drag an area to copy it to the clipboard as an image</source>
+        <translation>끌어 고른 영역을 그림으로 클립보드에 복사합니다</translation>
     </message>
     <message numerus="yes">
         <source>Duplicated %n page(s)</source>
@@ -2307,12 +2363,100 @@ No file was created or changed.</source>
         <translation>이미지를 넣지 못했습니다: %1</translation>
     </message>
     <message>
+        <source>Polyline</source>
+        <translation>폴리라인</translation>
+    </message>
+    <message>
         <source>Er&amp;aser</source>
         <translation>지우개(&amp;A)</translation>
     </message>
     <message>
+        <source>Text &amp;Box</source>
+        <translation>텍스트 상자(&amp;B)</translation>
+    </message>
+    <message>
+        <source>Type&amp;writer</source>
+        <translation>타자기(&amp;W)</translation>
+    </message>
+    <message>
+        <source>&amp;Line</source>
+        <translation>선(&amp;L)</translation>
+    </message>
+    <message>
+        <source>Arro&amp;w</source>
+        <translation>화살표(&amp;W)</translation>
+    </message>
+    <message>
+        <source>Copy &amp;Area as Image</source>
+        <translation>영역을 그림으로 복사(&amp;A)</translation>
+    </message>
+    <message>
         <source>Delete the annotation you click</source>
         <translation>누른 주석을 지웁니다</translation>
+    </message>
+    <message>
+        <source>Text box annotation in the dragged area (other viewers show it the same way)</source>
+        <translation>끈 영역에 텍스트 상자 주석을 넣습니다 (다른 뷰어에서도 같은 모양)</translation>
+    </message>
+    <message>
+        <source>Single line of text at the clicked spot, without a border</source>
+        <translation>누른 자리에 테두리 없는 한 줄 글을 넣습니다</translation>
+    </message>
+    <message>
+        <source>Straight line by dragging (hold Shift for 45° steps)</source>
+        <translation>끌어서 직선을 긋습니다 (Shift 를 누르면 45° 단위)</translation>
+    </message>
+    <message>
+        <source>Arrow by dragging; the head is at the end you release (hold Shift for 45° steps)</source>
+        <translation>끌어서 화살표를 긋습니다. 머리는 놓은 쪽에 붙습니다 (Shift 를 누르면 45° 단위)</translation>
+    </message>
+    <message>
+        <source>Stamp in the dragged area (click for the default size) — pick the stamp in Stamp ▸</source>
+        <translation>끈 영역에 도장을 찍습니다 (누르면 기본 크기) — 도장은 도장 ▸ 에서 고릅니다</translation>
+    </message>
+    <message>
+        <source>Drag the area to copy</source>
+        <translation>복사할 영역을 끌어 고르세요</translation>
+    </message>
+    <message>
+        <source>&amp;Fill</source>
+        <translation>채움(&amp;F)</translation>
+    </message>
+    <message>
+        <source>No Fill</source>
+        <translation>채움 없음</translation>
+    </message>
+    <message>
+        <source>Choose Color…</source>
+        <translation>다른 색…</translation>
+    </message>
+    <message>
+        <source>Fill Color</source>
+        <translation>채움 색</translation>
+    </message>
+    <message>
+        <source>Line &amp;Ending</source>
+        <translation>선 끝 모양(&amp;E)</translation>
+    </message>
+    <message>
+        <source>&amp;Start</source>
+        <translation>시작(&amp;S)</translation>
+    </message>
+    <message>
+        <source>&amp;End</source>
+        <translation>끝(&amp;E)</translation>
+    </message>
+    <message>
+        <source>Line St&amp;yle</source>
+        <translation>선 모양(&amp;Y)</translation>
+    </message>
+    <message>
+        <source>Solid</source>
+        <translation>실선</translation>
+    </message>
+    <message>
+        <source>Dashed</source>
+        <translation>점선</translation>
     </message>
     <message>
         <source>Copy the style of the selected annotation or text</source>
@@ -2363,8 +2507,100 @@ No file was created or changed.</source>
         <translation>전후 비교</translation>
     </message>
     <message>
+        <source>Fill</source>
+        <translation>채움</translation>
+    </message>
+    <message>
         <source>Reply</source>
         <translation>답글</translation>
+    </message>
+    <message>
+        <source>Ending</source>
+        <translation>끝 모양</translation>
+    </message>
+    <message>
+        <source>Style</source>
+        <translation>선 모양</translation>
+    </message>
+    <message>
+        <source>Changed the border of the text box</source>
+        <translation>텍스트 상자의 테두리를 바꿨습니다</translation>
+    </message>
+    <message>
+        <source>Changed the width of the line</source>
+        <translation>선의 두께를 바꿨습니다</translation>
+    </message>
+    <message>
+        <source>Give the text box a fill first; opacity applies to the fill</source>
+        <translation>먼저 텍스트 상자에 채움을 주세요. 불투명도는 채움에 적용됩니다</translation>
+    </message>
+    <message>
+        <source>Changed the opacity of the text box</source>
+        <translation>텍스트 상자의 불투명도를 바꿨습니다</translation>
+    </message>
+    <message>
+        <source>Changed the opacity of the line</source>
+        <translation>선의 불투명도를 바꿨습니다</translation>
+    </message>
+    <message>
+        <source>Changed the opacity of the stamp</source>
+        <translation>도장의 불투명도를 바꿨습니다</translation>
+    </message>
+    <message>
+        <source>Changed the text color of the text box</source>
+        <translation>텍스트 상자의 글자 색을 바꿨습니다</translation>
+    </message>
+    <message>
+        <source>Changed the color of the line</source>
+        <translation>선의 색을 바꿨습니다</translation>
+    </message>
+    <message>
+        <source>Image stamps have no color to change</source>
+        <translation>이미지 도장에는 바꿀 색이 없습니다</translation>
+    </message>
+    <message>
+        <source>Changed the color of the stamp</source>
+        <translation>도장의 색을 바꿨습니다</translation>
+    </message>
+    <message>
+        <source>Changed the text size of the text box</source>
+        <translation>텍스트 상자의 글자 크기를 바꿨습니다</translation>
+    </message>
+    <message>
+        <source>Changed the fill of the text box</source>
+        <translation>텍스트 상자의 채움을 바꿨습니다</translation>
+    </message>
+    <message>
+        <source>Removed the fill of the text box</source>
+        <translation>텍스트 상자의 채움을 없앴습니다</translation>
+    </message>
+    <message>
+        <source>Lines cannot be added to a signed document</source>
+        <translation>서명된 문서에는 선을 넣을 수 없습니다</translation>
+    </message>
+    <message>
+        <source>Lines cannot be saved because the document structure cannot be rewritten</source>
+        <translation>문서 구조를 다시 쓸 수 없어 선을 저장할 수 없습니다</translation>
+    </message>
+    <message>
+        <source>Lines cannot be changed in this document right now</source>
+        <translation>지금은 이 문서의 선을 바꿀 수 없습니다</translation>
+    </message>
+    <message>
+        <source>Lines with a leader or caption cannot be changed here</source>
+        <translation>지시선이나 캡션이 있는 선은 여기서 바꿀 수 없습니다</translation>
+    </message>
+    <message>
+        <source>Changed the line ending</source>
+        <translation>선 끝 모양을 바꿨습니다</translation>
+    </message>
+    <message>
+        <source>Made the line dashed</source>
+        <translation>선을 점선으로 바꿨습니다</translation>
+    </message>
+    <message>
+        <source>Made the line solid</source>
+        <translation>선을 실선으로 바꿨습니다</translation>
     </message>
     <message>
         <source>There is no text or image on the clipboard to paste</source>
@@ -2385,6 +2621,34 @@ No file was created or changed.</source>
     <message>
         <source>Changed the font to %1</source>
         <translation>글꼴을 %1(으)로 바꿨습니다</translation>
+    </message>
+    <message>
+        <source>Could not render the selected area</source>
+        <translation>고른 영역을 그릴 수 없습니다</translation>
+    </message>
+    <message>
+        <source>Copied a %1×%2 image (reduced from the requested size)</source>
+        <translation>%1×%2 이미지를 복사했습니다 (요청한 크기보다 줄임)</translation>
+    </message>
+    <message>
+        <source>Copied a %1×%2 image</source>
+        <translation>%1×%2 이미지를 복사했습니다</translation>
+    </message>
+    <message>
+        <source>Erased part of the pen stroke</source>
+        <translation>펜 획의 일부를 지웠습니다</translation>
+    </message>
+    <message>
+        <source>Stamps made by another program cannot be deleted from a signed document</source>
+        <translation>서명된 문서에서는 다른 프로그램이 만든 도장을 지울 수 없습니다</translation>
+    </message>
+    <message>
+        <source>Pasted the style</source>
+        <translation>서식을 붙여넣었습니다</translation>
+    </message>
+    <message>
+        <source>Text boxes with a callout line cannot be edited here</source>
+        <translation>말풍선 선이 있는 텍스트 상자는 여기서 고칠 수 없습니다</translation>
     </message>
     <message>
         <source>Edit Reply</source>
@@ -3404,6 +3668,182 @@ The current file was not changed.</source>
         <source>You can close after the export finishes or is cancelled</source>
         <translation>내보내기가 끝나거나 취소한 뒤에 닫을 수 있습니다</translation>
     </message>
+    <message>
+        <source>Square</source>
+        <translation>사각</translation>
+    </message>
+    <message>
+        <source>Circle</source>
+        <translation>원</translation>
+    </message>
+    <message>
+        <source>Diamond</source>
+        <translation>마름모</translation>
+    </message>
+    <message>
+        <source>Open Arrow</source>
+        <translation>열린 화살표</translation>
+    </message>
+    <message>
+        <source>Closed Arrow</source>
+        <translation>닫힌 화살표</translation>
+    </message>
+    <message>
+        <source>Butt</source>
+        <translation>수직선</translation>
+    </message>
+    <message>
+        <source>Reverse Open Arrow</source>
+        <translation>거꾸로 열린 화살표</translation>
+    </message>
+    <message>
+        <source>Reverse Closed Arrow</source>
+        <translation>거꾸로 닫힌 화살표</translation>
+    </message>
+    <message>
+        <source>Slash</source>
+        <translation>빗금</translation>
+    </message>
+    <message>
+        <source>None</source>
+        <translation>없음</translation>
+    </message>
+    <message>
+        <source>DRAFT</source>
+        <translation>초안</translation>
+    </message>
+    <message>
+        <source>CONFIDENTIAL</source>
+        <translation>기밀</translation>
+    </message>
+    <message>
+        <source>REVIEWED</source>
+        <translation>검토됨</translation>
+    </message>
+    <message>
+        <source>FINAL</source>
+        <translation>최종</translation>
+    </message>
+    <message>
+        <source>APPROVED</source>
+        <translation>승인</translation>
+    </message>
+    <message>
+        <source>&amp;Draft</source>
+        <translation>초안(&amp;D)</translation>
+    </message>
+    <message>
+        <source>&amp;Confidential</source>
+        <translation>기밀(&amp;C)</translation>
+    </message>
+    <message>
+        <source>&amp;Reviewed</source>
+        <translation>검토됨(&amp;R)</translation>
+    </message>
+    <message>
+        <source>&amp;Final</source>
+        <translation>최종(&amp;F)</translation>
+    </message>
+    <message>
+        <source>&amp;Approved</source>
+        <translation>승인(&amp;A)</translation>
+    </message>
+    <message>
+        <source>Stam&amp;p</source>
+        <translation>도장(&amp;P)</translation>
+    </message>
+    <message>
+        <source>Choose a stamp, then drag or click on the page to place it</source>
+        <translation>도장을 고른 뒤 쪽 위를 끌거나 눌러 찍습니다</translation>
+    </message>
+    <message>
+        <source>Text stamp &quot;%1&quot; — drag or click on the page</source>
+        <translation>텍스트 도장 &quot;%1&quot; — 쪽 위를 끌거나 누릅니다</translation>
+    </message>
+    <message>
+        <source>&amp;Image…</source>
+        <translation>이미지(&amp;I)…</translation>
+    </message>
+    <message>
+        <source>Choose an image file to use as a stamp</source>
+        <translation>도장으로 쓸 이미지 파일을 고릅니다</translation>
+    </message>
+    <message>
+        <source>Include Author and &amp;Date</source>
+        <translation>작성자와 날짜 넣기(&amp;D)</translation>
+    </message>
+    <message>
+        <source>Text stamps get a second line with the author name and today&apos;s date</source>
+        <translation>텍스트 도장에 작성자 이름과 오늘 날짜를 둘째 줄로 넣습니다</translation>
+    </message>
+    <message>
+        <source>Rotate Sta&amp;mp</source>
+        <translation>도장 회전(&amp;M)</translation>
+    </message>
+    <message>
+        <source>Rotate Left 15°</source>
+        <translation>왼쪽으로 15° 회전</translation>
+    </message>
+    <message>
+        <source>Rotate Right 15°</source>
+        <translation>오른쪽으로 15° 회전</translation>
+    </message>
+    <message>
+        <source>Rotate Left 90°</source>
+        <translation>왼쪽으로 90° 회전</translation>
+    </message>
+    <message>
+        <source>Rotate Right 90°</source>
+        <translation>오른쪽으로 90° 회전</translation>
+    </message>
+    <message>
+        <source>Reset Rotation</source>
+        <translation>회전 되돌리기</translation>
+    </message>
+    <message>
+        <source>Image stamp from %1</source>
+        <translation>%1 의 이미지 도장</translation>
+    </message>
+    <message>
+        <source>Stamp Image</source>
+        <translation>도장 이미지</translation>
+    </message>
+    <message>
+        <source>This stamp has no appearance to change</source>
+        <translation>이 도장에는 바꿀 모양이 없습니다</translation>
+    </message>
+    <message>
+        <source>This stamp was made by another program; it can only be moved, resized or deleted</source>
+        <translation>다른 프로그램이 만든 도장입니다 — 옮기기·크기 바꾸기·지우기만 할 수 있습니다</translation>
+    </message>
+    <message>
+        <source>The image of this stamp cannot be read back, so it cannot be rotated or restyled</source>
+        <translation>이 도장의 이미지를 다시 읽을 수 없어 회전·모양 변경을 할 수 없습니다</translation>
+    </message>
+    <message>
+        <source>The bundled font is missing, so text stamps cannot be changed</source>
+        <translation>번들 글꼴이 없어 텍스트 도장을 바꿀 수 없습니다</translation>
+    </message>
+    <message>
+        <source>Stamp</source>
+        <translation>도장</translation>
+    </message>
+    <message>
+        <source>The bundled font is missing, so text stamps cannot be made</source>
+        <translation>번들 글꼴이 없어 텍스트 도장을 만들 수 없습니다</translation>
+    </message>
+    <message>
+        <source>The stamp text has characters the bundled font cannot draw</source>
+        <translation>도장 글에 번들 글꼴이 그릴 수 없는 글자가 있습니다</translation>
+    </message>
+    <message>
+        <source>Stamps cannot be changed right now</source>
+        <translation>지금은 도장을 바꿀 수 없습니다</translation>
+    </message>
+    <message>
+        <source>Rotated the stamp</source>
+        <translation>도장을 돌렸습니다</translation>
+    </message>
 </context>
 <context>
     <name>onpdf::app::NewDocumentDialog</name>
@@ -4072,6 +4512,18 @@ The current file was not changed.</source>
         <translation>내용</translation>
     </message>
     <message>
+        <source>Style</source>
+        <translation>스타일</translation>
+    </message>
+    <message>
+        <source>Line</source>
+        <translation>선</translation>
+    </message>
+    <message>
+        <source>Stamp</source>
+        <translation>도장</translation>
+    </message>
+    <message>
         <source>Replies</source>
         <translation>답글</translation>
     </message>
@@ -4118,6 +4570,38 @@ The current file was not changed.</source>
     <message>
         <source>Page %1</source>
         <translation>%1쪽</translation>
+    </message>
+    <message>
+        <source>no fill</source>
+        <translation>채움 없음</translation>
+    </message>
+    <message>
+        <source>%1 pt · border %2 pt · %3 · %4%</source>
+        <translation>%1 pt · 테두리 %2 pt · %3 · %4%</translation>
+    </message>
+    <message>
+        <source>%1 pt · %2 → %3 · %4</source>
+        <translation>%1 pt · %2 → %3 · %4</translation>
+    </message>
+    <message>
+        <source>solid</source>
+        <translation>실선</translation>
+    </message>
+    <message>
+        <source>dashed</source>
+        <translation>점선</translation>
+    </message>
+    <message>
+        <source>Image</source>
+        <translation>이미지</translation>
+    </message>
+    <message>
+        <source>Text</source>
+        <translation>텍스트</translation>
+    </message>
+    <message>
+        <source>%1 · %2° · %3%</source>
+        <translation>%1 · %2° · %3%</translation>
     </message>
     <message>
         <source>File</source>
@@ -4840,8 +5324,32 @@ The current file was not changed.</source>
         <translation>도구</translation>
     </message>
     <message>
+        <source>Text</source>
+        <translation>텍스트</translation>
+    </message>
+    <message>
+        <source>Text box</source>
+        <translation>텍스트 상자</translation>
+    </message>
+    <message>
         <source>Shapes</source>
         <translation>도형</translation>
+    </message>
+    <message>
+        <source>Lines</source>
+        <translation>선</translation>
+    </message>
+    <message>
+        <source>Line</source>
+        <translation>선</translation>
+    </message>
+    <message>
+        <source>Line or arrow</source>
+        <translation>선 또는 화살표</translation>
+    </message>
+    <message>
+        <source>Stamp</source>
+        <translation>도장</translation>
     </message>
 </context>
 <context>
@@ -4911,6 +5419,10 @@ The current file was not changed.</source>
     <message>
         <source>Two pages</source>
         <translation>두 쪽</translation>
+    </message>
+    <message>
+        <source>Copy as image</source>
+        <translation>그림으로 복사</translation>
     </message>
     <message>
         <source>Reading mode</source>

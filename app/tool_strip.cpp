@@ -43,6 +43,18 @@ design::Glyph tool_glyph(AnnotationTool tool) {
       return Glyph::kRedact;
     case AnnotationTool::kEraser:
       return Glyph::kEraser;
+    case AnnotationTool::kFreeText:
+      return Glyph::kTextBox;
+    case AnnotationTool::kTypewriter:
+      return Glyph::kTypewriter;
+    case AnnotationTool::kLine:
+      return Glyph::kLine;
+    case AnnotationTool::kArrow:
+      return Glyph::kArrow;
+    case AnnotationTool::kStamp:
+      return Glyph::kStamp;
+    case AnnotationTool::kSnapshot:
+      return Glyph::kSnapshot;
   }
   return Glyph::kSelect;
 }
@@ -67,6 +79,22 @@ ToolStrip::ToolStrip(const ToolStripActions& actions, QWidget* viewport)
   add_tool(AnnotationTool::kUnderline, 5);
   add_tool(AnnotationTool::kStrikeOut, 5);
   add_tool(AnnotationTool::kNote);
+  // 텍스트 ▾: 텍스트 상자·타자기 (#390)
+  auto* texts = new QMenu(tr("Text"), this);
+  for (AnnotationTool tool : {AnnotationTool::kFreeText, AnnotationTool::kTypewriter})
+    texts->addAction(actions.tools[index_of(tool)]);
+  freetext_button_ = new design::ShellButton(Variant::kTool, tr("Text"), this);
+  freetext_button_->setObjectName(QStringLiteral("freetext_button"));
+  freetext_button_->setToolTip(tr("Text box"));
+  freetext_button_->setAccessibleName(tr("Text box"));
+  freetext_button_->setCheckable(true);
+  freetext_button_->set_menu(texts);
+  connect(freetext_button_, &QAbstractButton::clicked, this, [this] { refresh_items(); });
+  connect(actions.tools[index_of(AnnotationTool::kFreeText)], &QAction::changed, this,
+          &ToolStrip::refresh_items);
+  tool_buttons_[index_of(AnnotationTool::kFreeText)] = freetext_button_;
+  tool_buttons_[index_of(AnnotationTool::kTypewriter)] = freetext_button_;
+  add_item(freetext_button_, 0, 4, texts->menuAction());
   // 도형 ▾: 사각형·원
   auto* shapes = new QMenu(tr("Shapes"), this);
   for (AnnotationTool tool : {AnnotationTool::kSquare, AnnotationTool::kCircle})
@@ -84,6 +112,35 @@ ToolStrip::ToolStrip(const ToolStripActions& actions, QWidget* viewport)
   tool_buttons_[index_of(AnnotationTool::kSquare)] = shape_button_;
   tool_buttons_[index_of(AnnotationTool::kCircle)] = shape_button_;
   add_item(shape_button_, 0, 5, shapes->menuAction());
+  // 선 ▾: 선·화살표 (#391)
+  auto* lines = new QMenu(tr("Lines"), this);
+  for (AnnotationTool tool : {AnnotationTool::kLine, AnnotationTool::kArrow})
+    lines->addAction(actions.tools[index_of(tool)]);
+  line_button_ = new design::ShellButton(Variant::kTool, tr("Line"), this);
+  line_button_->setObjectName(QStringLiteral("line_button"));
+  line_button_->setToolTip(tr("Line or arrow"));
+  line_button_->setAccessibleName(tr("Line or arrow"));
+  line_button_->setCheckable(true);
+  line_button_->set_menu(lines);
+  connect(line_button_, &QAbstractButton::clicked, this, [this] { refresh_items(); });
+  connect(actions.tools[index_of(AnnotationTool::kLine)], &QAction::changed, this,
+          &ToolStrip::refresh_items);
+  tool_buttons_[index_of(AnnotationTool::kLine)] = line_button_;
+  tool_buttons_[index_of(AnnotationTool::kArrow)] = line_button_;
+  add_item(line_button_, 0, 5, lines->menuAction());
+  // 도장 ▾ (#392): 메뉴는 MainWindow 의 도장 메뉴(프리셋·이미지·최근) — 고르면 도장 도구가 켜진다
+  QAction* stamp_action = actions.tools[index_of(AnnotationTool::kStamp)];
+  stamp_button_ = new design::ShellButton(Variant::kTool, tr("Stamp"), this);
+  stamp_button_->setObjectName(QStringLiteral("stamp_button"));
+  stamp_button_->setToolTip(tr("Stamp"));
+  stamp_button_->setAccessibleName(tr("Stamp"));
+  stamp_button_->setCheckable(true);
+  if (actions.stamp != nullptr) stamp_button_->set_menu(actions.stamp);
+  connect(stamp_button_, &QAbstractButton::clicked, this, [this] { refresh_items(); });
+  connect(stamp_action, &QAction::changed, this, &ToolStrip::refresh_items);
+  tool_buttons_[index_of(AnnotationTool::kStamp)] = stamp_button_;
+  add_item(stamp_button_, 0, 5,
+           actions.stamp != nullptr ? actions.stamp->menuAction() : stamp_action);
   add_tool(AnnotationTool::kPen);
   add_tool(AnnotationTool::kEraser);
   add_tool(AnnotationTool::kText);
@@ -144,6 +201,8 @@ bool ToolStrip::offers(Mode mode, AnnotationTool tool) {
     case AnnotationTool::kImage:
     case AnnotationTool::kRedact:
       return mode == Mode::kEdit;
+    case AnnotationTool::kSnapshot:  // 보기 도구 (#395): 어느 탭에서도 남고 도구 줄 버튼은 없다
+      return true;
     default:
       return mode == Mode::kAnnotate;
   }
@@ -171,11 +230,30 @@ void ToolStrip::refresh_items() {
   for (design::ShellButton* b : swatches_) set_present(b, annotate);
   set_present(width_button_, annotate);
   set_present(opacity_button_, annotate);
-  set_present(text_size_combo_, mode_ == Mode::kEdit && tool_ == AnnotationTool::kText);
+  const bool freetext = tool_ == AnnotationTool::kFreeText || tool_ == AnnotationTool::kTypewriter;
+  set_present(text_size_combo_, (mode_ == Mode::kEdit && tool_ == AnnotationTool::kText) ||
+                                    (annotate && freetext));
   const bool shape = tool_ == AnnotationTool::kSquare || tool_ == AnnotationTool::kCircle;
   shape_button_->setChecked(shape);
   if (level() >= 1) shape_button_->set_glyph(tool_glyph(shape ? tool_ : AnnotationTool::kSquare));
   shape_button_->setEnabled(shape_button_->menu()->actions().first()->isEnabled());
+  freetext_button_->setChecked(freetext);
+  if (level() >= 1)
+    freetext_button_->set_glyph(tool_glyph(freetext ? tool_ : AnnotationTool::kFreeText));
+  freetext_button_->setEnabled(freetext_button_->menu()->actions().first()->isEnabled());
+  const bool line = is_line_tool(tool_);  // (#391)
+  line_button_->setChecked(line);
+  if (level() >= 1) line_button_->set_glyph(tool_glyph(line ? tool_ : AnnotationTool::kLine));
+  line_button_->setEnabled(line_button_->menu()->actions().first()->isEnabled());
+  const bool stamp = tool_ == AnnotationTool::kStamp;  // (#392)
+  stamp_button_->setChecked(stamp);
+  stamp_button_->setEnabled(stamp_action_enabled());
+}
+
+bool ToolStrip::stamp_action_enabled() const {
+  // 도장 메뉴(= 도구 동작)의 켜짐을 따른다 — 프리셋 항목은 글꼴 유무로 따로 꺼진다
+  if (stamp_button_ == nullptr || stamp_button_->menu() == nullptr) return true;
+  return stamp_button_->menu()->menuAction()->isEnabled();
 }
 
 void ToolStrip::set_colors(engine::Color annotation, engine::Color text) {
@@ -212,6 +290,7 @@ void ToolStrip::level_changed(int level) {
   // 시안대로 이름만 보이다가 1단계부터 이름 대신 아이콘
   const bool icons = level >= 1;
   const auto show = [icons](design::ShellButton* button, design::Glyph glyph) {
+    if (button == nullptr) return;  // 도구 줄에 없는 도구 (스냅숏 #395)
     button->set_glyph(icons ? std::optional(glyph) : std::nullopt);
     button->set_icon_only(icons);
   };
@@ -219,6 +298,10 @@ void ToolStrip::level_changed(int level) {
     show(tool_buttons_[static_cast<std::size_t>(i)], tool_glyph(static_cast<AnnotationTool>(i)));
   show(shape_button_,
        tool_glyph(tool_ == AnnotationTool::kCircle ? tool_ : AnnotationTool::kSquare));
+  show(freetext_button_,
+       tool_glyph(tool_ == AnnotationTool::kTypewriter ? tool_ : AnnotationTool::kFreeText));
+  show(line_button_, tool_glyph(tool_ == AnnotationTool::kArrow ? tool_ : AnnotationTool::kLine));
+  show(stamp_button_, design::Glyph::kStamp);
   show(apply_button_, design::Glyph::kApplyRedaction);
   refresh_colors();
 }

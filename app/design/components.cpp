@@ -222,6 +222,40 @@ void paint_glyph(QPainter& painter, const QRectF& rect, Glyph glyph, const QColo
       painter.drawLine(QPointF(8, 9), QPointF(16, 9));
       painter.drawLine(QPointF(8, 12), QPointF(13, 12));
       break;
+    case Glyph::kTextBox:  // 사각형 안의 T (#390)
+      painter.drawRoundedRect(QRectF(3.5, 5, 17, 14), 2, 2);
+      painter.drawLine(QPointF(8.5, 9), QPointF(15.5, 9));
+      painter.drawLine(QPointF(12, 9), QPointF(12, 15.5));
+      break;
+    case Glyph::kTypewriter:  // T + 아래 밑줄 커서 (#390)
+      painter.drawLine(QPointF(6.5, 4.5), QPointF(17.5, 4.5));
+      painter.drawLine(QPointF(12, 4.5), QPointF(12, 15));
+      painter.drawLine(QPointF(9.5, 15), QPointF(14.5, 15));
+      painter.drawLine(QPointF(4, 20), QPointF(20, 20));
+      break;
+    case Glyph::kLine:  // 왼쪽 아래 → 오른쪽 위 대각선 (#391)
+      painter.drawLine(QPointF(4.5, 19.5), QPointF(19.5, 4.5));
+      break;
+    case Glyph::kArrow:  // 대각선 + 오른쪽 위 열린 머리 (#391)
+      painter.drawLine(QPointF(4.5, 19.5), QPointF(19.5, 4.5));
+      painter.drawPath(polygon_path({{11.5, 4.5}, {19.5, 4.5}, {19.5, 12.5}}, false));
+      break;
+    case Glyph::kStamp:  // 둥근 사각 테두리 + 가운데 라벨 띠 (#392)
+      painter.drawRoundedRect(QRectF(3.5, 6.5, 17, 11), 3, 3);
+      painter.drawLine(QPointF(8, 12), QPointF(16, 12));
+      break;
+    case Glyph::kSnapshot: {  // 안쪽 귀퉁이 넷(kFitPage 꼴) + 점선 사각형 (#395)
+      painter.drawPath(polygon_path({{3, 7}, {3, 3}, {7, 3}}, false));
+      painter.drawPath(polygon_path({{17, 3}, {21, 3}, {21, 7}}, false));
+      painter.drawPath(polygon_path({{21, 17}, {21, 21}, {17, 21}}, false));
+      painter.drawPath(polygon_path({{7, 21}, {3, 21}, {3, 17}}, false));
+      QPen dotted = pen;
+      dotted.setStyle(Qt::DotLine);
+      dotted.setCapStyle(Qt::FlatCap);
+      painter.setPen(dotted);
+      painter.drawRect(QRectF(7.5, 7.5, 9, 9));
+      break;
+    }
     case Glyph::kZoomOut:  // 돋보기 + 빼기
     case Glyph::kZoomIn:   // 돋보기 + 더하기
       painter.drawEllipse(QRectF(4, 4, 12, 12));

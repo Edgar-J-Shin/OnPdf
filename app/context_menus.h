@@ -35,6 +35,9 @@ enum class MenuItem {
   kColor,
   kOpacity,
   kWidth,
+  kLineEnding,  // 선 끝 모양 ▸ (#391, 선만)
+  kDash,        // 실선·점선 ▸ (#391, 선만)
+  kRotate,      // 도장 회전 ▸ (#392, 우리 도장만)
   kCopyStyle,
   kPasteStyle,
   kLockedNotice,
@@ -56,6 +59,7 @@ enum class MenuItem {
   kZoomOut,
   kFitWidth,
   kFitPage,
+  kSnapshot,  // 영역을 그림으로 복사 도구 (#395, 빈 쪽만)
   kFullScreen,
   kPrint,
 };

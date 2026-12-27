@@ -4,8 +4,10 @@
 // PDFium 과 무관하므로 어느 스레드에서든 부를 수 있다 (한 번에 하나씩 — 호출자가 직렬화).
 // 출력은 호출자가 write_files_safely 의 임시 파일을 넘겨 "임시 → 검증 → 교체" 를 지킨다
 
+#include "onpdf/core/engine/annotation.h"
 #include "onpdf/core/engine/document_security.h"
 #include "onpdf/core/engine/form_appearance.h"
+#include "onpdf/core/engine/object_map.h"
 #include "onpdf/core/engine/outline_edit.h"
 #include "onpdf/core/engine/qpdf_health.h"
 #include "onpdf/core/engine/render_hazard.h"
@@ -72,6 +74,32 @@ struct JobReport {
   bool security_applied = false;      // rewrite 가 RewriteOptions::security 를 적용했다 (#181)
   int outline_items = -1;             // rewrite 가 다시 쓴 목차 항목 수 (#256), -1 = 하지 않음
   int reply_links = -1;               // rewrite 가 /IRT 를 쓴 답글 수 (#389), -1 = 하지 않음
+  int line_annots = -1;               // rewrite 가 /Line·/PolyLine 키를 쓴 주석 수 (#391), -1 = 하지 않음
+  int stamp_names = -1;               // rewrite 가 /Name 을 쓴 도장 수 (#392, 최선 노력), -1 = 하지 않음
+};
+
+// 도장 저장 계획 한 항목 (#392): 쪽 page 의 /NM nm 인 /Subtype /Stamp 주석에 /Name /<name> 을 쓴다.
+// PDFium 공개 API 로는 이름 값을 못 쓴다. 최선 노력 — 없는 NM 은 건너뛴다(저장 실패가 아니다)
+struct StampPlanEntry {
+  int page = 0;
+  std::string nm;
+  std::string name;  // "Approved"·"Draft"… (앞 '/' 없이)
+  friend bool operator==(const StampPlanEntry&, const StampPlanEntry&) = default;
+};
+
+// 선 주석 저장 계획 한 항목 (#391): 쪽 page 의 /NM nm 주석(메모리에서는 /Square 운반체)을
+// /Subtype /Line(또는 /PolyLine) 으로 바꾸고 /L(또는 /Vertices)·/LE·/BS << /W /S /D >>·/IC 를 쓴다.
+// /Border 는 지운다. 좌표는 사용자 좌표(x0 y0 x1 y1 …), 끝 모양은 PDF 이름("None"·"OpenArrow"…)
+struct LinePlanEntry {
+  int page = 0;
+  std::string nm;
+  bool polyline = false;
+  std::vector<double> points;
+  std::string le_start = "None", le_end = "None";
+  double width = 1.0;
+  std::vector<double> dash;       // 비면 /S /S
+  std::optional<Color> interior;  // 없으면 /IC 를 지운다
+  friend bool operator==(const LinePlanEntry&, const LinePlanEntry&) = default;
 };
 
 // 답글 연결 (#389): 쪽 page 의 /NM reply_nm 주석에 /IRT = 같은 쪽의 /NM parent_nm 주석, /RT /R 을
@@ -106,6 +134,12 @@ struct RewriteOptions {
   // /RT /R 을 쓴다. 직접 사전인 주석은 먼저 간접 객체로 바꾼다. 둘 중 하나라도 없으면 실패(안전
   // 쪽). 빈 목록은 "쓸 것 없음" — 객체 모델 경로만 탄다
   std::optional<std::vector<ReplyLink>> replies;
+  // 선 주석 (#391): 답글과 같은 규칙 — 쪽에서 /NM 으로 찾아(직접 사전은 간접화) 키를 쓴다. 없는 NM
+  // 은 실패(안전 쪽). 빈 목록은 "쓸 것 없음"
+  std::optional<std::vector<LinePlanEntry>> lines;
+  // 도장 /Name (#392): 쪽에서 /NM 으로 찾아 /Name 을 쓴다. 없는 NM·Stamp 아님은 건너뛴다(최선 노력).
+  // 빈 목록은 "쓸 것 없음"
+  std::optional<std::vector<StampPlanEntry>> stamps;
   // 복구 저장 (#281): 다른 옵션이 모두 비어도 객체 모델 경로로 간다 — 비ASCII 암호의 PDFDoc
   // 재시도(#264)와 경고 수집이 그 경로에만 있다. security 가 없으면 입력의 암호화를 유지한다
   bool repair = false;
@@ -137,9 +171,46 @@ struct SignatureScan {
   }
 };
 
-// 열 때 한 번의 qpdf 파싱으로 두 검사 (#121·#165). 파싱이 비용의 거의 전부라(코퍼스 최대 1.1초,
-// 디버그) 따로 열지 않는다. 두 검사는 서로 격리된다 — 한쪽이 구조 오류로 실패해도 다른 쪽은 남는다
-// (AcroForm 이 깨진 파일이 렌더 위험 거절(#121)을 빼면 안 된다). 실패한 쪽은 nullopt
+// OnPdf 주석(/NM onpdf-…) 가운데 모양(/AP /N)이 없는 것이 있는 쪽 (#376, 0 기준 오름차순). 쪽
+// 콘텐츠는 해석하지 않는다. page_count 는 qpdf 가 센 쪽 수 — PDFium 과 다르면 쓰지 않는다
+struct MissingAppearances {
+  std::vector<int> pages;
+  int page_count = 0;
+};
+
+// FreeText 주석 사전 가운데 PDFium 공개 API 로 못 읽는 값 (#390): /C(AP 가 있으면 GetColor 가
+// 실패한다)·/BS /W·/IT·/CL·/RC. 쪽·NM(없으면 index) 로 엔진이 찾는다
+struct FreeTextScan {
+  int page = 0;
+  int index = 0;  // 그 쪽 /Annots 의 index (NM 이 없을 때의 열쇠)
+  std::string nm;
+  std::optional<Color> fill;  // /C (알파 = /CA, 없으면 255). 빈 배열 = 없음
+  double bs_width = -1.0;     // /BS /W (없으면 -1)
+  bool typewriter = false;    // /IT /FreeTextTypewriter
+  bool callout = false;       // /CL 있음
+  bool rich_text = false;     // /RC 있음
+};
+
+// Line·PolyLine 주석 사전 가운데 PDFium 공개 API 로 못 읽는 값 (#391): /C(AP 가 있으면 GetColor 실패)
+// ·/CA·/IC·/LE·/BS /W·/BS /D·/LL·/Cap. 점은 FPDFAnnot_GetLine/GetVertices 로 읽으므로 담지 않는다
+struct LineScan {
+  int page = 0;
+  int index = 0;
+  std::string nm;
+  bool polyline = false;
+  std::string le_start = "None", le_end = "None";  // /LE 이름. 없으면 "None"
+  double bs_width = -1.0;                          // /BS /W (없으면 -1)
+  std::vector<double> dash;                        // /BS /D
+  Color color{0, 0, 0, 255};                       // /C (없으면 검정), 알파 = /CA (없으면 255)
+  std::optional<Color> interior;                   // /IC
+  bool has_bs = false;
+  bool has_leader = false;  // /LL ≠ 0 ∨ /Cap true
+};
+
+// 열 때 한 번의 qpdf 파싱으로 여러 검사 (#121·#165·#185·#256·#281·#415). 파싱이 비용의 거의
+// 전부라(코퍼스 최대 1.1초, 디버그) 따로 열지 않는다. 검사는 서로 격리된다 — 한쪽이 구조 오류로
+// 실패해도 다른 쪽은 남는다 (AcroForm 이 깨진 파일이 렌더 위험 거절(#121)을 빼면 안 된다). 실패한
+// 쪽은 nullopt
 struct DocumentScan {
   std::optional<std::vector<RenderHazard>> hazards;
   std::optional<SignatureScan> signatures;
@@ -153,6 +224,13 @@ struct DocumentScan {
   // 은 "스캔 자체가 실패한 경로" 와 안전하게 맞는 값 (그때는 scan_document 가 오류를 돌려준다)
   QpdfHealth qpdf_health = QpdfHealth::kUnreadable;
   std::vector<std::string> qpdf_warnings;  // kWarned 일 때 qpdf 경고 원문
+  // 저장 전 AP 확인(#53)이 볼 쪽 (#376·#415, scan_missing_appearances 와 같은 순회). 첫 저장이
+  // 같은 바이트를 다시 파싱하지 않게 열 때 함께 읽는다. 쪽 트리를 못 읽으면 nullopt
+  std::optional<MissingAppearances> missing_appearances;
+  // FreeText 사전 값 (#390, 같은 순회). 쪽 트리를 못 읽으면 nullopt
+  std::optional<std::vector<FreeTextScan>> freetexts;
+  // Line·PolyLine 사전 값 (#391, 같은 순회)
+  std::optional<std::vector<LineScan>> lines;
 };
 
 using ProgressFn = std::function<void(int percent)>;  // 작업 스레드에서 호출된다
@@ -196,7 +274,8 @@ struct ShowOpSurgery {
   std::map<int, std::set<int>>
       form_ordinals;  // 쪽의 Form Do 순번(이미지 Do 제외) → 그 Form 안 순번
   std::vector<ShowOpFit> fits;
-  std::optional<ContentShift> shift;  // 쪽 콘텐츠만 (#252)
+  std::optional<ContentShift> shift;       // 쪽 콘텐츠만 (#252)
+  std::map<int, ExpectedPlaces> expected;  // container → 고칠 순번의 PDFium 위치 (#393)
 };
 struct SurgeryReport {
   std::vector<std::uint8_t> bytes;
@@ -214,6 +293,31 @@ struct SurgeryReport {
   // "missing"(요청한 순번이 없다)
   std::string shift_refusal;
   int shifted = 0;  // 감싼 연산자(묶음) 수
+  // 위치 대조(#393)에서 처음 어긋난 순번 — 비면 전부 제자리. 개수 비교(page_show_ops)를 먼저 본다
+  std::string place_mismatch;
+};
+
+// ---- 글자 코드 치환 (#394) ----
+// 표시 연산자의 문자열 안에서 글자 하나의 코드 바이트만 바꾼다. TJ 커닝·연산자·다른 바이트는 그대로
+struct CodeSwap {
+  int container = -1;
+  int ordinal = 0;
+  int glyph = 0;        // 그 연산자의 코드 순번 (0부터)
+  int glyph_count = 0;  // PDFium 이 센 글리프 수 — 코드 수와 같아야 한다
+  char32_t from = 0;    // 지금 글자 — 글꼴 대응표의 글자와 같아야 한다
+  char32_t to = 0;
+};
+struct CodeSwapPlan {
+  std::vector<CodeSwap> swaps;
+  std::map<int, int> text_counts;          // container → PDFium 텍스트 객체 수
+  std::map<int, ExpectedPlaces> expected;  // container → 고칠 순번의 위치 (#393)
+};
+struct CodeSwapReport {
+  std::vector<std::uint8_t> bytes;
+  // 비면 성공. "shared-form" | "shared-content" | "content-mismatch" | "object-map-mismatch" |
+  // "glyph-mismatch" | "unsupported-encoding" | "vertical" | "no-code"(글꼴 대응표에 새 글자가
+  // 없거나 코드가 여럿) | "width"(폭이 달라 뒤 글자가 눈에 띄게 밀린다) | "syntax" | "dangling"
+  std::string refusal;
 };
 
 // ---- 리댁션 수술 (#207) ----
@@ -238,12 +342,14 @@ struct RedactionSurgery {
   std::map<int, std::set<int>> image_ordinals;  // container → 지울 이미지 순번 (Do 이미지 + 인라인)
   std::map<int, int> image_counts;              // container → PDFium 이미지 객체 수 (검증)
   std::map<int, int> text_counts;               // container → PDFium 텍스트 객체 수 (검증)
+  std::map<int, ExpectedPlaces> expected;       // container → 고칠 순번의 PDFium 위치 (#393)
 };
 struct RedactionReport {
   std::vector<std::uint8_t> bytes;  // dry_run 이면 비어 있다
   std::string refusal;    // 비면 성공. "shared-form" | "shared-content" | "unsupported-encoding" |
                           // "glyph-mismatch" | "image-mismatch" | "content-mismatch" |
-                          // "displacement" | "dangling" | "alternate-text"
+                          // "displacement" | "dangling" | "alternate-text" |
+                          // "object-map-mismatch"(순번의 위치가 다르다, #393)
   int refused_page = -1;  // refusal 이 난 쪽
   int refused_container = -1;  // 그 컨테이너
   int refused_ordinal = -1;    // 그 연산자(텍스트) 또는 이미지 순번
@@ -307,6 +413,10 @@ class QpdfTools {
   [[nodiscard]] static Result<RedactionReport> redact_content(
       const std::vector<std::uint8_t>& in, std::string_view password,
       const std::vector<RedactionSurgery>& pages, bool dry_run);
+  // 글자 코드 치환 (#394). 거절은 오류가 아니라 report.refusal — 호출자는 보통 수술로 돌아간다
+  [[nodiscard]] static Result<CodeSwapReport> swap_codes(const std::vector<std::uint8_t>& in,
+                                                         std::string_view password, int page_index,
+                                                         const CodeSwapPlan& plan);
   // mark_id = 마크 "OnPdf" 의 id. 옮긴 자리의 좌표 변환이 원래 자리와 다르면(닫히지 않은 cm 이 남은
   // 콘텐츠 — Chrome 이 만든 PDF) 새 스트림 머리에 보정 cm 을 넣는다. 거절은 report.refusal
   [[nodiscard]] static Result<ReorderReport> reorder_content_stream(
@@ -315,6 +425,9 @@ class QpdfTools {
   // 쪽 콘텐츠(배열이면 이어 붙여, 필터 해제)를 돌려준다 — 진단·테스트용 (Form 안은 포함하지 않는다)
   [[nodiscard]] static Result<std::string> page_content(const std::vector<std::uint8_t>& in,
                                                         std::string_view password, int page_index);
+  // 쪽(-1)과 그 쪽이 그리는 Form(Do 순번)의 연산자 위치 (#393) — 진단·테스트용
+  [[nodiscard]] static Result<std::map<int, ContentPlaces>> content_places(
+      const std::vector<std::uint8_t>& in, std::string_view password, int page_index);
   [[nodiscard]] static Result<int> page_count(const std::filesystem::path& file,
                                               std::string_view password = {});
   [[nodiscard]] static Result<bool> allows_extraction(const std::filesystem::path& file,
@@ -346,15 +459,12 @@ class QpdfTools {
   // 대상의 쪽을 찾을 수 있는지). 열지 못하면 kPasswordRequired/kInvalidFormat
   [[nodiscard]] static Result<std::vector<std::string>> outline_titles(
       const std::vector<std::uint8_t>& bytes, std::string_view password = {});
-  // OnPdf 주석(/NM onpdf-…) 가운데 모양(/AP /N)이 없는 것이 있는 쪽 (#376, 0 기준 오름차순). 쪽
-  // 콘텐츠는 해석하지 않는다. page_count 는 qpdf 가 센 쪽 수 — PDFium 과 다르면 쓰지 않는다
-  struct MissingAppearances {
-    std::vector<int> pages;
-    int page_count = 0;
-  };
+  // AP 없는 OnPdf 주석이 있는 쪽만 (#376). 엔진은 열 때의 scan_document 결과를 쓰고 이것은 그
+  // 값만 필요할 때(테스트·대조)
   [[nodiscard]] static Result<MissingAppearances> scan_missing_appearances(
       const std::vector<std::uint8_t>& bytes, std::string_view password);
-  // scan_render_hazards + scan_signatures 를 한 번 열어서
+  // scan_render_hazards + scan_signatures + 소유자 암호 + 목차 제목 + 건강 + AP 없는 쪽을 한 번
+  // 열어서 (DocumentScan)
   [[nodiscard]] static Result<DocumentScan> scan_document(const std::vector<std::uint8_t>& bytes,
                                                           std::string_view password = {});
 };

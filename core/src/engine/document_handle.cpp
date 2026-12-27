@@ -239,9 +239,10 @@ std::future<Result<T>> DocumentHandleAccess::to_future(
 TaskHandle DocumentHandle::render_page(int page_index, const RenderOptions& options,
                                        Priority priority,
                                        std::function<void(Result<Bitmap>)> on_done) const {
-  if (uses_render_process())
-    return state_->render->render_page(page_index, options, priority, std::move(on_done));
   RenderOptions opts = options;
+  opts.hide_replies = true;  // 앱은 Acrobat 처럼 답글을 쪽에 그리지 않는다 (#417)
+  if (uses_render_process())
+    return state_->render->render_page(page_index, opts, priority, std::move(on_done));
   return DocumentHandleAccess::post_document_task<Bitmap>(
       *this, priority, TaskKind::kRender, page_index,
       [page_index, opts](PdfiumDocument& doc) { return doc.render_page(page_index, opts); },
@@ -259,10 +260,10 @@ std::future<Result<Bitmap>> DocumentHandle::render_page(int page_index,
 TaskHandle DocumentHandle::render_region(int page_index, const RenderOptions& options,
                                          const Rect& region_px, Priority priority,
                                          std::function<void(Result<Bitmap>)> on_done) const {
-  if (uses_render_process())
-    return state_->render->render_region(page_index, options, region_px, priority,
-                                         std::move(on_done));
   RenderOptions opts = options;
+  opts.hide_replies = true;  // 앱은 Acrobat 처럼 답글을 쪽에 그리지 않는다 (#417)
+  if (uses_render_process())
+    return state_->render->render_region(page_index, opts, region_px, priority, std::move(on_done));
   return DocumentHandleAccess::post_document_task<Bitmap>(
       *this, priority, TaskKind::kRender, page_index,
       [page_index, opts, region_px](PdfiumDocument& doc) {

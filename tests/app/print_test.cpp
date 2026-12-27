@@ -441,19 +441,17 @@ TEST_F(PrintTest, CancelLargeDocumentKeepsUiResponsive) {
   ASSERT_TRUE(spin_until([&] { return cancelled; }, 3000));
   EXPECT_LT(job->printed_sheets(), 1000);
   EXPECT_LE(job->max_in_flight(), PrintJob::kMaxInFlight);
-  // 한 턴에 한 장만 그린다 (#225): 이벤트 루프 간격은 가장 긴 한 턴(새 쪽 + 한 장 그리기)에 여유를
-  // 더한 것을 넘지 않는다 — 기계 속도와 무관한 구조 검사. 예전 코드는 준비된 장을 한 턴에 모두
-  // 그려 간격이 한 턴의 두 배가 됐다(Windows 디버그: 한 턴 627ms, 간격 1180ms). 여유는 인쇄
-  // 시작·진행 창 표시와 러너 잡음 몫
-#ifdef NDEBUG
-  constexpr qint64 kSlackMs = 250;
-#else
-  constexpr qint64 kSlackMs = 400;
-#endif
+  // 한 턴에 한 장만 그린다 (#225): 구조 검사는 DrawsOneSheetPerEventTurn 과 같은
+  // max_sheets_per_turn. 이벤트 루프 간격은 기록만 한다 — ctest 가 항목 4개를 병렬로 돌리면(#411)
+  // corpus 와 CPU 를 나눠 간격이 "한 턴 + 여유 400ms" 를 넘긴다(Windows 디버그 실측: 한 턴 809ms,
+  // 둘째 간격 1511ms). 예전 코드가 준비된 장을 한 턴에 모두 그려 생긴 간격(한 턴 627ms → 1180ms)과
+  // 부하 아래 정상 간격은 시간으로 구별되지 않는다
+  EXPECT_EQ(job->max_sheets_per_turn(), 1) << "한 이벤트 안에서 두 장 이상 그렸다";
   const qint64 turn = job->max_turn_ms();
   EXPECT_GT(turn, 0);
-  EXPECT_LT(second_gap, turn + kSlackMs) << "event loop stalled for more than one sheet";
-  EXPECT_LT(worst_gap, turn * 2 + kSlackMs) << "event loop stalled (outlier)";
+  RecordProperty("max_turn_ms", static_cast<int>(turn));
+  RecordProperty("second_gap_ms", static_cast<int>(second_gap));
+  RecordProperty("worst_gap_ms", static_cast<int>(worst_gap));
 #ifdef NDEBUG
   // 최적화 빌드 실측: 장당 메인 스레드 ≤ 30ms (성능 회귀). 디버그(-O0)는 32MB 쪽 비트맵 처리가
   // 원소 단위 루프라 장당 수백 ms 가 들어 상한을 두지 않는다

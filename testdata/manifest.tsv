@@ -21,6 +21,10 @@ incremental-update.pdf	ok			3	612	792	0	gen	Apache-2.0	증분 갱신으로 3쪽 
 annotations.pdf	ok			2	612	792	1	gen	Apache-2.0	Highlight(AP, BM Multiply)·Square·Text(PDFium 생성 AP)·Link 3종(URI, 내부 GoTo, 차단 스킴)	222
 annotation-popup.pdf	ok			1	612	792	0	gen	Apache-2.0	Text 메모 + 연결된 /Popup — 메모 삭제 시 Popup 도 함께 지우는지 (I8)	73
 annotation-replies.pdf	ok			1	612	792	1	gen	Apache-2.0	답글·검토 상태(#389): 하이라이트(NM hl) ← r1 ← r2, NM 없는 메모 ← r3(Popup)·Review/Accepted·Marked — 답글은 부모 /Rect·빈 AP·/RT /R, 렌더에 답글 아이콘 없음	151
+annotation-reply-icons.pdf	ok			1	612	792	1	gen	Apache-2.0	Reader 답글 아이콘(#417): 하이라이트(NM hl) ← Reader 답글(/RT 없음·보라 24×24 AP·Popup)·Review/Completed, 최상위 메모·/RT /Group 멤버(주황) — 뷰어는 답글만 숨긴다	133
+annotation-freetext.pdf	ok			1	612	792	1	gen	Apache-2.0	FreeText 상자 4종(#390): AP 없는 보통 상자(ft-plain — /DA 빨강·/C 노랑·/BS W 2·/Q 1), 말풍선(ft-callout — /IT·/CL), 리치 텍스트(ft-rich — /RC·/DS), Reader 식 AP 있는 상자(ft-ap) — PDFium 은 AP 없는 상자에 /Helv 자동 AP	108
+annotation-lines.pdf	ok			1	612	792	1	gen	Apache-2.0	선·화살표 주석 5종(#391): 닫힌 화살표(ln-plain — /LE·/BS W 3·/IC + AP), 점선 원·사각(ln-dash — /BS /S /D), 치수선(ln-leader — /LL·/Cap, 수정 불가), 폴리라인(pl-plain — /Vertices), AP 없는 선(ln-noap — PDFium 은 그리지 않는다)	106
+annotation-stamps.pdf	ok			1	612	792	1	gen	Apache-2.0	도장 주석 3종(#392, 다른 프로그램): 이미지 XObject AP(st-image — /Name /Approved, 한글 /Contents), 벡터 AP(st-vector — /Name /Draft, /CA 0.6), AP 없는 이름만(st-name-only — /Name /Confidential, 어느 뷰어도 그리지 않는다)	84
 empty-page.pdf	ok			1	612	792	0	gen	Apache-2.0	내용 없는 1쪽	0
 unicode-metadata.pdf	ok			1	612	792	0	gen	Apache-2.0	Info 한글 제목·작성자(UTF-16BE)	47
 transparency.pdf	ok			1	612	792	0	gen	Apache-2.0	ExtGState ca/CA 0.5 겹친 원	28
@@ -51,6 +55,8 @@ text-lines-basic.pdf	ok			1	612	792	0	gen	Apache-2.0	기존 줄 수정(#65): 평
 text-lines-basic-enc.pdf	password	user	owner	1	612	792	0	gen	Apache-2.0	text-lines-basic 의 RC4 암호본 — 암호 유지 수술	258
 text-lines-form.pdf	ok			4	612	792	0	gen	Apache-2.0	Form XObject 1단계 줄(수정 가능)·2단계 줄(불가), 쪽 직속 줄, 이미지; 2쪽은 BT 안에서 나뉜 /Contents 배열(밀림); 3·4쪽은 공유 Form(불가)	127
 text-lines-type3.pdf	ok			1	612	792	0	gen	Apache-2.0	Type3 줄(대체 글꼴)·임베딩 CID 한글 줄(원본 글꼴 재사용)·보이지 않는 3 Tr 줄(불가)·행렬 배율 줄 1 Tf+Tm 18(#141)	87
+text-lines-shifted.pdf	ok			1	612	792	0	gen	Apache-2.0	순번이 밀린 콘텐츠(#393): qpdf 만 세는 Tj(글꼴 없음)와 PDFium 만 세는 Tj(이름 피연산자)가 하나씩 — 개수는 같고 위치가 다르다	80
+text-lines-cells.pdf	ok			1	612	792	0	gen	Apache-2.0	글자 수가 같은 수정(#394): TJ 커닝으로 열을 벌린 표 줄 — CID 16진·WinAnsi 리터럴(8진 표기)·이어지는 TJ·Form 안	51
 text-lines-kern.pdf	ok			1	612	792	0	gen	Apache-2.0	줄 폭 맞춤(#77): TJ 넓힘·Tc 자간·끝 공백·좁힘 커닝·보통·큰 자간(한계)·배열 문자열 하나 TJ 줄	139
 text-lines-split.pdf	ok			1	612	792	0	gen	Apache-2.0	/Contents 배열이 피연산자와 연산자 사이에서 나뉜 쪽(Word·LiveCycle 식, #81): 이어 붙여 세고 스트림별로 지운다	46
 text-lines-color.pdf	ok			1	612	792	0	gen	Apache-2.0	색이 섞인 줄(#238): 같은 Helvetica 줄에서 가운데 `red` 만 빨강, 둘째 줄은 한 색(파랑) — 줄 수정 전 확인 창	31
