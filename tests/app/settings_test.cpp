@@ -447,9 +447,12 @@ TEST_F(SettingsTest, StartZoomApplied) {
   Settings().set_start_zoom(StartZoom::kFitPage);
   ASSERT_TRUE(open("simple.pdf"));
   EXPECT_EQ(view()->zoom_mode(), ZoomMode::kFitPage);
-  // 마지막 값: 2.0 배로 두고 닫은 상태
+  // 마지막 값: 2.0 배로 두고 다른 문서를 연다. 설정에 직접 쓰지 않는다 — 쪽 맞춤 문서가
+  // 열린 동안은 창 크기가 바뀔 때마다 맞춤 배율을 다시 재 "마지막 값" 을 덮는다 (#431)
   Settings().set_start_zoom(StartZoom::kLast);
-  Settings().set_last_zoom(ZoomKind::kCustom, 2.0);
+  view()->set_zoom(2.0);
+  EXPECT_EQ(Settings().last_zoom_kind(), ZoomKind::kCustom) << "배율 변경이 마지막 값으로 기록";
+  EXPECT_DOUBLE_EQ(Settings().last_zoom(), 2.0);
   ASSERT_TRUE(open("korean-embedded.pdf"));
   EXPECT_EQ(view()->zoom_mode(), ZoomMode::kCustom);
   EXPECT_DOUBLE_EQ(view()->zoom(), 2.0);
