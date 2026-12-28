@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### 수정
+
+- **가끔 실패하던 시작 배율 앱 테스트**(#431): `SettingsTest.StartZoomApplied` 가 쪽 맞춤 문서를 연 채 설정의 "마지막 배율" 을 직접 써서, 그 뒤 창 크기 변화로 쪽 맞춤 배율을 다시 잰 `zoom_changed` 가 그 값을 쪽 맞춤으로 덮으면 실패했다(창 크기를 바꿔 재현). 앱 동작(지금 문서의 배율을 마지막 값으로 기록)은 맞으므로 테스트가 사용자처럼 뷰 배율을 2.0 으로 바꾸고 그 기록을 확인한 뒤 다른 문서를 연다
+
 ### 문서
 
 - **0.23.0 배포본 QA 기록**(#429): macOS 26.7.3 Apple Silicon 에서 `OnPdf-0.23.0-macos-arm64.dmg` 체크섬·번들(0.23.0, minos 13.0, Developer ID 서명·공증 accepted)·한글 경로 self-test·신기능 식별자 탐지를 `docs/qa-checklist.md` 진행 기록에 남겼다
