@@ -88,7 +88,7 @@ TEST(DiffRegions, DifferentSizesAreAMismatch) {
 TEST(DiffRegions, LargePageIsFast) {
   // 찾기 배율의 상한(200만 px) — 메인 스레드에서 돈다 (설계 목표 4ms). 세 번 재어 가장 짧은 값으로
   // 본다: ctest 가 앱·코퍼스 샤드와 코어를 나눠 쓰는 CI 에서 한 번의 스케줄링 지연이 실패가 되지
-  // 않게 (#437). 디버그 빌드는 MSVC 검사 반복자로 몇십 배 느려(Windows CI 200ms 관측) 상한이 넓다
+  // 않게 (#437). Windows 디버그 빌드는 macOS 보다 열 배쯤 느려(CI 200ms 관측) 상한이 넓다
 #ifdef NDEBUG
   constexpr long long kLimitMs = 50;
 #else
