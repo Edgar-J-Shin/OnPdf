@@ -175,10 +175,19 @@ void DocumentView::invalidate_pages(const std::vector<int>& pages, bool sizes_ch
   for (int p : pages) refused_.erase(p);  // 편집 뒤 다시 요청해 판정을 새로 받는다 (#121)
   if (!layout_ || !source_) return;
   // 진행 중인 텍스트 추출은 이전 모양 기준이다: 세대를 올려 늦은 결과를 버리고, 보이는 쪽은 다시
-  // 요청한다
+  // 요청한다. 주석·상자·줄·폼 칸도 편집하지 않은 쪽까지 전부 — 옛 세대 결과는 요청 표시를 지우지
+  // 않고 버려지므로, 남겨 두면 그 쪽은 멀어질 때까지 다시 요청되지 않는다 (#432)
   ++doc_generation_;
   for (auto& [page, task] : text_requested_) task.cancel();
   text_requested_.clear();
+  for (auto& [page, task] : annot_requested_) task.cancel();
+  annot_requested_.clear();
+  for (auto& [page, task] : text_box_requested_) task.cancel();
+  text_box_requested_.clear();
+  for (auto& [page, task] : line_requested_) task.cancel();
+  line_requested_.clear();
+  for (auto& [page, task] : form_requested_) task.cancel();
+  form_requested_.clear();
   bool selection_hit = false;
   for (int page : pages) {
     // 새 타일이 올 때까지 옛 그림을 대체 그림으로 남긴다 (#219). 크기가 바뀐 쪽(회전)은 모양이
@@ -196,20 +205,8 @@ void DocumentView::invalidate_pages(const std::vector<int>& pages, bool sizes_ch
     cache_.remove_page(page);
     text_cache_.erase(page);
     annot_cache_.erase(page);
-    if (auto it = annot_requested_.find(page); it != annot_requested_.end()) {
-      it->second.cancel();
-      annot_requested_.erase(it);
-    }
     text_box_cache_.erase(page);
-    if (auto it = text_box_requested_.find(page); it != text_box_requested_.end()) {
-      it->second.cancel();
-      text_box_requested_.erase(it);
-    }
     line_cache_.erase(page);
-    if (auto it = line_requested_.find(page); it != line_requested_.end()) {
-      it->second.cancel();
-      line_requested_.erase(it);
-    }
     // 그 쪽의 줄 id·상자가 바뀌었다: 열린 편집기의 대상은 더 없다 (#342)
     if (inline_editor_ && inline_editor_->page() == page) discard_inline_editor();
     if (hovered_line_ && hovered_line_->first == page) hovered_line_.reset();
@@ -222,10 +219,6 @@ void DocumentView::invalidate_pages(const std::vector<int>& pages, bool sizes_ch
       emit text_line_selected(false, page, engine::TextLineInfo{});
     }
     form_cache_.erase(page);  // 값·외형이 바뀌었다 (열린 편집기는 칸 위치만 쓰므로 그대로)
-    if (auto it = form_requested_.find(page); it != form_requested_.end()) {
-      it->second.cancel();
-      form_requested_.erase(it);
-    }
     if (selected_text_ && selected_text_->page == page) {  // 편집 뒤 같은 상자를 조용히 다시 고른다
       reselect_text_page_ = page;
       reselect_text_box_ = selected_text_->box;

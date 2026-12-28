@@ -19,6 +19,8 @@
 #include <QTimer>
 #include <cmath>
 #include <gtest/gtest.h>
+#include <latch>
+#include <memory>
 
 namespace onpdf::app {
 namespace {
@@ -226,6 +228,26 @@ TEST_F(DocumentViewTest, StaleTextIndexIgnoredAfterReplace) {
   for (int p = 3; p < 1000; ++p) EXPECT_EQ(view_.text_index(p), nullptr) << p;
   EXPECT_FALSE(view_.has_selection());
   EXPECT_EQ(view_.text_index(0)->page, 0);
+}
+
+// 다른 쪽의 편집이 세대를 올려도 진행 중이던 쪽의 주석 요청은 다시 걸린다 (#432): 옛 세대
+// 결과는 버려지므로, 요청 표시만 남으면 그 쪽은 스크롤해 멀어질 때까지 주석이 오지 않았다
+TEST_F(DocumentViewTest, InvalidatingOtherPageKeepsInFlightPageLoading) {
+  ASSERT_TRUE(open("simple.pdf"));
+  ASSERT_TRUE(spin_until([&] { return view_.annotations(0) != nullptr; }));
+  // 워커를 막아 두고 0쪽을 다시 요청시킨다 → 그 요청은 워커 큐에 머문다
+  auto entered = std::make_shared<std::latch>(1);
+  auto release = std::make_shared<std::latch>(1);
+  worker_.post([entered, release](bool) {
+    entered->count_down();
+    release->wait();
+  });
+  entered->wait();
+  view_.invalidate_pages({0}, false);
+  EXPECT_EQ(view_.annotations(0), nullptr);
+  view_.invalidate_pages({1}, false);  // 세대↑: 큐의 0쪽 결과는 옛 세대가 된다
+  release->count_down();
+  EXPECT_TRUE(spin_until([&] { return view_.annotations(0) != nullptr; }, 5000));
 }
 
 TEST_F(DocumentViewTest, SelectAllOnCurrentPage) {
