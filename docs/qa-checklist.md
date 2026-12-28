@@ -206,6 +206,17 @@ DMG 판과 같은 기능 스모크(C 절)를 하되, 샌드박스 때문에 다�
 
 ### 진행 기록
 
+#### 0.23.0 저장본 자동 확인 — 2026-12-28, macOS 26.7.3 Apple Silicon (#434)
+
+#429 에서 보류한 화면 QA 가운데 **저장본 검사만** 자동으로 했다. 저장본은 develop `338cc53` 소스의 dev 빌드(코어·편집 코드는 v0.23.0 과 같다)의 호환 테스트가 만든 것(`ONPDF_COMPAT_KEEP`)이다. 체크리스트 E-16·E-17 의 편집과 거의 같은 내용이다: 선 쪽은 새 선·점선 화살표(시작 원·끝 닫힌 화살표·노랑 채움)·폴리라인을 넣고 외부 `ln-plain` 의 끝점을 옮겼고, 도장 쪽은 15° 승인 도장(투명도 160/255)·−30° JPEG·1.3배로 키운 PNG 알파 도장을 넣고 외부 `st-image` 를 옮겼다. 앱 화면에서 끌고 누르는 확인과 Adobe Reader·Edge 표시는 하지 않았다.
+
+| ID | macOS Apple Silicon | 비고 |
+|---|---|---|
+| E-16 (일부) | 자동 부분 통과 | 호환 테스트 `LineAnnotations`(Poppler·CoreGraphics 필수) 통과. `qpdf --check` 오류 0. `/Square` 로 남은 주석 0이고, 모두 `/Line`·`/PolyLine` + `/LE`·`/BS`(점선은 `/S /D /D [6 3]`)·`/IC` 를 가지며, OnPdf 선에는 `/Border` 가 없다. PDFium·Poppler(`pdftoppm`)·CoreGraphics(PDFKit) 72dpi 렌더에서 OnPdf 선의 자리·굵기·색·투명도·끝 모양·점선이 같다. 외부 `ln-noap`(AP 없음)는 Poppler·CoreGraphics 만 그린다 — 픽스처 그대로이고 예상된 차이다 |
+| E-17 (일부) | 자동 부분 통과 | 호환 테스트 `StampAnnotations` 통과. `qpdf --check` 오류 0. 텍스트 도장은 `/Name /Approved` 이고, 이미지 도장은 이름을 쓰지 않는다(설계대로). 세 엔진 렌더에서 승인 도장의 각도·투명도·둥근 테두리·라벨·부제, JPEG 의 −30° 회전, PNG 의 투명한 오른쪽 절반, 옮긴 `st-image` 가 같다. 외부 `st-name-only`(AP 없음)는 엔진마다 다르게 그린다(Poppler "Confidential", CoreGraphics X 상자, PDFium 없음) — 픽스처 그대로이고 예상된 차이다 |
+| E-16·E-17 타 뷰어 | 보류 | Adobe Reader·Edge 표시, Reader 주석 패널 이름, Reader 에서 고친 뒤 모양 유지는 확인하지 않았다(수동) |
+| C-30·C-45·C-46·C-47 | 보류 | 앱 화면 조작(지우개 획 자르기, 선·도장 도구, 영역을 그림으로 복사)은 이번 세션에서 할 수 없었다. 같은 흐름의 앱 테스트(`eraser_test`·`line_test`·`stamp_test`·`snapshot_test`)는 CI 에서 통과한다 |
+
 #### 0.23.0 — 2026-12-28, macOS 26.7.3 Apple Silicon (#429)
 
 앱은 **GitHub Release `v0.23.0` 의 `OnPdf-0.23.0-macos-arm64.dmg`**(배포물 그대로, Developer ID 서명·공증)를 읽기 전용으로 마운트해 꺼낸 것. `/Applications` 에는 설치하지 않았다. 태그 빌드의 Windows 잡은 번들 글꼴 내려받기가 raw.githubusercontent.com 의 HTTP 503 으로 1차 실패 → 실패한 잡만 다시 돌려 통과했다(코드와 무관). 릴리스 PR 의 macOS 앱 테스트 `SettingsTest.StartZoomApplied` 한 번 실패 → 재실행 통과(같은 코드의 develop CI·로컬 30회 반복은 통과 — 간헐 실패).

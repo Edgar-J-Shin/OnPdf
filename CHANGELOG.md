@@ -6,6 +6,7 @@
 
 ### 문서
 
+- **0.23.0 저장본 자동 확인 기록**(#434): #429 에서 보류한 E-16(선·화살표)·E-17(도장)의 저장본을 표준 키·`qpdf --check`·PDFium·Poppler·CoreGraphics 렌더 비교로 확인해 `docs/qa-checklist.md` 진행 기록에 남겼다(Adobe Reader·Edge 표시와 C-30·C-45·C-46·C-47 화면 조작은 보류)
 - **0.23.0 배포본 QA 기록**(#429): macOS 26.7.3 Apple Silicon 에서 `OnPdf-0.23.0-macos-arm64.dmg` 체크섬·번들(0.23.0, minos 13.0, Developer ID 서명·공증 accepted)·한글 경로 self-test·신기능 식별자 탐지를 `docs/qa-checklist.md` 진행 기록에 남겼다
 
 ## [0.23.0] - 2026-12-27
