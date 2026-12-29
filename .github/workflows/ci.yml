@@ -75,6 +75,11 @@ jobs:
         if: runner.os == 'Linux'
         run: python3 testdata/gen/make_all.py --check
 
+      # 저장소 스크립트 단위 테스트 — retry.yml 의 재시도 판정(#439)
+      - name: Test scripts
+        if: runner.os == 'Linux'
+        run: python3 -m unittest discover -s scripts -p '*_test.py' -v
+
       # 독립 엔진 호환 (#173): QA 체크리스트 E 절 저장본을 Poppler 로 렌더·추출·글꼴 확인 — 도구만(제품 의존성 아님)
       - name: Install Poppler
         if: runner.os == 'Linux'

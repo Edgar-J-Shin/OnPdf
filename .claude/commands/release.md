@@ -31,7 +31,7 @@ $ARGUMENTS 버전(x.y.z)으로 git flow 릴리스를 진행한다. 버전이 없
 ### 4. 태그·배포물
 1. **사용자 확인 후** 머지 커밋에 `git tag vx.y.z` + `git push origin vx.y.z`
 2. release.yml 실행을 `gh run watch` 로 감시
-3. **러너 용량 취소 대응**: macOS 잡이 시작 ~15분 뒤 cancelled 면 용량 손실이다. retry.yml 이 자동 재시도하지만(시도 3회 상한), 10분 넘게 재시도가 없으면 `gh run rerun <run-id> --failed` 로 직접 걸고, attempt 3 도 같은 사유면 시간을 두고 다시 시도한다 — **코드 문제가 아니므로 태그를 다시 만들지 않는다**
+3. **러너 용량 취소 대응**: macOS 잡이 시작 ~15분 뒤 cancelled 면 용량 손실이다. retry.yml 이 자동 재시도하지만(두 번째 시도부터 10·20·30분 간격, 시도 8회 상한 — #439), 상한에 닿아 Retry 잡이 실패로 끝나면 `gh run rerun <run-id> --failed` 로 직접 걸고, 그래도 같은 사유면 시간을 두고 다시 시도한다 — **코드 문제가 아니므로 태그를 다시 만들지 않는다**
 4. 성공하면 `gh release view vx.y.z` 로 자산 5종(DMG 2·설치기·zip·SHA256SUMS.txt) 확인
 
 ### 5. 백머지·정리
