@@ -1,7 +1,9 @@
 #include "onpdf/core/view/compare.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <limits>
 #include <gtest/gtest.h>
 #include <vector>
 
@@ -84,18 +86,29 @@ TEST(DiffRegions, DifferentSizesAreAMismatch) {
 }
 
 TEST(DiffRegions, LargePageIsFast) {
-  // 찾기 배율의 상한(200만 px) — 메인 스레드에서 돈다 (설계 목표 4ms, 디버그 CI 는 느슨하게)
+  // 찾기 배율의 상한(200만 px) — 메인 스레드에서 돈다 (설계 목표 4ms). 세 번 재어 가장 짧은 값으로
+  // 본다: ctest 가 앱·코퍼스 샤드와 코어를 나눠 쓰는 CI 에서 한 번의 스케줄링 지연이 실패가 되지
+  // 않게 (#437). Windows 디버그 빌드는 macOS 보다 열 배쯤 느려(CI 200ms 관측) 상한이 넓다
+#ifdef NDEBUG
+  constexpr long long kLimitMs = 50;
+#else
+  constexpr long long kLimitMs = 500;
+#endif
   const Bitmap a = white(1250, 1600);
   Bitmap b = a;
   fill(b, 100, 100, 300, 20);
-  const auto start = std::chrono::steady_clock::now();
-  const auto result = diff_regions(a, b);
-  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                      std::chrono::steady_clock::now() - start)
-                      .count();
-  EXPECT_EQ(result.regions.size(), 1u);
-  EXPECT_LT(ms, 200);
-  RecordProperty("diff_ms", static_cast<int>(ms));
+  long long best = std::numeric_limits<long long>::max();
+  for (int i = 0; i < 3; ++i) {
+    const auto start = std::chrono::steady_clock::now();
+    const auto result = diff_regions(a, b);
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - start)
+                        .count();
+    EXPECT_EQ(result.regions.size(), 1u);
+    best = std::min<long long>(best, ms);
+  }
+  EXPECT_LT(best, kLimitMs);
+  RecordProperty("diff_ms", static_cast<int>(best));
 }
 
 TEST(DiffRegions, ScanScaleCapsArea) {
