@@ -6,8 +6,9 @@
 
 ### 변경
 
-- **PDFium 사전 빌드 chromium/8193 → chromium/8244**(#447). mac-arm64·mac-x64 라이브러리 모두 minos 13.0. Linux 에서 렌더 기준 이미지 변화 없음, 받을 수 있던 왕복 코퍼스 190개(qpdf·pdf.js·PDFBox 출처) 기대값 변화 없음. pdf.js `jpx_numcomps.pdf` 의 JPX 디코더 크래시가 새 판에서는 재현되지 않는다(문제의 JPX 이미지만 빠지고 렌더가 끝난다) — 코퍼스 제외는 이번에 풀지 않는다
+- **PDFium 사전 빌드 chromium/8193 → chromium/8244**(#447). mac-arm64·mac-x64 라이브러리 모두 minos 13.0. Linux 에서 렌더 기준 이미지 변화 없음, 받을 수 있던 왕복 코퍼스 190개(qpdf·pdf.js·PDFBox 출처) 기대값 변화 없음. pdf.js `jpx_numcomps.pdf` 의 JPX 디코더 크래시가 새 판에서는 재현되지 않는다(문제의 JPX 이미지만 빠지고 렌더가 끝난다) — 코퍼스 복귀는 아래 #451
 - **qpdf 12.4.2 → 12.4.4**(#448, 보안). 열 때마다 신뢰할 수 없는 PDF 를 qpdf 로 파싱하므로(`scan_document`·복구 저장·병합·분할·저장 재작성) 12.4.3·12.4.4 의 보안 수정이 모두 해당한다 — PNG predictor 힙 오버플로, object stream 교체·복구 끈 읽기의 use-after-free, 스트림 연쇄 스택 오버플로, 선형화·이름 트리·폼 필드 `/Parent` 의 CPU·메모리 고갈. 12.4.0 회귀(중복 사전 키가 사전을 통째로 지우던 문제)도 고쳐진다. vcpkg 기준선을 2026-12-31 master 로 올렸고(같이 libjpeg-turbo 3.2.2, harfbuzz 포트 개정 2 — CMake 설정만), `vcpkg.json` 에 `qpdf >= 12.4.4` 를 걸어 보안 수정 아래로 내려가지 않게 했다
+- **`jpx_numcomps.pdf` 를 왕복 코퍼스에 다시 넣었다**(#451, 코퍼스 261개). PDFium JPX 디코더 크래시(#125) 때문에 뺐던 pdf.js 파일로, chromium/8244 에서는 Linux x64·macOS arm64 모두 종료 없이 렌더된다(문제의 JPX 이미지만 빠진다). 판을 올렸을 때 크래시가 돌아오면 코퍼스 테스트가 잡는다. 이 파일로 렌더 자식 크래시를 보던 수동 QA(B-4·G-2·G-3·H-7)는 장애 주입 `ONPDF_RENDER_CHILD_FAULT=crash:0` 으로 바꿨다
 
 ### 수정
 
