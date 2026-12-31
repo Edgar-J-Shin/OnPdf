@@ -186,14 +186,22 @@ class EditLayout final : public QAbstractTextDocumentLayout {
         double x = 0.0;
         if (split && i < starts.size()) {
           const int end = i + 1 < starts.size() ? starts[i + 1].first : length;
-          const int columns = std::max(0, end - starts[i].first);
+          // 앞 줄이 모자라게 담았으면(합자가 줄 경계에 걸림) 실제 시작에서 센다
+          const int columns = std::max(0, end - line.textStart());
           const bool aligned = align != engine::ParagraphAlign::kLeft && width_px > 0.0;
           if (info != nullptr && !aligned) x = info->x * px_;
           if (align == engine::ParagraphAlign::kJustified && info != nullptr) x = info->x * px_;
+          // setNumColumns 는 글자가 아니라 글리프 수다 — 합자(fl·ff 등)가 있으면 글자를 더 담아
+          // 줄 끝이 다음 낱말로 넘어간다 (#445). 담은 글자 수가 넘치면 칸 수를 줄인다
+          int glyphs = columns;
+          line.setNumColumns(glyphs);
+          while (glyphs > 0 && line.textLength() > columns) line.setNumColumns(--glyphs);
+          // 맞춤 폭은 Qt 의 줄 나누기 한도이기도 하다 — 화면 글꼴이 PDF 폭보다 넓으면 그 줄 안에서
+          // WrapAnywhere 로 낱말 가운데를 끊고 뒤 줄이 모두 밀린다 (#445). 칸 수로 다 놓은 자연 폭
+          // 보다 좁게 주지 않는다 (넘치는 줄은 늘리지 않고 그대로)
           if (aligned)
-            line.setNumColumns(columns, std::max(1.0, width_px - x));
-          else
-            line.setNumColumns(columns);
+            line.setNumColumns(glyphs,
+                               std::max({1.0, width_px - x, line.naturalTextWidth() + 1.0}));
         } else if (!split && width_px > 0.0) {
           line.setLineWidth(width_px);  // 모델이 나누지 못했다: Qt 로 근사
         } else {

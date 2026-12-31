@@ -12,6 +12,7 @@
 #include "dialog_helpers.h"
 #include "document_view.h"
 #include "edit_controller.h"
+#include "inline_edit_model.h"
 #include "inline_text_editor.h"
 #include "main_window.h"
 #include "ui_dispatcher.h"
@@ -304,6 +305,63 @@ TEST_F(InlineEditorTest, EditorLineBreaksMatchTheCommittedParagraph) {
     for (const auto& o : *view()->text_objects(0))
       if (o.box == box.box) baselines.insert(std::lround(o.baseline_origin.y));
     EXPECT_EQ(shown, static_cast<int>(baselines.size()));
+  }
+}
+
+// 맞춤 문단(양쪽·가운데·오른쪽)에서 화면 글꼴이 PDF 글자 폭보다 넓어도 줄은 모델이 정한 자리에서만
+// 나뉜다 (#445: Chrome 이 만든 HelveticaNeue 양쪽 맞춤 문단이 "directl|y" 처럼 낱말 가운데에서
+// 끊기고 뒤 줄이 모두 밀렸다 — 맞춤 폭이 Qt 줄 나누기 한도였다)
+TEST(InlineEditorLayoutTest, AlignedParagraphKeepsModelLineBreaksWhenScreenFontIsWider) {
+  const QString text = QStringLiteral(
+      "Planted roofs were on average cooler at midday than bare roofs, and the floor directly "
+      "below used less electricity for cooling. The effect was largest where the soil was at "
+      "least deep, and it varied with the way the plants were watered.");
+  for (const auto align : {engine::ParagraphAlign::kJustified, engine::ParagraphAlign::kCenter,
+                           engine::ParagraphAlign::kRight}) {
+    SCOPED_TRACE(static_cast<int>(align));
+    engine::TextParagraphInfo info;
+    info.id = "q:test/3";
+    info.text = text.toStdString();
+    info.width = 200.0;
+    info.font_size = 10.0;
+    info.leading = 12.0;
+    info.alignment = align;
+    engine::TextRunInfo run;
+    run.text = info.text;
+    run.font_size = 10.0;
+    run.baseline_origin = {0.0, 8.0};
+    info.runs.push_back(run);
+    const onpdf::Rect target{0.0, 0.0, 200.0, 36.0};
+    auto model = std::make_shared<InlineEditModel>(
+        InlineEditModel::paragraph(info, target, {}, nullptr));
+    // 원본 글꼴 폭: 글자마다 2.5pt — 10pt 화면 글꼴(글자 약 5pt)의 절반
+    std::vector<InlineEditModel::GlyphTable> tables;
+    std::vector<std::u32string> chars;
+    for (auto& [source, asked] : model->initial_query()) {
+      tables.emplace_back(asked.size(), 2.5);
+      chars.push_back(asked);
+    }
+    model->merge_tables(tables, chars);
+    std::u32string cps;
+    for (const char32_t c : text.toStdU32String()) cps += c;
+    const auto expected = model->lay_out(cps);
+    ASSERT_GE(expected.size(), 3u) << "모델이 여러 줄로 나눈다";
+
+    QWidget parent;
+    InlineTextEditor editor(0, target, model, true, &parent);
+    QTextCharFormat format;
+    format.setProperty(InlineTextEditor::kPointSizeProperty, 10.0);
+    editor.set_content(text, {{static_cast<int>(text.size()), format}});
+    editor.place({0.0, 0.0}, 2.0);
+    editor.relayout();
+
+    std::vector<int> starts;
+    for (QTextBlock b = editor.text_edit()->document()->begin(); b.isValid(); b = b.next())
+      for (int i = 0; i < b.layout()->lineCount(); ++i)
+        starts.push_back(b.position() + b.layout()->lineAt(i).textStart());
+    ASSERT_EQ(starts.size(), expected.size()) << "줄 수가 모델과 같다";
+    for (std::size_t i = 0; i < starts.size(); ++i)
+      EXPECT_EQ(starts[i], expected[i].start) << "줄 " << i;  // 글이 ASCII 라 UTF-16 = 코드 포인트
   }
 }
 
