@@ -100,20 +100,21 @@
 |---|---|---|
 | `pdfium` — PDFium `testing/resources` | BSD-3-Clause(Google 작성 테스트 파일, `licenses/PDFium-LICENSE.txt`). 커밋 = `third_party/pdfium-version.txt` 와 같은 브랜치 | 70 |
 | `qpdf` — qpdf `qpdf/qtest/qpdf` | Apache-2.0(저자 작성 테스트 파일, `licenses/qpdf-LICENSE.txt`) | 80 |
-| `pdfjs` — pdf.js `test/pdfs` | Apache-2.0(`licenses/pdf.js-LICENSE.txt`). 저장소의 `test/pdfs/.gitignore` 가 `*.pdf` 를 막고 **재배포 가능한 파일만** `!` 로 허용하므로 저장소 안 파일만 쓴다(`.link` 파일 제외) | 80 |
+| `pdfjs` — pdf.js `test/pdfs` | Apache-2.0(`licenses/pdf.js-LICENSE.txt`). 저장소의 `test/pdfs/.gitignore` 가 `*.pdf` 를 막고 **재배포 가능한 파일만** `!` 로 허용하므로 저장소 안 파일만 쓴다(`.link` 파일 제외) | 81 |
 | `pdfbox` — Apache PDFBox `pdfbox/src/test/resources` | Apache-2.0(ASF 기여 규정, `licenses/PDFBox-LICENSE.txt`·`PDFBox-NOTICE.txt`) | 30 |
 
 저장소·커밋 SHA·라이선스는 `gen/fetch_corpus.py` 의 `SOURCES` 한 곳에 있고 파일마다 sha256 을 둔다(상류가 바뀌어도 같은 바이트).
 pdfcpu 테스트 자료는 제3자 저작물(ITU-T T.81·Adobe 정오표 등)이 섞여 있어 쓰지 않는다.
 
-**선정 규칙**(2026-11-27, 후보 2,206개 → 260개): 파일당 ≤ 3 MB, 출처별 상한 70/80/80/30, sha256 중복 제거, 암호를 아는 암호 파일 전부(30),
+**선정 규칙**(2026-11-27, 후보 2,206개 → 260개 — 2026-12-31 `jpx_numcomps.pdf` 복귀로 261개, #451): 파일당 ≤ 3 MB, 출처별 상한 70/80/80/30, sha256 중복 제거, 암호를 아는 암호 파일 전부(30),
 열리지 않는 파일(`invalid`) 8, 특성 태그(`note` 열 — 암호 3종·손상·폼·XFA·주석·한글/CJK·세로쓰기·JBIG2/JPX/CCITT·Type3/CFF/CID·xref/객체 스트림·
 선형화·증분·PDF 2.0·투명도·셰이딩·패턴·서명·JavaScript·100쪽 이상)마다 3개 이상, 나머지는 해시 순으로 보충. 100쪽 이상은 공개 코퍼스에
 하나뿐이라(pdf.js `freeculture.pdf` 352쪽) 다쪽 검증은 저장소의 `large-1000.pdf` 가 맡는다.
 - **넣지 않는 것**: 문서는 열리지만 어떤 쪽을 못 여는 파일(저장 검증이 거절하므로 왕복 대상이 아님, `--probe` 가 `broken-page` 로 표시),
   암호를 모르는 암호 파일, PDFium 이 처리하지 못하는 입력 — pdf.js `tiling-pattern-tiny-steps*.pdf`(XStep 0.001 렌더 폭탄: #121 뒤 앱은 그 쪽을
-  거부해 안전하지만 첫 쪽이 폭탄이라 왕복 테스트의 첫 쪽 렌더 비교가 안 된다 — 같은 구조의 `pattern-bomb.pdf` 가 거부를 검증한다)와
-  `jpx_numcomps.pdf`(PDFium JPX 디코더 CHECK 실패로 프로세스 종료 — 상류 버그. chromium/8152·8179·8193 모두 재현(#125·#201), chromium/8244 에서는 종료 없이 렌더(#447) — 제외 해제는 후속에서 판단, 판을 올릴 때마다 다시 확인)
+  거부해 안전하지만 첫 쪽이 폭탄이라 왕복 테스트의 첫 쪽 렌더 비교가 안 된다 — 같은 구조의 `pattern-bomb.pdf` 가 거부를 검증한다)
+- **돌아온 파일**: pdf.js `jpx_numcomps.pdf` 는 PDFium JPX 디코더 CHECK 실패(프로세스 종료 — 상류 버그, chromium/8152·8179·8193 재현 #125·#201)로
+  뺐다가, 종료 없이 렌더되는 chromium/8244(#447 — 문제의 JPX 이미지만 빠진다)에서 다시 넣었다(#451). 판을 올렸을 때 다시 죽으면 코퍼스 테스트가 프로세스째 실패한다
 - **qpdf-broken 태그**(7개): 원본부터 qpdf 가 오류로 거절하는 파일(PDFium 만 복구해 여는 손상 파일, qpdf 12 가 모르는 Brotli 필터, qpdf 가 못 여는
   암호 설정). 저장본의 qpdf 오류는 우리 탓이 아니므로 참고만 하고, PDFium 다시 열기·비교까지는 통과해야 한다
 - **갱신**: PDFium 판을 올리면 `fetch_corpus.py --probe build/dev/bin/onpdf_cli` 로 `expect` 를 다시 맞춘다. 출처 커밋을 올리면 `SOURCES` 의 SHA 를 바꾸고

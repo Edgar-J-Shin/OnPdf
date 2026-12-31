@@ -16,14 +16,14 @@ v1.0 게이트 #117 의 두 번째 조건 "실기기·타 뷰어 수동 QA" 를 
 | 테스트 PDF | 저장소 `testdata/` 의 아래 파일 + **실제 문서 2개 이상**(스캔본 1, 한글 텍스트 문서 1) | 실제 문서는 라이선스 무관 — 저장소에 넣지 않는다 |
 
 쓰는 testdata 파일(`python3 testdata/gen/make_all.py` 또는 저장소 체크아웃):
-`simple.pdf`, `korean-embedded.pdf`, `korean-system-font.pdf`, `text-lines-basic.pdf`, `text-lines-type3.pdf`, `text-lines-kern.pdf`, `form-fields.pdf`, `annotations.pdf`, `bookmarks.pdf`, `large-1000.pdf`, `mixed-sizes.pdf`, `scanned.pdf`, `encrypted-aes256.pdf`(암호 `user`), `print-flags.pdf`, `print-low-res.pdf`, `signed-dummy.pdf`, `pattern-bomb.pdf`, `truncated.pdf`, `한글 파일명.pdf`. JPX 크래시 재현에는 pdf.js 의 `jpx_numcomps.pdf`(코퍼스 밖, #125).
+`simple.pdf`, `korean-embedded.pdf`, `korean-system-font.pdf`, `text-lines-basic.pdf`, `text-lines-type3.pdf`, `text-lines-kern.pdf`, `form-fields.pdf`, `annotations.pdf`, `bookmarks.pdf`, `large-1000.pdf`, `mixed-sizes.pdf`, `scanned.pdf`, `encrypted-aes256.pdf`(암호 `user`), `print-flags.pdf`, `print-low-res.pdf`, `signed-dummy.pdf`, `pattern-bomb.pdf`, `truncated.pdf`, `한글 파일명.pdf`. 렌더 자식 크래시는 장애 주입 `ONPDF_RENDER_CHILD_FAULT=crash:0`(배포 빌드에서도 동작, 0 = 첫 쪽)으로 낸다 — pdf.js `jpx_numcomps.pdf` 는 chromium/8244 부터 죽지 않는다(#447·#451).
 
 ## 자동으로 확인되는 것 (수동 QA 에서 뺀다)
 
 - 배포물 `--self-test`(첫 쪽 렌더·번들 글꼴·qpdf·렌더 자식 자기 재실행, 한글 경로) — 릴리스 워크플로우가 4종 모두 돌린다
 - Windows 설치기 리허설: 조용한 설치 → 설치본 self-test → 레지스트리(ProgId·OpenWithProgids·Applications) → 조용한 제거 → 폴더·키 잔여 없음
 - macOS 번들의 아키텍처·minos ≤ 13.0·`LSMinimumSystemVersion`·번들 밖 의존 없음
-- 렌더 회귀(기준 PNG, 자식 경로 포함), 왕복 코퍼스 260개, 단위·앱 테스트, 번역 누락(`i18n_check`)
+- 렌더 회귀(기준 PNG, 자식 경로 포함), 왕복 코퍼스 261개, 단위·앱 테스트, 번역 누락(`i18n_check`)
 - **독립 엔진(Poppler) 표시**(#173, CI linux-x64 의 `onpdf_compat_tests`): E-1(줄 수정 — 추출에 새 문장이 단어 그대로, 글자 사이 공백 없음)·E-2(한글 텍스트 상자, 회전 쪽 — 추출 한글·글꼴 임베딩·ToUnicode)·E-3(주석)·E-4(CFF 대체 글꼴 — `CID Type 0C` 임베딩·추출)·E-5/5b(폼 한글 — 비임베딩 CID 없음, 칸에 글자)·E-6(쪽 편집)·E-7(이미지)의 저장본을 `pdftoppm` 렌더(PDFium 과 블록 평균 비교)·`pdftotext`·`pdffonts` 와 Poppler 문법 경고로 확인
 - **macOS 미리보기 엔진(CoreGraphics·PDFKit) 표시**(#179, CI macos-arm64 의 같은 `onpdf_compat_tests`): 위 E-1~E-7 저장본을 미리보기·Safari·Quick Look 이 쓰는 PDFKit 으로 렌더(주석·폼 칸 포함, PDFium 과 블록 비교)하고, OnPdf 가 넣은 글자 자리에 잉크가 있는지(CFF charset 회귀 #73 은 그 줄만 사라진다 — Poppler 는 못 잡는다)·PDFKit 추출에 넣은 문장이 있는지 확인. 그래서 E 절은 **Adobe Reader**(그리고 Firefox) 화면과, 미리보기는 **CI 러너와 다른 macOS 판(13 등)에서 한 번 훑기**만 남는다. 수동 확인용 저장본은 `ONPDF_COMPAT_KEEP=<폴더> ./build/dev/bin/onpdf_compat_tests` 로 만들 수 있다
 - **암호 저장본**(#191, 같은 `onpdf_compat_tests`): 문서 보안으로 ASCII 열기 암호·권한 암호·복사 금지·인쇄 저품질을 건 저장본을 Poppler·PDFKit 이 열기 암호로 렌더·한글 추출(암호 없이는 실패), 복사 금지·인쇄 허용·AES-256 을 확인. **한글 열기 암호는 Poppler 는 열고 PDFKit(macOS 미리보기·Safari)은 못 연다** — Apple 의 한계라 기대값으로 고정했고, 앱은 비ASCII 암호에 경고를 띄운다. 그래서 E-9 는 Adobe Reader 만 본다
@@ -52,7 +52,7 @@ v1.0 게이트 #117 의 두 번째 조건 "실기기·타 뷰어 수동 QA" 를 
 | B-1 | arm64 DMG 열기 → OnPdf.app 을 Applications 로 끌기 → 두 번 클릭 | Control-클릭 우회 없이 바로 열린다(공증 빌드). 첫 실행 "인터넷에서 받은 앱" 확인만 |
 | B-2 | **Intel Mac + macOS 13.x** 에서 x64 DMG 로 B-1 반복 | 열리고 `simple.pdf`·`korean-embedded.pdf` 렌더 정상. "이 Mac 에서 열 수 없음" 이 뜨면 실패 |
 | B-3 | 터미널에서 `docs/signing.md` "검증" 의 `codesign -dv --verbose=4`, `spctl --assess --type execute -vv`, `xcrun stapler validate` | Developer ID Application, `runtime` 플래그, `accepted source=Notarized Developer ID`, staple OK |
-| B-4 | 앱을 띄우고 활동 상태 보기에서 프로세스 이름 `onpdf_app` 검색 → `jpx_numcomps.pdf` 열기 | 프로세스가 **둘**(부모 + 자식, 인수 `--render-child`). JPX 파일: 앱은 살아 있고 1초 안에 상태 표시줄 "렌더 프로세스가 비정상 종료되어 다시 시작" 뒤 그 쪽만 "표시할 수 없습니다". hardened runtime 에서 자기 재실행이 막히면 "별도 렌더 프로세스를 시작할 수 없어…" 가 뜨고 설정이 꺼진다 — **실패**로 기록(서명 옵션 수정 필요) |
+| B-4 | 앱을 띄우고 활동 상태 보기에서 프로세스 이름 `onpdf_app` 검색 → 앱을 끝내고 터미널에서 `open -n --env ONPDF_RENDER_CHILD_FAULT=crash:0 /Applications/OnPdf.app --args "$PWD/testdata/simple.pdf"` | 프로세스가 **둘**(부모 + 자식, 인수 `--render-child`). 장애 주입: 앱은 살아 있고 1초 안에 상태 표시줄 "렌더 프로세스가 비정상 종료되어 다시 시작" 뒤 그 쪽만 "표시할 수 없습니다". hardened runtime 에서 자기 재실행이 막히면 "별도 렌더 프로세스를 시작할 수 없어…" 가 뜨고 설정이 꺼진다 — **실패**로 기록(서명 옵션 수정 필요) |
 | B-5 | 앱 종료 뒤 활동 상태 보기 다시 확인 (정상 종료 — 강제 종료 경우는 자동 테스트) | `--render-child` 프로세스가 남지 않는다 |
 | B-6 | Retina 와 외장(1x) 모니터 사이로 창을 옮기며 스크롤·확대 | 흐릿한 타일이 금방 선명한 타일로 바뀌고 썸네일도 다시 그려진다 |
 | B-7 | 시스템 설정 → 일반 → 언어를 영어로 → 앱 재실행 | 메뉴·대화상자가 영어. 한국어로 되돌리면 한국어(F 절) |
@@ -166,8 +166,8 @@ v1.0 게이트 #117 의 두 번째 조건 "실기기·타 뷰어 수동 QA" 를 
 | ID | 절차 | 기대 결과 |
 |---|---|---|
 | G-1 | `pattern-bomb.pdf` 열기 → 2~4쪽으로 | 열 때 비모달 안내 1회, 2~4쪽은 "이 쪽은 표시할 수 없습니다", 썸네일 "표시 불가", 그 쪽에서 도구 비활성. 앱 응답 유지 |
-| G-2 | `jpx_numcomps.pdf` 열기(B-4 와 같음, Windows 에서도) | 앱 생존, 그 쪽만 거부, 보고 폴더에 자식 크래시 기록 2개 |
-| G-3 | 설정 > 고급에서 "별도 프로세스" 끄기 → 다음 문서부터 `pattern-bomb.pdf` | 사전 검사로 여전히 거부(자식 없이도 안전). JPX 파일은 이 모드에서 앱이 종료될 수 있다 — **의도된 한계**, 다음 실행 때 충돌 안내가 뜨는지 확인 |
+| G-2 | 장애 주입으로 열기(B-4 와 같음, Windows 는 `cmd` 에서 `set ONPDF_RENDER_CHILD_FAULT=crash:0` 뒤 `onpdf_app.exe testdata\simple.pdf`) | 앱 생존, 그 쪽만 거부, 보고 폴더에 자식 크래시 기록 2개 |
+| G-3 | 설정 > 고급에서 "별도 프로세스" 끄기 → 다음 문서부터 `pattern-bomb.pdf` | 사전 검사로 여전히 거부(자식 없이도 안전). 장애 주입은 자식에만 걸리므로 이 모드에서는 아무 일도 없다(정상 렌더) — 워커 렌더에서 PDFium 이 죽으면 앱이 종료되는 것은 **의도된 한계**이고 충돌 안내는 자동 테스트가 본다 |
 | G-4 | `large-1000.pdf` 를 열어 둔 채 메모리 사용 확인(활동 상태 보기/작업 관리자), 10분 스크롤·확대 | 타일 캐시 상한(설정값, 기본 256MB) 근처에서 안정. 자식 프로세스 메모리도 폭주하지 않는다 |
 | G-5 | 탐색기·Finder 에서 한글·공백·이모지 폴더의 PDF 를 **두 번 클릭·끌어 놓기**로 열기 (열기·저장·분할 자체는 자동 테스트) | 열린다(파일 연결·끌어 놓기 경로 전달) |
 
@@ -183,7 +183,7 @@ DMG 판과 같은 기능 스모크(C 절)를 하되, 샌드박스 때문에 다�
 | H-4 | 앱 종료 → 재실행 → 시작 화면 최근 문서 카드·파일 > 최근 파일에서 H-2 문서 | 열기 대화상자 없이 바로 열리고 저장도 된다(보안 범위 북마크) |
 | H-5 | 앱 종료 → Finder 에서 H-2 파일 이름 바꾸기 → 재실행 → 최근 문서 | 새 이름으로 열리고 목록 이름도 바뀐다 |
 | H-6 | 앱 종료 → 파일 삭제(휴지통 비움) → 최근 문서 누르기 | "파일을 열 수 없음 … 찾을 수 없습니다" + [목록에서 지우기]·[닫기]. 지우기를 누르면 카드가 사라진다 |
-| H-7 | 활동 상태 보기에서 `onpdf_app` | 프로세스 둘(`--render-child`). `jpx_numcomps.pdf` 는 B-4 와 같다 |
+| H-7 | 활동 상태 보기에서 `onpdf_app` | 프로세스 둘(`--render-child`). 장애 주입은 B-4 와 같다 |
 | H-8 | `~/Library/Fonts` 에 사용자 글꼴을 설치한 상태로 텍스트 도구 → 글꼴 목록 | 그 글꼴이 목록에 있다(CoreText) |
 | H-9 | 새 PDF·분할·복구 사본·이미지 내보내기·인쇄(실제 프린터) | 각각 고른 위치에 파일이 생기고 인쇄 대화상자가 뜬다 |
 | H-10 | 시작 화면 카드 오른쪽 클릭 → Finder 에서 보기 | Finder 가 그 파일을 고른 채 열린다 |

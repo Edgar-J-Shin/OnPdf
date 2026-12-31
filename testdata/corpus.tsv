@@ -228,6 +228,7 @@ issue8480.pdf	pdfjs	test/pdfs/issue8480.pdf	9867c384ec4356199c500e885f1cd3058c57
 issue8798r.pdf	pdfjs	test/pdfs/issue8798r.pdf	c3ad0a0bf535da4c0c84209b75d93fddaa62dcad16a571c5f1adcacfb0ad3b73	823	ok		inline-image
 issue9105_reduced.pdf	pdfjs	test/pdfs/issue9105_reduced.pdf	6820ac7e4949964e6a828dfbb40c321b5e0389391066fe90a663a7437232bc70	723	ok		
 issue9534_reduced.pdf	pdfjs	test/pdfs/issue9534_reduced.pdf	cbe7bd0638099bdc5ccbb6ced084843ddf76fd635b36338d17b72101b372fb00	32585	ok		cff cid
+jpx_numcomps.pdf	pdfjs	test/pdfs/jpx_numcomps.pdf	fa0e65f443c750bc899fe1601b72e817b8160ceff5ad1db95247ddacd4cb15d4	10895	ok		jpx
 perf_codecs_jpeg_cmyk.pdf	pdfjs	test/pdfs/perf_codecs_jpeg_cmyk.pdf	d6bac90d35bd5bce1d6f43071ba1fcd56f19189c5c697e37cf40e9dce1f5a0be	829883	ok		dct vertical
 perf_shadings_mesh_triangles.pdf	pdfjs	test/pdfs/perf_shadings_mesh_triangles.pdf	46740050617c40f82d0d3a575ec1114700f43f3091f7d29bd44a747349f490fa	97112	ok		shading
 print_protection.pdf	pdfjs	test/pdfs/print_protection.pdf	e5497249e49832011090c5d7a757787192af4231fbd82980f87683e4e5e4e3fa	10832	password	1234	cid enc-aesv3 incremental linearized objstm outline xref-stream
