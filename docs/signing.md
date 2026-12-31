@@ -55,10 +55,15 @@ gh secret set APPLE_APP_PASSWORD    # 앱 암호 (xxxx-xxxx-xxxx-xxxx)
 DMG(Developer ID) 와 **별도의** 배포 경로다. `release.yml` 의 `macos-appstore` 잡이 두 `macos` 잡의 서명 전 번들(아티팩트 `bundle-macos-<arch>`, 1일 보관)을 받아 만든다. **`publish` 는 이 잡을 기다리지 않는다** — App Store 빌드가 실패해도 GitHub Release 는 나간다.
 
 1. `packaging/macos_universal.py` 로 arm64·x64 번들을 universal 하나로 합친다(Mach-O 는 `lipo -create`, 그 밖 파일은 같아야 하고 한쪽에만 있으면 실패).
-2. Info.plist: `OnPdfAppGroup = <Team ID>.op`(렌더 자식 공유 메모리 이름의 접두 — 샌드박스는 앱 그룹 접두 31자 안 이름만 허용), `OnPdfDistribution = appstore`(정보 창·충돌 보고 표시), `ITSAppUsesNonExemptEncryption`(수동 실행 입력 `appstore_encryption_exempt`, 기본 면제 = NO — **문서 암호화(qpdf AES-256)의 수출 신고 답은 사용자가 정한다**), `CFBundleVersion = <run 번호>`(정수 세 개까지 — 버전 네 자리는 거절된다). `Resources/container-migration.plist` 가 DMG 판의 설정(`~/Library/Preferences/…plist`)과 `Application Support/OnPdf`(백업·최근 썸네일)를 첫 실행 때 컨테이너로 옮긴다.
+2. Info.plist: `OnPdfAppGroup = <Team ID>.op`(렌더 자식 공유 메모리 이름의 접두 — 샌드박스는 앱 그룹 접두 31자 안 이름만 허용), `OnPdfDistribution = appstore`(정보 창·충돌 보고 표시), `ITSAppUsesNonExemptEncryption`(수동 실행 입력 `appstore_encryption_exempt`, 기본 면제 = NO — 수출 신고 답은 아래 "배포 결정 기록"), `CFBundleVersion = <run 번호>`(정수 세 개까지 — 버전 네 자리는 거절된다). `Resources/container-migration.plist` 가 DMG 판의 설정(`~/Library/Preferences/…plist`)과 `Application Support/OnPdf`(백업·최근 썸네일)를 첫 실행 때 컨테이너로 옮긴다.
 3. **샌드박스 self-test**: ad-hoc 사본에 `packaging/macos/onpdf-sandbox-check.entitlements`(App Store 와 같은 권한)를 걸고, 첫 실행으로 컨테이너를 만든 뒤 컨테이너 안 한글 경로에서 `--self-test`(arm64 + Rosetta x64). 명령줄 경로는 샌드박스 권한이 없어서 컨테이너 안에 둔다.
 4. 비밀 값이 전부 있으면 `packaging/macos_mas_sign.sh` 가 프로비저닝 프로파일을 넣고 안쪽부터(dylib → framework → 앱) Apple Distribution 으로 서명(`packaging/macos/onpdf-mas.entitlements`, 하드닝 런타임), `productbuild --sign "3rd Party Mac Developer Installer…"` 로 pkg 를 만들어 아티팩트 `appstore-pkg`(30일)로 올린다. 하나도 없으면 3 까지만, 일부만 있으면 실패.
-5. **업로드는 기본 꺼짐**: 수동 실행(`workflow_dispatch`)에서 태그 ref + `appstore_upload` 를 켰을 때만 `xcrun altool --validate-app` → `--upload-package`(`-t macos --api-key --api-issuer`, App Store Connect API 키). **Qt LGPL 과 App Store 약관 판단을 사용자가 내리기 전에는 켜지 않는다** — Qt 는 동적 링크로 들어가 있지만 App Store 배포 조건(사용자가 Qt 를 바꿔 끼울 수 있어야 함)과의 관계는 사용자가 판단할 문제다.
+5. **업로드는 기본 꺼짐**: 수동 실행(`workflow_dispatch`)에서 태그 ref + `appstore_upload` 를 켰을 때만 `xcrun altool --validate-app` → `--upload-package`(`-t macos --api-key --api-issuer`, App Store Connect API 키). 태그 푸시만으로는 올라가지 않는다 — 올릴 판마다 사람이 고른다.
+
+### 배포 결정 기록
+- **Qt LGPL 과 App Store 약관 — 업로드 허용(2026-12-30, 사용자 결정).** 그전까지는 이 판단이 날 때까지 `appstore_upload` 를 켜지 않았다. 근거: ① Qt 는 정적 링크가 아니라 번들 안 프레임워크로 **동적 링크**된다(`Contents/Frameworks/Qt*.framework`). ② 자체 EULA(아래 "사용권 계약") 1조가 LGPL 구성 요소의 권리를 제한하지 않고 충돌하면 그 라이선스가 우선한다고 밝힌다 — App Store 표준 EULA 의 사용 제한이 LGPL 의 수정·역공학 허용과 부딪치는 문제를 피한다. ③ 앱 전체 소스가 Apache 2.0 으로 공개돼 있어 사용자가 다른 Qt 로 다시 빌드할 수 있다(`THIRD_PARTY_NOTICES.md` 에 Qt 라이선스·동적 링크·소스 위치). 샌드박스·서명 때문에 App Store 판 번들 안의 Qt 를 그 자리에서 바꿔 끼울 수는 없다는 점까지 보고 내린 판단이다. 이 근거 가운데 하나가 바뀌면 다시 판단한다 — Qt 를 정적 링크로 바꿀 때, 표준 EULA 로 돌아갈 때, LGPL 이 아닌 Qt 모듈(GPL 전용 등)을 더할 때.
+- **수출 신고 — 면제(`ITSAppUsesNonExemptEncryption = NO`, 사용자 결정).** 암호화는 문서 암호(qpdf AES-256)를 걸고 푸는 데만 쓰고 통신 암호화를 따로 구현하지 않는다. 수동 실행 입력 `appstore_encryption_exempt` 의 기본값이 이 답이다.
+- 첫 업로드는 0.23.1(빌드 186, 2026-12-30). 0.21.0 레코드를 심사에서 빼고 같은 버전 레코드를 0.23.1 로 바꿔 제출했다. 첫 출시 판이라 "새로운 기능"(`whatsNew`) 칸은 App Store Connect 가 편집을 막는다(409) — 다음 판부터 쓴다.
 
 ### 준비 (사용자)
 1. App Store Connect → 앱 → `+` 새 앱(macOS, 번들 ID `io.github.edgar-j-shin.onpdf`, SKU 임의). developer.apple.com → Identifiers 에서 같은 App ID 를 만들고 **App Groups** 능력을 켜 그룹 `<Team ID>.op` 를 등록한다(macOS 앱 그룹은 Team ID 접두라 포털 등록 없이도 서명되지만 프로파일에 넣어 두면 안전).
@@ -84,6 +89,18 @@ gh secret set ASC_KEY_ID; gh secret set ASC_ISSUER_ID; gh secret set ASC_KEY_P8 
 1. Actions → Release → Run workflow(ref `develop`, publish·appstore_upload 끔) → `macos-appstore` 로그에 universal 아키텍처 확인, 샌드박스 self-test 4회 `self-test ok`, `pkgutil --check-signature` 의 *3rd Party Mac Developer Installer* 또는 *Mac Installer Distribution*.
 2. 아티팩트 pkg 로 로컬 확인: `pkgutil --expand` 뒤 앱을 `codesign -d --entitlements - <앱>` 으로 권한(app-sandbox·user-selected.read-write·bookmarks.app-scope·application-groups·print) 확인. 설치 시험은 App Store 판은 TestFlight 로 한다(pkg 를 직접 설치하면 영수증이 없어 App Store 판으로 돌지 않는다).
 3. 샌드박스 동작 점검을 로컬에서: `cmake --preset dev-app -DONPDF_BUILD_SANDBOX_CHECK=ON && cmake --build --preset dev-app --target onpdf_sandbox_check && tests/sandbox/run_sandbox_check.sh build/dev-app/bin/onpdf_sandbox_check.app "/tmp/sandbox check" - <Team ID>.op` — 같은 폴더 아닌 임시 위치로 제자리 저장, 북마크 재열기, 렌더 자식 공유 메모리, 사용자 글꼴을 본다(CI macOS 잡도 매 PR 에 돈다).
+
+### 운영 — 업로드
+1. 태그 푸시로 Release 가 나간 뒤 Actions → Release → Run workflow(ref = 그 태그, publish 끔, `appstore_upload` 켬). `macos-appstore` 가 같은 태그로 다시 빌드·서명해 올린다(`CFBundleVersion` 은 새 run 번호).
+2. **macOS 러너를 계속 못 받을 때**(잡이 15분 대기 뒤 취소, `retry.yml` 상한에 닿음)는 태그 실행이 이미 만든 서명 pkg(아티팩트 `appstore-pkg`, 30일)를 받아 로컬에서 올려도 된다 — 0.23.1 이 그렇게 올라갔다:
+   ```bash
+   gh run download <태그 run id> -n appstore-pkg -D <빈 폴더>
+   pkgutil --check-signature <빈 폴더>/OnPdf-x.y.z-appstore.pkg      # 3rd Party Mac Developer Installer
+   xcrun altool --validate-app  -f <pkg> -t macos --api-key <키 ID> --api-issuer <Issuer ID>
+   xcrun altool --upload-package <pkg> -t macos --api-key <키 ID> --api-issuer <Issuer ID>   # 필요하면 --apple-id·--bundle-version·--bundle-short-version-string·--bundle-id
+   ```
+   API 키 `.p8` 은 `~/.appstoreconnect/private_keys/AuthKey_<ID>.p8` 에 둔다(altool 이 찾는 자리, 저장소 밖). 로컬로 올렸으면 기다리던 수동 실행은 취소한다 — 뒤늦게 러너를 받으면 다른 `CFBundleVersion`(새 run 번호)으로 같은 판의 빌드를 하나 더 올린다.
+3. 처리(VALID)가 끝나면 App Store Connect 에서 버전에 빌드를 고르고 심사에 제출한다. 심사 대기 중인 옛 버전이 있으면 제출을 취소(그 버전은 "개발자 거부")하고 같은 버전 레코드의 번호를 새 판으로 바꿔 다시 제출한다 — 대기 순서는 처음부터다.
 
 ## Windows — 코드 서명
 

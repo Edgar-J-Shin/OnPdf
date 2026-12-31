@@ -1,12 +1,15 @@
 {
   "name": "onpdf",
-  "version-string": "0.23.1",
+  "version-string": "0.23.2",
   "description": "PDFium based PDF viewer and editor",
   "license": "Apache-2.0",
-  "builtin-baseline": "ba33ef1a2fb3c6519e819cd767bb8fd1677f1323",
+  "builtin-baseline": "8e3f3fc6a0705eb7777a9cad1260ca1daf317370",
   "dependencies": [
     "stb",
-    "qpdf",
+    {
+      "name": "qpdf",
+      "version>=": "12.4.4"
+    },
     {
       "name": "harfbuzz",
       "default-features": false
