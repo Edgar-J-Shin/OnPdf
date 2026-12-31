@@ -206,6 +206,18 @@ DMG 판과 같은 기능 스모크(C 절)를 하되, 샌드박스 때문에 다�
 
 ### 진행 기록
 
+#### 0.23.2 x64 — 2027-01-01, macOS 26.7.3 Apple Silicon, Rosetta (#457)
+
+앱은 **GitHub Release `v0.23.2` 의 `OnPdf-0.23.2-macos-x64.dmg`**(배포물 그대로, Developer ID 서명·공증)를 읽기 전용으로 마운트해 꺼낸 것이고, 실행은 이 Apple Silicon Mac 의 **Rosetta** 다. `/Applications` 에는 설치하지 않았다. Intel Mac·macOS 13 실기기 확인(#117 ②)은 아니다 — 그 항목은 그대로 남는다.
+
+| ID | macOS x64 (Rosetta) | 비고 |
+|---|---|---|
+| B-1 (일부) | 통과 | `SHA256SUMS.txt` 와 체크섬 일치(`5c001f9e…a5cc`). DMG 안 `OnPdf.app`·Applications 바로가기·README, `CFBundleShortVersionString` 0.23.2, `LSMinimumSystemVersion` 13.0. 번들 안 Mach-O 12개 모두 x86_64 만이고 minos ≤ 13.0. `codesign --verify --deep --strict` 통과(TeamIdentifier 8J34RQBV4G, 타임스탬프 있음). 한글 이름 폴더에서 `arch -x86_64 … --self-test`(한글 경로 PDF) `ok: OnPdf 0.23.2, pages 1`, 종료 코드 0 |
+| B-3 | 통과 | `spctl --assess --type execute` **accepted, source=Notarized Developer ID**(앱), DMG 도 accepted + `stapler validate` 통과 |
+| 구성 요소 탐지 | 통과 | 실행 파일에 PDFium 판 `chromium/8244`(UTF-16)·qpdf `12.4.4` 가 있고 옛 `chromium/8193`·`12.4.2` 는 없다 |
+| JPX 렌더(#447·#451) | 통과 | `jpx_numcomps.pdf` 로 Rosetta `--self-test`(렌더 자식 켬) `ok: OnPdf 0.23.2, pages 1`, 종료 코드 0 |
+| C · E 항목 | 보류 | 화면 조작 QA 는 하지 않았다 |
+
 #### 0.23.2 — 2027-01-01, macOS 26.7.3 Apple Silicon (#455)
 
 앱은 **GitHub Release `v0.23.2` 의 `OnPdf-0.23.2-macos-arm64.dmg`**(배포물 그대로, Developer ID 서명·공증)를 읽기 전용으로 마운트해 꺼낸 것. `/Applications` 에는 설치하지 않았다. 태그 빌드는 macOS 러너 배정 실패(15분 취소)로 1차 `macos-arm64`, 2차 `macos-arm64`, 3차 `macos-appstore` 가 취소됐고 retry.yml 이 잃은 잡만 다시 돌려 4차에 끝났다(태그 15:17 → 완료 17:06 UTC, Release 게시는 3차 중 16:28) — 코드와 무관한 러너 문제. 릴리스 PR(#453)의 리허설도 macOS 잡이 두 번 배정 실패한 뒤 3차에 통과했다.
