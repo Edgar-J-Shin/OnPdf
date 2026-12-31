@@ -206,6 +206,19 @@ DMG 판과 같은 기능 스모크(C 절)를 하되, 샌드박스 때문에 다�
 
 ### 진행 기록
 
+#### 0.23.2 — 2027-01-01, macOS 26.7.3 Apple Silicon (#455)
+
+앱은 **GitHub Release `v0.23.2` 의 `OnPdf-0.23.2-macos-arm64.dmg`**(배포물 그대로, Developer ID 서명·공증)를 읽기 전용으로 마운트해 꺼낸 것. `/Applications` 에는 설치하지 않았다. 태그 빌드는 macOS 러너 배정 실패(15분 취소)로 1차 `macos-arm64`, 2차 `macos-arm64`, 3차 `macos-appstore` 가 취소됐고 retry.yml 이 잃은 잡만 다시 돌려 4차에 끝났다(태그 15:17 → 완료 17:06 UTC, Release 게시는 3차 중 16:28) — 코드와 무관한 러너 문제. 릴리스 PR(#453)의 리허설도 macOS 잡이 두 번 배정 실패한 뒤 3차에 통과했다.
+
+| ID | macOS Apple Silicon | 비고 |
+|---|---|---|
+| B-1 (일부) | 통과 | `SHA256SUMS.txt` 와 체크섬 일치(`1ad8fe3a…9c40`). DMG 안 `OnPdf.app`·Applications 바로가기·README, `CFBundleShortVersionString` 0.23.2, `LSMinimumSystemVersion` 13.0, 실행 파일 arm64 · minos 13.0, `codesign --verify --deep --strict` 통과(TeamIdentifier 8J34RQBV4G, 타임스탬프 있음). 한글 이름 폴더에서 `--self-test`(한글 경로 PDF) `ok: OnPdf 0.23.2, pages 1`, 종료 코드 0 |
+| B-3 | 통과 | `spctl --assess --type execute` **accepted, source=Notarized Developer ID**(앱), DMG 도 accepted + `stapler validate` 통과 |
+| 구성 요소 탐지 | 통과 | 배포 실행 파일에 PDFium 판 `chromium/8244`(UTF-16, 충돌 보고용 문자열)·qpdf `12.4.4` 가 있고 옛 `chromium/8193`·`12.4.2` 는 없다. 번들 `libpdfium.dylib` 해시는 서명·설치 이름 정리 때문에 받은 원본과 다르다(예상) |
+| JPX 렌더(#447·#451) | 통과 | 0.23.1 까지 렌더 자식을 죽이던 `jpx_numcomps.pdf`(코퍼스 pdfjs)로 배포본 `--self-test`(렌더 자식 켬) `ok: OnPdf 0.23.2, pages 1`, 종료 코드 0 |
+| 문단 편집기 낱말 끊김(#445) | 보류 | 화면 조작이 필요해 하지 않았다. 같은 흐름의 앱 테스트(`inline_editor_test`)는 CI 에서 통과한다 |
+| C · E 항목 | 보류 | 화면 조작 QA 는 이번에 하지 않았다(0.23.2 는 의존성·안정성 판 — 새 화면 기능 없음) |
+
 #### 0.23.0 저장본 자동 확인 — 2026-12-28, macOS 26.7.3 Apple Silicon (#434)
 
 #429 에서 보류한 화면 QA 가운데 **저장본 검사만** 자동으로 했다. 저장본은 develop `338cc53` 소스의 dev 빌드(코어·편집 코드는 v0.23.0 과 같다)의 호환 테스트가 만든 것(`ONPDF_COMPAT_KEEP`)이다. 체크리스트 E-16·E-17 의 편집과 거의 같은 내용이다: 선 쪽은 새 선·점선 화살표(시작 원·끝 닫힌 화살표·노랑 채움)·폴리라인을 넣고 외부 `ln-plain` 의 끝점을 옮겼고, 도장 쪽은 15° 승인 도장(투명도 160/255)·−30° JPEG·1.3배로 키운 PNG 알파 도장을 넣고 외부 `st-image` 를 옮겼다. 앱 화면에서 끌고 누르는 확인과 Adobe Reader·Edge 표시는 하지 않았다.
