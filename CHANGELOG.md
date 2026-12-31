@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### 문서
+
+- **0.23.2 배포본 QA 기록**(#455): macOS 26.7.3 Apple Silicon 에서 `OnPdf-0.23.2-macos-arm64.dmg` 체크섬·번들(0.23.2, minos 13.0, Developer ID 서명·공증 accepted)·한글 경로 self-test·구성 요소 탐지(PDFium chromium/8244·qpdf 12.4.4)·`jpx_numcomps.pdf` self-test 를 `docs/qa-checklist.md` 진행 기록에 남겼다
+
 ## [0.23.2] - 2026-12-31
 
 보안·안정성 판. qpdf 12.4.4 의 보안 수정과 PDFium chromium/8244 를 받아, 손상된 JPEG 2000 그림이 든 PDF 를 그려도 렌더 프로세스가 죽지 않는다. 문서 위 문단 편집기가 영어 줄을 낱말 가운데에서 끊던 문제도 고쳤다.
