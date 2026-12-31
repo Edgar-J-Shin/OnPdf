@@ -43,7 +43,7 @@ on:
         type: boolean
         default: false
       appstore_upload:
-        description: 태그면 App Store pkg 를 App Store Connect 에 올린다 (Qt LGPL 판단 전에는 켜지 않는다 — docs/signing.md)
+        description: 태그면 App Store pkg 를 App Store Connect 에 올린다 (Qt LGPL 판단 2026-12-30 — docs/signing.md "배포 결정 기록")
         type: boolean
         default: false
       appstore_encryption_exempt:
@@ -592,7 +592,7 @@ jobs:
 
   # Mac App Store (#360, docs/signing.md "Mac App Store"): 두 아키텍처 번들 → universal → 샌드박스 self-test
   # (ad-hoc 사본) → Apple Distribution 서명 + 프로파일 → productbuild pkg. 비밀이 하나도 없으면 self-test 까지만,
-  # 일부만 있으면 실패. 업로드는 수동 실행 입력 appstore_upload 로만 — Qt LGPL 판단 전에는 켜지 않는다.
+  # 일부만 있으면 실패. 업로드는 수동 실행 입력 appstore_upload 로만 (Qt LGPL 판단은 2026-12-30 — docs/signing.md "배포 결정 기록").
   # publish 는 이 잡을 기다리지 않는다 (DMG·Windows 배포가 App Store 빌드에 막히지 않게)
   # PR 에서는 건너뛴다(#372): 업로드는 태그에서만 돌고, macOS 러너 배정 실패로 PR 체크만 붉어졌다.
   # 샌드박스 동작은 ci.yml 의 sandbox check 가 PR 마다 본다. 점검은 수동 실행으로
@@ -694,7 +694,7 @@ jobs:
           name: appstore-pkg
           path: ${{ env.PKG }}
           retention-days: 30
-      # 업로드 (#360 R7): 수동 실행에서 appstore_upload 를 켰고 태그일 때만. Qt LGPL 판단 전에는 켜지 않는다
+      # 업로드 (#360 R7): 수동 실행에서 appstore_upload 를 켰고 태그일 때만 (#443 — 올릴 판마다 사람이 고른다)
       - name: Upload to App Store Connect
         if: env.PKG != '' && inputs.appstore_upload && needs.version.outputs.is_tag == 'true'
         env:
