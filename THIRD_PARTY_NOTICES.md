@@ -37,7 +37,7 @@ OnPdf 는 Apache License 2.0 으로 배포되며, 아래 제3자 구성 요소�
 - 라이선스: MIT 또는 퍼블릭 도메인(Unlicense) 중 선택
 
 ### qpdf
-- 출처: https://qpdf.sourceforge.io (vcpkg 포트 12.4.2, 라이브러리만 — 내장 암호 공급자)
+- 출처: https://qpdf.sourceforge.io (vcpkg 포트 12.4.4, 라이브러리만 — 내장 암호 공급자)
 - 라이선스: Apache-2.0 (일부 파일 MIT). 전체 문구는 qpdf 배포본의 `LICENSE.txt`·`NOTICE.md`
 - 용도: PDF 병합·분할·구조 검사. macOS·Linux 는 정적 링크, Windows 는 `qpdf*.dll` 로 함께 배포
 
