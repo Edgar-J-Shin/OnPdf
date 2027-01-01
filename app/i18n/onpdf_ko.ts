@@ -2523,6 +2523,10 @@ No file was created or changed.</source>
         <translation>답글</translation>
     </message>
     <message>
+        <source>Review</source>
+        <translation>검토</translation>
+    </message>
+    <message>
         <source>Ending</source>
         <translation>끝 모양</translation>
     </message>

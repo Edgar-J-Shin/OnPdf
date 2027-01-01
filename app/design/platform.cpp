@@ -74,6 +74,8 @@ QKeySequence shortcut(Shortcut which, Platform platform) {
     case Shortcut::kReplace:
       return mac ? QKeySequence(Qt::ALT | Qt::CTRL | Qt::Key_F)
                  : QKeySequence(Qt::CTRL | Qt::Key_H);
+    case Shortcut::kToggleProperties:  // macOS 에서 CTRL | ALT = ⌥⌘
+      return QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_P);
   }
   return {};
 }

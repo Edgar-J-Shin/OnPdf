@@ -54,6 +54,7 @@ enum class Shortcut {
   kReadingMode,  // Win: F9   mac: ⌃⌘R — #326
   kNewDocument,  // 공통 Ctrl/⌘+N — #351
   kReplace,      // Win: Ctrl+H (Office·메모장)            mac: ⌥⌘F — #467
+  kToggleProperties,  // 오른쪽 패널 — Win: Ctrl+Alt+P  mac: ⌥⌘P (⌘P 는 인쇄) — #475
 };
 
 [[nodiscard]] QKeySequence shortcut(Shortcut which, Platform platform = host_platform());

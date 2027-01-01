@@ -47,6 +47,7 @@ enum class SelectionItem {
   kDash,        // 실선·점선 ▾ (#391)
   kRotate,      // 도장 회전 ▾ (#392)
   kReply,       // 답글 (#389)
+  kReviewState,  // 검토 상태 ▾ — Figma 시안의 "완료 표시" (#475)
   kDelete,
 };
 
