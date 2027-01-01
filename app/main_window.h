@@ -1415,6 +1415,7 @@ class MainWindow : public QMainWindow {
   };
   Tab& add_tab();           // 빈 탭을 만든다 (신호는 connect_tab 이 따로)
   void activate(Tab& tab);  // tab_ 과 별칭 포인터를 그 탭으로
+  void connect_tab(Tab& tab);  // 뷰·편집·세션·색인·복구 타이머·이미지 가져오기의 신호를 창에
   std::vector<std::unique_ptr<Tab>> tabs_;  // 마지막 데이터 멤버 — 다른 멤버보다 먼저 사라진다
   Tab* tab_ = nullptr;                      // 지금 탭 (늘 유효)
 };

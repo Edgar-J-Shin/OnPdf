@@ -254,13 +254,6 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
           [this](int page, const QString& id) { edit_reply(page, id.toStdString()); });
   connect(right_panel_->cards(), &AnnotationCards::reply_delete_requested, this,
           [this](int page, const QString& id) { delete_reply(page, id.toStdString()); });
-  connect(annotation_index_, &AnnotationIndex::changed, this, [this] {
-    // 스레드(답글 수·상태)가 바뀌었다: 고른 주석의 속성·상태 메뉴를 다시 채운다
-    if (view_->selected_annotation()) {
-      update_properties_panel();
-      sync_review_state_menu();
-    }
-  });
   PropertiesPanel* properties = right_panel_->properties();
   connect(properties, &PropertiesPanel::review_state_edited, this,
           [this](engine::ReviewState state) {
@@ -325,11 +318,6 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   set_document_status(tr("No document"));
 
   structure_job_ = new StructureJob(dispatcher_, this);
-  connect(tab_->image_import, &ImageBatchImport::progress, this, [this](int done, int total) {
-    if (total > 1) show_transient(tr("Reading images… %1/%2").arg(done).arg(total));
-  });
-  connect(tab_->image_import, &ImageBatchImport::finished, this,
-          &MainWindow::on_image_import_finished);
   new_doc_import_ = new ImageBatchImport(dispatcher_, this);  // 새 PDF (#351)
   connect(new_doc_import_, &ImageBatchImport::progress, this, [this](int done, int total) {
     if (total > 1) show_transient(tr("Reading images… %1/%2").arg(done).arg(total));
@@ -381,186 +369,19 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   // 만든다
   right_panel_->properties()->set_field_actions(selection_font_action_, selection_size_action_,
                                                 selection_color_action_, align_menu_->menuAction());
-  connect(edit_, &EditController::document_changed, this, &MainWindow::on_document_changed);
-  connect(view_, &DocumentView::markup_requested, this, &MainWindow::on_markup_requested);
-  connect(view_, &DocumentView::note_requested, this, &MainWindow::on_note_requested);
-  connect(view_, &DocumentView::text_requested, this, &MainWindow::on_text_requested);
-  connect(view_, &DocumentView::text_box_selected, this, &MainWindow::on_text_box_selected);
-  connect(view_, &DocumentView::text_box_reselected, this,
-          [this](const DocumentView::SelectedTextBox&) {
-            update_edit_actions();
-            update_property_buttons();
-          });
-  connect(view_, &DocumentView::text_move_requested, this, &MainWindow::on_text_move_requested);
-  connect(view_, &DocumentView::annotation_move_requested, this,
-          &MainWindow::on_annotation_move_requested);
-  connect(view_, &DocumentView::annotation_nudge_requested, this,
-          &MainWindow::on_annotation_nudge_requested);
-  connect(view_, &DocumentView::text_delete_requested, this, &MainWindow::on_text_delete_requested);
-  connect(view_, &DocumentView::text_edit_requested, this, &MainWindow::on_text_edit_requested);
-  // 문서 위 편집기 (#342): 대상이 사라져 뷰가 닫았다 — 확정하지 않는다
-  connect(view_, &DocumentView::inline_editor_discarded, this,
-          [this] { tab_->inline_edit.reset(); });
-  // 다른 편집(쪽·서식·실행 취소…) 앞에서 열린 편집기를 확정한다. 확정 명령을 시작했으면 이번
-  // 요청은 하지 않는다 — 그 대상(줄 id·실행 취소 대상)이 확정으로 바뀐다
-  edit_->set_before_run([this] {
-    if (tab_->committing_inline || !tab_->inline_edit) return true;
-    const InlineSettle result = settle_inline_edit();
-    if (result == InlineSettle::kCommitted)
-      show_transient(tr("Applied the text you were editing. Try again"));
-    return result == InlineSettle::kNone;
-  });
-  connect(view_, &DocumentView::image_requested, this, &MainWindow::on_image_requested);
-  connect(view_, &DocumentView::object_resize_requested, this,
-          &MainWindow::on_object_resize_requested);
-  connect(view_, &DocumentView::text_width_requested, this, &MainWindow::on_text_width_requested);
-  connect(view_, &DocumentView::object_nudge_requested, this,
-          &MainWindow::on_object_nudge_requested);
-  connect(view_, &DocumentView::locked_object_edit_attempted, this,
-          &MainWindow::explain_locked_object);
-  connect(view_, &DocumentView::text_line_selected, this, &MainWindow::on_text_line_selected);
-  connect(view_, &DocumentView::text_line_edit_requested, this,
-          &MainWindow::on_text_line_edit_requested);
-  connect(view_, &DocumentView::text_line_delete_requested, this,
-          &MainWindow::on_text_line_delete_requested);
-  connect(view_, &DocumentView::text_line_move_requested, this,
-          [this](int page, const QString& id, onpdf::Point delta) {
-            run_text_line_move(page, id.toStdString(), delta, false);
-          });
-  connect(view_, &DocumentView::text_line_nudge_requested, this,
-          &MainWindow::on_text_line_nudge_requested);
-  connect(view_, &DocumentView::text_paragraph_edit_requested, this,
-          &MainWindow::on_text_paragraph_edit_requested);
-  connect(view_, &DocumentView::form_field_clicked, this, &MainWindow::on_form_field_clicked);
-  connect(view_, &DocumentView::form_text_committed, this, &MainWindow::on_form_text_committed);
-  connect(view_, &DocumentView::ink_requested, this, &MainWindow::on_ink_requested);
-  connect(view_, &DocumentView::shape_requested, this, &MainWindow::on_shape_requested);
-  connect(view_, &DocumentView::freetext_requested, this,
-          &MainWindow::on_freetext_requested);  // (#390)
-  connect(view_, &DocumentView::annotation_resize_requested, this,
-          &MainWindow::on_annotation_resize_requested);
-  connect(view_, &DocumentView::line_requested, this, &MainWindow::on_line_requested);  // (#391)
-  connect(view_, &DocumentView::stamp_requested, this, &MainWindow::on_stamp_requested);  // (#392)
-  connect(view_, &DocumentView::snapshot_requested, this,
-          &MainWindow::on_snapshot_requested);  // (#395)
-  connect(view_, &DocumentView::line_endpoints_requested, this,
-          &MainWindow::on_line_endpoints_requested);
-  connect(view_, &DocumentView::annotation_selected, this, &MainWindow::on_annotation_selected);
-  connect(view_, &DocumentView::tool_changed, this, &MainWindow::update_tool_state);
-  connect(view_, &DocumentView::select_tool_requested, this, [this] {
-    if (tool_actions_[0] != nullptr) tool_actions_[0]->trigger();
-  });
-  // 편집 뒤 자동 재선택: 버튼·메뉴만 맞추고 상태 표시줄 안내("다시 만들었습니다" 등)는 그대로 둔다
-  connect(view_, &DocumentView::annotation_reselected, this, [this](const engine::AnnotationInfo&) {
-    update_edit_actions();
-    update_property_buttons();
-  });
-  connect(view_, &DocumentView::annotation_edit_requested, this,
-          &MainWindow::on_annotation_edit_requested);
-  connect(view_, &DocumentView::annotation_delete_requested, this,
-          [this](int, const QString&) { delete_selected_annotation(); });
-  // 지우개 (#330): 권한은 도구가, 실행 중인 편집은 annotation_edits_allowed_ 가 막는다
-  connect(view_, &DocumentView::annotation_erase_requested, this,
-          [this](int page, const QString& id) { delete_annotation(page, id.toStdString()); });
-  connect(view_, &DocumentView::erase_refused, this,
-          [this] { show_transient(tr("Links and form fields cannot be erased")); });
-  connect(view_, &DocumentView::ink_erase_requested, this, &MainWindow::on_ink_erase_requested);
-  connect(edit_, &EditController::state_changed, this, [this] {
-    if (edit_->busy()) set_action(QStringLiteral("edit"));  // (#131)
-    if (!edit_->busy() && !tab_->jump_message.isEmpty()) {
-      // 점프가 끝났거나 그 사이 문서가 바뀌어 결과가 버려졌다 (#347): 진행 문구를 남기지 않는다
-      if (statusBar()->currentMessage() == tab_->jump_message) statusBar()->clearMessage();
-      tab_->jump_message.clear();
-    }
-    update_recovery();  // (#379)
-    update_edit_actions();
-    update_history();
-    update_title();
-    announce_line_edit();
-    (void)announce_replace(false);                      // (#467)
-    if (tab_->annotation_move_reselect && !edit_->busy()) {  // (#217)
-      const AnnotationMoveReselect r =
-          std::exchange(tab_->annotation_move_reselect, std::nullopt).value();
-      view_->reselect_annotation(r.page, r.command->annotation_id());
-    }
-    if (tab_->reply_reselect && !edit_->busy()) {  // (#389): "#index" 부모가 NM 을 받았다
-      const ReplyReselect r = std::exchange(tab_->reply_reselect, std::nullopt).value();
-      const std::string parent = r.parent_id();
-      const auto selected = view_->selected_annotation();
-      if (!parent.empty() && (!selected || selected->id != parent))
-        view_->reselect_annotation(r.page, parent);
-    }
-    if (tab_->freetext_reselect && !edit_->busy()) {  // (#390): 새 상자 / NM 을 받은 상자를 고른다
-      const ReplyReselect r = std::exchange(tab_->freetext_reselect, std::nullopt).value();
-      const std::string id = r.parent_id();
-      const auto selected = view_->selected_annotation();
-      if (!id.empty() && (!selected || selected->id != id)) view_->reselect_annotation(r.page, id);
-    }
-    if (tab_->line_reselect && !edit_->busy()) {  // (#391): NM 을 받은 "#index" 선
-      const ReplyReselect r = std::exchange(tab_->line_reselect, std::nullopt).value();
-      const std::string id = r.parent_id();
-      const auto selected = view_->selected_annotation();
-      if (!id.empty() && (!selected || selected->id != id)) view_->reselect_annotation(r.page, id);
-    }
-    if (tab_->stamp_reselect && !edit_->busy()) {  // (#392): 새 도장 / NM 을 받은 도장
-      const ReplyReselect r = std::exchange(tab_->stamp_reselect, std::nullopt).value();
-      const std::string id = r.parent_id();
-      const auto selected = view_->selected_annotation();
-      if (!id.empty() && (!selected || selected->id != id)) view_->reselect_annotation(r.page, id);
-    }
-    flush_pending_nudge();
-    if (!edit_->busy()) tab_->form_in_flight = false;
-    flush_form_commands();
-    flush_bookmark_renames();  // (#264)
-  });
-  connect(edit_, &EditController::failed, this, &MainWindow::on_edit_failed);
-  // 이력 점프 (#347): 여러 단계면 진행과 결과를 상태 표시줄에
-  connect(edit_, &EditController::jump_progress, this, [this](int done, int total, bool undo) {
-    tab_->jump_message = undo ? tr("Undoing… %1/%2").arg(done).arg(total)
-                         : tr("Redoing… %1/%2").arg(done).arg(total);
-    statusBar()->showMessage(tab_->jump_message);  // 시간 제한 없음: 끝나면 state_changed 가 지운다
-    selection_status_shown_ = false;
-  });
-  connect(edit_, &EditController::jump_finished, this, [this](int done, int total, bool undo) {
-    if (total < 2) return;     // 한 단계는 실행 취소·다시 실행처럼 조용히
-    if (done < total) return;  // 중간 실패: failed 안내가 진행 문구를 이미 덮었다
-    show_transient(undo ? tr("%n step(s) undone", nullptr, done)
-                        : tr("%n step(s) redone", nullptr, done));
-  });
-
-  connect(session_, &DocumentSession::opened, this, &MainWindow::on_opened);
-  connect(session_, &DocumentSession::password_required, this, &MainWindow::on_password_required);
-  connect(session_, &DocumentSession::open_failed, this, &MainWindow::on_open_failed);
-  connect(session_, &DocumentSession::render_process_restarted, this,
-          &MainWindow::on_render_process_restarted);  // (#137)
-  connect(session_, &DocumentSession::render_process_unavailable, this,
-          &MainWindow::on_render_process_unavailable);
-  connect(view_, &DocumentView::current_page_changed, this, &MainWindow::on_current_page_changed);
-  connect(view_, &DocumentView::current_page_changed, this,
-          [this](int page) { set_action(QStringLiteral("render p.%1").arg(page + 1)); });  // (#131)
-  connect(view_, &DocumentView::zoom_changed, this, &MainWindow::on_zoom_changed);
-  connect(view_, &DocumentView::first_view_rendered, this, &MainWindow::on_first_view_rendered);
-  connect(tab_->recovery_timer, &QTimer::timeout, this, &MainWindow::write_recovery);
+  connect_tab(*tab_);  // 뷰·편집·세션·색인의 신호 (#481)
   // 타일이 도착할 때마다 캐시·렌더 통계를 갱신하되 1초에 한 번으로 묶는다
   status_timer_ = new QTimer(this);
   status_timer_->setObjectName(QStringLiteral("status_timer"));
   status_timer_->setSingleShot(true);
   status_timer_->setInterval(1000);
   connect(status_timer_, &QTimer::timeout, this, &MainWindow::refresh_status);
-  connect(view_, &DocumentView::tiles_changed, this, [this] {
-    if (!status_timer_->isActive()) status_timer_->start();
-  });
   // 워커 멈춤 감시 (#121): 렌더 작업이 상한을 넘으면 "응답 없음" 경고
   stall_timer_ = new QTimer(this);
   stall_timer_->setObjectName(QStringLiteral("stall_timer"));
   stall_timer_->setInterval(1000);
   connect(stall_timer_, &QTimer::timeout, this, &MainWindow::check_worker_stall);
   stall_timer_->start();
-  connect(view_, &DocumentView::page_refused, this, &MainWindow::on_page_refused);
-  connect(view_, &DocumentView::tool_blocked, this, &MainWindow::on_tool_blocked);
-  connect(view_, &DocumentView::selection_changed, this, [this] { update_edit_actions(); });
-  connect(view_, &DocumentView::link_activated, this, &MainWindow::on_link_activated);
-  connect(view_, &DocumentView::link_hovered, this, &MainWindow::on_link_hovered);
   connect(search_panel_, &SearchPanel::query_changed, this, &MainWindow::on_search_query);
   connect(search_panel_, &SearchPanel::next_requested, this, &MainWindow::on_find_next);
   connect(search_panel_, &SearchPanel::previous_requested, this, &MainWindow::on_find_previous);
@@ -608,20 +429,12 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
           [this](const std::vector<int>& pages) { delete_pages(pages); });
   connect(page_grid_, &ThumbnailPanel::context_menu_requested, this,
           &MainWindow::on_thumbnail_context_menu);
-  connect(view_, &DocumentView::context_menu_requested, this, &MainWindow::on_view_context_menu);
   connect(outline_panel_, &OutlinePanel::item_activated, this, &MainWindow::on_outline_item);
   connect(outline_panel_, &OutlinePanel::add_requested, this, &MainWindow::add_bookmark);
   connect(outline_panel_, &OutlinePanel::remove_requested, this, &MainWindow::remove_bookmarks);
   connect(outline_panel_, &OutlinePanel::rename_requested, this, &MainWindow::rename_bookmark);
   connect(outline_panel_, &OutlinePanel::move_requested, this, &MainWindow::move_bookmarks);
   connect(outline_panel_, &OutlinePanel::retarget_requested, this, &MainWindow::retarget_bookmark);
-  connect(view_->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
-    // 스로틀: 진행 중이면 다시 시작하지 않는다 → 연속(관성) 스크롤 중에도 100ms 마다 갱신
-    if (sidebar_->isVisible() && sidebar_->currentWidget() == outline_panel_ &&
-        !outline_highlight_timer_->isActive()) {
-      outline_highlight_timer_->start();
-    }
-  });
   connect(sidebar_, &SidePanel::currentChanged, this, [this] { update_outline_highlight(); });
   connect(page_spin_, &QSpinBox::valueChanged, this, [this](int value) {
     if (view_->has_document() && view_->current_page() != value - 1) view_->go_to_page(value - 1);
@@ -671,6 +484,233 @@ void MainWindow::activate(Tab& tab) {
   view_ = tab.view;
   edit_ = tab.edit.get();
   annotation_index_ = tab.annotation_index.get();
+}
+
+// 탭 하나의 신호를 창에 잇는다 (#481). 같은 신호의 연결 순서는 탭을 나누기 전 생성자·
+// build_annotation_ui·build_tool_strip 의 순서 그대로다 (Qt 는 연결 순서로 부른다). 람다 안의
+// 별칭(view_·edit_·tab_)은 지금 탭의 것 — 여러 탭은 2단계에서 tab 으로 가른다
+void MainWindow::connect_tab(Tab& tab) {
+  connect(tab.view, &DocumentView::redaction_marks_changed, this,
+          &MainWindow::on_redaction_marks_changed);
+
+  connect(tab.view, &DocumentView::tool_changed, this, [this](AnnotationTool tool) {
+    tool_strip_->set_tool(tool);
+    update_color_icon();        // 텍스트 상자 도구는 글자 색을 보인다 (#390)
+    update_property_buttons();  // 두께·불투명도·크기도 그 도구의 기본값
+    place_tool_strip();         // 텍스트 도구면 글자 크기 칸이 더해진다
+  });
+
+  connect(tab.view, &DocumentView::selection_changed, this, &MainWindow::schedule_selection_toolbar);
+  connect(tab.view, &DocumentView::annotation_selected, this, &MainWindow::schedule_selection_toolbar);
+  connect(tab.view, &DocumentView::annotation_reselected, this,
+          &MainWindow::schedule_selection_toolbar);
+  connect(tab.view, &DocumentView::zoom_changed, this, &MainWindow::schedule_selection_toolbar);
+  connect(tab.view, &DocumentView::tool_changed, this, &MainWindow::schedule_selection_toolbar);
+  connect(tab.view, &DocumentView::text_box_selected, this, &MainWindow::schedule_selection_toolbar);
+  connect(tab.view, &DocumentView::text_box_reselected, this, &MainWindow::schedule_selection_toolbar);
+  connect(tab.view, &DocumentView::text_line_selected, this, &MainWindow::schedule_selection_toolbar);
+  // 스크롤·편집 중에는 숨겼다가 멈추면 다시 띄운다 (시안)
+  connect(tab.view->verticalScrollBar(), &QScrollBar::valueChanged, this,
+          &MainWindow::schedule_selection_toolbar);
+  connect(tab.view->horizontalScrollBar(), &QScrollBar::valueChanged, this,
+          &MainWindow::schedule_selection_toolbar);
+  connect(tab.edit.get(), &EditController::state_changed, this, &MainWindow::schedule_selection_toolbar);
+
+  connect(tab.annotation_index.get(), &AnnotationIndex::changed, this, [this] {
+    // 스레드(답글 수·상태)가 바뀌었다: 고른 주석의 속성·상태 메뉴를 다시 채운다
+    if (view_->selected_annotation()) {
+      update_properties_panel();
+      sync_review_state_menu();
+    }
+  });
+
+  connect(tab.image_import, &ImageBatchImport::progress, this, [this](int done, int total) {
+    if (total > 1) show_transient(tr("Reading images… %1/%2").arg(done).arg(total));
+  });
+  connect(tab.image_import, &ImageBatchImport::finished, this,
+          &MainWindow::on_image_import_finished);
+
+  connect(tab.edit.get(), &EditController::document_changed, this, &MainWindow::on_document_changed);
+  connect(tab.view, &DocumentView::markup_requested, this, &MainWindow::on_markup_requested);
+  connect(tab.view, &DocumentView::note_requested, this, &MainWindow::on_note_requested);
+  connect(tab.view, &DocumentView::text_requested, this, &MainWindow::on_text_requested);
+  connect(tab.view, &DocumentView::text_box_selected, this, &MainWindow::on_text_box_selected);
+  connect(tab.view, &DocumentView::text_box_reselected, this,
+          [this](const DocumentView::SelectedTextBox&) {
+            update_edit_actions();
+            update_property_buttons();
+          });
+  connect(tab.view, &DocumentView::text_move_requested, this, &MainWindow::on_text_move_requested);
+  connect(tab.view, &DocumentView::annotation_move_requested, this,
+          &MainWindow::on_annotation_move_requested);
+  connect(tab.view, &DocumentView::annotation_nudge_requested, this,
+          &MainWindow::on_annotation_nudge_requested);
+  connect(tab.view, &DocumentView::text_delete_requested, this, &MainWindow::on_text_delete_requested);
+  connect(tab.view, &DocumentView::text_edit_requested, this, &MainWindow::on_text_edit_requested);
+  // 문서 위 편집기 (#342): 대상이 사라져 뷰가 닫았다 — 확정하지 않는다
+  connect(tab.view, &DocumentView::inline_editor_discarded, this,
+          [this] { tab_->inline_edit.reset(); });
+  // 다른 편집(쪽·서식·실행 취소…) 앞에서 열린 편집기를 확정한다. 확정 명령을 시작했으면 이번
+  // 요청은 하지 않는다 — 그 대상(줄 id·실행 취소 대상)이 확정으로 바뀐다
+  tab.edit->set_before_run([this] {
+    if (tab_->committing_inline || !tab_->inline_edit) return true;
+    const InlineSettle result = settle_inline_edit();
+    if (result == InlineSettle::kCommitted)
+      show_transient(tr("Applied the text you were editing. Try again"));
+    return result == InlineSettle::kNone;
+  });
+  connect(tab.view, &DocumentView::image_requested, this, &MainWindow::on_image_requested);
+  connect(tab.view, &DocumentView::object_resize_requested, this,
+          &MainWindow::on_object_resize_requested);
+  connect(tab.view, &DocumentView::text_width_requested, this, &MainWindow::on_text_width_requested);
+  connect(tab.view, &DocumentView::object_nudge_requested, this,
+          &MainWindow::on_object_nudge_requested);
+  connect(tab.view, &DocumentView::locked_object_edit_attempted, this,
+          &MainWindow::explain_locked_object);
+  connect(tab.view, &DocumentView::text_line_selected, this, &MainWindow::on_text_line_selected);
+  connect(tab.view, &DocumentView::text_line_edit_requested, this,
+          &MainWindow::on_text_line_edit_requested);
+  connect(tab.view, &DocumentView::text_line_delete_requested, this,
+          &MainWindow::on_text_line_delete_requested);
+  connect(tab.view, &DocumentView::text_line_move_requested, this,
+          [this](int page, const QString& id, onpdf::Point delta) {
+            run_text_line_move(page, id.toStdString(), delta, false);
+          });
+  connect(tab.view, &DocumentView::text_line_nudge_requested, this,
+          &MainWindow::on_text_line_nudge_requested);
+  connect(tab.view, &DocumentView::text_paragraph_edit_requested, this,
+          &MainWindow::on_text_paragraph_edit_requested);
+  connect(tab.view, &DocumentView::form_field_clicked, this, &MainWindow::on_form_field_clicked);
+  connect(tab.view, &DocumentView::form_text_committed, this, &MainWindow::on_form_text_committed);
+  connect(tab.view, &DocumentView::ink_requested, this, &MainWindow::on_ink_requested);
+  connect(tab.view, &DocumentView::shape_requested, this, &MainWindow::on_shape_requested);
+  connect(tab.view, &DocumentView::freetext_requested, this,
+          &MainWindow::on_freetext_requested);  // (#390)
+  connect(tab.view, &DocumentView::annotation_resize_requested, this,
+          &MainWindow::on_annotation_resize_requested);
+  connect(tab.view, &DocumentView::line_requested, this, &MainWindow::on_line_requested);  // (#391)
+  connect(tab.view, &DocumentView::stamp_requested, this, &MainWindow::on_stamp_requested);  // (#392)
+  connect(tab.view, &DocumentView::snapshot_requested, this,
+          &MainWindow::on_snapshot_requested);  // (#395)
+  connect(tab.view, &DocumentView::line_endpoints_requested, this,
+          &MainWindow::on_line_endpoints_requested);
+  connect(tab.view, &DocumentView::annotation_selected, this, &MainWindow::on_annotation_selected);
+  connect(tab.view, &DocumentView::tool_changed, this, &MainWindow::update_tool_state);
+  connect(tab.view, &DocumentView::select_tool_requested, this, [this] {
+    if (tool_actions_[0] != nullptr) tool_actions_[0]->trigger();
+  });
+  // 편집 뒤 자동 재선택: 버튼·메뉴만 맞추고 상태 표시줄 안내("다시 만들었습니다" 등)는 그대로 둔다
+  connect(tab.view, &DocumentView::annotation_reselected, this, [this](const engine::AnnotationInfo&) {
+    update_edit_actions();
+    update_property_buttons();
+  });
+  connect(tab.view, &DocumentView::annotation_edit_requested, this,
+          &MainWindow::on_annotation_edit_requested);
+  connect(tab.view, &DocumentView::annotation_delete_requested, this,
+          [this](int, const QString&) { delete_selected_annotation(); });
+  // 지우개 (#330): 권한은 도구가, 실행 중인 편집은 annotation_edits_allowed_ 가 막는다
+  connect(tab.view, &DocumentView::annotation_erase_requested, this,
+          [this](int page, const QString& id) { delete_annotation(page, id.toStdString()); });
+  connect(tab.view, &DocumentView::erase_refused, this,
+          [this] { show_transient(tr("Links and form fields cannot be erased")); });
+  connect(tab.view, &DocumentView::ink_erase_requested, this, &MainWindow::on_ink_erase_requested);
+  connect(tab.edit.get(), &EditController::state_changed, this, [this] {
+    if (edit_->busy()) set_action(QStringLiteral("edit"));  // (#131)
+    if (!edit_->busy() && !tab_->jump_message.isEmpty()) {
+      // 점프가 끝났거나 그 사이 문서가 바뀌어 결과가 버려졌다 (#347): 진행 문구를 남기지 않는다
+      if (statusBar()->currentMessage() == tab_->jump_message) statusBar()->clearMessage();
+      tab_->jump_message.clear();
+    }
+    update_recovery();  // (#379)
+    update_edit_actions();
+    update_history();
+    update_title();
+    announce_line_edit();
+    (void)announce_replace(false);                      // (#467)
+    if (tab_->annotation_move_reselect && !edit_->busy()) {  // (#217)
+      const AnnotationMoveReselect r =
+          std::exchange(tab_->annotation_move_reselect, std::nullopt).value();
+      view_->reselect_annotation(r.page, r.command->annotation_id());
+    }
+    if (tab_->reply_reselect && !edit_->busy()) {  // (#389): "#index" 부모가 NM 을 받았다
+      const ReplyReselect r = std::exchange(tab_->reply_reselect, std::nullopt).value();
+      const std::string parent = r.parent_id();
+      const auto selected = view_->selected_annotation();
+      if (!parent.empty() && (!selected || selected->id != parent))
+        view_->reselect_annotation(r.page, parent);
+    }
+    if (tab_->freetext_reselect && !edit_->busy()) {  // (#390): 새 상자 / NM 을 받은 상자를 고른다
+      const ReplyReselect r = std::exchange(tab_->freetext_reselect, std::nullopt).value();
+      const std::string id = r.parent_id();
+      const auto selected = view_->selected_annotation();
+      if (!id.empty() && (!selected || selected->id != id)) view_->reselect_annotation(r.page, id);
+    }
+    if (tab_->line_reselect && !edit_->busy()) {  // (#391): NM 을 받은 "#index" 선
+      const ReplyReselect r = std::exchange(tab_->line_reselect, std::nullopt).value();
+      const std::string id = r.parent_id();
+      const auto selected = view_->selected_annotation();
+      if (!id.empty() && (!selected || selected->id != id)) view_->reselect_annotation(r.page, id);
+    }
+    if (tab_->stamp_reselect && !edit_->busy()) {  // (#392): 새 도장 / NM 을 받은 도장
+      const ReplyReselect r = std::exchange(tab_->stamp_reselect, std::nullopt).value();
+      const std::string id = r.parent_id();
+      const auto selected = view_->selected_annotation();
+      if (!id.empty() && (!selected || selected->id != id)) view_->reselect_annotation(r.page, id);
+    }
+    flush_pending_nudge();
+    if (!edit_->busy()) tab_->form_in_flight = false;
+    flush_form_commands();
+    flush_bookmark_renames();  // (#264)
+  });
+  connect(tab.edit.get(), &EditController::failed, this, &MainWindow::on_edit_failed);
+  // 이력 점프 (#347): 여러 단계면 진행과 결과를 상태 표시줄에
+  connect(tab.edit.get(), &EditController::jump_progress, this, [this](int done, int total, bool undo) {
+    tab_->jump_message = undo ? tr("Undoing… %1/%2").arg(done).arg(total)
+                         : tr("Redoing… %1/%2").arg(done).arg(total);
+    statusBar()->showMessage(tab_->jump_message);  // 시간 제한 없음: 끝나면 state_changed 가 지운다
+    selection_status_shown_ = false;
+  });
+  connect(tab.edit.get(), &EditController::jump_finished, this, [this](int done, int total, bool undo) {
+    if (total < 2) return;     // 한 단계는 실행 취소·다시 실행처럼 조용히
+    if (done < total) return;  // 중간 실패: failed 안내가 진행 문구를 이미 덮었다
+    show_transient(undo ? tr("%n step(s) undone", nullptr, done)
+                        : tr("%n step(s) redone", nullptr, done));
+  });
+
+  connect(&tab.session, &DocumentSession::opened, this, &MainWindow::on_opened);
+  connect(&tab.session, &DocumentSession::password_required, this, &MainWindow::on_password_required);
+  connect(&tab.session, &DocumentSession::open_failed, this, &MainWindow::on_open_failed);
+  connect(&tab.session, &DocumentSession::render_process_restarted, this,
+          &MainWindow::on_render_process_restarted);  // (#137)
+  connect(&tab.session, &DocumentSession::render_process_unavailable, this,
+          &MainWindow::on_render_process_unavailable);
+  connect(tab.view, &DocumentView::current_page_changed, this, &MainWindow::on_current_page_changed);
+  connect(tab.view, &DocumentView::current_page_changed, this,
+          [this](int page) { set_action(QStringLiteral("render p.%1").arg(page + 1)); });  // (#131)
+  connect(tab.view, &DocumentView::zoom_changed, this, &MainWindow::on_zoom_changed);
+  connect(tab.view, &DocumentView::first_view_rendered, this, &MainWindow::on_first_view_rendered);
+
+  connect(tab.recovery_timer, &QTimer::timeout, this, &MainWindow::write_recovery);
+
+  connect(tab.view, &DocumentView::tiles_changed, this, [this] {
+    if (!status_timer_->isActive()) status_timer_->start();
+  });
+
+  connect(tab.view, &DocumentView::page_refused, this, &MainWindow::on_page_refused);
+  connect(tab.view, &DocumentView::tool_blocked, this, &MainWindow::on_tool_blocked);
+  connect(tab.view, &DocumentView::selection_changed, this, [this] { update_edit_actions(); });
+  connect(tab.view, &DocumentView::link_activated, this, &MainWindow::on_link_activated);
+  connect(tab.view, &DocumentView::link_hovered, this, &MainWindow::on_link_hovered);
+
+  connect(tab.view, &DocumentView::context_menu_requested, this, &MainWindow::on_view_context_menu);
+
+  connect(tab.view->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
+    // 스로틀: 진행 중이면 다시 시작하지 않는다 → 연속(관성) 스크롤 중에도 100ms 마다 갱신
+    if (sidebar_->isVisible() && sidebar_->currentWidget() == outline_panel_ &&
+        !outline_highlight_timer_->isActive()) {
+      outline_highlight_timer_->start();
+    }
+  });
 }
 
 namespace {
@@ -2639,8 +2679,6 @@ void MainWindow::build_annotation_ui() {
   clear_redaction_marks_action_->setObjectName(QStringLiteral("clear_redaction_marks"));
   clear_redaction_marks_action_->setStatusTip(tr("Remove all redaction marks without applying"));
   clear_redaction_marks_action_->setEnabled(false);
-  connect(view_, &DocumentView::redaction_marks_changed, this,
-          &MainWindow::on_redaction_marks_changed);
   menu->addSeparator();
   const engine::AnnotationKind kinds[3] = {engine::AnnotationKind::kHighlight,
                                            engine::AnnotationKind::kUnderline,
@@ -2739,21 +2777,6 @@ void MainWindow::build_annotation_ui() {
   selection_toolbar_timer_->setSingleShot(true);
   selection_toolbar_timer_->setInterval(120);  // 끌어서 고르는 동안 깜박이지 않게
   connect(selection_toolbar_timer_, &QTimer::timeout, this, &MainWindow::update_selection_toolbar);
-  connect(view_, &DocumentView::selection_changed, this, &MainWindow::schedule_selection_toolbar);
-  connect(view_, &DocumentView::annotation_selected, this, &MainWindow::schedule_selection_toolbar);
-  connect(view_, &DocumentView::annotation_reselected, this,
-          &MainWindow::schedule_selection_toolbar);
-  connect(view_, &DocumentView::zoom_changed, this, &MainWindow::schedule_selection_toolbar);
-  connect(view_, &DocumentView::tool_changed, this, &MainWindow::schedule_selection_toolbar);
-  connect(view_, &DocumentView::text_box_selected, this, &MainWindow::schedule_selection_toolbar);
-  connect(view_, &DocumentView::text_box_reselected, this, &MainWindow::schedule_selection_toolbar);
-  connect(view_, &DocumentView::text_line_selected, this, &MainWindow::schedule_selection_toolbar);
-  // 스크롤·편집 중에는 숨겼다가 멈추면 다시 띄운다 (시안)
-  connect(view_->verticalScrollBar(), &QScrollBar::valueChanged, this,
-          &MainWindow::schedule_selection_toolbar);
-  connect(view_->horizontalScrollBar(), &QScrollBar::valueChanged, this,
-          &MainWindow::schedule_selection_toolbar);
-  connect(edit_, &EditController::state_changed, this, &MainWindow::schedule_selection_toolbar);
 }
 
 // 탭별 도구 줄 (#330): 문서 viewport 위 가운데. 보일지·자리는 place_tool_strip 이 정한다
@@ -2768,12 +2791,6 @@ void MainWindow::build_tool_strip() {
   tool_strip_ = new ToolStrip(actions, view_->viewport());
   connect(tool_strip_, &ToolStrip::color_picked, this,
           [this](const engine::Color& color) { set_annotation_color(color); });
-  connect(view_, &DocumentView::tool_changed, this, [this](AnnotationTool tool) {
-    tool_strip_->set_tool(tool);
-    update_color_icon();        // 텍스트 상자 도구는 글자 색을 보인다 (#390)
-    update_property_buttons();  // 두께·불투명도·크기도 그 도구의 기본값
-    place_tool_strip();         // 텍스트 도구면 글자 크기 칸이 더해진다
-  });
   update_color_icon();
   // 텍스트 크기 (텍스트 도구 전용)
   text_size_combo_ = tool_strip_->text_size_combo();
