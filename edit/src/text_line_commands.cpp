@@ -532,6 +532,36 @@ void ReplaceParagraphCommand::discard(engine::EditableDocument& doc) noexcept {
   before_ = 0;
 }
 
+Result<engine::ChangeSet> MoveOriginalTextCommand::execute(engine::EditableDocument& doc) {
+  auto before = doc.move_original_text(page_, text_id_, delta_);
+  if (!before) return std::unexpected(before.error());
+  discard(doc);  // 다시 실행: 앞선 토큰은 더 쓰지 않는다
+  before_ = *before;
+  return page_change(page_);
+}
+
+Result<engine::ChangeSet> MoveOriginalTextCommand::undo(engine::EditableDocument& doc) {
+  if (before_ == 0) return make_error(ErrorCode::kInvalidState, "undo before execute");
+  if (auto restored = doc.restore_document_state(before_); !restored)
+    return std::unexpected(restored.error());
+  return page_change(page_);
+}
+
+void MoveOriginalTextCommand::discard(engine::EditableDocument& doc) noexcept {
+  if (before_ != 0) doc.drop_document_state(before_);
+  before_ = 0;
+}
+
+bool MoveOriginalTextCommand::merge_with(const Command& next) {
+  const auto* other = dynamic_cast<const MoveOriginalTextCommand*>(&next);
+  if (other == nullptr || !keyboard_ || !other->keyboard_ || other->page_ != page_ ||
+      other->text_id_ != text_id_)
+    return false;
+  delta_.x += other->delta_.x;
+  delta_.y += other->delta_.y;
+  return true;  // 토큰은 첫 이동 전 것을 남긴다 (other 의 것은 호출자가 discard)
+}
+
 RemoveTextLineCommand::RemoveTextLineCommand(int page, std::string line_id)
     : page_(page), line_id_(std::move(line_id)) {}
 

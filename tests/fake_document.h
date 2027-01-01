@@ -242,17 +242,31 @@ class FakeDocument final : public engine::EditableDocument {
     }
     return out;
   }
-  [[nodiscard]] Result<std::string> mark_object(int page, std::string_view id) override {
+  bool original_image_clipped = false;  // place_original_image 가 클립 때문에 거절한다 (#463)
+  [[nodiscard]] Result<engine::DocumentStateId> place_original_image(int page, std::string_view id,
+                                                                     onpdf::Rect rect) override {
+    if (original_image_clipped)
+      return make_error(ErrorCode::kUnsupported, std::string(engine::kImageClipped));
     for (auto& i : images_[page]) {
-      if (i.id != id) continue;
-      if (!i.marked) {
-        i.marked = true;
-        i.id = "fake-image-" + std::to_string(next_text_++);
-        renumber_foreign(page);
-      }
-      return i.id;
+      if (i.id != id || i.marked) continue;
+      const engine::DocumentStateId before = next_state_++;
+      states_[before] = FakeState{texts_, lines_, images_, redactions_, std::nullopt};
+      i.rect = rect;
+      return before;
     }
     return make_error(ErrorCode::kInvalidArgument, "image not found");
+  }
+  [[nodiscard]] Result<engine::DocumentStateId> remove_original_image(
+      int page, std::string_view id) override {
+    auto& images = images_[page];
+    const auto it = std::find_if(images.begin(), images.end(),
+                                 [&](const FakeImage& i) { return i.id == id && !i.marked; });
+    if (it == images.end()) return make_error(ErrorCode::kInvalidArgument, "image not found");
+    const engine::DocumentStateId before = next_state_++;
+    states_[before] = FakeState{texts_, lines_, images_, redactions_, std::nullopt};
+    images.erase(it);
+    renumber_foreign(page);
+    return before;
   }
   [[nodiscard]] Result<void> set_object_rect(int page, std::string_view id,
                                              onpdf::Rect rect) override {
@@ -558,6 +572,23 @@ class FakeDocument final : public engine::EditableDocument {
       if (l.id == line_id) return l.covers;
     return make_error(ErrorCode::kInvalidArgument, "line not found");
   }
+  std::map<std::string, onpdf::Point> moved_text;  // move_original_text 누적 (상태 토큰에 든다)
+  std::string refuse_text_move;                    // 비어 있지 않으면 이 사유로 거절
+  [[nodiscard]] Result<engine::DocumentStateId> move_original_text(int page, std::string_view id,
+                                                                   onpdf::Point delta) override {
+    if (!refuse_text_move.empty())
+      return make_error(ErrorCode::kUnsupported,
+                        std::string(engine::kOriginalTextRefused) + refuse_text_move);
+    const auto& lines = lines_on(page);
+    if (std::none_of(lines.begin(), lines.end(), [&](const FakeLine& l) { return l.id == id; }))
+      return make_error(ErrorCode::kInvalidArgument, "text not found");
+    const engine::DocumentStateId before = next_state_++;
+    states_[before] = FakeState{texts_, lines_, images_, redactions_, std::nullopt};
+    states_[before].moved_text = moved_text;
+    onpdf::Point& at = moved_text[std::string(id)];
+    at = {at.x + delta.x, at.y + delta.y};
+    return before;
+  }
   [[nodiscard]] Result<engine::LineEditResult> remove_text_line(int page,
                                                                 std::string_view line_id) override {
     return edit_fake_line(page, line_id, nullptr);
@@ -574,9 +605,15 @@ class FakeDocument final : public engine::EditableDocument {
     images_ = it->second.images;
     redactions_ = it->second.redactions;
     if (it->second.annots) annots_ = *it->second.annots;
+    if (it->second.moved_text) moved_text = *it->second.moved_text;
     return {};
   }
   void drop_document_state(engine::DocumentStateId id) noexcept override { states_.erase(id); }
+  [[nodiscard]] Result<engine::DocumentStateId> capture_document_state() override {
+    const engine::DocumentStateId id = next_state_++;
+    states_[id] = FakeState{texts_, lines_, images_, redactions_, std::nullopt};
+    return id;
+  }
 
   // ---- 리댁션 (#207): 표시와 겹치는 가짜 줄(bbox 는 text_lines 와 같은 규칙)·이미지를 지운다 ----
   bool fail_next_redact = false;
@@ -1645,6 +1682,7 @@ class FakeDocument final : public engine::EditableDocument {
     std::map<int, std::vector<FakeImage>> images;
     std::map<int, std::vector<onpdf::Rect>> redactions;
     std::optional<std::map<int, std::vector<FakeAnnot>>> annots;  // 도장 토큰만 (#392)
+    std::optional<std::map<std::string, onpdf::Point>> moved_text{};  // 글 이동 토큰만 (#465)
   };
   std::map<int, std::vector<onpdf::Rect>> redactions_;
   // text_lines 와 같은 규칙의 줄 bbox (원문, 상자)

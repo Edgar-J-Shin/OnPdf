@@ -47,9 +47,59 @@
 #include <tuple>
 #include <unordered_map>
 #include <utility>
+#include <zlib.h>
 
 namespace onpdf::engine {
 namespace {
+
+// 콘텐츠의 수. qpdf 의 getNumericValue 는 실수마다 istringstream 을 만들어 연산자 수십만 개인
+// 도면에서 눈에 띄게 느리다 (#471). 유효 숫자 15 자리까지는 정수 ÷ 10^n 이 정확한 반올림이라 결과가
+// 같다
+double number_value(const QPDFObjectHandle& h) {
+  if (!h.isReal()) return h.isNumber() ? h.getNumericValue() : 0.0;
+  const std::string text = h.getRealValue();
+  static constexpr double kPow10[] = {1e0, 1e1, 1e2,  1e3,  1e4,  1e5,  1e6,  1e7,
+                                      1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15};
+  std::size_t i = 0;
+  const bool negative = !text.empty() && text[0] == '-';
+  if (negative || (!text.empty() && text[0] == '+')) ++i;
+  std::int64_t digits = 0;
+  int count = 0, decimals = 0;
+  bool point = false;
+  for (; i < text.size(); ++i) {
+    const char c = text[i];
+    if (c == '.' && !point) {
+      point = true;
+    } else if (c >= '0' && c <= '9' && ++count <= 15) {
+      digits = digits * 10 + (c - '0');
+      if (point) ++decimals;
+    } else {
+      return h.getNumericValue();  // 긴 수·특이한 표기는 qpdf 에 맡긴다
+    }
+  }
+  if (count == 0) return h.getNumericValue();
+  const double value = static_cast<double>(digits) / kPow10[decimals];
+  return negative ? -value : value;
+}
+
+// 고친 콘텐츠를 스트림에 넣는다. 큰 콘텐츠는 빠른 단계로 직접 압축한다 — qpdf 가 쓸 때의 기본
+// 단계는 수 MB 도면에서 줄 수정 시간의 큰 몫이었다 (#471). 작은 것은 qpdf 가 압축한다
+void set_content(QPDFObjectHandle& stream, const std::string& data) {
+  constexpr std::size_t kFastDeflateBytes = std::size_t{256} << 10;
+  if (data.size() >= kFastDeflateBytes) {
+    uLongf size = compressBound(static_cast<uLong>(data.size()));
+    std::string packed(size, '\0');
+    if (compress2(reinterpret_cast<Bytef*>(packed.data()), &size,
+                  reinterpret_cast<const Bytef*>(data.data()), static_cast<uLong>(data.size()),
+                  Z_BEST_SPEED) == Z_OK) {
+      packed.resize(size);
+      stream.replaceStreamData(packed, QPDFObjectHandle::newName("/FlateDecode"),
+                               QPDFObjectHandle::newNull());
+      return;
+    }
+  }
+  stream.replaceStreamData(data, QPDFObjectHandle::newNull(), QPDFObjectHandle::newNull());
+}
 
 // ---- RAII ----
 struct JobDeleter {
@@ -1423,9 +1473,7 @@ std::string shift_edits(const std::vector<ContentOp>& ops, const std::string& da
     }
     return false;
   };
-  const auto number = [](const QPDFObjectHandle& h) {
-    return h.isNumber() ? h.getNumericValue() : 0.0;
-  };
+  const auto number = [](const QPDFObjectHandle& h) { return number_value(h); };
   for (std::size_t i = 0; i < ops.size(); ++i) {
     const ContentOp& op = ops[i];
     const std::string& nm = op.name;
@@ -1544,7 +1592,7 @@ Mat6 matrix_of(QPDFObjectHandle h) {  // 사전의 /Matrix. 없거나 잘못됐�
   if (!h.isArray() || h.getArrayNItems() != 6) return m;
   for (int k = 0; k < 6; ++k) {
     QPDFObjectHandle v = h.getArrayItem(k);
-    m[static_cast<std::size_t>(k)] = v.isNumber() ? v.getNumericValue() : 0.0;
+    m[static_cast<std::size_t>(k)] = number_value(v);
   }
   return m;
 }
@@ -1630,7 +1678,7 @@ ContentPlaces trace_places(const std::vector<ContentOp>& ops, const Mat6& base,
     const auto num = [&](std::size_t k) {
       if (k >= op.operands.size()) return 0.0;
       const QPDFObjectHandle& h = op.operands[op.operands.size() - 1 - k];
-      return h.isNumber() ? h.getNumericValue() : 0.0;
+      return number_value(h);
     };
     const auto matrix = [&] { return Mat6{num(5), num(4), num(3), num(2), num(1), num(0)}; };
     if (nm == "q") {
@@ -1709,7 +1757,7 @@ ContentPlaces trace_places(const std::vector<ContentOp>& ops, const Mat6& base,
         for (auto& item : op.operands.back().getArrayAsVector()) {
           if (item.isString() && !item.getStringValue().empty()) break;
           if (!item.isNumber()) continue;
-          const double kern = item.getNumericValue() * s.font_size / 1000.0;
+          const double kern = number_value(item) * s.font_size / 1000.0;
           (s.vertical ? y : x) -= s.vertical ? kern : kern * s.h_scale;
         }
       }
@@ -1978,8 +2026,7 @@ Result<SurgeryReport> QpdfTools::remove_text_show_ops(const std::vector<std::uin
       bool changed = false;
       const std::string out =
           apply_edits(joined, r.edits, segments[k].first, segments[k].second, &changed);
-      if (changed)
-        streams[k].replaceStreamData(out, QPDFObjectHandle::newNull(), QPDFObjectHandle::newNull());
+      if (changed) set_content(streams[k], out);
     }
     report.page_show_ops = r.show_ops;
     report.place_mismatch =
@@ -2042,8 +2089,7 @@ Result<SurgeryReport> QpdfTools::remove_text_show_ops(const std::vector<std::uin
         }
         bool changed = false;
         const std::string out = apply_edits(form_data, fr.edits, 0, form_data.size(), &changed);
-        if (changed)
-          form.replaceStreamData(out, QPDFObjectHandle::newNull(), QPDFObjectHandle::newNull());
+        if (changed) set_content(form, out);
       }
     }
     QPDFWriter w(q);
@@ -2098,7 +2144,7 @@ struct ImageState {
       Mat6 m{};
       for (std::size_t k = 0; k < 6; ++k) {
         const QPDFObjectHandle& h = op.operands[op.operands.size() - 6 + k];
-        m[k] = h.isNumber() ? h.getNumericValue() : 0.0;
+        m[k] = number_value(h);
       }
       ctm = mat_mul(m, ctm);
     } else if (op.name == "gs" && !op.operands.empty() && op.operands.back().isName()) {
@@ -2254,6 +2300,398 @@ Result<ReorderReport> QpdfTools::reorder_content_stream(const std::vector<std::u
   return report;
 }
 
+// ---- 원본 객체 옮기기·크기 (#463 이미지·#465 글) ----
+namespace {
+
+// 클립 하나의 경계. 축에 맞는 사각형이 아니거나 모르는 가림(글자 클립·소프트 마스크)이면 nullopt
+using ClipBox = std::optional<PlaceBox>;
+
+bool box_contains(const PlaceBox& outer, const PlaceBox& inner) {
+  constexpr double kSlack = 0.1;
+  return outer[0] <= inner[0] + kSlack && outer[1] <= inner[1] + kSlack &&
+         outer[2] >= inner[2] - kSlack && outer[3] >= inner[3] - kSlack;
+}
+
+// 점들이 축에 맞는 사각형 하나의 꼭짓점을 차례로 돈 것인가
+ClipBox rect_of_points(const std::vector<std::pair<double, double>>& points) {
+  if (points.size() < 4 || points.size() > 5) return std::nullopt;
+  if (points.size() == 5 && (std::abs(points[4].first - points[0].first) > 1e-3 ||
+                             std::abs(points[4].second - points[0].second) > 1e-3))
+    return std::nullopt;
+  PlaceBox box{1e300, 1e300, -1e300, -1e300};
+  for (std::size_t k = 0; k < 4; ++k) {
+    const auto [x, y] = points[k];
+    const auto [nx, ny] = points[(k + 1) % 4];
+    const bool horizontal = std::abs(y - ny) < 1e-3, vertical = std::abs(x - nx) < 1e-3;
+    const auto [ox, oy] = points[(k + 2) % 4];
+    const bool next_horizontal = std::abs(oy - ny) < 1e-3, next_vertical = std::abs(ox - nx) < 1e-3;
+    if (!(horizontal && next_vertical) && !(vertical && next_horizontal)) return std::nullopt;
+    box = {std::min(box[0], x), std::min(box[1], y), std::max(box[2], x), std::max(box[3], y)};
+  }
+  return box;
+}
+
+struct PlacementState {
+  Mat6 ctm = kIdentity;
+  std::vector<ClipBox> clips;
+  // 글 상태. 글 행렬도 q/Q 로 저장·복원된다 (PDFium 과 같다). 선형부만 쓴다
+  Mat6 tm = kIdentity;
+  double render_mode = 0, rise = 0, h_scale = 1, font_size = 0;
+  bool font_known = false;  // 크기를 알고 가로쓰기다
+};
+struct OpenBlock {
+  std::size_t op = 0;  // q 의 자리
+  PlacementState at;   // q 시점 (블록 바깥) 의 상태
+  bool in_text = false;
+};
+// 옮길 객체 하나
+struct Relocated {
+  std::size_t first = 0, last = 0;  // 그리는 연산자 (인라인 이미지는 BI … EI)
+  bool text = false;
+  bool in_text = false;
+  PlacementState at;
+  std::vector<OpenBlock> around;
+  PlaceBox box{};  // 옛 자리
+};
+
+std::string matrix_bytes(const Mat6& m) {
+  std::string out;
+  for (const double v : m)
+    out += QPDFObjectHandle::newReal(std::abs(v) < 1e-9 ? 0.0 : v, 9).unparse() + " ";
+  return out;
+}
+
+Mat6 cm_operands(const ContentOp& op) {
+  Mat6 m{};
+  if (op.operands.size() < 6) return kIdentity;
+  for (std::size_t k = 0; k < 6; ++k) {
+    const QPDFObjectHandle& h = op.operands[op.operands.size() - 6 + k];
+    m[k] = number_value(h);
+  }
+  return m;
+}
+
+// 수 하나뿐인 TJ 면 그 수
+std::optional<double> lone_kern(const ContentOp& op) {
+  if (op.name != "TJ" || op.operands.size() != 1 || !op.operands[0].isArray() ||
+      op.operands[0].getArrayNItems() != 1)
+    return std::nullopt;
+  QPDFObjectHandle item = op.operands[0].getArrayItem(0);
+  return item.isNumber() ? std::optional<double>(number_value(item)) : std::nullopt;
+}
+
+// 표시 연산자 하나를 그 자리에서 옮긴다: 가로는 앞뒤 TJ 수(합이 0), 세로는 글 올림(Ts). 글 행렬과
+// 줄 위치가 그대로라 같은 BT 에서 이어지는 글이 밀리지 않는다 (Td 는 이어짐을 끊는다)
+std::string text_edit(const std::vector<ContentOp>& ops, const std::string& data,
+                      const Relocated& item, const Mat6& transform,
+                      std::vector<ContentEdit>& edits) {
+  const PlacementState& at = item.at;
+  const double unit = at.font_size * at.h_scale / 1000.0;
+  if (!at.font_known || std::abs(unit) < 1e-9) return "font";
+  const auto inverse = mat_inverse(mat_mul(at.tm, at.ctm));
+  if (!inverse) return "singular";
+  const double dx = transform[4], dy = transform[5];
+  double kern = -(dx * (*inverse)[0] + dy * (*inverse)[2]) / unit;
+  double rise = at.rise + dx * (*inverse)[1] + dy * (*inverse)[3];
+  const auto before = [&](double r) { return real(rise) + " Ts [" + real(r) + "] TJ "; };
+  const auto after = [&](double r, double old_rise) {
+    return " [" + real(-r) + "] TJ " + real(old_rise) + " Ts";
+  };
+  const std::size_t i = item.first;
+  const ContentOp& op = ops[i];
+  // 앞선 이동이 감싼 모양이면 그 값을 고친다 — 연타해도 겹이 쌓이지 않는다
+  if (i >= 2 && i + 2 < ops.size() && ops[i - 2].name == "Ts" && ops[i + 2].name == "Ts" &&
+      ops[i + 2].operands.size() == 1 && ops[i + 2].operands[0].isNumber() &&
+      (op.name == "Tj" || op.name == "TJ")) {
+    const auto lead = lone_kern(ops[i - 1]), trail = lone_kern(ops[i + 1]);
+    if (lead && trail && std::abs(*lead + *trail) < 1e-6) {
+      kern += *lead;
+      edits.push_back({ops[i - 2].start, op.start, before(kern)});
+      edits.push_back(
+          {op.end, ops[i + 2].end, after(kern, ops[i + 2].operands[0].getNumericValue())});
+      return {};
+    }
+  }
+  std::string lead, show = data.substr(op.start, op.end - op.start);
+  if (op.name == "'" || op.name == "\"") {  // 줄 바꿈이 먼저다
+    if (op.operands.empty()) return "font";
+    if (op.name == "\"" && op.operands.size() >= 3)
+      lead = op.operands[op.operands.size() - 3].unparse() + " Tw " +
+             op.operands[op.operands.size() - 2].unparse() + " Tc ";
+    lead += "T* ";
+    show = op.operands.back().unparse() + " Tj";
+  }
+  edits.push_back({op.start, op.end, lead + before(kern) + show + after(kern, at.rise)});
+  return {};
+}
+
+// 고른 객체의 자리만 바꾸는 편집. 객체를 자르는 클립은 함께 옮겨야 모양이 남는다 → 바깥에 남는
+// 클립이 옛 자리와 새 자리를 모두 담는 가장 작은 q … Q 블록(없으면 연산자 자신)을 고른다. 블록은
+// 고른 객체만 그려야 한다. 거절이면 사유
+std::string relocation_edits(const std::vector<ContentOp>& ops, const std::string& data,
+                             const std::function<int(const std::string&)>& do_kind,
+                             QPDFObjectHandle resources, const ContentRelocation& edit,
+                             std::vector<ContentEdit>& edits) {
+  PlacementState now;
+  std::vector<OpenBlock> open;
+  std::vector<std::pair<double, double>> points;
+  bool path_rect = true, path_clip = false, in_text = false, text_clip = false;
+  int images = 0, texts = 0;
+  std::size_t open_bi = ops.size();
+  std::vector<Relocated> items;
+  std::set<std::size_t> painted_by_us;  // 고른 객체를 그리는 연산자 (paints() 기준)
+  const auto found_image = [&](std::size_t from, std::size_t to) {
+    if (edit.image != images++) return;
+    items.push_back({from, to, false, in_text, now, open, mat_box(now.ctm, {0, 0, 1, 1})});
+    painted_by_us.insert(from);
+  };
+  for (std::size_t i = 0; i < ops.size(); ++i) {
+    const ContentOp& op = ops[i];
+    const std::string& nm = op.name;
+    const auto number = [&](std::size_t from_end) {
+      if (op.operands.size() < from_end) return 0.0;
+      const QPDFObjectHandle& h = op.operands[op.operands.size() - from_end];
+      return number_value(h);
+    };
+    if (nm == "q") {
+      open.push_back({i, now, in_text});
+    } else if (nm == "Q") {
+      if (!open.empty()) {
+        now = std::move(open.back().at);
+        open.pop_back();
+      }
+    } else if (nm == "cm") {
+      now.ctm = mat_mul(cm_operands(op), now.ctm);
+    } else if (nm == "BT") {
+      in_text = true;
+      text_clip = false;
+      now.tm = kIdentity;
+    } else if (nm == "ET") {
+      in_text = false;
+      if (text_clip) now.clips.push_back(std::nullopt);
+    } else if (nm == "Tm") {
+      now.tm = cm_operands(op);
+    } else if (nm == "Tr") {
+      now.render_mode = number(1);
+    } else if (nm == "Ts") {
+      now.rise = number(1);
+    } else if (nm == "Tz") {
+      now.h_scale = number(1) / 100.0;
+    } else if (nm == "Tf") {
+      now.font_size = number(1);
+      now.font_known = op.operands.size() >= 2 && op.operands[op.operands.size() - 2].isName() &&
+                       !is_vertical_font(
+                           font_resource(resources, op.operands[op.operands.size() - 2].getName()));
+    } else if (is_show_op(nm)) {
+      text_clip = text_clip || now.render_mode >= 4;
+      if (non_empty_show(nm, op.operands)) {
+        if (const auto it = edit.text.find(texts++); it != edit.text.end()) {
+          items.push_back({i, i, true, in_text, now, open, it->second});
+          painted_by_us.insert(i);
+        }
+      }
+    } else if (nm == "gs" && !op.operands.empty() && op.operands.back().isName()) {
+      QPDFObjectHandle states =
+          resources.isDictionary() ? resources.getKey("/ExtGState") : QPDFObjectHandle::newNull();
+      QPDFObjectHandle state = states.isDictionary() ? states.getKey(op.operands.back().getName())
+                                                     : QPDFObjectHandle::newNull();
+      // 소프트 마스크는 gs 시점의 좌표에 놓인다 — 클립처럼 객체와 함께 옮겨야 한다
+      if (state.isDictionary() && state.getKey("/SMask").isDictionary())
+        now.clips.push_back(std::nullopt);
+      if (state.isDictionary() && state.hasKey("/Font")) now.font_known = false;
+    } else if (nm == "re") {
+      const double x = number(4), y = number(3), w = number(2), h = number(1);
+      for (const auto& [px, py] :
+           {std::pair{x, y}, std::pair{x + w, y}, std::pair{x + w, y + h}, std::pair{x, y + h}})
+        points.push_back(mat_apply(now.ctm, px, py));
+    } else if (nm == "m" || nm == "l") {
+      points.push_back(mat_apply(now.ctm, number(2), number(1)));
+    } else if (nm == "c" || nm == "v" || nm == "y") {
+      path_rect = false;
+    } else if (nm == "W" || nm == "W*") {
+      path_clip = true;
+    } else if (is_path_paint(nm)) {
+      if (path_clip) now.clips.push_back(path_rect ? rect_of_points(points) : std::nullopt);
+      points.clear();
+      path_rect = true;
+      path_clip = false;
+    } else if (nm == "Do" && !op.operands.empty() && op.operands.back().isName()) {
+      if (do_kind(op.operands.back().getName()) == 1) found_image(i, i);
+    } else if (nm == "BI") {
+      open_bi = i;
+    } else if (nm == "EI" && open_bi < i) {
+      found_image(open_bi, i);
+      open_bi = ops.size();
+    }
+  }
+  if ((edit.image && images != edit.image_count) ||
+      (!edit.text.empty() && texts != edit.text_count) ||
+      items.size() != edit.text.size() + (edit.image ? 1 : 0))
+    return "count";
+
+  // 쪽 밖은 어차피 보이지 않는다
+  const auto visible = [&](const PlaceBox& b) {
+    return PlaceBox{std::max(b[0], edit.page_box[0]), std::max(b[1], edit.page_box[1]),
+                    std::min(b[2], edit.page_box[2]), std::min(b[3], edit.page_box[3])};
+  };
+  const auto free_of = [&](const std::vector<ClipBox>& clips, const PlaceBox& box) {
+    return std::all_of(clips.begin(), clips.end(), [&](const ClipBox& c) {
+      return c && box_contains(*c, visible(box)) &&
+             box_contains(*c, visible(mat_box(edit.transform, box)));
+    });
+  };
+  // M × outer × T = M' × outer. 블록 바로 앞뒤가 `q … cm` · `Q` 이면(생성기의 보통 모양이자 앞선
+  // 편집이 감싼 모양) 그 cm 을 고쳐 쓰고, 아니면 새로 감싼다 — 연타해도 겹이 쌓이지 않는다
+  const auto fixed = [&](const Mat6& m, const Mat6& base) -> std::optional<std::string> {
+    const auto inverse = mat_inverse(base);
+    if (!inverse) return std::nullopt;
+    return matrix_bytes(mat_mul(mat_mul(mat_mul(m, base), edit.transform), *inverse)) + "cm";
+  };
+  const auto replace_cm = [&](std::size_t at, const Mat6& base) -> std::string {
+    const auto text = fixed(cm_operands(ops[at]), base);
+    if (!text) return "singular";
+    edits.push_back({ops[at].start, ops[at].end, *text});
+    return {};
+  };
+  const auto move_range = [&](std::size_t first, std::size_t last,
+                              const Mat6& outer) -> std::string {
+    if (first >= 2 && last + 1 < ops.size() && ops[first - 1].name == "cm" &&
+        ops[first - 1].operands.size() == 6 && ops[first - 2].name == "q" &&
+        ops[last + 1].name == "Q") {
+      const auto inverse = mat_inverse(cm_operands(ops[first - 1]));
+      if (!inverse) return "singular";
+      return replace_cm(first - 1, mat_mul(*inverse, outer));
+    }
+    if (ops[first].name == "q" && ops[first + 1].name == "cm" &&
+        ops[first + 1].operands.size() == 6)
+      return replace_cm(first + 1, outer);
+    const auto wrap = fixed(kIdentity, outer);
+    if (!wrap) return "singular";
+    const std::size_t from = ops[first].start, to = ops[last].end;
+    edits.push_back({from, to, "q " + *wrap + " " + data.substr(from, to - from) + " Q"});
+    return {};
+  };
+  struct Block {
+    std::size_t last = 0;
+    Mat6 outer = kIdentity;
+  };
+  std::map<std::size_t, Block> blocks;  // 여는 q 의 자리 → 옮길 블록
+  std::vector<const Relocated*> in_place;
+  for (const Relocated& item : items) {
+    if (item.in_text && !item.text) return "in-text-object";
+    if (free_of(item.at.clips, item.box)) {
+      in_place.push_back(&item);
+      continue;
+    }
+    bool chosen = false;
+    for (auto block = item.around.rbegin(); block != item.around.rend() && !chosen; ++block) {
+      int depth = 0;
+      std::size_t end = block->op;
+      bool only_ours = true;
+      for (; end < ops.size(); ++end) {
+        if (ops[end].name == "q") ++depth;
+        if (paints(ops[end]) && !painted_by_us.contains(end)) only_ours = false;
+        if (ops[end].name == "Q" && --depth == 0) break;
+      }
+      if (end == ops.size() || !only_ours) return "clip";  // 다른 내용도 함께 잘리는 클립
+      if (block->in_text) continue;
+      // 블록 안의 고른 객체가 모두 바깥 클립에 걸리지 않아야 한다
+      bool free = true;
+      for (const Relocated& other : items)
+        if (other.first > block->op && other.last < end)
+          free = free && free_of(block->at.clips, other.box);
+      if (!free) continue;
+      blocks[block->op] = {end, block->at.ctm};
+      chosen = true;
+    }
+    if (!chosen) return "clip";
+  }
+  // 바깥 블록이 이미 옮기는 것은 두 번 옮기지 않는다
+  const auto covered = [&](std::size_t first) {
+    return std::any_of(blocks.begin(), blocks.end(),
+                       [&](const auto& b) { return b.first < first && first < b.second.last; });
+  };
+  for (const auto& [first, block] : blocks) {
+    if (covered(first)) continue;
+    if (auto why = move_range(first, block.last, block.outer); !why.empty()) return why;
+  }
+  for (const Relocated* item : in_place) {
+    if (covered(item->first)) continue;
+    const std::string why = item->text ? text_edit(ops, data, *item, edit.transform, edits)
+                                       : move_range(item->first, item->last, item->at.ctm);
+    if (!why.empty()) return why;
+  }
+  // "Td[(…)]TJ" 처럼 붙여 쓴 내용: 넣는 글이 앞뒤 연산자와 한 낱말이 되지 않게 띄운다
+  const auto spaced = [&](std::size_t at) {
+    return at >= data.size() || std::string_view(" \t\r\n\f").contains(data[at]);
+  };
+  for (ContentEdit& e : edits) {
+    if (e.start > 0 && !spaced(e.start - 1)) e.text.insert(0, 1, ' ');
+    if (!spaced(e.end)) e.text += ' ';
+  }
+  std::sort(edits.begin(), edits.end(),
+            [](const ContentEdit& a, const ContentEdit& b) { return a.start < b.start; });
+  return {};
+}
+
+}  // namespace
+
+Result<RelocationReport> QpdfTools::relocate(const std::vector<std::uint8_t>& in,
+                                             std::string_view password, int page_index,
+                                             const ContentRelocation& edit) {
+  RelocationReport report;
+  const auto refuse = [&](std::string why) {
+    report.refusal = std::move(why);
+    return report;
+  };
+  try {
+    const auto owned = open_qpdf_memory(in, password);  // (#264)
+    QPDF& q = *owned;
+    auto pages = QPDFPageDocumentHelper(q).getAllPages();
+    if (page_index < 0 || page_index >= static_cast<int>(pages.size()))
+      return make_error(ErrorCode::kInvalidArgument, "page index out of range");
+    QPDFPageObjectHelper& page = pages[static_cast<std::size_t>(page_index)];
+    std::vector<QPDFObjectHandle> streams = content_streams_of(page);
+    if (any_shared(streams, content_stream_users(pages))) return refuse("shared-content");
+    std::string joined;
+    std::vector<std::pair<std::size_t, std::size_t>> segments;
+    for (QPDFObjectHandle& stream : streams) {
+      if (!joined.empty()) joined += '\n';
+      const std::size_t from = joined.size();
+      joined += stream_bytes(stream);
+      segments.emplace_back(from, joined.size());
+    }
+    CollectOps parsed;
+    auto scratch = QPDFObjectHandle::newStream(&q, joined);  // 파서용 임시 객체
+    QPDFObjectHandle::parseContentStream(scratch, &parsed);
+    if (parsed.dangling) return refuse("dangling");
+    QPDFObjectHandle resources = page.getAttribute("/Resources", false);
+    if (!check_places(parsed.ops, kIdentity, resources, {{-1, edit.expected}}, -1).empty())
+      return refuse("object-map-mismatch");
+    std::vector<ContentEdit> edits;
+    if (auto why =
+            relocation_edits(parsed.ops, joined, do_kind_of(resources), resources, edit, edits);
+        !why.empty())
+      return refuse(std::move(why));
+    for (std::size_t k = 0; k < streams.size(); ++k) {
+      bool changed = false;
+      const std::string out =
+          apply_edits(joined, edits, segments[k].first, segments[k].second, &changed);
+      if (changed) set_content(streams[k], out);
+    }
+    QPDFWriter w(q);
+    w.setOutputMemory();
+    w.setPreserveEncryption(true);
+    w.setObjectStreamMode(qpdf_o_preserve);
+    w.write();
+    auto result = w.getBufferSharedPointer();
+    report.bytes.assign(result->getBuffer(), result->getBuffer() + result->getSize());
+  } catch (const std::exception& e) {
+    return make_error(ErrorCode::kJobFailed, std::string("qpdf: ") + e.what());
+  }
+  return report;
+}
+
 // ---- 리댁션 수술 (#207) ----
 namespace {
 
@@ -2285,7 +2723,7 @@ std::vector<ShowPiece> show_pieces(const ContentOp& op) {
       if (item.isString()) {
         pieces.push_back({false, 0.0, item.getStringValue()});
       } else if (item.isNumber()) {
-        pieces.push_back({true, item.getNumericValue(), {}});
+        pieces.push_back({true, number_value(item), {}});
       }
     }
   } else if (last.isString()) {
@@ -2779,9 +3217,7 @@ Result<RedactionReport> QpdfTools::redact_content(const std::vector<std::uint8_t
           bool changed = false;
           const std::string out =
               apply_edits(joined, pr.edits, segments[k].first, segments[k].second, &changed);
-          if (changed)
-            streams[k].replaceStreamData(out, QPDFObjectHandle::newNull(),
-                                         QPDFObjectHandle::newNull());
+          if (changed) set_content(streams[k], out);
         }
         for (auto& [dict, name] : pr.touched_properties) strip_alternate_text(dict);
         strip_struct_alternate_text(q, page.getObjectHandle(), page.getObjectHandle(),
@@ -2848,8 +3284,7 @@ Result<RedactionReport> QpdfTools::redact_content(const std::vector<std::uint8_t
           bool changed = false;
           const std::string form_data = stream_bytes(form);
           const std::string out = apply_edits(form_data, fr.edits, 0, form_data.size(), &changed);
-          if (changed)
-            form.replaceStreamData(out, QPDFObjectHandle::newNull(), QPDFObjectHandle::newNull());
+          if (changed) set_content(form, out);
           for (auto& [dict, name] : fr.touched_properties) strip_alternate_text(dict);
           strip_struct_alternate_text(q, form.getDict(), page.getObjectHandle(), fr.touched_mcids);
         }
@@ -3355,9 +3790,7 @@ Result<CodeSwapReport> QpdfTools::swap_codes(const std::vector<std::uint8_t>& in
           bool changed = false;
           const std::string out =
               apply_edits(joined, edits, segments[k].first, segments[k].second, &changed);
-          if (changed)
-            streams[k].replaceStreamData(out, QPDFObjectHandle::newNull(),
-                                         QPDFObjectHandle::newNull());
+          if (changed) set_content(streams[k], out);
         }
         continue;
       }
@@ -3380,8 +3813,7 @@ Result<CodeSwapReport> QpdfTools::swap_codes(const std::vector<std::uint8_t>& in
           !why.empty())
         return refuse(std::move(why));
       std::sort(edits.begin(), edits.end(), by_start);
-      form.replaceStreamData(apply_edits(data, edits, 0, data.size(), nullptr),
-                             QPDFObjectHandle::newNull(), QPDFObjectHandle::newNull());
+      set_content(form, apply_edits(data, edits, 0, data.size(), nullptr));
     }
     QPDFWriter w(q);
     w.setOutputMemory();
@@ -3799,7 +4231,7 @@ std::vector<LineScan> lines_of(QPDF& q) {
           QPDFObjectHandle d = bs.getKey("/D");
           if (d.isArray()) {
             for (auto& item : d.getArrayAsVector())
-              if (item.isNumber()) scan.dash.push_back(item.getNumericValue());
+              if (item.isNumber()) scan.dash.push_back(number_value(item));
           }
           if (scan.dash.empty()) scan.dash = {3.0};  // 규격 기본값 [3]
         }

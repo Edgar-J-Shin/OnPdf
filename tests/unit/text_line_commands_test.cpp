@@ -370,5 +370,44 @@ TEST(TextLineCommands, NewFontKeepsRunColorsOnFake) {
   EXPECT_TRUE(doc.text_objects_on(0).empty());
 }
 
+TEST(TextLineCommands, MoveOriginalTextUndoRedoAndMerge) {
+  FakeDocument doc({{612, 792}});
+  const std::string id = "p/0/abc";
+  doc.add_line(0, id, "old line");
+  UndoStack stack;
+  const auto run = [&](Point delta, bool keyboard) {
+    auto command = std::make_shared<MoveOriginalTextCommand>(0, id, delta, keyboard);
+    auto done = command->execute(doc);
+    if (done)
+      for (const auto& gone : stack.push(command)) gone->discard(doc);
+    return done;
+  };
+  const auto undo = [&] {
+    const bool ok = stack.undo_target()->undo(doc).has_value();
+    stack.did_undo();
+    return ok;
+  };
+  const auto at = [&] { return doc.moved_text[id]; };
+  // 끌기 둘은 따로, 화살표는 합쳐진다
+  ASSERT_TRUE(run({10, 5}, false));
+  for (int k = 0; k < 3; ++k) ASSERT_TRUE(run({1, 0}, true));
+  EXPECT_DOUBLE_EQ(at().x, 13);
+  ASSERT_TRUE(undo());
+  EXPECT_DOUBLE_EQ(at().x, 10) << "화살표 세 번 = 취소 한 번";
+  ASSERT_TRUE(stack.redo_target()->execute(doc));
+  stack.did_redo();
+  EXPECT_DOUBLE_EQ(at().x, 13);
+  ASSERT_TRUE(undo());
+  ASSERT_TRUE(undo());
+  EXPECT_DOUBLE_EQ(at().x, 0);
+  EXPECT_DOUBLE_EQ(at().y, 0);
+  EXPECT_FALSE(stack.can_undo());
+  doc.refuse_text_move = "clip";
+  auto refused = run({1, 1}, false);
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().message, std::string(engine::kOriginalTextRefused) + "clip");
+  EXPECT_FALSE(stack.can_undo());
+}
+
 }  // namespace
 }  // namespace onpdf::edit

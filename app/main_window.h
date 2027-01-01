@@ -14,6 +14,7 @@
 #include "onpdf/edit/outline_commands.h"
 #include "onpdf/edit/page_decoration_command.h"
 #include "onpdf/edit/redaction_commands.h"
+#include "onpdf/edit/replace_matches.h"
 #include "onpdf/edit/text_box_commands.h"
 
 #include "annotation_threads.h"
@@ -41,6 +42,7 @@
 #include <QPointer>
 #include <QString>
 #include <QStringList>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <deque>
@@ -459,6 +461,25 @@ class MainWindow : public QMainWindow {
   void on_search_query(const QString& query, onpdf::view::SearchOptions options);
   void on_find_next();
   void on_find_previous();
+  // ---- 찾아 바꾸기 (#467, main_window_replace.cpp) ----
+  void open_replace();
+  void on_replace_requested();      // 지금 결과 하나
+  void on_replace_all_requested();  // 미리보기를 거쳐 모두
+  [[nodiscard]] bool replace_ready();
+  void plan_replace(edit::ReplaceRequest request);
+  void run_replace(edit::ReplacePlan plan, edit::FaceProvider faces,
+                   const edit::ReplaceRequest& request);
+  void stop_replace();
+  bool announce_replace(bool failed);  // 알렸으면 true
+  void select_after_replace();
+  void update_replace_state();
+  [[nodiscard]] edit::FaceProvider replace_faces() const;
+  // 원래 글꼴이 못 그릴 때의 글꼴 고르기 (#73). 상태가 없어 워커에서도 쓴다 — load 가 글꼴을 읽는다
+  [[nodiscard]] static std::shared_ptr<const edit::FontFace> choose_fallback_font(
+      const edit::FontCatalog* catalog, const std::shared_ptr<const edit::FontFace>& bundled,
+      bool allow_cff, const std::string& base_font_name, const std::string& utf8, FontStyle style,
+      const std::function<std::shared_ptr<const edit::FontFace>(const edit::FontEntry&)>& load,
+      bool* matched);
   void on_search_closed();
   void update_search_status();
   void refresh_search_results();  // 결과 목록을 세션에서 다시 읽는다 (스로틀 타이머·즉시)
@@ -560,6 +581,8 @@ class MainWindow : public QMainWindow {
   void on_object_resize_requested(int page, const QString& id, onpdf::Rect before,
                                   onpdf::Rect after);
   void on_text_width_requested(int page, const QString& box, double left_x, double width);
+  void on_text_line_nudge_requested(int page, const QString& id, onpdf::Point delta);  // (#465)
+  void run_text_line_move(int page, const std::string& id, onpdf::Point delta, bool keyboard);
   void on_object_nudge_requested(int page, const std::vector<std::string>& ids, onpdf::Point delta);
   // 펜·도형·메모 이동 (#217): 끌기는 바로, 화살표는 바쁘면 모았다가
   void on_annotation_move_requested(int page, const QString& id, onpdf::Point delta);
@@ -613,7 +636,8 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] QString stamp_change_block(const engine::AnnotationInfo& info) const;
   [[nodiscard]] bool stamp_delete_blocked(const engine::AnnotationInfo& info) const;
   [[nodiscard]] const engine::AnnotationInfo* annotation_info(int page, const std::string& id) const;
-  void explain_locked_object();  // 기존 이미지 편집을 막은 이유 (#57)
+  void explain_locked_object();  // 원본 이미지 편집을 막은 이유 (#57)
+  [[nodiscard]] QString locked_image_reason() const;
   void on_form_field_clicked(int page, const onpdf::engine::FormWidgetInfo& widget);
   void on_form_text_committed(int page, const onpdf::engine::FormWidgetInfo& widget,
                               const QString& text);
@@ -1242,6 +1266,7 @@ class MainWindow : public QMainWindow {
     std::vector<std::string> ids;
     onpdf::Point delta;
     bool annotation = false;  // 주석 이동 (#217) — ids 는 주석 id 하나
+    bool original_text = false;  // 원본 글 (#465) — ids 는 줄 또는 문단 id 하나
   };
   // "#index" 주석은 첫 이동에서 NM 이 붙어 뷰가 선택을 푼다 → 끝나면 새 id 로 다시 고른다 (#217)
   struct AnnotationMoveReselect {
@@ -1304,6 +1329,20 @@ class MainWindow : public QMainWindow {
   int edit_generation_ = 0;  // 문서가 바뀔 때마다 증가 (편집·취소) — 줄 id 를 쓰는 비동기 요청용
   int document_generation_ = 0;  // 문서를 열 때마다 증가. 늦게 온 저장·위치 변환 결과를 버린다
   std::unique_ptr<view::SearchSession> search_;
+  struct TextReplace {  // 실행 중인 바꾸기 (#467)
+    std::shared_ptr<edit::ReplaceMatchesCommand> command;
+    std::shared_ptr<std::atomic_bool> stop;
+    bool all = false;
+    QString substitute;  // 대체 글꼴 이름 (안내용)
+  };
+  std::optional<TextReplace> text_replace_;
+  struct ReplaceNext {  // 하나 바꾼 뒤 고를 다음 결과
+    int page = 0;
+    onpdf::Rect at;         // 바꾼 결과의 자리
+    std::size_t inner = 0;  // 바꾼 글 안에 다시 나오는 수
+  };
+  std::optional<ReplaceNext> replace_next_;
+  bool replace_planning_ = false;
   int search_scroll_anchor_ =
       0;  // 검색 시작 시 스크롤 위치. 사용자가 움직였으면 첫 결과로 끌고 가지 않는다
   QString screenshot_path_;

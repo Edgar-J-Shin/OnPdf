@@ -51,7 +51,8 @@ struct ImageFieldValues {
   int pixel_width = 0;
   int pixel_height = 0;
   std::string filter;
-  bool locked = false;  // 원래 문서의 이미지 (#57) — 읽기 전용
+  bool locked = false;    // 읽기 전용
+  QString locked_reason;  // 바꿀 수 없는 원본 이미지면 이유 (#57·#463)
 };
 
 struct DocumentFieldValues {

@@ -18,6 +18,7 @@
 #include "dest.h"
 #include "form_env.h"
 #include "outline_overlay.h"
+#include "read_page.h"
 #include "text_lines.h"
 #include <algorithm>
 #include <array>
@@ -155,6 +156,7 @@ PdfiumDocument::PdfiumDocument(PdfiumDocument&&) noexcept = default;
 PdfiumDocument& PdfiumDocument::operator=(PdfiumDocument&& other) noexcept {
   if (this == &other) return *this;
   render_pages_.clear();
+  drop_read_page();
   // 정리 순서: 폼 환경 → 문서에 딸린 객체 → 문서 → 바이트 (문서가 data_ 를 참조한다)
   form_.reset();
   detached_.clear();
@@ -177,8 +179,9 @@ PdfiumDocument& PdfiumDocument::operator=(PdfiumDocument&& other) noexcept {
   field_pages_ = std::move(other.field_pages_);
   field_pages_ready_ = other.field_pages_ready_;
   states_ = std::move(other.states_);
+  state_store_ = std::move(other.state_store_);
   state_order_ = std::move(other.state_order_);
-  state_bytes_ = other.state_bytes_;
+  pinned_state_ = std::exchange(other.pinned_state_, 0);
   state_byte_limit_ = other.state_byte_limit_;
   next_state_ = other.next_state_;
   dropped_marks_ = std::move(other.dropped_marks_);
@@ -212,6 +215,10 @@ PdfiumDocument& PdfiumDocument::operator=(PdfiumDocument&& other) noexcept {
   render_pages_ = std::move(other.render_pages_);
   render_page_capacity_ = other.render_page_capacity_;
   render_only_ = other.render_only_;
+  read_page_ = std::move(other.read_page_);  // (#471)
+  read_page_index_ = other.read_page_index_;
+  read_render_ = std::move(other.read_render_);
+  read_page_blocked_ = other.read_page_blocked_;
   return *this;
 }
 
@@ -410,6 +417,7 @@ Result<void> PdfiumDocument::delete_pages(const std::vector<int>& pages) {
   ensure_page_ids();  // (#256)
   // 내림차순으로 지워야 앞쪽 번호가 밀리지 않는다. FPDFPage_Delete 는 반환값이 없어 쪽 수로
   // 확인한다
+  block_read_page();
   for (auto it = pages.rbegin(); it != pages.rend(); ++it) FPDFPage_Delete(doc_.get(), *it);
   if (page_count() != count - n)
     return make_error(ErrorCode::kInvalidState, "page count mismatch after delete");
@@ -442,6 +450,7 @@ Result<void> PdfiumDocument::move_pages(const std::vector<int>& pages, int dest)
   ensure_page_ids();  // (#256)
   // 여기까지 검증했으므로 실패하면 PDFium 내부 문제다 (실패 시 문서가 불확정일 수 있다고 문서화되어
   // 있다)
+  block_read_page();
   if (!FPDF_MovePages(doc_.get(), pages.data(), static_cast<unsigned long>(pages.size()), dest)) {
     return make_error(ErrorCode::kInvalidState, "FPDF_MovePages failed");
   }
@@ -561,6 +570,7 @@ Result<void> PdfiumDocument::insert_from_snapshot(SnapshotId id, const std::vect
   if (n == 0) return make_error(ErrorCode::kInvalidArgument, "insert: source has no pages");
   ensure_hazards();   // (#121)
   ensure_page_ids();  // (#256)
+  block_read_page();
   const FPDF_BOOL ok =
       src_pages.empty() ? FPDF_ImportPagesByIndex(doc_.get(), source, nullptr, 0, at)
                         : FPDF_ImportPagesByIndex(doc_.get(), source, src_pages.data(),
@@ -624,6 +634,7 @@ Result<void> PdfiumDocument::insert_blank_pages(int at, PageSize size, int count
   ensure_hazards();   // (#121) 쪽 번호가 바뀌기 전에
   ensure_page_ids();  // (#256)
   for (int i = 0; i < count; ++i) {
+    block_read_page();
     ScopedPage page(FPDFPage_New(doc_.get(), at + i, size.width, size.height));
     if (!page) {  // 넣은 쪽을 되돌려 문서를 그대로 둔다
       for (int k = 0; k < i; ++k) FPDFPage_Delete(doc_.get(), at);
@@ -3857,7 +3868,7 @@ Result<ReorderResult> PdfiumDocument::reorder_object(int page_index, std::string
   ReorderResult result;
   result.hidden = order == ObjectOrder::kToBack && image_hidden(page_index, id, n);
   if (auto unparked = unpark_detached(*parked); !unparked) return rollback(unparked.error());
-  result.before = store_state(std::move(*pre));
+  result.before = store_state(*pre);
   return result;
 }
 
@@ -4307,6 +4318,11 @@ EditPermissions PdfiumDocument::permissions_of(FPDF_DOCUMENT doc) {
 }
 
 void PdfiumDocument::note_touched(int page_index) const {
+  block_read_page();
+  mark_touched(page_index);
+}
+
+void PdfiumDocument::mark_touched(int page_index) const {
   ensure_page_ids();
   if (page_index >= 0 && page_index < static_cast<int>(page_ids_.size()))
     touched_pages_.insert(page_ids_[static_cast<std::size_t>(page_index)]);
@@ -4336,6 +4352,60 @@ Result<ScopedPage> PdfiumDocument::load_page(int page_index) const {
   return page;
 }
 
+// ---- 읽은 쪽 (#471) ----
+
+void PdfiumDocument::drop_read_page() const noexcept {
+  read_page_.reset();
+  read_render_.reset();
+  read_page_index_ = -1;
+}
+
+void PdfiumDocument::block_read_page() const noexcept {
+  drop_read_page();
+  read_page_blocked_ = true;
+}
+
+void PdfiumDocument::allow_read_page() const noexcept {
+  read_page_blocked_ = false;
+}
+
+Result<std::shared_ptr<detail::ReadPage>> PdfiumDocument::read_page(int page_index) const {
+  if (read_page_ != nullptr && read_page_index_ == page_index) return read_page_;
+  auto page = load_page(page_index);
+  if (!page) return std::unexpected(page.error());
+  auto out = std::make_shared<detail::ReadPage>(std::move(*page));
+  if (!read_page_blocked_) {
+    if (read_page_index_ != page_index) drop_read_page();
+    read_page_ = out;
+    read_page_index_ = page_index;
+  }
+  return out;
+}
+
+Result<void> PdfiumDocument::warm_page_edit(int page_index) const {
+  PdfiumLibrary::assert_current_thread();
+  if (read_page_blocked_ || hazard_for(page_index) != nullptr) return {};
+  auto page = read_page(page_index);
+  if (!page) return std::unexpected(page.error());
+  (void)(*page)->analysis();
+  auto bitmap = verify_render(page_index);
+  if (!bitmap) return std::unexpected(bitmap.error());
+  return {};
+}
+
+Result<std::shared_ptr<const Bitmap>> PdfiumDocument::verify_render(int page_index) const {
+  if (read_render_ != nullptr && read_page_index_ == page_index) return read_render_;
+  if (!read_page_blocked_) (void)read_page(page_index);  // 렌더가 이 쪽을 쓴다
+  RenderOptions options;  // 주석은 그리지 않는다 — 글·그림 수술은 주석을 바꾸지 않는다
+  options.scale = 1.0f;
+  options.render_annotations = false;
+  auto bitmap = render_page(page_index, options);
+  if (!bitmap) return std::unexpected(bitmap.error());
+  auto out = std::make_shared<const Bitmap>(std::move(*bitmap));
+  if (!read_page_blocked_ && read_page_index_ == page_index) read_render_ = out;
+  return out;
+}
+
 namespace {
 constexpr std::int64_t kMaxRenderPageObjects = 600'000;  // 보관한 쪽의 객체 수 합 (#375)
 }
@@ -4362,6 +4432,8 @@ Result<FPDF_PAGE> PdfiumDocument::page_for_render(int page_index, ScopedPage& ow
     }
     return front.page.get();
   }
+  if (!hide_permanently && read_page_ != nullptr && read_page_index_ == page_index)
+    return read_page_->get();  // 이미 읽은 쪽 (#471)
   auto page = load_page(page_index);
   if (!page) return std::unexpected(page.error());
   if (hide_permanently) (void)hide_replies_on(page->get(), reply_links_);
@@ -6010,8 +6082,9 @@ std::vector<ParagraphBuild> build_paragraphs(
 
 // 줄 id 또는 OnPdf 상자 id 의 구간. 줄은 분석 결과(line_info_of 의 runs)를, 상자는 마크 run 으로
 // 묶은 객체를 쓴다. 상자에 run 마크가 하나도 없으면 상자 전체가 한 구간
-Result<std::vector<RunSource>> run_sources_of(FPDF_DOCUMENT doc, FPDF_PAGE page,
+Result<std::vector<RunSource>> run_sources_of(FPDF_DOCUMENT doc, detail::ReadPage& read,
                                               const detail::PageSpace& space, std::string_view id) {
+  FPDF_PAGE page = read.get();
   std::vector<RunSource> out;
   if (id.starts_with(kBoxPrefix)) {
     struct Item {
@@ -6076,9 +6149,9 @@ Result<std::vector<RunSource>> run_sources_of(FPDF_DOCUMENT doc, FPDF_PAGE page,
     }
     return out;
   }
-  ScopedTextPage text_page(FPDFText_LoadPage(page));
-  if (!text_page) return make_error(ErrorCode::kInvalidState, "FPDFText_LoadPage failed");
-  const detail::PageAnalysis analysis = detail::analyze_page(page, text_page.get());
+  const detail::PageAnalysis* analyzed = read.analysis();
+  if (analyzed == nullptr) return make_error(ErrorCode::kInvalidState, "FPDFText_LoadPage failed");
+  const detail::PageAnalysis& analysis = *analyzed;
   if (id.starts_with(kParagraphPrefix)) {  // 문단 (#248)
     for (auto& para : build_paragraphs(doc, page, analysis, space)) {
       if (para.info->id == id) return std::move(para.sources);
@@ -6120,11 +6193,11 @@ namespace {
 // 현재 행렬로 문단 기하를 되살린다. 원점은 행렬에서(ox = e − indent − px, oy = f) — 상자를 끌어
 // 옮기거나 아래 내용 내리기(#252)로 옮겨도 그 자리에서 다시 나뉜다 (0.15.0 은 마크 ox·oy 를 읽어 옛
 // 자리로 돌아갔다; px 가 없는 0.15.0 상자는 첫 조각 x 가 늘 0). 문단 상자가 아니면 nullopt
-Result<std::optional<ParagraphBuild>> box_paragraph(FPDF_DOCUMENT doc, FPDF_PAGE page,
+Result<std::optional<ParagraphBuild>> box_paragraph(FPDF_DOCUMENT doc, detail::ReadPage& read,
                                                     const detail::PageSpace& space,
                                                     std::string_view id) {
   if (!id.starts_with(kBoxPrefix)) return std::optional<ParagraphBuild>{};
-  auto sources = run_sources_of(doc, page, space, id);
+  auto sources = run_sources_of(doc, read, space, id);
   if (!sources) return std::unexpected(sources.error());
   FPDF_PAGEOBJECT first = sources->front().objects.front();
   FPDF_PAGEOBJECTMARK mark = onpdf_mark_of(first);
@@ -6170,17 +6243,18 @@ Result<std::optional<ParagraphBuild>> box_paragraph(FPDF_DOCUMENT doc, FPDF_PAGE
 }
 
 // 문단 id("q:") 또는 문단 상자 id 의 문단
-Result<ParagraphBuild> paragraph_of(FPDF_DOCUMENT doc, FPDF_PAGE page,
+Result<ParagraphBuild> paragraph_of(FPDF_DOCUMENT doc, detail::ReadPage& read,
                                     const detail::PageSpace& space, std::string_view id) {
+  FPDF_PAGE page = read.get();
   if (id.starts_with(kBoxPrefix)) {
-    auto box = box_paragraph(doc, page, space, id);
+    auto box = box_paragraph(doc, read, space, id);
     if (!box) return std::unexpected(box.error());
     if (!*box) return make_error(ErrorCode::kInvalidArgument, "not a paragraph box");
     return std::move(**box);
   }
-  ScopedTextPage text_page(FPDFText_LoadPage(page));
-  if (!text_page) return make_error(ErrorCode::kInvalidState, "FPDFText_LoadPage failed");
-  const detail::PageAnalysis analysis = detail::analyze_page(page, text_page.get());
+  const detail::PageAnalysis* analyzed = read.analysis();
+  if (analyzed == nullptr) return make_error(ErrorCode::kInvalidState, "FPDFText_LoadPage failed");
+  const detail::PageAnalysis& analysis = *analyzed;
   for (auto& para : build_paragraphs(doc, page, analysis, space)) {
     if (para.info->id == id) return std::move(para);
   }
@@ -6316,19 +6390,19 @@ Result<PdfiumDocument::ObjectMapCheck> PdfiumDocument::debug_check_object_map(
 
 Result<std::vector<TextLineInfo>> PdfiumDocument::text_lines(int page_index) const {
   PdfiumLibrary::assert_current_thread();
-  auto page = load_page(page_index);
+  auto page = read_page(page_index);
   if (!page) return std::unexpected(page.error());
-  ScopedTextPage text_page(FPDFText_LoadPage(page->get()));
-  if (!text_page) return make_error(ErrorCode::kInvalidState, "FPDFText_LoadPage failed");
-  const detail::PageAnalysis analysis = detail::analyze_page(page->get(), text_page.get());
-  const detail::PageSpace space = detail::PageSpace::of(page->get());
+  const detail::PageAnalysis* analyzed = (*page)->analysis();
+  if (analyzed == nullptr) return make_error(ErrorCode::kInvalidState, "FPDFText_LoadPage failed");
+  const detail::PageAnalysis& analysis = *analyzed;
+  const detail::PageSpace space = detail::PageSpace::of((*page)->get());
   // 줄 정보는 한 번만 만든다 (문단 판정이 같은 값을 쓴다)
   std::vector<TextLineInfo> infos(analysis.lines.size());
   for (std::size_t i = 0; i < analysis.lines.size(); ++i) {
     if (!analysis.lines[i].members.empty())
       infos[i] = line_info_of(doc_.get(), analysis, analysis.lines[i], space);
   }
-  for (auto& para : build_paragraphs(doc_.get(), page->get(), analysis, space, &infos)) {
+  for (auto& para : build_paragraphs(doc_.get(), (*page)->get(), analysis, space, &infos)) {
     std::shared_ptr<const TextParagraphInfo> shared = para.info;
     for (const int li : para.lines) infos[static_cast<std::size_t>(li)].paragraph = shared;
   }
@@ -6342,10 +6416,10 @@ Result<std::vector<TextLineInfo>> PdfiumDocument::text_lines(int page_index) con
 Result<TextParagraphInfo> PdfiumDocument::text_paragraph(int page_index,
                                                          std::string_view id) const {
   PdfiumLibrary::assert_current_thread();
-  auto page = load_page(page_index);
+  auto page = read_page(page_index);
   if (!page) return std::unexpected(page.error());
-  const detail::PageSpace space = detail::PageSpace::of(page->get());
-  auto para = paragraph_of(doc_.get(), page->get(), space, id);
+  const detail::PageSpace space = detail::PageSpace::of((*page)->get());
+  auto para = paragraph_of(doc_.get(), **page, space, id);
   if (!para) return std::unexpected(para.error());
   return *para->info;
 }
@@ -6353,15 +6427,15 @@ Result<TextParagraphInfo> PdfiumDocument::text_paragraph(int page_index,
 namespace {
 
 // 문단·상자·줄 id 의 서식 구간 원천 (measure_run_glyphs·run_glyph_table 공용)
-Result<std::vector<RunSource>> resolve_run_sources(FPDF_DOCUMENT doc, FPDF_PAGE page,
+Result<std::vector<RunSource>> resolve_run_sources(FPDF_DOCUMENT doc, detail::ReadPage& read,
                                                    const detail::PageSpace& space,
                                                    std::string_view id) {
   if (id.starts_with(kParagraphPrefix) || id.starts_with(kBoxPrefix)) {
-    auto para = paragraph_of(doc, page, space, id);
+    auto para = paragraph_of(doc, read, space, id);
     if (para) return std::move(para->sources);
     if (!id.starts_with(kBoxPrefix)) return std::unexpected(para.error());
   }
-  return run_sources_of(doc, page, space, id);
+  return run_sources_of(doc, read, space, id);
 }
 
 // 원천 글꼴로 글자 하나의 전진 폭 (쪽 포인트, 자간 제외)
@@ -6382,10 +6456,10 @@ Result<std::vector<double>> PdfiumDocument::measure_run_glyphs(int page_index, s
                                                                int run,
                                                                std::string_view utf8) const {
   PdfiumLibrary::assert_current_thread();
-  auto page = load_page(page_index);
+  auto page = read_page(page_index);
   if (!page) return std::unexpected(page.error());
-  const detail::PageSpace space = detail::PageSpace::of(page->get());
-  auto sources = resolve_run_sources(doc_.get(), page->get(), space, id);
+  const detail::PageSpace space = detail::PageSpace::of((*page)->get());
+  auto sources = resolve_run_sources(doc_.get(), **page, space, id);
   if (!sources) return std::unexpected(sources.error());
   if (run < 0 || run >= static_cast<int>(sources->size()))
     return make_error(ErrorCode::kInvalidArgument, "run out of range");
@@ -6432,10 +6506,10 @@ Result<std::vector<std::optional<double>>> PdfiumDocument::run_glyph_table(
 Result<std::vector<std::vector<std::optional<double>>>> PdfiumDocument::run_glyph_tables(
     int page_index, std::string_view id, const std::vector<std::string>& run_chars) const {
   PdfiumLibrary::assert_current_thread();
-  auto page = load_page(page_index);
+  auto page = read_page(page_index);
   if (!page) return std::unexpected(page.error());
-  const detail::PageSpace space = detail::PageSpace::of(page->get());
-  auto sources = resolve_run_sources(doc_.get(), page->get(), space, id);  // 한 번만
+  const detail::PageSpace space = detail::PageSpace::of((*page)->get());
+  auto sources = resolve_run_sources(doc_.get(), **page, space, id);  // 한 번만
   if (!sources) return std::unexpected(sources.error());
   std::vector<std::vector<std::optional<double>>> out;
   out.reserve(run_chars.size());
@@ -6461,10 +6535,10 @@ Result<LineEditResult> PdfiumDocument::replace_paragraph(int page_index, std::st
 Result<std::vector<TextRunInfo>> PdfiumDocument::line_runs(int page_index,
                                                            std::string_view line_id) const {
   PdfiumLibrary::assert_current_thread();
-  auto page = load_page(page_index);
+  auto page = read_page(page_index);
   if (!page) return std::unexpected(page.error());
-  const detail::PageSpace space = detail::PageSpace::of(page->get());
-  auto sources = run_sources_of(doc_.get(), page->get(), space, line_id);
+  const detail::PageSpace space = detail::PageSpace::of((*page)->get());
+  auto sources = run_sources_of(doc_.get(), **page, space, line_id);
   if (!sources) return std::unexpected(sources.error());
   std::vector<TextRunInfo> out;
   for (auto& src : *sources) out.push_back(std::move(src.info));
@@ -6474,10 +6548,10 @@ Result<std::vector<TextRunInfo>> PdfiumDocument::line_runs(int page_index,
 Result<bool> PdfiumDocument::run_font_covers(int page_index, std::string_view line_id, int run,
                                              std::string_view utf8) const {
   PdfiumLibrary::assert_current_thread();
-  auto page = load_page(page_index);
+  auto page = read_page(page_index);
   if (!page) return std::unexpected(page.error());
-  const detail::PageSpace space = detail::PageSpace::of(page->get());
-  auto sources = run_sources_of(doc_.get(), page->get(), space, line_id);
+  const detail::PageSpace space = detail::PageSpace::of((*page)->get());
+  auto sources = run_sources_of(doc_.get(), **page, space, line_id);
   if (!sources) return std::unexpected(sources.error());
   if (run < 0 || run >= static_cast<int>(sources->size()))
     return make_error(ErrorCode::kInvalidArgument, "run out of range");
@@ -6487,22 +6561,23 @@ Result<bool> PdfiumDocument::run_font_covers(int page_index, std::string_view li
 Result<bool> PdfiumDocument::line_font_covers(int page_index, std::string_view line_id,
                                               std::string_view utf8) const {
   PdfiumLibrary::assert_current_thread();
-  auto page = load_page(page_index);
+  auto page = read_page(page_index);
   if (!page) return std::unexpected(page.error());
   FPDF_FONT font = nullptr;
   if (line_id.starts_with(kBoxPrefix)) {
-    const int count = FPDFPage_CountObjects(page->get());
+    const int count = FPDFPage_CountObjects((*page)->get());
     for (int i = 0; i < count && font == nullptr; ++i) {
-      FPDF_PAGEOBJECT obj = FPDFPage_GetObject(page->get(), i);
+      FPDF_PAGEOBJECT obj = FPDFPage_GetObject((*page)->get(), i);
       if (obj != nullptr && FPDFPageObj_GetType(obj) == FPDF_PAGEOBJ_TEXT &&
           mark_string(onpdf_mark_of(obj), "box") == line_id) {
         font = FPDFTextObj_GetFont(obj);
       }
     }
   } else {
-    ScopedTextPage text_page(FPDFText_LoadPage(page->get()));
-    if (!text_page) return make_error(ErrorCode::kInvalidState, "FPDFText_LoadPage failed");
-    const detail::PageAnalysis analysis = detail::analyze_page(page->get(), text_page.get());
+    const detail::PageAnalysis* analyzed = (*page)->analysis();
+    if (analyzed == nullptr)
+      return make_error(ErrorCode::kInvalidState, "FPDFText_LoadPage failed");
+    const detail::PageAnalysis& analysis = *analyzed;
     for (const auto& line : analysis.lines) {
       if (!line.members.empty() && detail::line_id_of(analysis, line) == line_id) {
         font = analysis.objects[static_cast<std::size_t>(line.members.front())].font;
@@ -6648,6 +6723,282 @@ PixelRect pixel_rect_of(const Rect& r, double pad) {
 }
 
 }  // namespace
+
+// ---- 원본 이미지 옮기기·크기·삭제 (#463) ----
+
+Result<DocumentStateId> PdfiumDocument::place_original_image(int page_index, std::string_view id,
+                                                             Rect rect_pt) {
+  if (!(rect_pt.w > 0.0) || !(rect_pt.h > 0.0))
+    return make_error(ErrorCode::kInvalidArgument, "rect must be positive");
+  return edit_original_image(page_index, id, rect_pt);
+}
+
+Result<DocumentStateId> PdfiumDocument::remove_original_image(int page_index, std::string_view id) {
+  return edit_original_image(page_index, id, std::nullopt);
+}
+
+Result<DocumentStateId> PdfiumDocument::edit_original_image(int page_index, std::string_view id,
+                                                            std::optional<Rect> target) {
+  PdfiumLibrary::assert_current_thread();
+  if (!is_original_image_id(id))
+    return make_error(ErrorCode::kInvalidArgument, "not an original image: " + std::string(id));
+  if (signature_count() > 0)
+    return make_error(ErrorCode::kUnsupported, "signed document: content cannot be rewritten");
+  if (hazard_for(page_index) != nullptr)
+    return make_error(ErrorCode::kUnsupported, "page cannot be rendered");
+  struct Found {
+    Rect bbox;
+    std::array<double, 4> user{};  // left, bottom, right, top
+    int objects = 0, ordinal = 0, images = 0;
+    ExpectedPlaces expected;
+    std::array<double, 4> page_box{}, target{};
+  };
+  const auto look = [&]() -> Result<Found> {
+    auto shown = read_page(page_index);
+    if (!shown) return std::unexpected(shown.error());
+    detail::ReadPage* page = shown->get();
+    auto [obj, index] = find_page_object(page->get(), id);
+    float l = 0, b = 0, r = 0, t = 0;
+    if (obj == nullptr || FPDFPageObj_GetType(obj) != FPDF_PAGEOBJ_IMAGE ||
+        !text_object_id_of(obj).empty() || !FPDFPageObj_GetBounds(obj, &l, &b, &r, &t))
+      return make_error(ErrorCode::kInvalidArgument, "image not found: " + std::string(id));
+    const detail::PageSpace space = detail::PageSpace::of(page->get());
+    Found out;
+    out.bbox = space.to_rect(l, r, b, t);
+    out.user = {l, b, r, t};
+    out.objects = FPDFPage_CountObjects(page->get());
+    for (int i = 0; i < out.objects; ++i) {
+      if (FPDFPageObj_GetType(FPDFPage_GetObject(page->get(), i)) != FPDF_PAGEOBJ_IMAGE) continue;
+      if (i < index) ++out.ordinal;
+      ++out.images;
+    }
+    expect_place(out.expected, obj, out.ordinal);
+    out.page_box = space.user_rect_of(
+        {0, 0, FPDF_GetPageWidthF(page->get()), FPDF_GetPageHeightF(page->get())});
+    if (target) out.target = space.user_rect_of(*target);
+    return out;
+  };
+  if (auto found = look(); !found) return std::unexpected(found.error());
+
+  // 떼어 둔 객체는 맨 뒤에 되돌린다 — 원본 이미지의 순번은 그대로다
+  auto parked = park_detached();
+  if (!parked) return std::unexpected(parked.error());
+  const auto fail = [&](Error error) -> Result<DocumentStateId> {
+    (void)unpark_detached(*parked);
+    return std::unexpected(std::move(error));
+  };
+  auto before = look();
+  if (!before) return fail(before.error());
+  auto before_render = verify_render(page_index);
+  if (!before_render) return fail(before_render.error());
+  auto pre = save_to_memory();
+  if (!pre) return fail(pre.error());
+
+  std::vector<std::uint8_t> bytes;
+  std::string refusal;
+  if (target) {
+    const auto& u = before->user;
+    const auto& n = before->target;
+    const double w = u[2] - u[0], h = u[3] - u[1];
+    if (!(w > 1e-6) || !(h > 1e-6))
+      return fail(Error{ErrorCode::kUnsupported, "image has an empty bounding box"});
+    const double sx = (n[2] - n[0]) / w, sy = (n[3] - n[1]) / h;
+    ContentRelocation edit;
+    edit.image = before->ordinal;
+    edit.image_count = before->images;
+    edit.transform = {sx, 0, 0, sy, n[0] - u[0] * sx, n[1] - u[1] * sy};
+    edit.page_box = before->page_box;
+    edit.expected = before->expected;
+    auto report = QpdfTools::relocate(*pre, password_, page_index, edit);
+    if (!report) return fail(report.error());
+    refusal = std::move(report->refusal);
+    bytes = std::move(report->bytes);
+  } else {
+    RedactionSurgery surgery;
+    surgery.page_index = page_index;
+    surgery.image_ordinals[-1] = {before->ordinal};
+    surgery.image_counts[-1] = before->images;
+    surgery.expected[-1] = before->expected;
+    auto report = QpdfTools::redact_content(*pre, password_, {surgery}, false);
+    if (!report) return fail(report.error());
+    refusal = std::move(report->refusal);
+    bytes = std::move(report->bytes);
+  }
+  if (refusal == "clip") return fail(Error{ErrorCode::kUnsupported, std::string(kImageClipped)});
+  if (!refusal.empty())
+    return fail(Error{ErrorCode::kUnsupported, std::string(kOriginalImageRefused) + refusal});
+  if (auto replaced = replace_bytes(std::move(bytes)); !replaced)
+    return fail(replaced.error());  // 옛 문서가 그대로 살아 있다
+  mark_touched(page_index);
+  allow_read_page();  // 여기서부터는 읽기만 한다 (#471)
+  const auto rollback = [&](Error error) -> Result<DocumentStateId> {
+    (void)replace_bytes(*pre);
+    return fail(std::move(error));
+  };
+  std::vector<PixelRect> mask{pixel_rect_of(before->bbox, 2.0)};
+  if (target) {
+    auto after = look();
+    if (!after) return rollback(after.error());
+    const auto off = [](double a, double b) { return std::abs(a - b) > 0.05; };
+    if (after->objects != before->objects || off(after->bbox.x, target->x) ||
+        off(after->bbox.y, target->y) || off(after->bbox.w, target->w) ||
+        off(after->bbox.h, target->h))
+      return rollback(Error{ErrorCode::kSaveVerifyFailed,
+                            std::string(kOriginalImageRefused) + "other objects changed"});
+    mask.push_back(pixel_rect_of(*target, 2.0));
+  } else {
+    auto shown = read_page(page_index);
+    if (!shown) return rollback(shown.error());
+    detail::ReadPage* page = shown->get();
+    if (FPDFPage_CountObjects(page->get()) != before->objects - 1)
+      return rollback(Error{ErrorCode::kSaveVerifyFailed,
+                            std::string(kOriginalImageRefused) + "other objects changed"});
+  }
+  auto after_render = verify_render(page_index);
+  if (!after_render) return rollback(after_render.error());
+  if (!same_outside_mask(**before_render, **after_render, mask))
+    return rollback(Error{ErrorCode::kSaveVerifyFailed,
+                          std::string(kOriginalImageRefused) + "other content changed"});
+  if (auto unparked = unpark_detached(*parked); !unparked) return rollback(unparked.error());
+  return store_state(*pre);
+}
+
+// ---- 원본 글 옮기기 (#465) ----
+
+Result<DocumentStateId> PdfiumDocument::move_original_text(int page_index, std::string_view id,
+                                                           Point delta_pt) {
+  PdfiumLibrary::assert_current_thread();
+  if (signature_count() > 0)
+    return make_error(ErrorCode::kUnsupported, "signed document: content cannot be rewritten");
+  if (hazard_for(page_index) != nullptr)
+    return make_error(ErrorCode::kUnsupported, "page cannot be rendered");
+  if (!std::isfinite(delta_pt.x) || !std::isfinite(delta_pt.y))
+    return make_error(ErrorCode::kInvalidArgument, "delta must be finite");
+  struct Found {
+    ContentRelocation edit;
+    std::vector<PixelRect> mask;
+    std::set<int> targets;  // 쪽 객체 index
+    double du = 0, dv = 0;
+  };
+  const auto refused = [](std::string_view why) {
+    return make_error(ErrorCode::kUnsupported,
+                      std::string(kOriginalTextRefused) + std::string(why));
+  };
+  const auto look = [&]() -> Result<Found> {
+    auto shown = read_page(page_index);
+    if (!shown) return std::unexpected(shown.error());
+    detail::ReadPage* page = shown->get();
+    const detail::PageSpace space = detail::PageSpace::of(page->get());
+    const detail::PageAnalysis* analyzed = page->analysis();
+    if (analyzed == nullptr)
+      return make_error(ErrorCode::kInvalidState, "FPDFText_LoadPage failed");
+    const detail::PageAnalysis& analysis = *analyzed;
+    std::set<std::string> lines;
+    if (id.starts_with(kParagraphPrefix)) {
+      for (const auto& para : build_paragraphs(doc_.get(), page->get(), analysis, space))
+        if (para.info->id == id)
+          lines.insert(para.info->line_ids.begin(), para.info->line_ids.end());
+    } else {
+      lines.insert(std::string(id));
+    }
+    Found out;
+    const auto basis = space.user_matrix_at({0.0, 0.0});
+    out.du = basis[0] * delta_pt.x - basis[2] * delta_pt.y;
+    out.dv = basis[1] * delta_pt.x - basis[3] * delta_pt.y;
+    std::size_t matched = 0;
+    for (const detail::AnalyzedLine& line : analysis.lines) {
+      if (line.members.empty() || !lines.contains(detail::line_id_of(analysis, line))) continue;
+      ++matched;
+      const TextLineInfo info = line_info_of(doc_.get(), analysis, line, space);
+      if (!info.movable()) return refused(info.reason);
+      for (const int member : line.members) {
+        const auto& o = analysis.objects[static_cast<std::size_t>(member)];
+        if (o.container >= 0) return refused("form");
+        if (o.ordinal < 0 || !o.has_bounds) return refused("no-objects");
+        out.edit.text[o.ordinal] = {o.left, o.bottom, o.right, o.top};
+        expect_place(out.edit.expected, o.handle, o.ordinal);
+        out.targets.insert(o.index);
+        const Rect box = space.to_rect(o.left, o.right, o.bottom, o.top);
+        out.mask.push_back(pixel_rect_of(box, 2.0));
+        out.mask.push_back(
+            pixel_rect_of({box.x + delta_pt.x, box.y + delta_pt.y, box.w, box.h}, 2.0));
+      }
+    }
+    if (matched == 0 || matched != lines.size())
+      return make_error(ErrorCode::kInvalidArgument, "text not found: " + std::string(id));
+    out.edit.text_count = analysis.page_text_objects;
+    out.edit.transform = {1, 0, 0, 1, out.du, out.dv};
+    out.edit.page_box = space.user_rect_of(
+        {0, 0, FPDF_GetPageWidthF(page->get()), FPDF_GetPageHeightF(page->get())});
+    return out;
+  };
+  // 쪽 객체의 종류와 자리 — 고른 글만 Δ 만큼 움직였는지 본다
+  struct ObjectPlace {
+    int type = 0;
+    FS_MATRIX matrix{};
+  };
+  const auto places = [&]() -> Result<std::vector<ObjectPlace>> {
+    auto shown = read_page(page_index);
+    if (!shown) return std::unexpected(shown.error());
+    detail::ReadPage* page = shown->get();
+    std::vector<ObjectPlace> out(
+        static_cast<std::size_t>(std::max(0, FPDFPage_CountObjects(page->get()))));
+    for (std::size_t i = 0; i < out.size(); ++i) {
+      FPDF_PAGEOBJECT obj = FPDFPage_GetObject(page->get(), static_cast<int>(i));
+      out[i].type = FPDFPageObj_GetType(obj);
+      (void)FPDFPageObj_GetMatrix(obj, &out[i].matrix);
+    }
+    return out;
+  };
+  if (auto found = look(); !found) return std::unexpected(found.error());
+
+  auto parked = park_detached();
+  if (!parked) return std::unexpected(parked.error());
+  const auto fail = [&](Error error) -> Result<DocumentStateId> {
+    (void)unpark_detached(*parked);
+    return std::unexpected(std::move(error));
+  };
+  auto found = look();
+  if (!found) return fail(found.error());
+  auto before = places();
+  if (!before) return fail(before.error());
+  auto before_render = verify_render(page_index);
+  if (!before_render) return fail(before_render.error());
+  auto pre = save_to_memory();
+  if (!pre) return fail(pre.error());
+  auto report = QpdfTools::relocate(*pre, password_, page_index, found->edit);
+  if (!report) return fail(report.error());
+  if (!report->refusal.empty()) return fail(refused(report->refusal).error());
+  if (auto replaced = replace_bytes(std::move(report->bytes)); !replaced)
+    return fail(replaced.error());  // 옛 문서가 그대로 살아 있다
+  mark_touched(page_index);
+  allow_read_page();  // 여기서부터는 읽기만 한다 (#471)
+  const auto rollback = [&](Error error) -> Result<DocumentStateId> {
+    (void)replace_bytes(*pre);
+    return fail(std::move(error));
+  };
+  const auto changed = [&](const char* what) {
+    return rollback(Error{ErrorCode::kSaveVerifyFailed, std::string(kOriginalTextRefused) + what});
+  };
+  auto after = places();
+  if (!after) return rollback(after.error());
+  if (after->size() != before->size()) return changed("other objects changed");
+  for (std::size_t i = 0; i < after->size(); ++i) {
+    const FS_MATRIX &a = (*before)[i].matrix, &b = (*after)[i].matrix;
+    const bool ours = found->targets.contains(static_cast<int>(i));
+    const double ex = a.e + (ours ? found->du : 0.0), ey = a.f + (ours ? found->dv : 0.0);
+    if ((*before)[i].type != (*after)[i].type || std::abs(b.e - ex) > 0.05 ||
+        std::abs(b.f - ey) > 0.05 || std::abs(a.a - b.a) > 1e-3 || std::abs(a.b - b.b) > 1e-3 ||
+        std::abs(a.c - b.c) > 1e-3 || std::abs(a.d - b.d) > 1e-3)
+      return changed("other objects changed");
+  }
+  auto after_render = verify_render(page_index);
+  if (!after_render) return rollback(after_render.error());
+  if (!same_outside_mask(**before_render, **after_render, found->mask))
+    return changed("other content changed");
+  if (auto unparked = unpark_detached(*parked); !unparked) return rollback(unparked.error());
+  return store_state(*pre);
+}
 
 namespace {
 
@@ -6832,12 +7183,13 @@ Result<std::optional<LineEditResult>> PdfiumDocument::swap_line_codes(int page_i
   };
   // 줄을 찾아 바꿀 글자를 고른다. 조건이 안 맞으면 nullopt (문서를 저장하기 전에 걸러 낸다)
   const auto target_of = [&]() -> Result<std::optional<Target>> {
-    auto page = load_page(page_index);
+    auto page = std::as_const(*this).read_page(page_index);
     if (!page) return std::unexpected(page.error());
-    const detail::PageSpace space = detail::PageSpace::of(page->get());
-    ScopedTextPage text_page(FPDFText_LoadPage(page->get()));
-    if (!text_page) return make_error(ErrorCode::kInvalidState, "FPDFText_LoadPage failed");
-    const detail::PageAnalysis analysis = detail::analyze_page(page->get(), text_page.get());
+    const detail::PageSpace space = detail::PageSpace::of((*page)->get());
+    const detail::PageAnalysis* analyzed = (*page)->analysis();
+    if (analyzed == nullptr)
+      return make_error(ErrorCode::kInvalidState, "FPDFText_LoadPage failed");
+    const detail::PageAnalysis& analysis = *analyzed;
     const auto line =
         std::find_if(analysis.lines.begin(), analysis.lines.end(), [&](const auto& l) {
           return !l.members.empty() && detail::line_id_of(analysis, l) == line_id;
@@ -6848,9 +7200,9 @@ Result<std::optional<LineEditResult>> PdfiumDocument::swap_line_codes(int page_i
     const TextLineInfo info = line_info_of(doc_.get(), analysis, *line, space);
     if (!info.editable || !info.font_embedded || info.font_type3) return std::nullopt;
     const auto& first = analysis.objects[static_cast<std::size_t>(line->members.front())];
-    const std::vector<detail::GlyphInfo> glyphs = detail::collect_glyphs(text_page.get(), analysis);
+    const std::vector<detail::GlyphInfo> glyphs = detail::collect_glyphs((*page)->text(), analysis);
     const std::vector<detail::LineChar> chars =
-        detail::line_chars(text_page.get(), analysis, *line, glyphs);
+        detail::line_chars((*page)->text(), analysis, *line, glyphs);
     if (chars.size() != wanted.size()) return std::nullopt;
     Target out;
     std::u32string added;
@@ -6920,27 +7272,27 @@ Result<std::optional<LineEditResult>> PdfiumDocument::swap_line_codes(int page_i
   if (!bytes) return fail(bytes.error());
   auto report = QpdfTools::swap_codes(*bytes, password_, page_index, (*target)->plan);
   if (!report || !report->refusal.empty()) return skip();  // 보통 수술이 사유를 다시 판단한다
-  RenderOptions render;
-  render.scale = 1.0f;
-  render.render_annotations = false;
-  auto before_render = render_page(page_index, render);
+  auto before_render = verify_render(page_index);
   if (!before_render) return fail(before_render.error());
-  const DocumentStateId before = store_state(std::move(*bytes));
+  const DocumentStateId before = store_state(*bytes);
   if (auto replaced = replace_bytes(std::move(report->bytes)); !replaced) {
     drop_document_state(before);
     return fail(replaced.error());  // 옛 문서가 그대로 살아 있다
   }
 
+  mark_touched(page_index);
+  allow_read_page();  // 여기서부터는 읽기만 한다 (#471)
   // 검증: 줄 글이 새 글이고, 줄 객체의 자리가 그대로이고, 줄 밖 픽셀이 같다. 쪽 핸들은 람다 안에서
   // 닫는다 (되돌리기가 문서를 다시 연다)
   const auto verified = [&]() -> bool {
-    auto after_render = render_page(page_index, render);
-    auto page = load_page(page_index);
-    if (!after_render || !page) return false;
+    auto after_render = verify_render(page_index);
+    auto shown = read_page(page_index);
+    if (!after_render || !shown) return false;
+    detail::ReadPage* page = shown->get();
     const detail::PageSpace space = detail::PageSpace::of(page->get());
-    ScopedTextPage text_page(FPDFText_LoadPage(page->get()));
-    if (!text_page) return false;
-    const detail::PageAnalysis analysis = detail::analyze_page(page->get(), text_page.get());
+    const detail::PageAnalysis* analyzed = page->analysis();
+    if (analyzed == nullptr) return false;
+    const detail::PageAnalysis& analysis = *analyzed;
     const Target& t = **target;
     const auto line =
         std::find_if(analysis.lines.begin(), analysis.lines.end(), [&](const auto& l) {
@@ -6967,16 +7319,16 @@ Result<std::optional<LineEditResult>> PdfiumDocument::swap_line_codes(int page_i
                       static_cast<int>(std::floor(box.y - pad)),
                       static_cast<int>(std::ceil(box.right() + pad)),
                       static_cast<int>(std::ceil(box.bottom() + pad))});
-    return same_outside_mask(*before_render, *after_render, mask);
+    return same_outside_mask(**before_render, **after_render, mask);
   };
   if (!verified()) {
-    auto restored = replace_bytes(states_[before].bytes);
+    auto restored = replace_bytes(ByteStore::get(states_[before].bytes));
     drop_document_state(before);
     if (!restored) return fail(restored.error());
     return skip();
   }
   if (auto unparked = unpark_detached(*parked); !unparked) {
-    (void)replace_bytes(states_[before].bytes);
+    (void)replace_bytes(ByteStore::get(states_[before].bytes));
     drop_document_state(before);
     return fail(unparked.error());
   }
@@ -7025,8 +7377,20 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
     if (!bytes) return abort(std::unexpected(bytes.error()));
     token_bytes = std::move(*bytes);
   }
-  auto page = load_page(page_index);
-  if (!page) return abort(std::unexpected(page.error()));
+  // 앞에서 읽은 쪽이 지금 바이트 그대로면 이어 쓴다 (#471). 떼어 둔 객체를 되돌렸거나 위의 저장
+  // 준비가 문서를 다시 열었으면 이미 버려졌다 — 그래서 저장 뒤에 챙긴다
+  std::shared_ptr<detail::ReadPage> page;
+  std::shared_ptr<const Bitmap> before_render;
+  if (parked.empty() && read_page_index_ == page_index) {
+    page = read_page_;
+    before_render = read_render_;
+  }
+  note_touched(page_index);
+  if (page == nullptr) {
+    auto loaded = load_page(page_index);
+    if (!loaded) return abort(std::unexpected(loaded.error()));
+    page = std::make_shared<detail::ReadPage>(std::move(*loaded));
+  }
   const detail::PageSpace space = detail::PageSpace::of(page->get());
 
   // ---- 2. 원래 줄 해석: OnPdf 상자(수술 없음) 또는 분석 줄(수술) ----
@@ -7078,7 +7442,7 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
   } else if (line_id.starts_with(kParagraphPrefix)) {  // 문단 (#248): 모든 줄의 객체
     if (paragraph == nullptr)
       return abort(make_error(ErrorCode::kInvalidArgument, "paragraph needs a paragraph edit"));
-    auto para = paragraph_of(doc_.get(), page->get(), space, line_id);
+    auto para = paragraph_of(doc_.get(), *page, space, line_id);
     if (!para) return abort(std::unexpected(para.error()));
     for (const auto& src : para->sources)
       old_objects.insert(old_objects.end(), src.objects.begin(), src.objects.end());
@@ -7093,9 +7457,10 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
     line_bbox = para->info->bbox;
     line_eff_size = first.eff_size;
   } else {
-    ScopedTextPage text_page(FPDFText_LoadPage(page->get()));
-    if (!text_page) return abort(make_error(ErrorCode::kInvalidState, "FPDFText_LoadPage failed"));
-    const detail::PageAnalysis analysis = detail::analyze_page(page->get(), text_page.get());
+    const detail::PageAnalysis* analyzed = page->analysis();
+    if (analyzed == nullptr)
+      return abort(make_error(ErrorCode::kInvalidState, "FPDFText_LoadPage failed"));
+    const detail::PageAnalysis& analysis = *analyzed;
     const detail::AnalyzedLine* target = nullptr;
     for (const auto& line : analysis.lines) {
       if (!line.members.empty() && detail::line_id_of(analysis, line) == line_id) {
@@ -7147,7 +7512,7 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
   if (paragraph != nullptr) {
     // ---- 문단 리플로우 (#248): 조각을 문단 왼쪽·첫 줄 기준선에서 (x, 줄) 자리에 놓는다 ----
     line_spacing = 0.0;
-    auto para = paragraph_of(doc_.get(), page->get(), space, line_id);
+    auto para = paragraph_of(doc_.get(), *page, space, line_id);
     if (!para) return fail(std::unexpected(para.error()));
     const std::vector<RunSource>& sources = para->sources;
     const RunSource& base = sources.front();
@@ -7335,7 +7700,7 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
   } else if (replacement != nullptr && !replacement->runs.empty()) {
     // ---- 구간 수정 (#239): 구간마다 자기 글꼴·크기·색으로 새 객체를 만들어 이어 배치한다 ----
     line_spacing = 0.0;  // 구간별 자간은 아직 없다 (섞인 줄은 원래도 0)
-    auto sources = run_sources_of(doc_.get(), page->get(), space, line_id);
+    auto sources = run_sources_of(doc_.get(), *page, space, line_id);
     if (!sources) return fail(std::unexpected(sources.error()));
     const RunSource& base = sources->front();
     double ratio = 1.0;
@@ -7582,11 +7947,12 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
 
   // ---- 5. 수술할 바이트(새 텍스트 포함)와 수술 전 렌더 (되돌린 객체가 보이는 상태 — 수술 뒤
   // 렌더와 같은 조건) ----
-  RenderOptions render;
-  render.scale = 1.0f;
-  render.render_annotations = false;
-  auto before_render = render_page(page_index, render);
-  if (!before_render) return fail(std::unexpected(before_render.error()));
+  // 새 객체는 아래 마스크 안이므로 넣기 전 렌더를 써도 밖 비교는 같다 (#471)
+  if (before_render == nullptr) {
+    auto rendered = verify_render(page_index);
+    if (!rendered) return fail(std::unexpected(rendered.error()));
+    before_render = std::move(*rendered);
+  }
   // 줄 밖 검증 마스크 = 원 줄 ∪ 새 객체 영역(수술 전·후). 새 객체는 커닝 주입(#77)으로 수술 전후
   // 모양이 달라질 수 있고, 그 영역은 편집의 일부다
   Rect verify_box = line_bbox;
@@ -7605,9 +7971,11 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
   std::vector<int> form_text_objects;
   std::optional<PushPlan> push;  // 아래 내용 내리기 (#252)
   {
-    ScopedTextPage text_page(FPDFText_LoadPage(page->get()));
-    if (!text_page) return fail(make_error(ErrorCode::kInvalidState, "FPDFText_LoadPage failed"));
-    const detail::PageAnalysis analysis = detail::analyze_page(page->get(), text_page.get());
+    page->forget_analysis();  // 새 객체가 들어갔다
+    const detail::PageAnalysis* analyzed = page->analysis();
+    if (analyzed == nullptr)
+      return fail(make_error(ErrorCode::kInvalidState, "FPDFText_LoadPage failed"));
+    const detail::PageAnalysis& analysis = *analyzed;
     page_text_objects = analysis.page_text_objects;
     form_text_objects = analysis.form_text_objects;
     for (FPDF_PAGEOBJECT old : old_objects) {
@@ -7702,8 +8070,8 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
   }
 
   // ---- 6. 다시 열기 → 줄 밖 보존 검증(되돌린 객체가 보이는 상태끼리) → 떼어 둔 객체 재분리 ----
-  const DocumentStateId before = store_state(std::move(token_bytes));
-  page->reset();  // 옛 문서의 쪽 핸들은 먼저 닫는다
+  const DocumentStateId before = store_state(token_bytes);
+  page->close();  // 옛 문서의 쪽 핸들은 먼저 닫는다
   if (auto replaced = replace_bytes(std::move(report->bytes)); !replaced) {
     // 옛 문서가 그대로 살아 있다: 새 객체만 걷어 내고 떼어 둔 객체를 다시 뗀다
     if (auto p = load_page(page_index)) {
@@ -7720,14 +8088,18 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
   }
   const auto rollback = [&](Result<LineEditResult> error) -> Result<LineEditResult> {
     // 토큰(되돌린 객체 포함)으로 복원한 뒤 다시 뗀다
-    if (auto restored = replace_bytes(states_[before].bytes); restored)
+    if (auto restored = replace_bytes(ByteStore::get(states_[before].bytes)); restored)
       (void)unpark_detached(parked);
     drop_document_state(before);
     return error;
   };
-  auto after_render = render_page(page_index, render);
+  // 여기서부터는 읽기만 한다 — 렌더·영역 확인·다음 작업의 줄 목록이 쪽 하나를 나눠 쓴다 (#471).
+  // 떼어 둔 객체를 다시 떼거나 되돌리면 그때 버려진다
+  allow_read_page();
+  auto after_render = verify_render(page_index);
   if (!after_render) return rollback(std::unexpected(after_render.error()));
-  if (auto p = load_page(page_index)) {  // 수술 뒤(커닝 주입 뒤) 새 객체 영역
+  if (auto shown = read_page(page_index)) {  // 수술 뒤(커닝 주입 뒤) 새 객체 영역
+    detail::ReadPage* p = shown->get();
     const detail::PageSpace after_space = detail::PageSpace::of(p->get());
     for (const std::string& id : result.ids) {
       float bl = 0, bb = 0, br = 0, bt = 0;
@@ -7752,10 +8124,10 @@ Result<LineEditResult> PdfiumDocument::edit_line(int page_index, std::string_vie
       moved_rects.push_back(pixel_rect_of(area, 1.0));
     }
   }
-  if (!same_outside_mask(*before_render, *after_render, mask))
+  if (!same_outside_mask(*before_render, **after_render, mask))
     return rollback(make_error(ErrorCode::kSaveVerifyFailed, "line edit changed other content"));
   if (push &&
-      !same_shifted_inside(*after_render, *before_render, moved_rects,
+      !same_shifted_inside(**after_render, *before_render, moved_rects,
                            static_cast<int>(std::lround(push->dy_pt)), {PixelRect{x0, y0, x1, y1}}))
     return rollback(
         make_error(ErrorCode::kSaveVerifyFailed, "paragraph push changed the moved content"));
@@ -8308,7 +8680,7 @@ Result<void> PdfiumDocument::redact_impl(const std::vector<RedactionMark>& marks
   if (!report->refusal.empty())
     return abort(make_error(ErrorCode::kUnsupported, "redaction: " + report->refusal));
   // ---- 4. 다시 열기 → 덮개 → 검증 ----
-  const DocumentStateId before = store_state(std::move(token_bytes));
+  const DocumentStateId before = store_state(token_bytes);
   if (auto replaced = replace_bytes(std::move(report->bytes)); !replaced) {
     (void)unpark_detached(parked);
     drop_document_state(before);
@@ -8318,7 +8690,7 @@ Result<void> PdfiumDocument::redact_impl(const std::vector<RedactionMark>& marks
   // 쪽을 닫는 use-after-free). 쪽 작업은 람다 안에서 끝내고(핸들 소멸) 그 결과로 롤백한다. 토큰
   // 복원 자체가 실패하면 떼어 둔 객체가 바이트에 남은 채 — 호출자(EditController)가 스택을 비운다
   const auto rollback = [&](Result<void> error) -> Result<void> {
-    if (auto restored = replace_bytes(states_[before].bytes); restored)
+    if (auto restored = replace_bytes(ByteStore::get(states_[before].bytes)); restored)
       (void)unpark_detached(parked);
     drop_document_state(before);
     return error;
@@ -8649,6 +9021,7 @@ Result<bool> PdfiumDocument::reapply_spacing(int page_index) {
 Result<void> PdfiumDocument::replace_bytes(std::vector<std::uint8_t> bytes) {
   auto doc = load_document(bytes, password_);
   if (!doc) return std::unexpected(doc.error());
+  block_read_page();
   // 옛 문서에 묶인 것부터 정리: 폼 환경 → 폰트 → 필드 지도 (떼어 둔 객체는 호출자가 park 로 비웠다)
   form_.reset();
   fonts_.clear();
@@ -8764,16 +9137,22 @@ Result<void> PdfiumDocument::unpark_detached(const std::vector<ParkedDetached>& 
   return {};
 }
 
-DocumentStateId PdfiumDocument::store_state(std::vector<std::uint8_t> bytes) {
+DocumentStateId PdfiumDocument::store_state(const std::vector<std::uint8_t>& bytes) {
   const DocumentStateId id = next_state_++;
-  state_bytes_ += bytes.size();
-  states_.emplace(id, StoredState{std::move(bytes), redacted_regions_});
+  states_.emplace(id, StoredState{state_store_.add(bytes), redacted_regions_});
   state_order_.push_back(id);
-  while (state_bytes_ > state_byte_limit_ && state_order_.size() > 1) {  // 방금 넣은 것은 남긴다
-    const DocumentStateId oldest = state_order_.front();
-    state_order_.pop_front();
+  // 겹치는 조각은 한 번만 들고 있으므로 대개 바뀐 부분만 늘어난다 (#471). 상한보다 큰 문서도 방금
+  // 넣은 것 위에 상한의 1/4 만큼은 앞 단계의 바뀐 부분을 남긴다
+  const std::size_t limit = std::max(state_byte_limit_, bytes.size() + state_byte_limit_ / 4);
+  while (state_store_.stored_bytes() > limit) {  // 방금 넣은 것과 잡아 둔 것(#467)은 남긴다
+    const auto victim =
+        std::find_if(state_order_.begin(), state_order_.end(),
+                     [&](DocumentStateId s) { return s != id && s != pinned_state_; });
+    if (victim == state_order_.end()) break;
+    const DocumentStateId oldest = *victim;
+    state_order_.erase(victim);
     if (auto it = states_.find(oldest); it != states_.end()) {
-      state_bytes_ -= it->second.bytes.size();
+      state_store_.release(it->second.bytes);
       states_.erase(it);
     }
   }
@@ -8788,19 +9167,56 @@ Result<DocumentStateId> PdfiumDocument::capture_state() {
   auto bytes = save_to_memory();
   if (auto unparked = unpark_detached(*parked); !unparked) return std::unexpected(unparked.error());
   if (!bytes) return std::unexpected(bytes.error());
-  return store_state(std::move(*bytes));
+  return store_state(*bytes);
+}
+
+Result<DocumentStateId> PdfiumDocument::capture_document_state() {
+  PdfiumLibrary::assert_current_thread();
+  return capture_state();
+}
+
+Result<double> PdfiumDocument::blank_right_of(int page_index, const Rect& box) const {
+  auto size = page_size(page_index);
+  if (!size) return std::unexpected(size.error());
+  RenderOptions options;
+  options.scale = 2.0f;
+  options.render_annotations = false;
+  auto bitmap = render_page(page_index, options);
+  if (!bitmap) return std::unexpected(bitmap.error());
+  const double sx = bitmap->width / size->width, sy = bitmap->height / size->height;
+  // 글자 가장자리 흐림을 건너뛰고 본다
+  const int x0 = std::max(0, static_cast<int>(std::ceil(box.right() * sx)) + 2);
+  const int y0 = std::max(0, static_cast<int>(std::floor(box.y * sy)));
+  const int y1 = std::min(bitmap->height, static_cast<int>(std::ceil(box.bottom() * sy)));
+  if (x0 >= bitmap->width || y0 >= y1) return 0.0;
+  const auto at = [&](int x, int y) {
+    return bitmap->pixels.data() +
+           static_cast<std::size_t>(y) * static_cast<std::size_t>(bitmap->stride) +
+           static_cast<std::size_t>(x) * 4;
+  };
+  const std::uint8_t* paper = at(x0, (y0 + y1) / 2);
+  for (int x = x0; x < bitmap->width; ++x) {
+    for (int y = y0; y < y1; ++y) {
+      const std::uint8_t* p = at(x, y);
+      for (int c = 0; c < 3; ++c)
+        if (std::abs(static_cast<int>(p[c]) - static_cast<int>(paper[c])) > 24)
+          return std::max(0.0, x / sx - box.right() - 1.0);
+    }
+  }
+  return std::max(0.0, size->width - box.right());
 }
 
 Result<void> PdfiumDocument::restore_document_state(DocumentStateId id) {
   PdfiumLibrary::assert_current_thread();
   auto it = states_.find(id);
   if (it == states_.end()) return make_error(ErrorCode::kInvalidState, "undo history evicted");
+  std::vector<std::uint8_t> bytes = ByteStore::get(it->second.bytes);
   // 토큰 바이트에 없는 떼어 둔 객체(줄 수정 뒤에 추가했다가 뗀 것)는 되돌릴 곳이 없다 → lost 로
   // 표시하고 되돌리지 않는다. 그 객체의 reattach 는 거절된다 (리뷰 C1: 비어 있는 채로 성공을
   // 보고하면 안 된다)
   std::vector<DetachedId> lost_ids;
   {
-    auto scratch = load_document(it->second.bytes, password_);
+    auto scratch = load_document(bytes, password_);
     if (!scratch) return std::unexpected(scratch.error());
     for (auto& [detached_id, d] : detached_) {
       if (d.lost || d.objects.empty()) continue;
@@ -8828,7 +9244,7 @@ Result<void> PdfiumDocument::restore_document_state(DocumentStateId id) {
     revert_lost();
     return std::unexpected(parked.error());
   }
-  if (auto replaced = replace_bytes(it->second.bytes); !replaced) {
+  if (auto replaced = replace_bytes(std::move(bytes)); !replaced) {
     (void)unpark_detached(*parked);
     revert_lost();
     return std::unexpected(replaced.error());
@@ -8858,7 +9274,7 @@ Result<void> PdfiumDocument::restore_document_state(DocumentStateId id) {
 void PdfiumDocument::drop_document_state(DocumentStateId id) noexcept {
   auto it = states_.find(id);
   if (it == states_.end()) return;
-  state_bytes_ -= it->second.bytes.size();
+  state_store_.release(it->second.bytes);
   states_.erase(it);
   if (auto pos = std::find(state_order_.begin(), state_order_.end(), id); pos != state_order_.end())
     state_order_.erase(pos);

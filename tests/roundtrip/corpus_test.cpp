@@ -6,6 +6,7 @@
 #include "onpdf/core/engine/pdfium_document.h"
 #include "onpdf/core/engine/save.h"
 #include "onpdf/core/engine/structure.h"
+#include "onpdf/edit/replace_matches.h"
 
 #include "../manifest.h"
 #include "../test_support.h"
@@ -17,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <gtest/gtest.h>
+#include <map>
 #include <set>
 #include <string>
 #include <utility>
@@ -210,6 +212,151 @@ TEST_P(CorpusRoundtrip, SameLengthLineEdit) {
     }
   }
   RecordProperty("swapped", swapped);
+}
+
+// 원본 이미지 옮기기·삭제 (#463): 거절이 아니면 새 자리에 놓이고, 취소하면 원래 그림이다. 다른
+// 내용이 바뀌지 않는지는 엔진이 스스로 확인한다
+TEST_P(CorpusRoundtrip, OriginalImageEdits) {
+  const CorpusEntry& e = GetParam();
+  const auto file = corpus_file(e);
+  if (!std::filesystem::is_regular_file(file) || e.expect == "invalid") GTEST_SKIP();
+  if (e.size > 1'000'000) GTEST_SKIP() << "이미지마다 문서를 다시 저장한다 — 큰 파일은 뺀다";
+  auto doc = PdfiumDocument::open(file, e.password);
+  ASSERT_TRUE(doc) << e.name;
+  int placed = 0, removed = 0, refused = 0;
+  std::string reasons;
+  const auto refuse = [&](const Error& error) {
+    ++refused;
+    reasons += error.message + "; ";
+  };
+  for (int page = 0; page < std::min(doc->page_count(), 3); ++page) {
+    auto objects = doc->page_objects(page);
+    if (!objects) continue;
+    int on_page = 0;
+    for (const PageObjectInfo& image : *objects) {
+      if (image.kind != ObjectKind::kImage || image.marked || ++on_page > 3) continue;
+      const Rect target{image.bbox.x + 4, image.bbox.y + 5, image.bbox.w * 0.9, image.bbox.h * 0.9};
+      if (!(target.w > 0) || !(target.h > 0)) continue;
+      if (auto before = doc->place_original_image(page, image.id, target); before) {
+        ++placed;
+        ASSERT_TRUE(doc->restore_document_state(*before)) << e.name;
+        doc->drop_document_state(*before);
+      } else {
+        refuse(before.error());
+      }
+      if (auto before = doc->remove_original_image(page, image.id); before) {
+        ++removed;
+        ASSERT_TRUE(doc->restore_document_state(*before)) << e.name;
+        doc->drop_document_state(*before);
+      } else {
+        refuse(before.error());
+      }
+      auto back = doc->page_objects(page);
+      ASSERT_TRUE(back);
+      EXPECT_EQ(back->size(), objects->size()) << e.name;
+    }
+  }
+  RecordProperty("placed", placed);
+  RecordProperty("removed", removed);
+  RecordProperty("refused", refused);
+  RecordProperty("reasons", reasons);
+}
+
+// 원본 글 옮기기 (#465): 쪽마다 앞·가운데·끝 줄과 첫 문단을 옮겨 본다. 옮겼으면 그 글만 Δ 만큼
+// 움직였다는 것은 엔진이 확인하므로(아니면 되돌리고 거절) 여기서는 통계와 취소를 본다
+TEST_P(CorpusRoundtrip, OriginalTextMoves) {
+  const CorpusEntry& e = GetParam();
+  const auto file = corpus_file(e);
+  if (!std::filesystem::is_regular_file(file) || e.expect == "invalid") GTEST_SKIP();
+  if (e.size > 1'000'000) GTEST_SKIP() << "줄마다 문서를 다시 저장한다 — 큰 파일은 뺀다";
+  auto doc = PdfiumDocument::open(file, e.password);
+  ASSERT_TRUE(doc) << e.name;
+  int moved = 0, refused = 0;
+  std::string reasons;
+  for (int page = 0; page < std::min(doc->page_count(), 2); ++page) {
+    auto lines = doc->text_lines(page);
+    if (!lines || lines->empty()) continue;
+    std::set<std::string> ids{lines->front().id, (*lines)[lines->size() / 2].id, lines->back().id};
+    for (const auto& l : *lines)
+      if (l.paragraph) {
+        ids.insert(l.paragraph->id);
+        break;
+      }
+    for (const std::string& id : ids) {
+      auto before = doc->move_original_text(page, id, {3, -4});
+      if (!before) {
+        ++refused;
+        reasons += before.error().message + "; ";
+        continue;
+      }
+      ++moved;
+      ASSERT_TRUE(doc->restore_document_state(*before)) << e.name;
+      doc->drop_document_state(*before);
+      auto back = doc->text_lines(page);
+      ASSERT_TRUE(back);
+      EXPECT_EQ(back->size(), lines->size()) << e.name;
+    }
+  }
+  RecordProperty("moved", moved);
+  RecordProperty("refused", refused);
+  RecordProperty("reasons", reasons);
+}
+
+// 찾아 바꾸기 (#467): 첫 쪽에서 가장 흔한 낱말을 한 글자 긴 글로 모두 바꾼다 → 통계, 취소하면 글이
+// 그대로 돌아온다
+TEST_P(CorpusRoundtrip, ReplaceAllMatches) {
+  const CorpusEntry& e = GetParam();
+  const auto file = corpus_file(e);
+  if (!std::filesystem::is_regular_file(file) || e.expect == "invalid") GTEST_SKIP();
+  if (e.size > 1'000'000) GTEST_SKIP() << "글마다 문서를 다시 저장한다 — 큰 파일은 뺀다";
+  auto doc = PdfiumDocument::open(file, e.password);
+  ASSERT_TRUE(doc) << e.name;
+  auto lines = doc->text_lines(0);
+  if (!lines || lines->empty()) GTEST_SKIP();
+  std::map<std::string, int> words;
+  for (const auto& l : *lines) {
+    std::string word;
+    for (const char c : l.text + " ") {
+      if (std::isalpha(static_cast<unsigned char>(c)) != 0) {
+        word += c;
+      } else {
+        if (word.size() >= 2) ++words[word];
+        word.clear();
+      }
+    }
+  }
+  if (words.empty()) GTEST_SKIP();
+  const auto common = std::max_element(
+      words.begin(), words.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
+  auto found = doc->search_page(0, common->first, {.match_case = true, .whole_word = true});
+  ASSERT_TRUE(found);
+  if (found->rects.empty()) GTEST_SKIP();
+  if (found->rects.size() > 12) found->rects.resize(12);
+  auto face = edit::FontFace::load(onpdf::test::testdata("fonts") / "NotoSansKR-subset.ttf");
+  ASSERT_TRUE(face);
+  const edit::FaceProvider faces = [&](const std::string&, FontStyle, const std::string&) {
+    return edit::FaceChoice{*face, false};
+  };
+  edit::ReplaceRequest request{common->first,
+                               common->first + common->first.back(),
+                               {.match_case = true, .whole_word = true},
+                               {{0, found->rects}},
+                               {}};
+  auto plan = edit::plan_replacements(*doc, request, faces);
+  ASSERT_TRUE(plan) << e.name << ": " << plan.error().message;
+  edit::ReplaceMatchesCommand command(*plan, faces);
+  auto done = command.execute(*doc);
+  std::string reasons;
+  for (const auto& s : command.skipped())
+    reasons += std::to_string(static_cast<int>(s.reason)) + "x" + std::to_string(s.count) + "; ";
+  RecordProperty("replaced", command.replaced());
+  RecordProperty("reasons", reasons);
+  if (done) ASSERT_TRUE(command.undo(*doc)) << e.name;
+  command.discard(*doc);
+  auto back = doc->text_lines(0);
+  ASSERT_TRUE(back);
+  ASSERT_EQ(back->size(), lines->size()) << e.name;
+  for (std::size_t i = 0; i < back->size(); ++i) EXPECT_EQ((*back)[i].text, (*lines)[i].text);
 }
 
 // 목차 편집(#256): 편집 가능한 문서마다 첫 항목 이름 바꾸기 + 최상위 항목 추가 → 저장 → 다시

@@ -25,6 +25,7 @@ TEST(SelectionLayout, ShowsOnlyWhatTheTargetSupports) {
   EXPECT_EQ(items(SelectionTarget::kMarkup), (Items{kColor, kOpacity, kReply, kDelete}));
   EXPECT_EQ(items(SelectionTarget::kShape), (Items{kColor, kWidth, kOpacity, kReply, kDelete}));
   EXPECT_TRUE(items(SelectionTarget::kNone).empty());
+  EXPECT_EQ(items(SelectionTarget::kOriginalImage), (Items{kExportImage, kDelete})) << "#463";
   EXPECT_EQ(items(SelectionTarget::kLockedImage), (Items{kExportImage})) << "#57: 꺼낼 수만 있다";
 }
 

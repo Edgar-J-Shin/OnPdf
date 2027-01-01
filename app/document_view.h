@@ -153,12 +153,20 @@ class DocumentView : public QAbstractScrollArea {
     return std::nullopt;
   }
   [[nodiscard]] std::optional<SelectedObject> selected_object() const { return selected_text_; }
-  // 문서에 원래 있던(마크 없는) 이미지는 선택만 된다 — 이동·크기·삭제는 그 스트림 전체를 PDFium 이
-  // 다시 써 Type3·자간·선 폭·CMYK 등을 잃으므로 막는다 (#57, qpdf 수술로 바꿀 때까지)
-  [[nodiscard]] bool selected_object_locked() const {
+  // 문서에 원래 있던(마크 없는) 이미지: 옮기기·크기·삭제만 된다 (#463, 제자리 수술)
+  [[nodiscard]] bool selected_object_original() const {
     return selected_text_ && selected_text_->kind == engine::ObjectKind::kImage &&
            !selected_text_->marked;
   }
+  // 그 가운데 선택만 되는 것: 콘텐츠를 다시 쓸 수 없는 문서(서명)이거나 쪽을 거의 다 덮는 이미지
+  // (스캔한 쪽 — 실수로 끌면 쪽이 통째로 움직인다)
+  [[nodiscard]] bool selected_object_locked() const {
+    return selected_object_original() &&
+           (!original_images_editable_ || covers_page(*selected_text_));
+  }
+  // 서명된 문서면 false
+  void set_original_images_editable(bool editable);
+  [[nodiscard]] bool original_images_editable() const noexcept { return original_images_editable_; }
   // 편집(추가) 뒤 새 목록이 오면 이 객체를 고른다 (이미지 추가 직후 선택)
   void select_after_refresh(int page, const std::string& key);
   void clear_text_box_selection();
@@ -176,6 +184,14 @@ class DocumentView : public QAbstractScrollArea {
   [[nodiscard]] const std::vector<engine::TextLineInfo>* text_lines(
       int page) const;  // 캐시에 있을 때만
   void clear_line_selection();
+  // 고른 줄·문단을 옮기는 편집을 시작했다 (#465): 그 편집으로 쪽이 바뀌어도 선택을 한 번 남기고, 새
+  // 줄 목록에서 같은 id 를 다시 찾는다 (이동은 줄 id 를 바꾸지 않는다)
+  void keep_line_selection() { keep_line_selection_ = selected_line_.has_value(); }
+  // 옮기지 못했다: 미리 옮긴 선택 테두리를 목록의 자리로 되돌린다
+  void line_move_failed() {
+    keep_line_selection_ = false;
+    resync_line_selection();
+  }
 
   // ---- 리댁션 표시 (#207): 세션 상태 — 문서를 바꾸지 않는다. 적용은 MainWindow 가 Command 로 ----
   [[nodiscard]] const std::vector<engine::RedactionMark>& redaction_marks() const noexcept {
@@ -381,7 +397,8 @@ class DocumentView : public QAbstractScrollArea {
                             double width);  // 텍스트 상자 폭 핸들
   void object_nudge_requested(int page, const std::vector<std::string>& ids,
                               onpdf::Point delta);  // 화살표 키 (쪽 포인트)
-  void locked_object_edit_attempted();  // 기존 이미지를 옮기거나 지우려 했다 (#57) — 수신자가 안내
+  void
+  locked_object_edit_attempted();  // 잠긴 원본 이미지를 옮기거나 지우려 했다 (#57) — 수신자가 안내
   // ---- 기존 텍스트 줄 (#65) ----
   void text_line_selected(bool has, int page, const onpdf::engine::TextLineInfo& info);
   // 문단 수정 (#248): line.paragraph 가 그 문단
@@ -389,6 +406,9 @@ class DocumentView : public QAbstractScrollArea {
   void text_line_edit_requested(int page,
                                 const onpdf::engine::TextLineInfo& info);  // 두 번 클릭·Enter
   void text_line_delete_requested(int page, const onpdf::engine::TextLineInfo& info);  // Delete
+  // 기존 줄·문단 옮기기 (#465, 쪽 포인트 Δ): 끌기 / 화살표 키. id 는 줄 또는 문단("q:…")
+  void text_line_move_requested(int page, const QString& id, onpdf::Point delta);
+  void text_line_nudge_requested(int page, const QString& id, onpdf::Point delta);
   void annotation_edit_requested(int page, const onpdf::engine::AnnotationInfo& info);
   void form_field_clicked(
       int page, const onpdf::engine::FormWidgetInfo& widget);  // 선택 도구로 칸 클릭 (#51)
@@ -524,11 +544,12 @@ class DocumentView : public QAbstractScrollArea {
     kResize,
     kMoveAnnotation,  // 선택한 주석 끌기 (#217) — move_start_pt_·move_delta_ 를 텍스트 상자와 같이
                       // 쓴다
+    kMoveLine,          // 고른 기존 줄·문단 끌기 (#465)
     kResizeAnnotation,  // 선택한 텍스트 상자의 모서리 핸들 (#390)
     kLine,              // 선·화살표 긋기 (#391) — shape_page_·anchor_·corner_ 를 쓴다
     kLineEndpoint,      // 선택한 선의 끝점 핸들 (#391)
     kErase,  // 지우개 끌기 (#395): 펜 위에서 시작, ink_page_·ink_points_ 에 지우개 경로를 모은다
-    kPan  // 화면 끌기 (#384): 스페이스 + 왼쪽 단추, 휠 단추
+    kPan     // 화면 끌기 (#384): 스페이스 + 왼쪽 단추, 휠 단추
   } drag_ = Drag::kNone;
   bool begin_pan(QMouseEvent* event);  // 끌기를 시작했으면 true
   void end_pan();
@@ -602,6 +623,13 @@ class DocumentView : public QAbstractScrollArea {
   std::optional<std::pair<int, std::string>> hovered_annot_;  // 지우개 아래의 주석 (쪽, id)
   int top_inset_ = 0;
   std::optional<SelectedLine> selected_line_;
+  bool keep_line_selection_ = false;                    // (#465)
+  [[nodiscard]] onpdf::Rect selected_line_box() const;  // 줄 또는 문단 상자
+  [[nodiscard]] QString selected_line_id() const;       // 줄 또는 문단 id
+  void resync_line_selection();  // 줄 목록에서 같은 id 를 다시 찾는다 (없으면 선택 해제)
+  void start_line_drag(int page, QPointF viewport_pos);  // 이미 고른 줄을 눌렀다
+  void shift_selected_line(onpdf::Point delta);
+  [[nodiscard]] onpdf::Point clamp_line_delta(onpdf::Point delta) const;
   QTimer line_edit_timer_;  // 문단에 속한 줄의 두 번 클릭 수정은 세 번째 클릭을 기다린다 (#248)
   void request_text_lines();
   void on_text_lines(int page, int generation,
@@ -610,6 +638,8 @@ class DocumentView : public QAbstractScrollArea {
   std::optional<SelectedTextBox> selected_text_;
   bool text_editable_ = false;
   bool nudge_enabled_ = false;
+  bool original_images_editable_ = true;  // (#463)
+  [[nodiscard]] bool covers_page(const SelectedObject& object) const;
   int reselect_text_page_ = -1;
   std::string reselect_text_box_;
   bool reselect_announce_ =

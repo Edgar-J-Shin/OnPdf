@@ -1663,10 +1663,6 @@ Please use other characters.</source>
         <translation>원본 글꼴에 없는 글자가 있어 %1 로 넣었습니다</translation>
     </message>
     <message>
-        <source>Images that were already in the document cannot be moved, resized or deleted — the page content could be damaged</source>
-        <translation>문서에 원래 있던 이미지는 옮기거나 크기를 바꾸거나 지울 수 없습니다 — 쪽 내용이 손상될 수 있습니다</translation>
-    </message>
-    <message>
         <source>A document needs a password: %1</source>
         <translation>암호가 필요한 문서가 있습니다: %1</translation>
     </message>
@@ -3844,6 +3840,80 @@ The current file was not changed.</source>
         <source>Rotated the stamp</source>
         <translation>도장을 돌렸습니다</translation>
     </message>
+    <message>
+        <source>This image shares a frame with other content, so it can only be placed inside it</source>
+        <translation>이 이미지는 다른 내용과 같은 틀 안에 있어 그 틀 안에만 놓을 수 있습니다</translation>
+    </message>
+    <message>
+        <source>This image cannot be changed without affecting other content</source>
+        <translation>이 이미지는 다른 내용에 영향을 주지 않고는 바꿀 수 없습니다</translation>
+    </message>
+    <message>
+        <source>This image covers the whole page, so it cannot be moved, resized or deleted</source>
+        <translation>쪽 전체를 덮는 이미지라 옮기거나 크기를 바꾸거나 지울 수 없습니다</translation>
+    </message>
+    <message>
+        <source>Images that were already in a signed document cannot be changed</source>
+        <translation>서명된 문서에 원래 있던 이미지는 바꿀 수 없습니다</translation>
+    </message>
+    <message>
+        <source>This text shares a frame with other content, so it can only be moved inside it</source>
+        <translation>이 글은 다른 내용과 틀을 함께 써서 그 틀 안에서만 옮길 수 있습니다</translation>
+    </message>
+    <message>
+        <source>This text is part of a reusable block, so it cannot be moved</source>
+        <translation>이 글은 여러 곳에서 쓰는 묶음 안에 있어 옮길 수 없습니다</translation>
+    </message>
+    <message>
+        <source>This text cannot be moved without affecting other content</source>
+        <translation>다른 내용을 건드리지 않고는 이 글을 옮길 수 없습니다</translation>
+    </message>
+    <message>
+        <source>Move Text</source>
+        <translation>글 옮기기</translation>
+    </message>
+    <message>
+        <source>Still searching. Try again when the search is done</source>
+        <translation>아직 찾는 중입니다. 검색이 끝나면 다시 눌러 주세요</translation>
+    </message>
+    <message>
+        <source>The text could not be replaced</source>
+        <translation>글을 바꾸지 못했습니다</translation>
+    </message>
+    <message>
+        <source>Not replaced: %1</source>
+        <translation>바꾸지 않았습니다: %1</translation>
+    </message>
+    <message>
+        <source>Replacing… %1/%2</source>
+        <translation>바꾸는 중… %1/%2</translation>
+    </message>
+    <message numerus="yes">
+        <source>Replaced %n place(s)</source>
+        <translation>
+            <numerusform>%n곳을 바꿨습니다</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>stopped</source>
+        <translation>중단함</translation>
+    </message>
+    <message>
+        <source>Left as is — %1</source>
+        <translation>그대로 둔 곳 — %1</translation>
+    </message>
+    <message>
+        <source>used the font %1</source>
+        <translation>%1 글꼴을 썼습니다</translation>
+    </message>
+    <message>
+        <source>Find and R&amp;eplace...</source>
+        <translation>찾아 바꾸기(&amp;E)...</translation>
+    </message>
+    <message>
+        <source>Replace Text</source>
+        <translation>글 바꾸기</translation>
+    </message>
 </context>
 <context>
     <name>onpdf::app::NewDocumentDialog</name>
@@ -4484,10 +4554,6 @@ The current file was not changed.</source>
         <translation>비율 유지</translation>
     </message>
     <message>
-        <source>This image was in the original document, so it can&apos;t be moved or resized.</source>
-        <translation>원래 문서에 있던 이미지라 옮기거나 크기를 바꿀 수 없습니다.</translation>
-    </message>
-    <message>
         <source>Position</source>
         <translation>위치</translation>
     </message>
@@ -4874,6 +4940,87 @@ The current file was not changed.</source>
     </message>
 </context>
 <context>
+    <name>onpdf::app::ReplacePreviewDialog</name>
+    <message>
+        <source>text that cannot be edited</source>
+        <translation>고칠 수 없는 글</translation>
+    </message>
+    <message>
+        <source>mixed styles that would be lost</source>
+        <translation>섞인 서식이 사라지는 글</translation>
+    </message>
+    <message>
+        <source>not enough room</source>
+        <translation>자리 부족</translation>
+    </message>
+    <message>
+        <source>no font has the characters</source>
+        <translation>글자가 있는 글꼴 없음</translation>
+    </message>
+    <message>
+        <source>not page text</source>
+        <translation>본문 글이 아님</translation>
+    </message>
+    <message>
+        <source>would affect other content</source>
+        <translation>다른 내용에 영향</translation>
+    </message>
+    <message numerus="yes">
+        <source>%1: %n place(s)</source>
+        <translation>
+            <numerusform>%1 %n곳</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Replace All</source>
+        <translation>모두 바꾸기</translation>
+    </message>
+    <message>
+        <source>None of the matches can be replaced.</source>
+        <translation>바꿀 수 있는 곳이 없습니다.</translation>
+    </message>
+    <message numerus="yes">
+        <source>Replace &quot;%1&quot; with &quot;%2&quot; in %n place(s)</source>
+        <translation>
+            <numerusform>&quot;%1&quot; → &quot;%2&quot; %n곳</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n page(s)</source>
+        <translation>
+            <numerusform>%n쪽</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n place(s) will use another font (%1) because the original font cannot draw: %2</source>
+        <translation>
+            <numerusform>%n곳은 원래 글꼴에 없는 글자가 있어 다른 글꼴(%1)로 넣습니다: %2</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Left as is — %1</source>
+        <translation>그대로 둔 곳 — %1</translation>
+    </message>
+    <message>
+        <source>Page %1</source>
+        <translation>%1쪽</translation>
+    </message>
+    <message>
+        <source>(another font)</source>
+        <translation>(다른 글꼴)</translation>
+    </message>
+    <message>
+        <source>Text that turns out to have no room is skipped. Undo brings everything back at once.</source>
+        <translation>바꾸다가 자리가 모자란 곳은 건너뜁니다. 실행 취소 한 번으로 모두 되돌립니다.</translation>
+    </message>
+    <message numerus="yes">
+        <source>(%n place(s))</source>
+        <translation>
+            <numerusform>(%n곳)</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
     <name>onpdf::app::SearchPanel</name>
     <message>
         <source>Page %1: %2</source>
@@ -4934,6 +5081,34 @@ The current file was not changed.</source>
     <message>
         <source>+ (too many)</source>
         <translation>+ (너무 많음)</translation>
+    </message>
+    <message>
+        <source>Show replace</source>
+        <translation>바꾸기 보이기</translation>
+    </message>
+    <message>
+        <source>Replace with</source>
+        <translation>바꿀 말</translation>
+    </message>
+    <message>
+        <source>Replace</source>
+        <translation>바꾸기</translation>
+    </message>
+    <message>
+        <source>Replace this result and go to the next (Enter)</source>
+        <translation>이 결과를 바꾸고 다음으로 (Enter)</translation>
+    </message>
+    <message>
+        <source>Replace All...</source>
+        <translation>모두 바꾸기...</translation>
+    </message>
+    <message>
+        <source>Preview and replace every result</source>
+        <translation>미리 본 뒤 모든 결과 바꾸기</translation>
+    </message>
+    <message>
+        <source>Stop</source>
+        <translation>중단</translation>
     </message>
 </context>
 <context>

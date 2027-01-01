@@ -244,9 +244,16 @@ class EditableDocument {
                                                              const ImageSpec& spec) = 0;
   // 텍스트(마크 있는 것)·이미지(쪽 직속 전부) 목록, 쪽 객체 순서대로
   [[nodiscard]] virtual Result<std::vector<PageObjectInfo>> page_objects(int page_index) const = 0;
-  // "#obj<n>" 이면 그 이미지에 마크를 붙이고 새 id 를, 이미 마크 id 면 그대로 돌려준다 (기존 이미지
-  // 첫 편집)
-  [[nodiscard]] virtual Result<std::string> mark_object(int page_index, std::string_view id) = 0;
+  // 문서에 원래 있던 이미지("#obj<n>")를 쪽 포인트 사각형으로 옮기고 크기를 바꾼다 / 지운다 (#463).
+  // PDFium 재생성 대신 그 연산자만 고치는 qpdf 수술 → 다시 열기 → 검증 — 다른 내용의 바이트는
+  // 그대로다 (#57). 돌려주는 값 = 수술 전 상태 토큰 (호출자가 drop). 자리를 바꿔도 id 는 그대로,
+  // 지우면 뒤 객체의 "#obj<n>" 이 하나씩 당겨진다. 못 고치면 kUnsupported 이고 문서는 그대로
+  // (클립에 잘리면 kImageClipped)
+  [[nodiscard]] virtual Result<DocumentStateId> place_original_image(int page_index,
+                                                                     std::string_view id,
+                                                                     Rect rect_pt) = 0;
+  [[nodiscard]] virtual Result<DocumentStateId> remove_original_image(int page_index,
+                                                                      std::string_view id) = 0;
   // 이미지를 쪽 포인트 사각형에 맞춘다 (행렬 교체, 회전 쪽 기저 반영)
   [[nodiscard]] virtual Result<void> set_object_rect(int page_index, std::string_view id,
                                                      Rect rect_pt) = 0;
@@ -323,6 +330,14 @@ class EditableDocument {
   [[nodiscard]] virtual Result<LineEditResult> replace_paragraph(
       int page_index, std::string_view id, const ParagraphReplacement& replacement) = 0;
   // 줄 삭제: qpdf 수술 → 다시 열기. 결과 before 가 수술 전 상태 토큰 (호출자가 drop)
+  // 문서에 원래 있던 글을 쪽 포인트 Δ 만큼 옮긴다 (#465). id = 줄 id 또는 문단 id("q:…").
+  // 글꼴·글자· 자간은 그대로이고 자리만 바뀐다(표시 연산자 앞뒤의 TJ 수·Ts, 자기 클립이 있으면 q …
+  // Q 블록째). 돌려주는 값 = 수술 전 상태 토큰. 못 옮기면 kUnsupported kOriginalTextRefused 머리말
+  // + 사유
+  // ("clip" 이면 다른 내용과 함께 쓰는 틀 밖이다, "form" 은 Form 안의 글)
+  [[nodiscard]] virtual Result<DocumentStateId> move_original_text(int page_index,
+                                                                   std::string_view id,
+                                                                   Point delta_pt) = 0;
   [[nodiscard]] virtual Result<LineEditResult> remove_text_line(int page_index,
                                                                 std::string_view line_id) = 0;
   // 줄 교체: 새 텍스트(원본 글꼴 재사용 또는 fallback)를 넣고 원래 줄을 수술로 지운다. line_id 가
@@ -342,6 +357,17 @@ class EditableDocument {
   // 상태 토큰의 바이트로 문서를 되돌린다 (토큰은 유지 — 호출자가 drop)
   [[nodiscard]] virtual Result<void> restore_document_state(DocumentStateId id) = 0;
   virtual void drop_document_state(DocumentStateId id) noexcept = 0;
+  // 지금 상태를 토큰으로 (여러 수술을 묶는 Command 용, #467). 서명 문서는 kUnsupported
+  [[nodiscard]] virtual Result<DocumentStateId> capture_document_state() = 0;
+  // 이 토큰은 메모리 상한을 넘어도 버리지 않는다 (묶음 실행 동안만). 0 이면 풀기
+  virtual void pin_document_state(DocumentStateId id) noexcept { (void)id; }
+  // box 오른쪽으로 아무것도 그려지지 않은 폭 (쪽 포인트, 주석 제외, #467). 바탕은 box 바로 오른쪽
+  // 색
+  [[nodiscard]] virtual Result<double> blank_right_of(int page_index, const Rect& box) const {
+    (void)page_index;
+    (void)box;
+    return 1e9;
+  }
 
   // ---- 폼 채우기 (#51). 위젯은 필드 이름 + 컨트롤 index 로 가리킨다. 결과는 값이 바뀐 쪽들 (같은
   // 필드의 다른 위젯 포함) ---- 쪽의 위젯 (폼이 없으면 빈 목록)

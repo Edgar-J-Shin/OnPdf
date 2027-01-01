@@ -46,8 +46,8 @@ struct DecorationImagePlacement {
 inline constexpr std::int64_t kMaxImagePixels = 64LL * 1000 * 1000;
 
 // 조회용: 쪽 객체 하나. 텍스트는 OnPdf 마크가 있는 것만, 이미지는 쪽 직속 이미지 전부
-// (마크가 없는 기존 이미지는 id = "#obj<쪽 객체 index>", marked = false — 편집 때 mark_object 로
-// 마크를 붙인다)
+// (마크가 없는 기존 이미지는 id = "#obj<쪽 객체 index>", marked = false — 편집은
+// place_original_image / remove_original_image, #463)
 struct PageObjectInfo {
   ObjectKind kind = ObjectKind::kText;
   std::string id;
@@ -67,6 +67,15 @@ struct ReorderResult {
   DocumentStateId before = 0;  // 수술 전 상태 토큰 (호출자가 drop)
   bool hidden = false;         // 맨 뒤로: 다른 내용에 완전히 가려졌다 (흰 배경·스캔 쪽)
 };
+// 원본 이미지의 id 인가 (#463)
+[[nodiscard]] inline bool is_original_image_id(std::string_view id) {
+  return id.starts_with("#obj");
+}
+// place_original_image 오류 (kUnsupported): 다른 내용과 함께 쓰는 클립이 새 자리를 자른다
+inline constexpr std::string_view kImageClipped = "image clipped at the new place";
+// place_original_image·remove_original_image 오류의 머리말: 이 이미지만 고칠 수 없다 (뒤에 진단용
+// 사유)
+inline constexpr std::string_view kOriginalImageRefused = "original image: ";
 // reorder_object 오류 (kUnsupported): 이미 그 자리다
 inline constexpr std::string_view kOrderUnchanged = "order-unchanged";
 

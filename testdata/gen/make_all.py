@@ -79,6 +79,8 @@ GENERATED = {
     "redact-image.pdf": docs.make_redact_image,
     "redact-shared.pdf": docs.make_redact_shared,
     "image-order.pdf": docs.make_image_order,
+    "original-images.pdf": docs.make_original_images,
+    "text-move.pdf": docs.make_text_move,
     "redact-marked.pdf": docs.make_redact_marked,
     "redact-quote.pdf": docs.make_redact_quote,
 }
