@@ -2065,6 +2065,14 @@ No files were created.</source>
         <translation>빈 쪽이나 이미지 파일로 PDF 를 만듭니다</translation>
     </message>
     <message>
+        <source>Reduce File Si&amp;ze...</source>
+        <translation>파일 용량 줄이기(&amp;Z)...</translation>
+    </message>
+    <message>
+        <source>Save a smaller copy with downsampled images (the original file is not changed)</source>
+        <translation>그림 해상도를 낮춘 작은 사본을 저장합니다 (원본 파일은 바뀌지 않습니다)</translation>
+    </message>
+    <message>
         <source>Undo &amp;History…</source>
         <translation>실행 취소 이력(&amp;H)…</translation>
     </message>
@@ -2661,6 +2669,70 @@ No file was created or changed.</source>
     <message>
         <source>Replies cannot be saved because the document structure cannot be rewritten</source>
         <translation>문서 구조를 다시 쓸 수 없어 답글을 저장할 수 없습니다</translation>
+    </message>
+    <message>
+        <source>This document does not allow changing its content, so its images cannot be recompressed. Choose the lossless level, or open the document with its permissions (owner) password.</source>
+        <translation>이 문서는 내용 수정을 허용하지 않아 그림을 다시 압축할 수 없습니다. 무손실 단계를 고르거나 권한(소유자) 암호로 문서를 여세요.</translation>
+    </message>
+    <message>
+        <source>If the document is damaged, save a repaired copy first (File &gt; Save a Repaired Copy) and reduce the size of that copy.</source>
+        <translation>문서가 손상되었다면 먼저 복구 사본을 저장하고(파일 &gt; 손상 문서 복구 사본 저장) 그 사본의 용량을 줄이세요.</translation>
+    </message>
+    <message>
+        <source>Reduce File Size</source>
+        <translation>파일 용량 줄이기</translation>
+    </message>
+    <message>
+        <source>This document is digitally signed. The smaller copy is fully rewritten, so its signatures will no longer validate.
+The original file is not changed.</source>
+        <translation>이 문서에는 디지털 서명이 있습니다. 작은 사본은 전체를 다시 쓰므로 서명이 더 이상 유효하지 않습니다.
+원본 파일은 바뀌지 않습니다.</translation>
+    </message>
+    <message>
+        <source>-smaller.pdf</source>
+        <translation>-smaller.pdf</translation>
+    </message>
+    <message>
+        <source>Save Smaller Copy</source>
+        <translation>작은 사본 저장</translation>
+    </message>
+    <message>
+        <source>The smaller copy must be a different file from the original</source>
+        <translation>작은 사본은 원본과 다른 파일이어야 합니다</translation>
+    </message>
+    <message>
+        <source>Reducing file size…</source>
+        <translation>파일 용량을 줄이는 중…</translation>
+    </message>
+    <message>
+        <source>This document is already as small as this level can make it, so no file was written.</source>
+        <translation>이 단계로는 더 줄일 수 없어 파일을 만들지 않았습니다.</translation>
+    </message>
+    <message>
+        <source>A smaller level may still reduce it.</source>
+        <translation>더 작은 단계로는 줄어들 수 있습니다.</translation>
+    </message>
+    <message>
+        <source>Saved a smaller copy: %1 → %2 (%3% of the original).</source>
+        <translation>작은 사본을 저장했습니다: %1 → %2 (원본의 %3%).</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n image(s) recompressed.</source>
+        <translation>
+            <numerusform>그림 %n개를 다시 압축했습니다.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Images were not changed; the file structure was cleaned up.</source>
+        <translation>그림은 그대로 두고 파일 구조를 정리했습니다.</translation>
+    </message>
+    <message>
+        <source>Open the smaller copy?</source>
+        <translation>작은 사본을 여시겠습니까?</translation>
+    </message>
+    <message>
+        <source>Could not reduce the file size</source>
+        <translation>파일 용량을 줄이지 못했습니다</translation>
     </message>
     <message>
         <source>Rotate Right</source>
@@ -5417,8 +5489,40 @@ The current file was not changed.</source>
         <translation>복구 사본 저장</translation>
     </message>
     <message>
+        <source>Reduce File Size</source>
+        <translation>파일 용량 줄이기</translation>
+    </message>
+    <message>
         <source>Split every how many pages? (%1 pages in total)</source>
         <translation>몇 쪽마다 나눌까요? (전체 %1쪽)</translation>
+    </message>
+    <message>
+        <source>Lossless — clean up the file structure only</source>
+        <translation>무손실 — 파일 구조만 정리</translation>
+    </message>
+    <message>
+        <source>Balanced — images above 225 dpi become 150 dpi JPEG</source>
+        <translation>균형 — 225dpi 를 넘는 그림을 150dpi JPEG 으로</translation>
+    </message>
+    <message>
+        <source>Smallest — images above 144 dpi become 96 dpi JPEG</source>
+        <translation>최소 — 144dpi 를 넘는 그림을 96dpi JPEG 으로</translation>
+    </message>
+    <message>
+        <source>This document does not allow changing its content</source>
+        <translation>이 문서는 내용 수정을 허용하지 않습니다</translation>
+    </message>
+    <message>
+        <source>Level:</source>
+        <translation>단계:</translation>
+    </message>
+    <message>
+        <source>The original file is not changed. Images are replaced only where the result is smaller; masks, JPEG 2000 and scanned black-and-white images are kept.</source>
+        <translation>원본 파일은 바뀌지 않습니다. 그림은 결과가 작아질 때만 바꾸며, 마스크·JPEG 2000·흑백 스캔 그림은 그대로 둡니다.</translation>
+    </message>
+    <message>
+        <source>This document does not allow changing its content, so only the lossless level is available. The original file is not changed.</source>
+        <translation>이 문서는 내용 수정을 허용하지 않아 무손실 단계만 쓸 수 있습니다. 원본 파일은 바뀌지 않습니다.</translation>
     </message>
     <message>
         <source>Same as the original</source>
