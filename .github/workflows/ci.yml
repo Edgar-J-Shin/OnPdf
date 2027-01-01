@@ -94,6 +94,16 @@ jobs:
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }}
 
+      # exe 버전 정보 (#461): 리소스가 컴파일돼 CMakeLists.txt 의 버전과 같은지. 배포물은 release.yml 이 태그와 비교한다
+      - name: Check the exe version resource
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $expected = (Select-String -Path CMakeLists.txt -Pattern '^\s*VERSION\s+(\d+\.\d+\.\d+)\s*$').Matches[0].Groups[1].Value
+          $info = (Get-Item "build/${{ matrix.preset }}/bin/onpdf_app.exe").VersionInfo
+          Write-Output "expected=$expected ProductVersion=$($info.ProductVersion) FileDescription=$($info.FileDescription)"
+          if (-not $expected -or $info.ProductVersion -ne $expected -or $info.FileVersion -ne $expected) { Write-Output "::error::onpdf_app.exe version resource does not match CMakeLists.txt ($expected)"; exit 1 }
+
       - name: Test
         run: ctest --preset ${{ matrix.preset }}
         env:

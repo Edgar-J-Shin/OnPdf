@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### 변경
+
+- **Windows 실행 파일 버전 정보**(#461): `onpdf_app.exe` 에 버전 리소스(`VERSIONINFO`)를 넣었다 — 탐색기 속성 → 자세히에 파일 설명·제품 이름·버전·저작권이 보이고, 작업 관리자의 설명 열에 "OnPdf" 가 나온다. 버전은 `CMakeLists.txt` 의 프로젝트 버전 하나에서 오고(`app/onpdf.rc.in` → `configure_file`), CI Windows 빌드와 release.yml 이 exe 의 버전을 확인한다. 0.23.2 Windows 배포본 QA(#459)에서 찾았다
+
 ### 문서
 
 - **0.23.2 Windows 배포본 QA 기록**(#459): 설치기·zip 의 체크섬·Inno Setup 설치기 구성·zip 구성(PDFium chromium/8244·qpdf 12.4.4, 디버그 파일 없음)·서명 없음(예상)을 macOS 에서 정적으로 확인하고, release.yml 의 설치기 리허설(0.23.1 → 0.23.2 업그레이드·설치된 exe 한글·이모지 경로 self-test·레지스트리·제거 잔여)을 `docs/qa-checklist.md` 진행 기록에 남겼다(Windows 10/11 실기기 확인은 아니다)

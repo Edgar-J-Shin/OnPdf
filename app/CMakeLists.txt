@@ -107,7 +107,10 @@ qt_add_executable(onpdf_app
 )
 if(WIN32)
   # 실행 파일 아이콘 (#99): packaging/windows/make_icon.py 가 만든 onpdf.ico. 설치기·PDF 연결 아이콘도 이 exe 를 가리킨다
-  target_sources(onpdf_app PRIVATE onpdf.rc)
+  # 버전 정보 (#461): 탐색기 속성 > 자세히·작업 관리자 설명. 버전은 PROJECT_VERSION 하나에서 온다(bump_version.py 그대로)
+  set(ONPDF_ICON_PATH "${CMAKE_CURRENT_SOURCE_DIR}/onpdf.ico")
+  configure_file(onpdf.rc.in "${CMAKE_CURRENT_BINARY_DIR}/onpdf.rc" @ONLY)
+  target_sources(onpdf_app PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/onpdf.rc")
 elseif(APPLE)
   # 번들 아이콘 (#101): 같은 생성기의 onpdf.icns → Contents/Resources, Info.plist CFBundleIconFile
   target_sources(onpdf_app PRIVATE onpdf.icns)
