@@ -933,7 +933,8 @@ void MainWindow::build_menus() {
   dark_paper_action_->setObjectName(QStringLiteral("dark_paper"));
   dark_paper_action_->setCheckable(true);
   dark_paper_action_->setStatusTip(
-      tr("Show pages with inverted colors on screen only (printing and saving are unchanged)"));
+      tr("Show text and backgrounds dark on screen; pictures keep their colors (printing and "
+         "saving are unchanged)"));
   set_hint(dark_paper_action_, dark_paper_action_->statusTip());
   reading_mode_action_ =
       view->addAction(tr("R&eading Mode"), design::shortcut(design::Shortcut::kReadingMode), this,
@@ -953,6 +954,7 @@ void MainWindow::build_menus() {
   });
   properties_action_->setObjectName(QStringLiteral("properties_panel_toggle"));
   properties_action_->setCheckable(true);
+  properties_action_->setShortcut(design::shortcut(design::Shortcut::kToggleProperties));
   properties_action_->setStatusTip(
       tr("Show annotations or the selection's properties on the right"));
   set_hint(properties_action_, properties_action_->statusTip());
@@ -3001,6 +3003,11 @@ void MainWindow::update_selection_toolbar() {
       case SelectionItem::kReply:  // (#389)
         b.action = reply_annotation_action_;
         b.text = tr("Reply");
+        break;
+      case SelectionItem::kReviewState:  // (#475) 오른쪽 클릭 메뉴와 같은 하위 메뉴
+        sync_review_state_menu();
+        b.action = review_state_menu_->menuAction();
+        b.text = tr("Review");
         break;
       case SelectionItem::kLineEnding:  // (#391)
         b.action = line_ending_menu_->menuAction();

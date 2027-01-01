@@ -17,7 +17,7 @@
 namespace onpdf::engine::render_protocol {
 
 constexpr std::uint32_t kMagic = 0x4350524Fu;  // 'OPRC' (리틀 엔디언으로 "OPRC")
-constexpr std::uint16_t kVersion = 1;
+constexpr std::uint16_t kVersion = 2;  // 2: 어두운 종이 색 (#479)
 constexpr std::size_t kMaxPayload = 64 * 1024;
 
 enum class Kind : std::uint16_t {
@@ -39,6 +39,7 @@ constexpr std::uint32_t kFlagLcdText = 1u << 1;
 constexpr std::uint32_t kFlagPrinting = 1u << 2;
 constexpr std::uint32_t kFlagGrayscale = 1u << 3;
 constexpr std::uint32_t kFlagHideReplies = 1u << 4;  // #417
+constexpr std::uint32_t kFlagDarkPaper = 1u << 5;    // #479 — 색은 Render::dark_*
 
 struct Header {
   std::uint32_t magic = kMagic;
@@ -69,6 +70,8 @@ struct Render {
   std::int32_t x = 0, y = 0, w = 0, h = 0;
   std::string shm_name;  // 픽셀을 쓸 공유 메모리
   std::uint64_t shm_bytes = 0;
+  std::uint32_t dark_background = 0;  // kFlagDarkPaper 일 때만 뜻이 있다 (ARGB)
+  std::uint32_t dark_text = 0;
 };
 struct Close {};
 struct Ping {};
@@ -187,6 +190,8 @@ inline std::vector<std::uint8_t> encode_payload(const Message& m) {
           w.i32(v.h);
           w.str(v.shm_name);
           w.u64(v.shm_bytes);
+          w.u32(v.dark_background);
+          w.u32(v.dark_text);
         } else if constexpr (std::is_same_v<T, Rendered>) {
           w.i32(v.width);
           w.i32(v.height);
@@ -222,7 +227,8 @@ inline std::optional<Message> decode_payload(Kind kind, const std::uint8_t* data
       Render m;
       if (!r.u64(m.generation) || !r.i32(m.page) || !r.f32(m.scale) || !r.i32(m.rotation) ||
           !r.u32(m.flags) || !r.u8(b) || !r.i32(m.x) || !r.i32(m.y) || !r.i32(m.w) || !r.i32(m.h) ||
-          !r.str(m.shm_name) || !r.u64(m.shm_bytes) || !r.done())
+          !r.str(m.shm_name) || !r.u64(m.shm_bytes) || !r.u32(m.dark_background) ||
+          !r.u32(m.dark_text) || !r.done())
         return std::nullopt;
       m.has_region = b != 0;
       return m;

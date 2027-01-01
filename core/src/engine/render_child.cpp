@@ -56,6 +56,8 @@ RenderOptions to_options(const proto::Render& r) {
   o.printing = (r.flags & proto::kFlagPrinting) != 0;
   o.grayscale = (r.flags & proto::kFlagGrayscale) != 0;
   o.hide_replies = (r.flags & proto::kFlagHideReplies) != 0;
+  if ((r.flags & proto::kFlagDarkPaper) != 0)
+    o.dark_paper = DarkPaper{r.dark_background, r.dark_text};
   return o;
 }
 

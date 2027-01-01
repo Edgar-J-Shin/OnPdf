@@ -60,7 +60,9 @@ TEST(RenderProtocol, RoundTripsEveryMessage) {
   render.page = 3;
   render.scale = 1.5f;
   render.rotation = 90;
-  render.flags = proto::kFlagAnnotations | proto::kFlagPrinting;
+  render.flags = proto::kFlagAnnotations | proto::kFlagPrinting | proto::kFlagDarkPaper;
+  render.dark_background = 0xFF1E1E1Cu;  // #479
+  render.dark_text = 0xFFECEBE6u;
   render.has_region = true;
   render.x = 512;
   render.y = -3;
@@ -432,6 +434,26 @@ TEST_F(RenderProcessTest, HidesRepliesWhenAsked) {
   auto again = render_sync(rp, 0, RenderOptions{}, std::nullopt);
   ASSERT_TRUE(again.has_value()) << again.error().message;
   EXPECT_EQ(onpdf::test::count_pixels_near(*again, 153, 71, 227), 0);
+}
+
+// 어두운 종이(#479)가 색과 함께 자식에 건너간다. 자식은 쪽 핸들을 보관하므로 두 번째 렌더의 그림
+// 사각형은 캐시에서 온다 — 결과가 같아야 한다. 워커 렌더와의 일치는 렌더 회귀
+// ChildProcessMatchesReferences 가 본다
+TEST_F(RenderProcessTest, DarkPaperReachesChild) {
+  RenderProcess rp(options_for());
+  rp.open(testdata("dark-paper.pdf"), "");
+  RenderOptions dark;
+  dark.dark_paper = DarkPaper{0xFF102030u, 0xFFF0E0D0u};
+  auto child = render_sync(rp, 0, dark, Rect{0, 0, 400, 400});
+  ASSERT_TRUE(child.has_value()) << child.error().message;
+  auto again = render_sync(rp, 0, dark, Rect{0, 0, 400, 400});
+  ASSERT_TRUE(again.has_value()) << again.error().message;
+  EXPECT_EQ(again->pixels, child->pixels);
+  EXPECT_GT(onpdf::test::count_pixels_near(*child, 0x10, 0x20, 0x30, 2), 10000);  // 바탕
+  EXPECT_EQ(onpdf::test::count_pixels_near(*child, 255, 255, 255, 0), 0);  // 그림 밖 흰색 없음
+  auto plain = render_sync(rp, 0, RenderOptions{}, Rect{0, 0, 400, 400});
+  ASSERT_TRUE(plain.has_value()) << plain.error().message;
+  EXPECT_NE(plain->pixels, child->pixels);
 }
 
 TEST_F(RenderProcessTest, HazardPagesAreRefusedByChildToo) {

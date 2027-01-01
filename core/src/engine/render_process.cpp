@@ -401,7 +401,12 @@ struct RenderProcessImpl {
               (e.options.lcd_text ? proto::kFlagLcdText : 0u) |
               (e.options.printing ? proto::kFlagPrinting : 0u) |
               (e.options.grayscale ? proto::kFlagGrayscale : 0u) |
-              (e.options.hide_replies ? proto::kFlagHideReplies : 0u);
+              (e.options.hide_replies ? proto::kFlagHideReplies : 0u) |
+              (e.options.dark_paper ? proto::kFlagDarkPaper : 0u);
+    if (e.options.dark_paper) {
+      r.dark_background = e.options.dark_paper->background;
+      r.dark_text = e.options.dark_paper->text;
+    }
     if (e.region) {
       r.has_region = true;
       r.x = static_cast<int>(std::floor(e.region->x));

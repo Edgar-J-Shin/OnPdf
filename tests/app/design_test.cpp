@@ -2,11 +2,13 @@
 // 테마 스냅샷(강조색 보정·글자 단계), 설정의 색 모양 왕복과 설정 화면 항목
 
 #include "design/components.h"
+#include "design/shell_widgets.h"
 #include "design/platform.h"
 #include "design/theme.h"
 #include "design/tokens.h"
 #include "settings.h"
 #include "settings_dialog.h"
+#include <QAction>
 #include <QComboBox>
 #include <QLabel>
 #include <QLineEdit>
@@ -36,6 +38,7 @@ TEST(DesignTokens, TextRolesMeetWcagAA) {
       EXPECT_GE(contrast_ratio(c.page_muted_text, c.page), 4.5);
       EXPECT_GE(contrast_ratio(c.critical_text, c.critical_bg), 4.5);
       EXPECT_GE(contrast_ratio(c.caution_text, c.caution_bg), 4.5);
+      EXPECT_GE(contrast_ratio(c.dark_page_text, c.dark_page), 7.0);  // 어두운 종이 (#479)
     }
   }
 }
@@ -191,6 +194,9 @@ TEST(DesignPlatform, ShortcutsDifferWhereConventionsDo) {
   EXPECT_EQ(shortcut(Shortcut::kCompare, Platform::kMacOS),
             QKeySequence(Qt::ALT | Qt::CTRL | Qt::Key_D));
   for (Platform p : kPlatforms) {
+    // 오른쪽 패널: Windows Ctrl+Alt+P, macOS ⌥⌘P (Qt 의 CTRL 이 ⌘) — #475
+    EXPECT_EQ(shortcut(Shortcut::kToggleProperties, p),
+              QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_P));
     EXPECT_EQ(shortcut(Shortcut::kRotateRight, p), QKeySequence(Qt::CTRL | Qt::Key_R));
     EXPECT_EQ(shortcut(Shortcut::kCommandPalette, p), QKeySequence(Qt::CTRL | Qt::Key_K));
     EXPECT_FALSE(shortcut(Shortcut::kQuit, p).isEmpty());
@@ -199,6 +205,25 @@ TEST(DesignPlatform, ShortcutsDifferWhereConventionsDo) {
 }
 
 // ---------------------------------------------------------------- 컴포넌트
+
+// 동작에 묶인 버튼의 툴팁: 이름 · 단축키, 꺼져 있으면 이유 줄 (#475·#331)
+TEST(DesignComponents, ActionButtonTooltipShowsShortcut) {
+  QAction action(QStringLiteral("Copy &Style"));
+  action.setShortcut(QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_C));
+  action.setStatusTip(QStringLiteral("Select text first"));
+  ShellButton button(ShellButton::Variant::kGhost);
+  button.set_action(&action);
+  const QString keys = shortcut_text(action.shortcut());
+  EXPECT_EQ(button.toolTip(), QStringLiteral("Copy Style \u00b7 ") + keys);
+  action.setEnabled(false);
+  EXPECT_EQ(button.toolTip(),
+            QStringLiteral("Copy Style \u00b7 ") + keys + QStringLiteral("\nSelect text first"));
+  QAction plain(QStringLiteral("Delete"));
+  ShellButton bare(ShellButton::Variant::kGhost);
+  bare.set_action(&plain);
+  EXPECT_EQ(bare.toolTip(), QStringLiteral("Delete")) << "단축키가 없으면 이름만";
+}
+
 
 TEST(DesignComponents, PageSurfaceIsWhiteWithShadowBelow) {
   const Theme t = make_theme(Platform::kWindows, Scheme::kLight);

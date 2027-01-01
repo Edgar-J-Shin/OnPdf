@@ -82,6 +82,7 @@
 | `original-images.pdf` | ok |  | 4 | gen | Apache-2.0 | 원본 이미지 옮기기·크기·삭제(#463): 자기 클립·함께 쓰는 클립·인라인·감싸지 않은 배율·회전 쪽(뒤집힘·30°)·공유 스트림 |
 | `text-move.pdf` | ok |  | 3 | gen | Apache-2.0 | 원본 글 옮기기(#465): 이어지는 Tj·커닝으로 벌린 칸·' 와 " 연산자·자기 클립·함께 쓰는 클립·Tz/Ts/Tm 배율·회전 쪽·Form 안·붙여 쓴 연산자 |
 | `compress-images.pdf` | ok |  | 11 | gen | Apache-2.0 | 용량 줄이기(#473) 판정 11쪽: 320dpi RGB·두 자리 재사용·SMask·CMYK·16비트 Gray·Form /Matrix·Indexed+ImageMask·타일링 패턴 안·도장 AP 안·/UserUnit 2·72dpi |
+| `dark-paper.pdf` | ok |  | 1 | gen | Apache-2.0 | 어두운 종이(#479): 검은 글·외곽선 글 경로·흰 사각형·진한 머리의 흰 글·색 막대 5개·파란 글·쪽 직속 그림 + Form 안 그림 |
 <!-- manifest:end -->
 
 ## 출처·라이선스

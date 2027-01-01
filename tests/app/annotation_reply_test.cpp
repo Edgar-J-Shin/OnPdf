@@ -14,6 +14,7 @@
 #include "document_view.h"
 #include "main_window.h"
 #include "properties_panel.h"
+#include "selection_toolbar.h"
 #include "ui_dispatcher.h"
 #include <QAction>
 #include <QApplication>
@@ -274,6 +275,21 @@ TEST_F(AnnotationReplyTest, MenusOfferReplyAndReviewStateForAnnotations) {
   // 선택이 없으면 꺼진다
   view()->clear_annotation_selection();
   ASSERT_TRUE(spin_until([&] { return !window_.reply_annotation_action()->isEnabled(); }));
+}
+
+// 선택 막대에도 검토 상태 (#475 — Figma 시안의 "완료 표시"): 오른쪽 클릭과 같은 하위 메뉴
+TEST_F(AnnotationReplyTest, SelectionBarOffersReviewState) {
+  open_fixture();
+  select_first_card();
+  SelectionToolbar* bar = window_.selection_toolbar();
+  ASSERT_NE(bar, nullptr);
+  ASSERT_TRUE(spin_until([&] { return bar->isVisible(); }));
+  QAction* review = nullptr;
+  for (const SelectionButton& b : bar->buttons())
+    if (b.entry.item == SelectionItem::kReviewState) review = b.action;
+  ASSERT_NE(review, nullptr);
+  EXPECT_EQ(review, window_.review_state_menu()->menuAction());
+  EXPECT_TRUE(review->isEnabled());
 }
 
 TEST_F(AnnotationReplyTest, SignedDocumentBlocksReplies) {

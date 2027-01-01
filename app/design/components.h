@@ -28,7 +28,9 @@ class QPainter;
 namespace onpdf::app::design {
 
 // ---- 문서 표면 ----
-void paint_page_surface(QPainter& painter, const QRectF& page, const Theme& theme = current());
+// paper: 종이 색을 바꿀 때 (어두운 종이 #479 — 가장자리 선도 그린다). nullptr 이면 colors.page
+void paint_page_surface(QPainter& painter, const QRectF& page, const Theme& theme = current(),
+                        const Rgba* paper = nullptr);
 [[nodiscard]] int page_shadow_extent(const Theme& theme = current());
 void paint_page_notice(QPainter& painter, const QRectF& page, const QString& text,
                        const QFont& base, const Theme& theme = current());

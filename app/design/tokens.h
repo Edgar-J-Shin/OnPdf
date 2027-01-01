@@ -108,6 +108,9 @@ struct ColorRoles {
   Rgba page;             // 종이 — 늘 흰색 (PDF 내용 기준)
   Rgba page_border;      // 다크 캔버스에서 종이 가장자리 (그림자가 안 보이므로)
   Rgba page_muted_text;  // 종이 위 보조 글 ("이 쪽은 표시할 수 없습니다")
+  // 어두운 종이 (#479): 흰 바탕이 가는 색·검은 글이 가는 색. 앱 모양과 무관하게 같다
+  Rgba dark_page;
+  Rgba dark_page_text;
   // 강조. 문서 위 표시(선택 테두리·핸들·선택 채움)는 늘 흰 종이 위에 그려지므로 모양과 무관하게
   // 흰색 대비 3:1 이상인 accent 를, 창 크롬(썸네일 현재 쪽·다중 선택)은 창 바탕에 맞춘 ui_accent 를
   // 쓴다
@@ -228,6 +231,8 @@ inline constexpr int kXxl = 32;
   c.page = kWhite;
   c.page_border = light ? Rgba{0, 0, 0, 24} : Rgba{255, 255, 255, 36};
   c.page_muted_text = kGray44;
+  c.dark_page = kShellSurfaceDark;
+  c.dark_page_text = kShellTextDark;
   c.accent = doc_accent;
   c.ui_accent = ui_accent;
   c.on_accent = kWhite;
