@@ -3,6 +3,7 @@
 // qpdf 검사를 돈다(검사 본문은 roundtrip_checks.h). 계획서 성공 기준 "200개 이상에서 깨지는 파일
 // 0건". 파일이 없으면 SKIP, ONPDF_CORPUS_REQUIRED 가 설정돼 있으면(CI) FAIL.
 
+#include "onpdf/core/engine/compress.h"
 #include "onpdf/core/engine/pdfium_document.h"
 #include "onpdf/core/engine/save.h"
 #include "onpdf/core/engine/structure.h"
@@ -423,6 +424,50 @@ TEST_P(CorpusRoundtrip, RepairAttemptOnDamaged) {
   auto check = QpdfTools::check(out, security.reopen_password());
   ASSERT_TRUE(check) << label << ": " << check.error().message;
   EXPECT_TRUE(check->warnings.empty()) << label << ": 복구 사본은 경고까지 깨끗";
+}
+
+// 용량 줄인 사본 (#473): 무손실·최소 단계. 성공이면 쪽 수가 같고 첫 쪽이 거의 같게 그려진다(무손실은
+// 그림을 건드리지 않으므로 더 엄격). 실패면 출력이 없다 — 쪽을 잃는 손상 입력(qpdf 가 다르게
+// 읽는다)은 쪽 수 검증이 거절해야 한다. 1MB 넘는 파일은 뺀다(파일마다 사본 두 개)
+TEST_P(CorpusRoundtrip, CompressKeepsDocument) {
+  const CorpusEntry& e = GetParam();
+  const auto file = corpus_file(e);
+  if (!std::filesystem::is_regular_file(file) || e.expect == "invalid") GTEST_SKIP();
+  if (e.size > 1'000'000) GTEST_SKIP() << "큰 파일은 뺀다";
+  auto doc = PdfiumDocument::open(file, e.password);
+  ASSERT_TRUE(doc) << e.name;
+  const int pages = doc->page_count();
+  RenderOptions ro;
+  ro.scale = 0.5f;
+  auto before = doc->render_page(0, ro);
+  const std::string label = e.name + " [" + e.source + "]";
+  const auto security =
+      e.password.empty() ? OutputSecurity::plain() : OutputSecurity::copy(file, e.password);
+  onpdf::test::ScopedTempDir dir;
+  for (const auto level : {CompressLevel::kLossless, CompressLevel::kSmall}) {
+    SCOPED_TRACE(std::string(compress_level_name(level)));
+    const auto out = dir / (std::string(compress_level_name(level)) + ".pdf").c_str();
+    CompressOptions options;
+    options.level = level;
+    options.expected_pages = pages;
+    auto result = compress_file_safely({file, e.password}, out, options, security);
+    if (!result || !result->saved) {
+      EXPECT_FALSE(std::filesystem::exists(out)) << label << ": 쓰지 않았으면 출력이 없어야 한다";
+      continue;
+    }
+    EXPECT_LT(std::filesystem::file_size(out), e.size) << label;
+    auto copy = PdfiumDocument::open(out, security.reopen_password());
+    ASSERT_TRUE(copy) << label << ": " << copy.error().message;
+    EXPECT_EQ(copy->page_count(), pages) << label;
+    auto after = copy->render_page(0, ro);
+    if (!before || !after) continue;  // 렌더 폭탄 등 (#121)
+    ASSERT_EQ(before->width, after->width) << label;
+    ASSERT_EQ(before->height, after->height) << label;
+    const auto d = onpdf::test::block_mean_diff(*before, *after);
+    EXPECT_LT(d.mean, level == CompressLevel::kLossless ? 0.05 : 3.0) << label;
+    RecordProperty(std::string("mean_") + std::string(compress_level_name(level)),
+                   std::to_string(d.mean));
+  }
 }
 
 INSTANTIATE_TEST_SUITE_P(Corpus, CorpusRoundtrip, ::testing::ValuesIn(corpus().entries),

@@ -75,3 +75,4 @@ redact-quote.pdf	ok			1	612	792	0	gen	Apache-2.0	리댁션(#207) 글리프 분�
 image-order.pdf	ok			2	612	792	0	gen	Apache-2.0	이미지 순서(#331): 닫히지 않은 cm(Chrome 형태, 스트림 2개) 쪽 + 흰 배경을 칠하는 쪽	20
 original-images.pdf	ok			4	612	792	0	gen	Apache-2.0	원본 이미지 옮기기·크기·삭제(#463): 자기 클립·함께 쓰는 클립·인라인·감싸지 않은 배율·회전 쪽(뒤집힘·30°)·공유 스트림	24
 text-move.pdf	ok			3	612	792	0	gen	Apache-2.0	원본 글 옮기기(#465): 이어지는 Tj·커닝으로 벌린 칸·' 와 " 연산자·자기 클립·함께 쓰는 클립·Tz/Ts/Tm 배율·회전 쪽·Form 안·붙여 쓴 연산자	121
+compress-images.pdf	ok			11	612	792	0	gen	Apache-2.0	용량 줄이기(#473) 판정 11쪽: 320dpi RGB·두 자리 재사용·SMask·CMYK·16비트 Gray·Form /Matrix·Indexed+ImageMask·타일링 패턴 안·도장 AP 안·/UserUnit 2·72dpi	0

@@ -699,6 +699,13 @@ void MainWindow::build_menus() {
   name_action(export_pages_action_, "export_page_images");
   set_hint(export_pages_action_, tr("Save pages as PNG or JPEG files"));
   export_pages_action_->setEnabled(false);
+  compress_action_ =
+      file->addAction(tr("Reduce File Si&ze..."), this, &MainWindow::on_compress_action);
+  name_action(compress_action_, "compress_document");
+  compress_action_->setStatusTip(
+      tr("Save a smaller copy with downsampled images (the original file is not changed)"));
+  set_hint(compress_action_, compress_action_->statusTip());
+  compress_action_->setEnabled(false);
   repair_action_ =
       file->addAction(tr("Save a Repaired Cop&y..."), this, &MainWindow::on_repair_action);
   repair_action_->setObjectName(QStringLiteral("repair_action"));
@@ -1698,6 +1705,7 @@ void MainWindow::update_edit_actions() {
   start_page_->set_merge_enabled(!structure_busy);
   // 복구(#281)는 디스크 파일을 읽는다 — 쪽이 없어도(0쪽) 시도할 수 있다
   repair_action_->setEnabled(session_.has_document() && !structure_busy);
+  compress_action_->setEnabled(session_.has_document() && !structure_busy);  // (#473) 복구와 같다
   // 실행 취소 대상은 이미 허용된 편집이므로 작업 중이 아니면 된다
   undo_action_->setEnabled(idle && edit_->can_undo());
   redo_action_->setEnabled(idle && edit_->can_redo());
@@ -5249,6 +5257,26 @@ QString structure_error_text(const onpdf::Error& e) {
   }
 }
 
+// 용량 줄이기 (#473): 손실 단계의 권한 거절은 병합의 "추출 금지" 문구와 다르다. 읽지 못하거나
+// 검증에 실패하면 먼저 복구 사본을 권한다
+QString compress_error_text(const onpdf::Error& e) {
+  switch (e.code) {
+    case ErrorCode::kPermissionDenied:
+      return MainWindow::tr(
+          "This document does not allow changing its content, so its images cannot be "
+          "recompressed. Choose the lossless level, or open the document with its permissions "
+          "(owner) password.");
+    case ErrorCode::kInvalidFormat:
+    case ErrorCode::kSaveVerifyFailed:
+    case ErrorCode::kJobFailed:
+      return structure_error_text(e) + QStringLiteral("\n\n") +
+             MainWindow::tr("If the document is damaged, save a repaired copy first (File > Save a "
+                            "Repaired Copy) and reduce the size of that copy.");
+    default:
+      return structure_error_text(e);
+  }
+}
+
 }  // namespace
 
 void MainWindow::show_structure_progress(const QString& title) {
@@ -5559,7 +5587,7 @@ bool MainWindow::repair_document(const QString& output, engine::OutputSecurity s
   structure_kind_ = StructureKind::kRepair;
   structure_outputs_ = {out};
   structure_folder_ = QFileInfo(output).absolutePath();
-  pending_repair_security_ = security;
+  pending_copy_security_ = security;
   auto warnings = std::make_shared<std::vector<std::string>>();
   repair_warnings_ = warnings;
   show_structure_progress(tr("Repairing…"));
@@ -5574,6 +5602,154 @@ bool MainWindow::repair_document(const QString& output, engine::OutputSecurity s
   return started;
 }
 
+void MainWindow::on_compress_action() {
+  if (!compress_action_->isEnabled() || !session_.has_document()) return;
+  // 디스크의 파일을 읽는다: 수정됐으면 먼저 저장할지 묻는다 (복구와 같다)
+  if (document_modified() || !view_->redaction_marks().empty()) {
+    maybe_save([this] { prompt_compress(); });
+    return;
+  }
+  prompt_compress();
+}
+
+void MainWindow::prompt_compress() {
+  if (!session_.has_document()) return;
+  const engine::DocumentInfo& info = session_.handle().info();
+  if (info.signature_count > 0) {  // 다시 쓰면 서명 검증이 깨진다 (복구와 같다)
+    QMessageBox box(QMessageBox::Warning, tr("Reduce File Size"),
+                    tr("This document is digitally signed. The smaller copy is fully rewritten, "
+                       "so its signatures will no longer validate.\nThe original file is not "
+                       "changed."),
+                    QMessageBox::NoButton, this);
+    box.setObjectName(QStringLiteral("compress_signature_warning"));
+    QPushButton* go = box.addButton(tr("Continue"), QMessageBox::AcceptRole);
+    box.addButton(tr("Cancel"), QMessageBox::RejectRole);
+    box.setDefaultButton(go);
+    box.exec();
+    if (box.clickedButton() != go) return;
+  }
+  // 손실 단계는 엔진과 같은 규칙: 평문·소유자·수정 권한 (core compress_images)
+  StructureOptionsDialog::Context context{info.page_count, info.security.encrypted,
+                                          info.security.owner_access};
+  context.lossy_allowed =
+      !info.security.encrypted || info.security.owner_access || info.permissions.modify_contents;
+  context.level = settings_->compress_level();
+  StructureOptionsDialog dialog(StructureOptionsDialog::Mode::kCompress, context, this);
+  if (dialog.exec() != QDialog::Accepted) return;
+  const QFileInfo fi(session_.path());
+  const QString suggested = start_dir(DirKind::kCompress, fi.absolutePath()) + QLatin1Char('/') +
+                            fi.completeBaseName() + tr("-smaller.pdf");
+  const QString output = QFileDialog::getSaveFileName(this, tr("Save Smaller Copy"), suggested,
+                                                      tr("PDF documents (*.pdf)"));
+  if (output.isEmpty()) return;
+  remember_dir(DirKind::kCompress, output);
+  if (context.lossy_allowed) settings_->set_compress_level(dialog.level());
+  compress_document(
+      output, dialog.level(),
+      output_security_for(dialog, {onpdf::path_from_utf8(session_.path().toStdString()),
+                                   session_.password().toStdString()}));
+}
+
+bool MainWindow::compress_document(const QString& output, engine::CompressLevel level,
+                                   engine::OutputSecurity security) {
+  if (!session_.has_document() || output.isEmpty() || structure_job_->active()) return false;
+  const engine::StructureInput input{onpdf::path_from_utf8(session_.path().toUtf8().toStdString()),
+                                     session_.password().toStdString()};
+  const auto out = onpdf::path_from_utf8(output.toUtf8().toStdString());
+  std::error_code ec;
+  if (std::filesystem::exists(out, ec) && std::filesystem::equivalent(out, input.path, ec)) {
+    show_transient(tr("The smaller copy must be a different file from the original"));
+    return false;
+  }
+  if (security.kind == engine::OutputSecurity::Kind::kCopy) {  // 원본(디스크 파일)의 암호화
+    security.copy_from = input.path;
+    security.copy_password = input.password;
+  }
+  engine::CompressOptions options;
+  options.level = level;
+  // 사본의 쪽 수는 PDFium 이 센 값과 같아야 한다 — qpdf 가 손상 입력을 다르게 읽으면 거절
+  if (const int pages = session_.handle().info().page_count; pages > 0)
+    options.expected_pages = pages;
+  if (compress_cancel_for_testing_) {
+    options.should_cancel = compress_cancel_for_testing_;
+  } else {
+    // StructureJob 은 창이 소유하고 소멸자가 작업 스레드를 기다리므로 포인터가 살아 있다
+    options.should_cancel = [job = structure_job_] { return job->cancelled(); };
+  }
+  structure_kind_ = StructureKind::kCompress;
+  structure_outputs_ = {out};
+  structure_folder_ = QFileInfo(output).absolutePath();
+  pending_copy_security_ = security;
+  pending_compress_level_ = level;
+  auto box = std::make_shared<engine::CompressResult>();
+  compress_result_ = box;
+  show_structure_progress(tr("Reducing file size…"));
+  const bool started = structure_job_->start(
+      [input, out, options = std::move(options), security = std::move(security),
+       box](const engine::ProgressFn& progress) -> StructureJob::Outcome {
+        auto result = engine::compress_file_safely(input, out, options, security, progress);
+        if (!result) return std::unexpected(result.error());
+        *box = std::move(*result);
+        if (!box->saved) return std::vector<engine::SaveResult>{};  // 줄지 않음: 쓰지 않았다
+        return std::vector<engine::SaveResult>{*box->saved};
+      });
+  update_edit_actions();
+  return started;
+}
+
+void MainWindow::open_structure_copy(const std::filesystem::path& copy,
+                                     const engine::OutputSecurity& security) {
+  open_file(QString::fromStdString(onpdf::path_to_utf8(copy)),
+            QString::fromStdString(security.reopen_password()));
+}
+
+void MainWindow::show_compress_result(const std::shared_ptr<engine::CompressResult>& result,
+                                      const std::vector<std::filesystem::path>& outputs) {
+  // 그림 자리를 다 세지 못했으면 그림을 건드리지 않았다 — 왜 줄지 않았는지 알린다 (리뷰 W1)
+  const QString budget_note =
+      result && result->report.walk_over_budget
+          ? tr("The pages are too complex to measure how large their images are drawn, so "
+               "images were left unchanged.")
+          : QString();
+  if (!result || !result->saved || outputs.empty()) {
+    QString text = tr("This document is already as small as this level can make it, so no file "
+                      "was written.");
+    if (!budget_note.isEmpty())
+      text += QLatin1Char('\n') + budget_note;
+    else if (pending_compress_level_ != engine::CompressLevel::kSmall)
+      text += QLatin1Char('\n') + tr("A smaller level may still reduce it.");
+    QMessageBox box(QMessageBox::Information, tr("Reduce File Size"), text, QMessageBox::Ok, this);
+    box.setObjectName(QStringLiteral("compress_nothing"));
+    box.exec();
+    return;
+  }
+  const engine::CompressReport& r = result->report;
+  const QLocale locale;
+  const double percent = r.input_bytes > 0 ? 100.0 * static_cast<double>(r.output_bytes) /
+                                                 static_cast<double>(r.input_bytes)
+                                           : 0.0;
+  QString text = tr("Saved a smaller copy: %1 → %2 (%3% of the original).")
+                     .arg(locale.formattedDataSize(static_cast<qint64>(r.input_bytes)),
+                          locale.formattedDataSize(static_cast<qint64>(r.output_bytes)),
+                          locale.toString(percent, 'f', 0));
+  text += QLatin1Char('\n');
+  text += r.recompressed > 0
+              ? tr("%n image(s) recompressed.", nullptr, r.recompressed)
+              : tr("Images were not changed; the file structure was cleaned up.");
+  if (!budget_note.isEmpty()) text += QLatin1Char('\n') + budget_note;
+  text += QLatin1Char('\n') + tr("Open the smaller copy?");
+  QMessageBox box(QMessageBox::Information, tr("Reduce File Size"), text, QMessageBox::NoButton,
+                  this);
+  box.setObjectName(QStringLiteral("compress_done"));
+  QPushButton* open_copy = box.addButton(tr("Open Copy"), QMessageBox::AcceptRole);
+  open_copy->setObjectName(QStringLiteral("compress_open"));
+  box.addButton(tr("Keep Current Document"), QMessageBox::RejectRole);
+  box.setDefaultButton(open_copy);
+  box.exec();
+  if (box.clickedButton() == open_copy)
+    open_structure_copy(outputs.front(), pending_copy_security_);
+}
+
 void MainWindow::on_structure_finished(bool cancelled) {
   const StructureJob::Outcome& outcome = structure_job_->outcome();
   if (structure_progress_ != nullptr) {
@@ -5586,6 +5762,8 @@ void MainWindow::on_structure_finished(bool cancelled) {
   structure_kind_ = StructureKind::kNone;
   const std::shared_ptr<std::vector<std::string>> repair_warnings =
       std::move(repair_warnings_);  // (#281) finished 신호가 happens-before 를 보장
+  const std::shared_ptr<engine::CompressResult> compress_result =
+      std::move(compress_result_);  // (#473) 같은 보장
   update_edit_actions();
   if (cancelled) {
     merge_password_attempts_ = 0;
@@ -5634,16 +5812,20 @@ void MainWindow::on_structure_finished(bool cancelled) {
   merge_password_attempts_ = 0;
   merge_password_alternates_.clear();
   if (!outcome) {
-    const QString title = kind == StructureKind::kMerge     ? tr("Could not merge")
-                          : kind == StructureKind::kRepair  ? tr("Could not repair")
-                          : kind == StructureKind::kExtract ? tr("Could not extract pages")
-                                                            : tr("Could not split");
-    // 복구(#281)는 원본 불변을 함께 못박는다 — 복구로도 못 여는 입력(kInvalidFormat)이 대표 사례
+    const QString title = kind == StructureKind::kMerge      ? tr("Could not merge")
+                          : kind == StructureKind::kRepair   ? tr("Could not repair")
+                          : kind == StructureKind::kExtract  ? tr("Could not extract pages")
+                          : kind == StructureKind::kCompress ? tr("Could not reduce the file size")
+                                                             : tr("Could not split");
+    // 복구(#281)·용량(#473)은 원본 불변을 함께 못박는다 — 복구로도 못 여는 입력(kInvalidFormat)이
+    // 대표 사례
+    const bool copy_job = kind == StructureKind::kRepair || kind == StructureKind::kCompress;
+    QString reason = structure_error_text(outcome.error());
+    if (kind == StructureKind::kCompress) reason = compress_error_text(outcome.error());
     const QString body =
-        kind == StructureKind::kRepair
-            ? tr("%1\n\nThe original file was not changed and no copy was created.")
-                  .arg(structure_error_text(outcome.error()))
-            : tr("%1\n\nNo files were created.").arg(structure_error_text(outcome.error()));
+        copy_job
+            ? tr("%1\n\nThe original file was not changed and no copy was created.").arg(reason)
+            : tr("%1\n\nNo files were created.").arg(reason);
     QMessageBox box(QMessageBox::Warning, title, body, QMessageBox::Ok, this);
     box.setObjectName(QStringLiteral("structure_failed"));
     box.exec();
@@ -5689,10 +5871,12 @@ void MainWindow::on_structure_finished(bool cancelled) {
     box.addButton(tr("Keep Current Document"), QMessageBox::RejectRole);
     box.setDefaultButton(open_copy);
     box.exec();
-    if (box.clickedButton() == open_copy) {
-      open_file(QString::fromStdString(onpdf::path_to_utf8(outputs.front())),
-                QString::fromStdString(pending_repair_security_.reopen_password()));
-    }
+    if (box.clickedButton() == open_copy)
+    open_structure_copy(outputs.front(), pending_copy_security_);
+    return;
+  }
+  if (kind == StructureKind::kCompress) {
+    show_compress_result(compress_result, outputs);
     return;
   }
   QMessageBox box(QMessageBox::Information, tr("Split"),

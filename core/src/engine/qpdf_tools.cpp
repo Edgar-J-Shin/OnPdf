@@ -1,6 +1,7 @@
 #include "onpdf/core/engine/qpdf_tools.h"
 
 #include "onpdf/core/fnv.h"
+#include "onpdf/core/image/resample.h"
 #include "onpdf/core/platform/path.h"
 
 #include "cff_charset.h"
@@ -15,6 +16,10 @@
 #pragma GCC diagnostic ignored "-Wshadow"
 #endif
 #include <qpdf/Buffer.hh>
+#include <qpdf/Pipeline.hh>
+#include <qpdf/Pl_Buffer.hh>
+#include <qpdf/Pl_DCT.hh>
+#include <qpdf/Pl_Flate.hh>
 #include <qpdf/QPDF.hh>
 #include <qpdf/QPDFAcroFormDocumentHelper.hh>
 #include <qpdf/QPDFAnnotationObjectHelper.hh>
@@ -43,6 +48,7 @@
 #include <set>
 #include <span>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -1126,6 +1132,10 @@ int rewrite_stamp_names(QPDF& q, const std::vector<StampPlanEntry>& entries) {
 
 }  // namespace
 
+namespace {
+Result<void> compress_images(QPDF& q, const ImagePass& pass, CompressReport& report);  // (#473)
+}  // namespace
+
 Result<JobReport> QpdfTools::rewrite(const std::filesystem::path& input,
                                      const std::filesystem::path& output, std::string_view password,
                                      const RewriteOptions& options) {
@@ -1137,7 +1147,7 @@ Result<JobReport> QpdfTools::rewrite(const std::filesystem::path& input,
   }
   const bool embed_forms = options.form_builder != nullptr && !options.form_fields.empty();
   if (!options.convert_cff_keys.empty() || embed_forms || options.security || options.outline ||
-      options.replies || options.lines || options.stamps || options.repair) {
+      options.replies || options.lines || options.stamps || options.repair || options.compress) {
     // 객체 모델 경로: 글꼴 사전을 고친 뒤 쓴다. QPDFWriter 는 트레일러에서 닿는 객체만 쓰므로
     // 미참조 폐기는 같다. repair(#281)도 이 경로 — #264 재시도·경고 수집이 여기에만 있다
     std::unique_ptr<QPDF> owned;
@@ -1162,9 +1172,21 @@ Result<JobReport> QpdfTools::rewrite(const std::filesystem::path& input,
       if (options.replies) report.reply_links = rewrite_reply_links(q, *options.replies);  // (#389)
       if (options.lines) report.line_annots = rewrite_line_annots(q, *options.lines);      // (#391)
       if (options.stamps) report.stamp_names = rewrite_stamp_names(q, *options.stamps);    // (#392)
+      if (options.compress) {  // (#473) 그림 다시 부호화
+        CompressReport compress;
+        if (auto ok = compress_images(q, *options.compress, compress); !ok)
+          return std::unexpected(ok.error());
+        report.compress = std::move(compress);
+      }
       const std::string output_utf8 = path_to_utf8(output);  // qpdf 가 포인터를 쓰기 끝까지 쥔다
       QPDFWriter w(q, output_utf8.c_str());
-      w.setObjectStreamMode(qpdf_o_preserve);
+      if (options.compress) {
+        // 압축 수준은 qpdf 기본 — Pl_Flate::setCompressionLevel 은 전역이라 부르지 않는다
+        w.setObjectStreamMode(qpdf_o_generate);
+        w.setRecompressFlate(true);
+      } else {
+        w.setObjectStreamMode(qpdf_o_preserve);
+      }
       w.setPreserveEncryption(!options.security);
       if (options.security && options.security->encrypted()) {  // (#181) 평문이면 매개변수 없음
         const DocumentSecurity& s = *options.security;
@@ -4298,6 +4320,695 @@ Result<DocumentScan> QpdfTools::scan_document(const std::vector<std::uint8_t>& b
 Result<bool> QpdfTools::owner_password_matches(const std::vector<std::uint8_t>& bytes,
                                                std::string_view password) {
   return with_memory_document(bytes, password, [](QPDF& q) { return q.ownerPasswordMatched(); });
+}
+
+
+// ---- 용량 줄이기 (#473) ----
+namespace {
+
+constexpr int kPlaceOpBudget = 2'000'000;  // 문서당 그림 자리 걷기의 연산자 상한
+constexpr int kPlaceMaxDepth = 32;
+
+struct ImagePlaces {
+  std::vector<std::pair<double, double>> places;
+  bool unknown = false;
+};
+
+// 그림 XObject 마다 그리는 자리. unknown_seen 은 "크기 모름" 으로 걷는 스트림(패턴·Type3 글리프·
+// SMask 그룹·깊이 초과 Form)의 문서 전체 방문 집합 — 스트림마다 새로 만들면 지수적으로 돈다
+// (스파이크: issue14999_reduced.pdf 10분 → 0.5초)
+struct PlaceCensus {
+  std::map<QPDFObjGen, ImagePlaces> images;
+  std::set<QPDFObjGen> unknown_seen;
+  int ops = 0;
+  bool over_budget = false;
+};
+
+void walk_places(PlaceCensus& census, QPDFObjectHandle contents, QPDFObjectHandle resources,
+                 const Mat6& base, bool unknown, int depth, std::set<QPDFObjGen>& stack);
+
+// 자원의 패턴·Type3 글리프·ExtGState SMask 그룹 안 그림은 그리는 크기를 모른다
+void walk_unknown_resources(PlaceCensus& census, QPDFObjectHandle resources, int depth) {
+  if (!resources.isDictionary() || census.over_budget || depth > kPlaceMaxDepth) return;
+  auto walk_once = [&](QPDFObjectHandle stream, QPDFObjectHandle parent) {
+    if (!stream.isStream() || !census.unknown_seen.insert(stream.getObjGen()).second) return;
+    QPDFObjectHandle res = stream.getDict().getKey("/Resources");
+    if (!res.isDictionary()) res = parent;
+    std::set<QPDFObjGen> stack;
+    walk_places(census, stream, res, Mat6{1, 0, 0, 1, 0, 0}, true, depth + 1, stack);
+  };
+  QPDFObjectHandle patterns = resources.getKey("/Pattern");
+  if (patterns.isDictionary())
+    for (const auto& key : patterns.getKeys()) walk_once(patterns.getKey(key), resources);
+  QPDFObjectHandle fonts = resources.getKey("/Font");
+  if (fonts.isDictionary()) {
+    for (const auto& key : fonts.getKeys()) {
+      QPDFObjectHandle font = fonts.getKey(key);
+      if (!font.isDictionary() || !font.getKey("/Subtype").isNameAndEquals("/Type3")) continue;
+      QPDFObjectHandle procs = font.getKey("/CharProcs");
+      QPDFObjectHandle font_res = font.getKey("/Resources");
+      if (!font_res.isDictionary()) font_res = resources;
+      if (procs.isDictionary())
+        for (const auto& name : procs.getKeys()) walk_once(procs.getKey(name), font_res);
+    }
+  }
+  QPDFObjectHandle states = resources.getKey("/ExtGState");
+  if (states.isDictionary()) {
+    for (const auto& key : states.getKeys()) {
+      QPDFObjectHandle gs = states.getKey(key);
+      if (!gs.isDictionary()) continue;
+      QPDFObjectHandle smask = gs.getKey("/SMask");
+      if (smask.isDictionary()) walk_once(smask.getKey("/G"), resources);
+    }
+  }
+}
+
+// q/Q/cm/Do 만 따라간다 (행 벡터 규칙, cm 은 ctm = M × ctm). 그림은 단위 정사각형의 두 변 길이를
+// 남기고, Form 은 /Matrix × ctm 으로 들어간다
+class PlaceWalker : public QPDFObjectHandle::ParserCallbacks {
+ public:
+  PlaceWalker(PlaceCensus& census, QPDFObjectHandle resources, const Mat6& base, bool unknown,
+              int depth, std::set<QPDFObjGen>& stack)
+      : census_(census),
+        resources_(resources),
+        ctm_(base),
+        unknown_(unknown),
+        depth_(depth),
+        stack_(stack) {}
+
+  void handleObject(QPDFObjectHandle obj) override {
+    if (!obj.isOperator()) {
+      if (operands_.size() < 8) operands_.push_back(obj);
+      return;
+    }
+    if (++census_.ops > kPlaceOpBudget || census_.over_budget) {
+      census_.over_budget = true;
+      terminateParsing();
+    }
+    const std::string op = obj.getOperatorValue();
+    if (op == "q") {
+      saved_.push_back(ctm_);
+    } else if (op == "Q") {
+      if (!saved_.empty()) {
+        ctm_ = saved_.back();
+        saved_.pop_back();
+      }
+    } else if (op == "cm" && operands_.size() == 6) {
+      Mat6 m{};
+      bool ok = true;
+      for (std::size_t i = 0; i < 6; ++i) {
+        ok = ok && operands_[i].isNumber();
+        m[i] = number_value(operands_[i]);
+      }
+      if (ok) ctm_ = mat_mul(m, ctm_);
+    } else if (op == "Do" && operands_.size() == 1 && operands_[0].isName()) {
+      draw(operands_[0].getName());
+    }
+    operands_.clear();
+  }
+  void handleEOF() override {}
+
+ private:
+  void draw(const std::string& name) {
+    if (!resources_.isDictionary()) return;
+    QPDFObjectHandle xobjects = resources_.getKey("/XObject");
+    if (!xobjects.isDictionary()) return;
+    QPDFObjectHandle x = xobjects.getKey(name);
+    if (!x.isStream()) return;
+    QPDFObjectHandle dict = x.getDict();
+    QPDFObjectHandle subtype = dict.getKey("/Subtype");
+    if (subtype.isNameAndEquals("/Image")) {
+      ImagePlaces& use = census_.images[x.getObjGen()];
+      if (unknown_)
+        use.unknown = true;
+      else
+        use.places.emplace_back(std::hypot(ctm_[0], ctm_[1]), std::hypot(ctm_[2], ctm_[3]));
+      return;
+    }
+    if (!subtype.isNameAndEquals("/Form")) return;
+    QPDFObjectHandle res = dict.getKey("/Resources");
+    if (!res.isDictionary()) res = resources_;  // 옛 규칙: 없으면 부모 자원
+    const QPDFObjGen og = x.getObjGen();
+    if (unknown_) {
+      if (!census_.unknown_seen.insert(og).second) return;
+      std::set<QPDFObjGen> stack;
+      walk_places(census_, x, res, Mat6{1, 0, 0, 1, 0, 0}, true, depth_ + 1, stack);
+      return;
+    }
+    if (depth_ >= kPlaceMaxDepth || stack_.count(og)) {
+      // 깊이 초과·순환: 안의 그림은 크기를 모른다 (작게 잡아 지나치게 줄이지 않게)
+      if (!census_.unknown_seen.insert(og).second) return;
+      std::set<QPDFObjGen> stack;
+      walk_places(census_, x, res, Mat6{1, 0, 0, 1, 0, 0}, true, depth_ + 1, stack);
+      return;
+    }
+    stack_.insert(og);
+    walk_places(census_, x, res, mat_mul(matrix_of(dict.getKey("/Matrix")), ctm_), false,
+                depth_ + 1, stack_);
+    stack_.erase(og);
+  }
+
+  PlaceCensus& census_;
+  QPDFObjectHandle resources_;
+  Mat6 ctm_;
+  bool unknown_;
+  int depth_;
+  std::set<QPDFObjGen>& stack_;
+  std::vector<QPDFObjectHandle> operands_;
+  std::vector<Mat6> saved_;
+};
+
+void walk_places(PlaceCensus& census, QPDFObjectHandle contents, QPDFObjectHandle resources,
+                 const Mat6& base, bool unknown, int depth, std::set<QPDFObjGen>& stack) {
+  if (census.over_budget || depth > kPlaceMaxDepth + 1) return;
+  PlaceWalker walker(census, resources, base, unknown, depth, stack);
+  try {
+    QPDFObjectHandle::parseContentStream(contents, &walker);
+  } catch (const std::exception&) {
+    // 깨진 콘텐츠: 거기까지 본 자리만 남는다. 뷰어도 그 뒤를 그리지 못한다
+  }
+  walk_unknown_resources(census, resources, depth);
+}
+
+// 주석 모양의 BBox 를 /Matrix 로 옮긴 상자를 /Rect 에 맞추는 행렬 (규격 12.5.5) 과 /Matrix 의 곱
+Mat6 appearance_base(QPDFObjectHandle ap, QPDFObjectHandle rect) {
+  QPDFObjectHandle dict = ap.getDict();
+  const Mat6 m = matrix_of(dict.getKey("/Matrix"));
+  QPDFObjectHandle bbox = dict.getKey("/BBox");
+  if (!bbox.isArray() || bbox.getArrayNItems() != 4 || !rect.isArray() ||
+      rect.getArrayNItems() != 4)
+    return m;
+  std::array<double, 4> b{}, r{};
+  for (int i = 0; i < 4; ++i) {
+    b[static_cast<std::size_t>(i)] = number_value(bbox.getArrayItem(i));
+    r[static_cast<std::size_t>(i)] = number_value(rect.getArrayItem(i));
+  }
+  const PlaceBox box = mat_box(m, {b[0], b[1], b[2], b[3]});
+  const double rw = std::abs(r[2] - r[0]), rh = std::abs(r[3] - r[1]);
+  const double sx = box[2] > box[0] ? rw / (box[2] - box[0]) : 1.0;
+  const double sy = box[3] > box[1] ? rh / (box[3] - box[1]) : 1.0;
+  const Mat6 a{sx, 0, 0, sy, std::min(r[0], r[2]) - box[0] * sx,
+               std::min(r[1], r[3]) - box[1] * sy};
+  return mat_mul(m, a);
+}
+
+PlaceCensus collect_image_places(QPDF& q) {
+  PlaceCensus census;
+  for (QPDFPageObjectHelper& page : QPDFPageDocumentHelper(q).getAllPages()) {
+    if (census.over_budget) break;
+    QPDFObjectHandle page_obj = page.getObjectHandle();
+    QPDFObjectHandle unit = page_obj.getKey("/UserUnit");
+    const double u = unit.isNumber() && number_value(unit) > 0 ? number_value(unit) : 1.0;
+    const Mat6 base{u, 0, 0, u, 0, 0};
+    QPDFObjectHandle resources = page.getAttribute("/Resources", false);
+    QPDFObjectHandle contents = page_obj.getKey("/Contents");
+    if (contents.isStream() || contents.isArray()) {
+      std::set<QPDFObjGen> stack;
+      walk_places(census, contents, resources, base, false, 0, stack);
+    }
+    QPDFObjectHandle annots = page_obj.getKey("/Annots");
+    if (!annots.isArray()) continue;
+    for (QPDFObjectHandle annot : annots.aitems()) {
+      if (!annot.isDictionary()) continue;
+      QPDFObjectHandle ap = annot.getKey("/AP");
+      if (!ap.isDictionary()) continue;
+      for (const char* kind : {"/N", "/R", "/D"}) {
+        QPDFObjectHandle entry = ap.getKey(kind);
+        std::vector<QPDFObjectHandle> streams;
+        if (entry.isStream()) {
+          streams.push_back(entry);
+        } else if (entry.isDictionary()) {
+          for (const auto& state : entry.getKeys())
+            if (entry.getKey(state).isStream()) streams.push_back(entry.getKey(state));
+        }
+        for (QPDFObjectHandle& stream : streams) {
+          QPDFObjectHandle res = stream.getDict().getKey("/Resources");
+          std::set<QPDFObjGen> stack{stream.getObjGen()};
+          walk_places(census, stream, res,
+                      mat_mul(appearance_base(stream, annot.getKey("/Rect")), base), false, 1,
+                      stack);
+        }
+      }
+    }
+  }
+  return census;
+}
+
+enum class FilterKind { kRaw, kDct, kJpx, kBilevel, kOther };
+
+FilterKind filter_kind_of(QPDFObjectHandle filter, QPDFObjectHandle parms) {
+  std::vector<std::string> names;
+  if (filter.isName()) {
+    names.push_back(filter.getName());
+  } else if (filter.isArray()) {
+    for (QPDFObjectHandle f : filter.aitems()) {
+      if (!f.isName()) return FilterKind::kOther;
+      names.push_back(f.getName());
+    }
+  } else if (!filter.isNull()) {
+    return FilterKind::kOther;
+  }
+  FilterKind kind = FilterKind::kRaw;
+  for (const std::string& n : names) {
+    if (n == "/JPXDecode") return FilterKind::kJpx;
+    if (n == "/JBIG2Decode" || n == "/CCITTFaxDecode" || n == "/CCF") return FilterKind::kBilevel;
+    if (n == "/DCTDecode" || n == "/DCT") {
+      kind = FilterKind::kDct;
+    } else if (n != "/FlateDecode" && n != "/Fl" && n != "/LZWDecode" && n != "/LZW" &&
+               n != "/ASCIIHexDecode" && n != "/AHx" && n != "/ASCII85Decode" && n != "/A85" &&
+               n != "/RunLengthDecode" && n != "/RL") {
+      return FilterKind::kOther;  // /Crypt·모르는 이름
+    }
+  }
+  // DCT 의 /ColorTransform 은 qpdf 해독기가 따르지 않는다 — 건드리지 않는다
+  auto has_color_transform = [](QPDFObjectHandle p) {
+    return p.isDictionary() && p.hasKey("/ColorTransform");
+  };
+  if (kind == FilterKind::kDct) {
+    if (has_color_transform(parms)) return FilterKind::kOther;
+    if (parms.isArray())
+      for (QPDFObjectHandle p : parms.aitems())
+        if (has_color_transform(p)) return FilterKind::kOther;
+  }
+  return kind;
+}
+
+int image_components(QPDFObjectHandle cs) {
+  if (cs.isName()) {
+    const std::string n = cs.getName();
+    if (n == "/DeviceGray") return 1;
+    if (n == "/DeviceRGB") return 3;
+    if (n == "/DeviceCMYK") return 4;
+    return 0;
+  }
+  if (!cs.isArray() || cs.getArrayNItems() < 2 || !cs.getArrayItem(0).isName()) return 0;
+  const std::string family = cs.getArrayItem(0).getName();
+  if (family == "/CalGray") return 1;
+  if (family == "/CalRGB") return 3;
+  if (family == "/ICCBased") {
+    QPDFObjectHandle icc = cs.getArrayItem(1);
+    if (!icc.isStream()) return 0;
+    QPDFObjectHandle n = icc.getDict().getKey("/N");
+    if (!n.isInteger()) return 0;
+    const long long v = n.getIntValue();
+    return v == 1 || v == 3 || v == 4 ? static_cast<int>(v) : 0;
+  }
+  return 0;
+}
+
+int int_key(QPDFObjectHandle dict, const char* key) {
+  QPDFObjectHandle v = dict.getKey(key);
+  if (!v.isInteger()) return 0;
+  const long long n = v.getIntValue();
+  return n > 0 && n < (1LL << 30) ? static_cast<int>(n) : 0;
+}
+
+bool is_default_decode(QPDFObjectHandle decode, int comps) {
+  if (decode.isNull()) return true;
+  if (!decode.isArray() || decode.getArrayNItems() != comps * 2) return false;
+  for (int i = 0; i < comps; ++i) {
+    QPDFObjectHandle lo = decode.getArrayItem(2 * i), hi = decode.getArrayItem(2 * i + 1);
+    if (!lo.isNumber() || !hi.isNumber() || number_value(lo) != 0 || number_value(hi) != 1)
+      return false;
+  }
+  return true;
+}
+
+// JPEG 머리의 APP14 "Adobe" 표식 (Photoshop 의 반전 CMYK 관례)
+bool has_adobe_marker(QPDFObjectHandle image) {
+  auto raw = image.getRawStreamData();
+  const auto* b = raw->getBuffer();
+  const std::size_t n = std::min<std::size_t>(raw->getSize(), 65536);
+  for (std::size_t i = 0; i + 9 < n; ++i) {
+    if (b[i] == 0xFF && b[i + 1] == 0xEE && std::memcmp(b + i + 4, "Adobe", 5) == 0) return true;
+  }
+  return false;
+}
+
+std::uintmax_t raw_length(QPDFObjectHandle stream) {
+  QPDFObjectHandle len = stream.getDict().getKey("/Length");
+  if (len.isInteger() && len.getIntValue() >= 0)
+    return static_cast<std::uintmax_t>(len.getIntValue());
+  return stream.getRawStreamData()->getSize();
+}
+
+std::string buffer_string(Pl_Buffer& buffer) {
+  auto b = buffer.getBufferSharedPointer();
+  return {reinterpret_cast<const char*>(b->getBuffer()), b->getSize()};
+}
+
+// JPEG 부호화 (qpdf 의 libjpeg). CMYK 는 Adobe 표식 없이 반전하지 않은 표본 — PDFium·Poppler·
+// CoreGraphics 모두 원본과 같게 그린다(스파이크). 실패는 nullopt
+std::optional<std::string> encode_jpeg(const std::vector<std::uint8_t>& px, int w, int h, int comps,
+                                       int quality) {
+  try {
+    Pl_Buffer out("onpdf-jpeg");
+    const J_COLOR_SPACE cs = comps == 1 ? JCS_GRAYSCALE : comps == 3 ? JCS_RGB : JCS_CMYK;
+    auto config = Pl_DCT::make_compress_config([quality, comps](jpeg_compress_struct* c) {
+      jpeg_set_quality(c, quality, TRUE);
+      if (comps == 4) c->write_Adobe_marker = FALSE;
+    });
+    Pl_DCT dct("onpdf-dct", &out, static_cast<JDIMENSION>(w), static_cast<JDIMENSION>(h), comps, cs,
+               config.get());
+    dct.write(px.data(), px.size());
+    dct.finish();
+    return buffer_string(out);
+  } catch (const std::exception&) {
+    return std::nullopt;
+  }
+}
+
+// 만든 JPEG 을 다시 해독해 표본 수가 맞는지 (부호화기 오류를 쓰기 전에 잡는다)
+bool jpeg_round_trips(const std::string& jpeg, int w, int h, int comps) {
+  try {
+    Pl_Buffer out("onpdf-jpeg-check");
+    Pl_DCT dct("onpdf-dct-check", &out);
+    dct.write(reinterpret_cast<const unsigned char*>(jpeg.data()), jpeg.size());
+    dct.finish();
+    return out.getBufferSharedPointer()->getSize() ==
+           static_cast<std::size_t>(w) * static_cast<std::size_t>(h) *
+               static_cast<std::size_t>(comps);
+  } catch (const std::exception&) {
+    return false;
+  }
+}
+
+std::string encode_flate(const std::vector<std::uint8_t>& px) {
+  Pl_Buffer out("onpdf-flate");
+  Pl_Flate flate("onpdf-flate-enc", &out, Pl_Flate::a_deflate);
+  flate.write(px.data(), px.size());
+  flate.finish();
+  return buffer_string(out);
+}
+
+struct SmaskFacts {
+  bool ok = true;
+  int width = 0, height = 0, bits = 0;
+};
+
+SmaskFacts smask_facts(QPDFObjectHandle smask, const std::map<QPDFObjGen, int>& users) {
+  SmaskFacts f;
+  if (!smask.isStream()) return f;  // 없음 (이름 /None 등도 없음으로 본다)
+  QPDFObjectHandle d = smask.getDict();
+  f.width = int_key(d, "/Width");
+  f.height = int_key(d, "/Height");
+  f.bits = int_key(d, "/BitsPerComponent");
+  QPDFObjectHandle cs = d.getKey("/ColorSpace");
+  const auto found = users.find(smask.getObjGen());
+  f.ok = f.width > 0 && f.height > 0 && (f.bits == 8 || f.bits == 16) &&
+         (cs.isNull() || cs.isNameAndEquals("/DeviceGray")) && !d.hasKey("/Matte") &&
+         is_default_decode(d.getKey("/Decode"), 1) &&
+         filter_kind_of(d.getKey("/Filter"), d.getKey("/DecodeParms")) == FilterKind::kRaw &&
+         static_cast<std::int64_t>(f.width) * f.height <= kMaxCompressPixels &&
+         (found == users.end() || found->second <= 1);
+  return f;
+}
+
+// 해독본을 선언 크기(need)까지만 모은다. 압축 폭탄(작은 /Width 에 큰 Flate 본문)이 메모리를 다
+// 쓰지 않게, 선언보다 한참 많이 나오면 해독을 멈춘다 (리뷰 W2)
+class LimitedSink : public Pipeline {
+ public:
+  explicit LimitedSink(std::size_t need)
+      : Pipeline("onpdf-limited", nullptr), need_(need), cap_(need + need / 2 + (1u << 20)) {
+    data_.reserve(need);
+  }
+  void write(unsigned char const* data, size_t len) override {
+    total_ += len;
+    if (total_ > cap_) {
+      overflow_ = true;
+      throw std::length_error("decoded image larger than declared");
+    }
+    const std::size_t keep = std::min(len, need_ - std::min(need_, data_.size()));
+    data_.append(reinterpret_cast<const char*>(data), keep);
+  }
+  void finish() override {}
+  bool overflow() const { return overflow_; }
+  std::string take() { return std::move(data_); }
+
+ private:
+  std::size_t need_, cap_, total_ = 0;
+  std::string data_;
+  bool overflow_ = false;
+};
+
+enum class DecodeOutcome { kOk, kFailed, kTooLarge };
+
+// need 바이트를 해독해 out 에. 선언보다 짧으면 kFailed, 한참 길면 kTooLarge
+DecodeOutcome decode_limited(QPDFObjectHandle stream, std::size_t need, std::string& out) {
+  LimitedSink sink(need);
+  bool ok = false;
+  try {
+    bool attempted = false;
+    ok = stream.pipeStreamData(&sink, &attempted, 0, qpdf_dl_all, true, false) && attempted;
+  } catch (const std::exception&) {
+    ok = false;
+  }
+  if (sink.overflow()) return DecodeOutcome::kTooLarge;
+  out = sink.take();
+  if (!ok || out.size() < need) return DecodeOutcome::kFailed;
+  return DecodeOutcome::kOk;
+}
+
+// 그림 하나: 해독 → 축소 → JPEG → 왕복 확인 → (SMask 도) → 작아질 때만 교체. 건드리지 않으면 이유
+ImageSkip recompress_image(QPDFObjectHandle image, const ImageFacts& facts,
+                           const ImageAction& action, const SmaskFacts& smask,
+                           std::uintmax_t& before, std::uintmax_t& after) {
+  QPDFObjectHandle dict = image.getDict();
+  QPDFObjectHandle smask_obj = dict.getKey("/SMask");
+  const bool has_smask = smask_obj.isStream();
+  const std::uintmax_t smask_len = has_smask ? raw_length(smask_obj) : 0;
+  before = raw_length(image) + smask_len;
+  after = before;
+  const int w = facts.width, h = facts.height, comps = facts.components;
+  const std::size_t need = static_cast<std::size_t>(w) * static_cast<std::size_t>(h) *
+                           static_cast<std::size_t>(comps) *
+                           static_cast<std::size_t>(facts.bits / 8);
+  std::string decoded;
+  switch (decode_limited(image, need, decoded)) {
+    case DecodeOutcome::kOk:
+      break;
+    case DecodeOutcome::kFailed:
+      return ImageSkip::kDecodeFailed;
+    case DecodeOutcome::kTooLarge:
+      return ImageSkip::kTooLarge;
+  }
+  const int nw = action.new_width, nh = action.new_height;
+  std::vector<std::uint8_t> px = ::onpdf::image::box_downsample(
+      std::span(reinterpret_cast<const std::uint8_t*>(decoded.data()), need), w, h, comps,
+      facts.bits, nw, nh);
+  std::string().swap(decoded);  // 해독본은 바로 놓는다 (큰 스캔)
+  if (px.empty()) return ImageSkip::kDecodeFailed;
+  auto jpeg = encode_jpeg(px, nw, nh, comps, action.quality);
+  std::vector<std::uint8_t>().swap(px);
+  if (!jpeg || !jpeg_round_trips(*jpeg, nw, nh, comps)) return ImageSkip::kDecodeFailed;
+
+  std::optional<std::string> new_smask;
+  int snw = smask.width, snh = smask.height;
+  if (has_smask && (action.downsample(facts) || smask.bits == 16)) {
+    snw = std::clamp(static_cast<int>(std::lround(static_cast<double>(smask.width) * nw / w)), 1,
+                     smask.width);
+    snh = std::clamp(static_cast<int>(std::lround(static_cast<double>(smask.height) * nh / h)), 1,
+                     smask.height);
+    const std::size_t alpha_need = static_cast<std::size_t>(smask.width) *
+                                   static_cast<std::size_t>(smask.height) *
+                                   static_cast<std::size_t>(smask.bits / 8);
+    std::string alpha;
+    if (decode_limited(smask_obj, alpha_need, alpha) != DecodeOutcome::kOk)
+      return ImageSkip::kSmask;
+    auto shrunk = ::onpdf::image::box_downsample(
+        std::span(reinterpret_cast<const std::uint8_t*>(alpha.data()), alpha_need), smask.width,
+        smask.height, 1, smask.bits, snw, snh);
+    if (shrunk.empty()) return ImageSkip::kSmask;
+    new_smask = encode_flate(shrunk);
+  }
+  const std::uintmax_t candidate = jpeg->size() + (new_smask ? new_smask->size() : smask_len);
+  if (candidate >= before) return ImageSkip::kNotSmaller;
+
+  image.replaceStreamData(*jpeg, QPDFObjectHandle::newName("/DCTDecode"),
+                          QPDFObjectHandle::newNull());
+  dict.replaceKey("/Width", QPDFObjectHandle::newInteger(nw));
+  dict.replaceKey("/Height", QPDFObjectHandle::newInteger(nh));
+  dict.replaceKey("/BitsPerComponent", QPDFObjectHandle::newInteger(8));
+  if (new_smask) {
+    smask_obj.replaceStreamData(*new_smask, QPDFObjectHandle::newName("/FlateDecode"),
+                                QPDFObjectHandle::newNull());
+    QPDFObjectHandle sd = smask_obj.getDict();
+    sd.replaceKey("/Width", QPDFObjectHandle::newInteger(snw));
+    sd.replaceKey("/Height", QPDFObjectHandle::newInteger(snh));
+    sd.replaceKey("/BitsPerComponent", QPDFObjectHandle::newInteger(8));
+  }
+  after = candidate;
+  return ImageSkip::kNone;
+}
+
+Result<void> compress_images(QPDF& q, const ImagePass& pass, CompressReport& report) {
+  const bool lossy = pass.params.threshold_dpi > 0;
+  if (lossy && q.isEncrypted() && !q.ownerPasswordMatched() && !q.allowModifyOther())
+    return make_error(ErrorCode::kPermissionDenied,
+                      "compress: the document does not allow changing its content");
+  std::vector<QPDFObjectHandle> images;
+  std::map<QPDFObjGen, int> smask_users;
+  for (QPDFObjectHandle obj : q.getAllObjects()) {
+    if (!obj.isStream() || !obj.getDict().getKey("/Subtype").isNameAndEquals("/Image")) continue;
+    QPDFObjectHandle smask = obj.getDict().getKey("/SMask");
+    if (smask.isStream()) ++smask_users[smask.getObjGen()];
+    images.push_back(obj);
+  }
+  // SMask 로 쓰이는 그림은 본 그림과 함께 다룬다
+  std::vector<QPDFObjectHandle> primary;
+  for (QPDFObjectHandle& obj : images)
+    if (!smask_users.count(obj.getObjGen())) primary.push_back(obj);
+  report.images = static_cast<int>(primary.size());
+  if (!lossy) return {};
+
+  // 자리 말고는 다 아는 사실을 먼저 읽는다. 자리를 빼면 모두 건너뛸 그림뿐이면 걷지 않는다 —
+  // 선만 있는 큰 도면에서 자리 걷기가 시간의 대부분이다 (리뷰 W1)
+  std::vector<ImageFacts> all_facts(primary.size());
+  std::vector<SmaskFacts> all_smasks(primary.size());
+  bool any_candidate = false;
+  for (std::size_t i = 0; i < primary.size(); ++i) {
+    QPDFObjectHandle d = primary[i].getDict();
+    ImageFacts& facts = all_facts[i];
+    facts.width = int_key(d, "/Width");
+    facts.height = int_key(d, "/Height");
+    facts.bits = int_key(d, "/BitsPerComponent");
+    QPDFObjectHandle image_mask = d.getKey("/ImageMask");
+    facts.image_mask = image_mask.isBool() && image_mask.getBoolValue();
+    facts.mask = !d.getKey("/Mask").isNull();
+    switch (filter_kind_of(d.getKey("/Filter"), d.getKey("/DecodeParms"))) {
+      case FilterKind::kRaw:
+        facts.codec = ImageFacts::Codec::kRaw;
+        break;
+      case FilterKind::kDct:
+        facts.codec = ImageFacts::Codec::kDct;
+        break;
+      case FilterKind::kJpx:
+        facts.codec = ImageFacts::Codec::kJpx;
+        break;
+      case FilterKind::kBilevel:
+        facts.codec = ImageFacts::Codec::kBilevel;
+        break;
+      case FilterKind::kOther:
+        facts.codec = ImageFacts::Codec::kOther;
+        break;
+    }
+    facts.components = image_components(d.getKey("/ColorSpace"));
+    facts.default_decode = facts.components == 0 || is_default_decode(d.getKey("/Decode"),
+                                                                     facts.components);
+    all_smasks[i] = smask_facts(d.getKey("/SMask"), smask_users);
+    facts.smask_ok = all_smasks[i].ok;
+    // 자리를 모른다고 두면 판정은 자리 앞의 검사를 모두 지난 그림에서만 kUnknownPlace 다
+    ImageFacts probe = facts;
+    probe.unknown_place = true;
+    if (plan_image_action(probe, pass.params).skip == ImageSkip::kUnknownPlace)
+      any_candidate = true;
+  }
+  PlaceCensus census;
+  if (any_candidate) census = collect_image_places(q);
+  report.walk_over_budget = census.over_budget;
+  for (std::size_t i = 0; i < primary.size(); ++i) {
+    if (pass.should_cancel && pass.should_cancel())
+      return make_error(ErrorCode::kCancelled, "compress cancelled");
+    if (pass.progress) pass.progress(10 + static_cast<int>(75 * i / primary.size()));
+    QPDFObjectHandle image = primary[i];
+    QPDFObjectHandle d = image.getDict();
+    ImageFacts& facts = all_facts[i];
+    const SmaskFacts& smask = all_smasks[i];
+    const auto use = census.images.find(image.getObjGen());
+    if (use != census.images.end()) {
+      facts.places = use->second.places;
+      facts.unknown_place = use->second.unknown;
+    }
+    if (census.over_budget) facts.unknown_place = true;
+    std::uintmax_t before = raw_length(image);
+    QPDFObjectHandle smask_obj = d.getKey("/SMask");
+    if (smask_obj.isStream()) before += raw_length(smask_obj);
+    std::uintmax_t after = before;
+    ImageAction action = plan_image_action(facts, pass.params);
+    // 표식 검사는 원시 바이트를 읽으므로 나머지가 모두 통과한 DCT CMYK 에만
+    if (action.skip == ImageSkip::kNone && facts.codec == ImageFacts::Codec::kDct &&
+        facts.components == 4 && has_adobe_marker(image))
+      action.skip = ImageSkip::kAdobeCmyk;
+    ImageSkip result = action.skip;
+    if (result == ImageSkip::kNone) {
+      try {
+        result = recompress_image(image, facts, action, smask, before, after);
+      } catch (const std::bad_alloc&) {
+        result = ImageSkip::kTooLarge;
+        after = before;
+      } catch (const std::exception&) {
+        result = ImageSkip::kDecodeFailed;
+        after = before;
+      }
+    }
+    report.image_bytes_before += before;
+    report.image_bytes_after += after;
+    if (result == ImageSkip::kNone) {
+      ++report.recompressed;
+      if (action.downsample(facts)) ++report.downsampled;
+    } else {
+      ++report.skipped[std::string(image_skip_name(result))];
+    }
+  }
+  if (pass.progress) pass.progress(85);
+  return {};
+}
+
+}  // namespace
+
+Result<std::vector<ImageCensusEntry>> QpdfTools::image_census(const std::filesystem::path& file,
+                                                             std::string_view password) {
+  try {
+    const auto owned = open_qpdf_file(file, password);  // (#264)
+    QPDF& q = *owned;
+    auto name_of = [](QPDFObjectHandle h) -> std::string {
+      if (h.isName()) return h.getName().substr(1);
+      if (h.isArray() && h.getArrayNItems() > 0 && h.getArrayItem(0).isName())
+        return h.getArrayItem(0).getName().substr(1);
+      return {};
+    };
+    std::set<QPDFObjGen> smasks;
+    std::vector<QPDFObjectHandle> images;
+    for (QPDFObjectHandle obj : q.getAllObjects()) {
+      if (!obj.isStream() || !obj.getDict().getKey("/Subtype").isNameAndEquals("/Image")) continue;
+      images.push_back(obj);
+      if (QPDFObjectHandle sm = obj.getDict().getKey("/SMask"); sm.isStream())
+        smasks.insert(sm.getObjGen());
+    }
+    std::vector<ImageCensusEntry> out;
+    for (QPDFObjectHandle& obj : images) {
+      if (smasks.count(obj.getObjGen())) continue;
+      QPDFObjectHandle d = obj.getDict();
+      ImageCensusEntry e;
+      e.name = name_of(d.getKey("/Name"));
+      e.width = int_key(d, "/Width");
+      e.height = int_key(d, "/Height");
+      e.bits = int_key(d, "/BitsPerComponent");
+      e.color_space = name_of(d.getKey("/ColorSpace"));
+      e.filter = name_of(d.getKey("/Filter"));
+      e.raw_bytes = raw_length(obj);
+      e.adobe_marker = e.filter == "DCTDecode" && has_adobe_marker(obj);
+      try {
+        const std::string samples = stream_bytes(obj);
+        e.decoded_hash = fnv1a_hex(std::span(reinterpret_cast<const std::uint8_t*>(samples.data()),
+                                             samples.size()));
+      } catch (const std::exception&) {
+      }
+      if (QPDFObjectHandle sm = d.getKey("/SMask"); sm.isStream()) {
+        e.has_smask = true;
+        e.smask_width = int_key(sm.getDict(), "/Width");
+        e.smask_height = int_key(sm.getDict(), "/Height");
+        e.smask_bits = int_key(sm.getDict(), "/BitsPerComponent");
+        e.smask_filter = name_of(sm.getDict().getKey("/Filter"));
+      }
+      out.push_back(std::move(e));
+    }
+    return out;
+  } catch (const std::exception& e) {
+    const std::string text = e.what();
+    if (is_password_error(text)) return make_error(ErrorCode::kPasswordRequired, text);
+    return make_error(ErrorCode::kJobFailed, text);
+  }
 }
 
 }  // namespace onpdf::engine

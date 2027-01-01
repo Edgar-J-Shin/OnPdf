@@ -281,6 +281,13 @@ Save a repaired copy? The original file is not changed.</numerusform>
         </translation>
     </message>
     <message numerus="yes">
+        <source>%n image(s) recompressed.</source>
+        <translation>
+            <numerusform>%n image recompressed.</numerusform>
+            <numerusform>%n images recompressed.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
         <source>Saved %n page(s) to %1.</source>
         <translation>
             <numerusform>Saved %n page to %1.</numerusform>

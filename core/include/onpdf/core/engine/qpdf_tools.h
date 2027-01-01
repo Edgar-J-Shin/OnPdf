@@ -5,6 +5,7 @@
 // 출력은 호출자가 write_files_safely 의 임시 파일을 넘겨 "임시 → 검증 → 교체" 를 지킨다
 
 #include "onpdf/core/engine/annotation.h"
+#include "onpdf/core/engine/compress_plan.h"
 #include "onpdf/core/engine/document_security.h"
 #include "onpdf/core/engine/form_appearance.h"
 #include "onpdf/core/engine/object_map.h"
@@ -77,6 +78,16 @@ struct JobReport {
   int reply_links = -1;               // rewrite 가 /IRT 를 쓴 답글 수 (#389), -1 = 하지 않음
   int line_annots = -1;               // rewrite 가 /Line·/PolyLine 키를 쓴 주석 수 (#391), -1 = 하지 않음
   int stamp_names = -1;               // rewrite 가 /Name 을 쓴 도장 수 (#392, 최선 노력), -1 = 하지 않음
+  std::optional<CompressReport> compress;  // RewriteOptions::compress 의 그림 단계 보고 (#473)
+};
+
+// 용량 줄이기의 그림 단계 (#473, RewriteOptions::compress). params.threshold_dpi == 0 이면 그림을
+// 건드리지 않는다(무손실 — 객체 스트림 생성·Flate 재압축만). should_cancel 은 그림 사이에, progress
+// (10..85) 는 그림마다 작업 스레드에서 불린다
+struct ImagePass {
+  CompressLevelParams params;
+  std::function<bool()> should_cancel;
+  std::function<void(int percent)> progress;
 };
 
 // 도장 저장 계획 한 항목 (#392): 쪽 page 의 /NM nm 인 /Subtype /Stamp 주석에 /Name /<name> 을 쓴다.
@@ -144,6 +155,26 @@ struct RewriteOptions {
   // 복구 저장 (#281): 다른 옵션이 모두 비어도 객체 모델 경로로 간다 — 비ASCII 암호의 PDFDoc
   // 재시도(#264)와 경고 수집이 그 경로에만 있다. security 가 없으면 입력의 암호화를 유지한다
   bool repair = false;
+  // 용량 줄이기 (#473): 있으면 객체 모델 경로로 그림을 다시 부호화하고(ImagePass), 객체 스트림을
+  // 새로 만들며(qpdf_o_generate) Flate 스트림을 다시 압축한다. 압축 수준은 qpdf 기본 —
+  // Pl_Flate::setCompressionLevel 은 프로세스 전역이라 다른 스레드의 저장 재작성과 경쟁한다.
+  // 손실 단계는 암호 문서를 소유자가 아니면서 수정 권한 없이 열었으면 kPermissionDenied. 취소면
+  // kCancelled (출력 미완성 — 호출자의 임시 파일)
+  std::optional<ImagePass> compress;
+};
+
+// 그림 XObject 한 장 (#473, 테스트·진단용). SMask 로 쓰이는 그림은 본 그림의 smask_* 로만 나온다
+struct ImageCensusEntry {
+  std::string name;  // /Name (앞 '/' 없이), 없으면 빈 값
+  int width = 0, height = 0, bits = 0;
+  std::string color_space;  // 이름 또는 배열의 첫 이름 (앞 '/' 없이)
+  std::string filter;       // 첫 필터 이름 (앞 '/' 없이), 없으면 빈 값
+  std::uintmax_t raw_bytes = 0;
+  bool adobe_marker = false;  // DCT 머리의 APP14 "Adobe"
+  bool has_smask = false;
+  int smask_width = 0, smask_height = 0, smask_bits = 0;
+  std::string smask_filter;
+  std::string decoded_hash;  // 해독한 표본의 FNV-1a 64 hex (해독 실패면 빈 값)
 };
 
 // 글꼴 통계 (테스트·검증용)
@@ -423,6 +454,9 @@ class QpdfTools {
                                                  const RewriteOptions& options = {});
   [[nodiscard]] static Result<FontCensus> font_census(const std::filesystem::path& file,
                                                       std::string_view password = {});
+  // 그림 XObject 목록 (#473, 테스트·진단용). 객체 번호 순
+  [[nodiscard]] static Result<std::vector<ImageCensusEntry>> image_census(
+      const std::filesystem::path& file, std::string_view password = {});
   // 메모리 입출력. 암호화는 유지(password 로 연다). 실패는 kJobFailed, 쪽 범위 밖은
   // kInvalidArgument (#65)
   [[nodiscard]] static Result<SurgeryReport> remove_text_show_ops(

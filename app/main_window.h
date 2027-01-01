@@ -1,5 +1,6 @@
 #pragma once
 
+#include "onpdf/core/engine/compress.h"
 #include "onpdf/core/engine/document_security.h"
 #include "onpdf/core/engine/form_appearance.h"
 #include "onpdf/core/engine/pdfium_worker.h"
@@ -378,6 +379,15 @@ class MainWindow : public QMainWindow {
   // 복구 저장 (#281): 현재 문서(디스크 파일)를 qpdf 복구 재작성으로 깨끗한 사본에. 원본·현재 문서
   // 불변. kCopy 는 copy_from 을 비워 두면 현재 문서
   bool repair_document(const QString& output, engine::OutputSecurity security = {});
+  // 용량 줄인 사본 (#473): 현재 문서(디스크 파일)를 level 로 다시 써 output 에. 원본·현재 문서
+  // 불변. 줄지 않으면 파일을 쓰지 않는다(compress_nothing). kCopy 는 copy_from 을 비워 두면 현재 문서
+  bool compress_document(const QString& output, engine::CompressLevel level,
+                         engine::OutputSecurity security = {});
+  [[nodiscard]] QAction* compress_action() const noexcept { return compress_action_; }
+  // 테스트: 작업 스레드의 취소 확인을 바꾼다 (비우면 진행 창의 취소)
+  void set_compress_cancel_for_testing(std::function<bool()> cancel) {
+    compress_cancel_for_testing_ = std::move(cancel);
+  }
   // 쪽 추출 (#313): 현재 문서(디스크 파일)의 pages(0 기준)를 차례로 output 하나로. 원본 불변.
   // 결과 보안은 원본 그대로 (평문이면 평문)
   bool extract_pages(const std::vector<int>& pages, const QString& output);
@@ -814,6 +824,15 @@ class MainWindow : public QMainWindow {
   // 복구 저장 (#281): maybe_save → 서명 경고 → 보안 선택 → 저장 위치 → repair_document
   void on_repair_action();
   void prompt_repair();
+  // 용량 줄인 사본 (#473): maybe_save → 서명 경고 → 단계·보안 → 저장 위치 → compress_document
+  void on_compress_action();
+  void prompt_compress();
+  // 복구·용량 사본 완료 상자의 [사본 열기]: 사본을 그 결과 보안의 암호로 연다
+  void open_structure_copy(const std::filesystem::path& copy,
+                           const engine::OutputSecurity& security);
+  // 완료 상자: compress_done([사본 열기] compress_open) 또는 줄지 않음 compress_nothing
+  void show_compress_result(const std::shared_ptr<engine::CompressResult>& result,
+                            const std::vector<std::filesystem::path>& outputs);
   void on_structure_finished(bool cancelled);
   void show_structure_progress(const QString& title);
   void move_selection(int delta);  // 위로(-1)·아래로(+1) 이동
@@ -1131,6 +1150,7 @@ class MainWindow : public QMainWindow {
   QAction* export_pages_action_ = nullptr;  // (#385)
   QAction* extract_pages_action_ = nullptr;
   QAction* repair_action_ = nullptr;        // 복구 저장 (#281)
+  QAction* compress_action_ = nullptr;      // 용량 줄인 사본 (#473)
   QAction* new_document_action_ = nullptr;  // 새 PDF (#351)
   QAction* security_action_ = nullptr;      // (#181)
   StructureJob* structure_job_ = nullptr;
@@ -1142,13 +1162,18 @@ class MainWindow : public QMainWindow {
     kMerge,
     kSplit,
     kRepair,
-    kExtract
+    kExtract,
+    kCompress
   } structure_kind_ = StructureKind::kNone;
   QString structure_folder_;
   // 복구 저장 (#281): 작업 스레드가 채우는 경고 (finished 신호가 happens-before 를 보장) + 사본을
   // 여는 암호
   std::shared_ptr<std::vector<std::string>> repair_warnings_;
-  engine::OutputSecurity pending_repair_security_;
+  engine::OutputSecurity pending_copy_security_;  // 복구·용량 사본을 여는 암호
+  // 용량 줄인 사본 (#473): 작업 스레드가 채우는 결과 (repair_warnings_ 와 같은 happens-before)
+  std::shared_ptr<engine::CompressResult> compress_result_;
+  engine::CompressLevel pending_compress_level_ = engine::CompressLevel::kBalanced;
+  std::function<bool()> compress_cancel_for_testing_;
   std::vector<engine::StructureInput> pending_merge_inputs_;  // 암호를 물어 다시 시도할 병합
   QString pending_merge_output_;
   engine::OutputSecurity pending_merge_security_;  // (#195) 재시도도 같은 결과 보안

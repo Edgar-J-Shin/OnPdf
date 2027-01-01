@@ -68,6 +68,7 @@ constexpr const char* kKeyPinned = "files/pinned";
 constexpr const char* kKeyBookmarks = "files/bookmarks";
 constexpr const char* kKeyStartView = "shell/start_view";
 constexpr const char* kKeyCompareView = "shell/compare_view";
+constexpr const char* kKeyCompressLevel = "files/compress_level";
 constexpr const char* kKeyNewDocument = "files/new_document";
 constexpr const char* kKeyPageImages = "files/page_images";
 
@@ -132,6 +133,8 @@ const char* dir_key(DirKind kind) {
       return "files/last_dir/repair";
     case DirKind::kNew:
       return "files/last_dir/new";
+    case DirKind::kCompress:
+      return "files/last_dir/compress";
   }
   return "files/last_dir/open";
 }
@@ -881,6 +884,17 @@ void Settings::set_compare_view(CompareView view) {
                       : view == CompareView::kChanges ? "changes"
                                                       : "side";
   write(kKeyCompareView, QString::fromLatin1(value));
+}
+
+engine::CompressLevel Settings::compress_level() const {
+  const QString value = read_string(kKeyCompressLevel, QStringLiteral("balanced")).toLower();
+  return engine::parse_compress_level(value.toStdString())
+      .value_or(engine::CompressLevel::kBalanced);
+}
+
+void Settings::set_compress_level(engine::CompressLevel level) {
+  const std::string_view name = engine::compress_level_name(level);
+  write(kKeyCompressLevel, QString::fromLatin1(name.data(), static_cast<qsizetype>(name.size())));
 }
 
 namespace {

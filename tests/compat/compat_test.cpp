@@ -4,6 +4,7 @@
 // PDFium 이라 같은 엔진이고 Adobe Reader 는 자동화하지 않는다(수동 QA). 엔진이 없으면 그 엔진만
 // SKIP, ONPDF_POPPLER_REQUIRED=1 / ONPDF_COREGRAPHICS_REQUIRED=1 이면 실패
 
+#include "onpdf/core/engine/compress.h"
 #include "onpdf/core/engine/pdfium_document.h"
 #include "onpdf/core/engine/save.h"
 #include "onpdf/core/image/png_io.h"
@@ -1373,6 +1374,19 @@ TEST_P(CompatTest, Redacted) {
     expect_no_new_syntax_problems(testdata(c.file), saved);
     expect_same_rendering(saved, c.file);
   }
+}
+
+// E-18: 용량 줄인 사본 (#473) — 다시 부호화한 JPEG(RGB·Gray·Adobe 표식 없는 CMYK·16→8비트)·같은
+// 배율 SMask·Form·주석 AP 안 그림을 엔진도 PDFium 처럼 그린다. 손대지 않은 그림(Indexed·ImageMask·
+// 패턴)도 그대로
+TEST_P(CompatTest, CompressedCopy) {
+  const auto saved = out("compressed-balanced.pdf");
+  CompressOptions options;
+  options.level = CompressLevel::kBalanced;
+  auto result = compress_file_safely({testdata("compress-images.pdf"), ""}, saved, options);
+  ASSERT_TRUE(result && result->saved) << (result ? "not smaller" : result.error().message);
+  expect_same_rendering(saved, "compressed");
+  expect_no_new_syntax_problems(testdata("compress-images.pdf"), saved);
 }
 
 INSTANTIATE_TEST_SUITE_P(Engines, CompatTest, ::testing::Values("poppler", "coregraphics"),

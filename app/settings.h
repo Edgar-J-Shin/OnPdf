@@ -8,6 +8,7 @@
 //  - 창 상태·최근 파일·마지막 폴더는 "설정" 이 아니라 상태라 reset_preferences() 가 지우지 않는다
 
 #include "onpdf/core/engine/annotation.h"
+#include "onpdf/core/engine/compress_plan.h"
 #include "onpdf/edit/new_document.h"
 
 #include "crash_report.h"
@@ -32,7 +33,7 @@ enum class ZoomKind { kFitWidth, kFitPage, kCustom };  // DocumentView::ZoomMode
 enum class SidebarStart { kVisible, kHidden, kLast };
 enum class StartView { kCards, kList };  // 시작 화면 최근 문서 (#338)
 enum class CompareView { kSide, kOverlay, kChanges };  // 전후 비교 보기 (#344)
-enum class DirKind { kOpen, kSave, kInsert, kImage, kMerge, kSplit, kRepair, kNew };
+enum class DirKind { kOpen, kSave, kInsert, kImage, kMerge, kSplit, kRepair, kNew, kCompress };
 
 // 새 PDF 대화상자의 마지막 선택 (#351)
 struct NewDocumentDefaults {
@@ -197,6 +198,9 @@ class Settings : public QObject {
   // files/new_document (#351): "images=0;paper=a4;landscape=0;fit=paper". 깨진 값은 기본
   [[nodiscard]] NewDocumentDefaults new_document_defaults() const;
   void set_new_document_defaults(const NewDocumentDefaults& defaults);
+  // files/compress_level (#473): 용량 줄인 사본의 마지막 단계 이름. 깨진 값은 균형
+  [[nodiscard]] engine::CompressLevel compress_level() const;
+  void set_compress_level(engine::CompressLevel level);
   // files/page_images (#385): "format=png;dpi=150". 깨진 값은 기본
   [[nodiscard]] PageImageOptions page_image_options() const;
   void set_page_image_options(const PageImageOptions& options);

@@ -87,6 +87,9 @@ onpdf_add_test(onpdf_unit_tests
   unit/save_test.cpp
   unit/document_security_test.cpp
   unit/structure_test.cpp
+  unit/compress_test.cpp
+  unit/compress_plan_test.cpp
+  unit/resample_test.cpp
   unit/redaction_test.cpp
   unit/redaction_commands_test.cpp
   unit/outline_edit_test.cpp
@@ -191,6 +194,7 @@ if(ONPDF_BUILD_APP)
     app/merge_split_test.cpp
     app/compare_test.cpp
     app/repair_test.cpp
+    app/compress_test.cpp
     app/document_security_test.cpp
     app/password_prep_test.cpp
     app/text_tool_test.cpp
@@ -348,6 +352,13 @@ if(ONPDF_BUILD_SPIKES)
   target_link_libraries(onpdf_spike_stamp PRIVATE pdfium)
   onpdf_set_warnings(onpdf_spike_stamp)
   onpdf_set_runtime_rpath(onpdf_spike_stamp)
+  # Spike (#473): 용량 줄이기 — 단계별 감소율·시간, Pl_DCT CMYK, 그림 자리 수집 (qpdf 직접)
+  find_package(Stb REQUIRED)
+  add_executable(onpdf_spike_compress spike/compress_spike.cpp)
+  target_include_directories(onpdf_spike_compress PRIVATE ${_spike_qpdf_inc})
+  target_include_directories(onpdf_spike_compress SYSTEM PRIVATE ${Stb_INCLUDE_DIR})
+  target_link_libraries(onpdf_spike_compress PRIVATE onpdf::core)
+  onpdf_set_runtime_rpath(onpdf_spike_compress)
   # Spike (#340): 문서 위 텍스트 편집기 오버레이 — Qt 줄바꿈·글리프 판정 비용·한글 조합
   if(ONPDF_BUILD_APP)
     find_package(Qt6 REQUIRED COMPONENTS Widgets)

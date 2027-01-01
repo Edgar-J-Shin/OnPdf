@@ -2,6 +2,7 @@
 //   onpdf_cli info   <in.pdf>
 //   onpdf_cli render <in.pdf> <out.png> [--page N] [--scale S] [--rotate 0|90|180|270]
 
+#include "onpdf/core/engine/compress.h"
 #include "onpdf/core/engine/new_document.h"
 #include "onpdf/core/engine/pdfium_document.h"
 #include "onpdf/core/engine/pdfium_library.h"
@@ -55,6 +56,8 @@ int usage() {
       "출력하고 0)\n"
       "  onpdf_cli repair <in.pdf> <out.pdf> [--password PW]         (qpdf 복구 재작성으로 깨끗한 "
       "사본 — 원본 불변 #281)\n"
+      "  onpdf_cli compress <in.pdf> <out.pdf> [--level lossless|balanced|small] [--password PW]\n"
+      "                   (용량 줄인 사본 — 원본 불변 #473. 균형 225→150dpi·최소 144→96dpi JPEG)\n"
       "  onpdf_cli new    <out.pdf> [--pages N] [--size a4|letter|legal|a5|a3] [--landscape]\n"
       "                   (빈 쪽으로 된 새 PDF #351)\n"
       "  onpdf_cli protect <in.pdf> <out.pdf> [--user U] [--owner O] [--print full|low|none]\n"
@@ -68,7 +71,7 @@ int usage() {
       "                   파일에서 지우고 덮개를 그린다 #207)\n"
       "  onpdf_cli bench  <in.pdf> [--page N] [--scale S] [--viewport WxH] [--no-page-cache]\n"
       "                   [--no-save] [--password PW]   (열기·첫 화면·스크롤·저장 시간 ms #374)\n"
-      "  merge·split·repair 결과 보안 (#195): --keep-security (첫/원본 파일의 암호화 그대로) "
+      "  merge·split·repair·compress 결과 보안 (#195): --keep-security (첫/원본 파일의 암호화 그대로) "
       "또는\n"
       "                   protect 와 같은 --user/--owner/--print/--no-* (없으면 평문)\n"
       "  암호는 UTF-8 바이트 그대로 쓴다(qpdf 와 같다). 앱은 규격의 SASLprep(전각 → ASCII 등)을\n"
@@ -103,6 +106,7 @@ struct Args {
   int every = 0;
   int new_pages = 1;         // new: 쪽 수
   std::string paper = "a4";  // new: a4|letter|legal|a5|a3
+  onpdf::engine::CompressLevel compress_level = onpdf::engine::CompressLevel::kBalanced;
   bool landscape = false;    // new
   std::string ranges;
   bool each = false;
@@ -200,6 +204,11 @@ bool parse_args(int argc, char** argv, Args& args) {
     } else if (a == "--size") {
       if (!next(v)) return false;
       args.paper = std::string(v);
+    } else if (a == "--level") {
+      if (!next(v)) return false;
+      const auto level = onpdf::engine::parse_compress_level(v);
+      if (!level) return false;
+      args.compress_level = *level;
     } else if (a == "--landscape") {
       args.landscape = true;
     } else if (a == "--each") {
@@ -224,7 +233,8 @@ bool parse_args(int argc, char** argv, Args& args) {
     } else if (a == "--keep-images") {
       args.redaction.remove_images = false;
     } else if (a == "--print" && (args.command == "protect" || args.command == "merge" ||
-                                  args.command == "split" || args.command == "repair")) {
+                                  args.command == "split" || args.command == "repair" ||
+                                  args.command == "compress")) {
       if (!next(v)) return false;
       using onpdf::engine::PrintPermission;
       if (v == "full") {
@@ -591,6 +601,35 @@ int cmd_repair(const Args& args) {
   return 0;
 }
 
+// 용량 줄인 사본 (#473): 앱의 "용량 줄인 사본 저장" 과 같은 함수. 줄지 않으면 파일을 쓰지 않고
+// 종료 코드 0 (대상 불변). 결과 보안은 repair 와 같은 플래그
+int cmd_compress(const Args& args) {
+  if (args.positional.size() != 2) return usage();
+  const onpdf::engine::StructureInput in{onpdf::path_from_utf8(args.positional[0]), args.password};
+  const auto out = onpdf::path_from_utf8(args.positional[1]);
+  const auto security = output_security(args, in);
+  onpdf::engine::CompressOptions options;
+  options.level = args.compress_level;
+  auto result = onpdf::engine::compress_file_safely(in, out, options, security);
+  if (!result) return fail(result.error());
+  const auto& r = result->report;
+  for (const auto& w : r.warnings) std::fprintf(stderr, "warning: %s\n", w.c_str());
+  std::printf("images %d, recompressed %d (downsampled %d)\n", r.images, r.recompressed,
+              r.downsampled);
+  for (const auto& [reason, n] : r.skipped) std::printf("  kept %d: %s\n", n, reason.c_str());
+  if (r.walk_over_budget) std::printf("  image placement not counted: too many operators\n");
+  if (!result->saved) {
+    std::printf("not smaller at this level (%ju bytes); no file written\n", r.input_bytes);
+    return 0;
+  }
+  std::printf("%ju -> %ju bytes (%.1f%%) -> %s\n", r.input_bytes, r.output_bytes,
+              r.input_bytes ? 100.0 * static_cast<double>(r.output_bytes) /
+                                  static_cast<double>(r.input_bytes)
+                            : 0.0,
+              onpdf::path_to_utf8(out).c_str());
+  return 0;
+}
+
 // 빈 쪽 PDF 만들기 (#351). 앱의 "새 PDF" 와 같은 함수
 int cmd_new(const Args& args) {
   if (args.positional.size() != 1) return usage();
@@ -786,6 +825,7 @@ int run(int argc, char** argv) {
   if (args.command == "split") return cmd_split(args);
   if (args.command == "check") return cmd_check(args);
   if (args.command == "repair") return cmd_repair(args);
+  if (args.command == "compress") return cmd_compress(args);
   if (args.command == "new") return cmd_new(args);
   if (args.command == "protect") return cmd_security(args, true);
   if (args.command == "unprotect") return cmd_security(args, false);

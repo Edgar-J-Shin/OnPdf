@@ -83,6 +83,7 @@ GENERATED = {
     "text-move.pdf": docs.make_text_move,
     "redact-marked.pdf": docs.make_redact_marked,
     "redact-quote.pdf": docs.make_redact_quote,
+    "compress-images.pdf": docs.make_compress_images,
 }
 
 
