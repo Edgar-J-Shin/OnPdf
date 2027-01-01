@@ -2133,6 +2133,10 @@ No files were created.</source>
         <translation>한 쪽 보기(&amp;O)</translation>
     </message>
     <message>
+        <source>Show text and backgrounds dark on screen; pictures keep their colors (printing and saving are unchanged)</source>
+        <translation>화면에서만 글과 바탕을 어둡게 보입니다. 그림은 원래 색입니다 (인쇄·저장은 그대로)</translation>
+    </message>
+    <message>
         <source>R&amp;eading Mode</source>
         <translation>읽기 모드(&amp;E)</translation>
     </message>
@@ -3481,10 +3485,6 @@ Save a repaired copy? The original file is not changed.</source>
     <message>
         <source>&amp;Dark Paper</source>
         <translation>어두운 종이(&amp;D)</translation>
-    </message>
-    <message>
-        <source>Show pages with inverted colors on screen only (printing and saving are unchanged)</source>
-        <translation>화면에서만 쪽 색을 뒤집어 보입니다 (인쇄·저장은 그대로)</translation>
     </message>
     <message>
         <source>Annotations</source>

@@ -20,7 +20,8 @@ int page_shadow_extent(const Theme& theme) {
   return e.offset_y + e.blur;
 }
 
-void paint_page_surface(QPainter& painter, const QRectF& page, const Theme& theme) {
+void paint_page_surface(QPainter& painter, const QRectF& page, const Theme& theme,
+                        const Rgba* paper) {
   const Elevation& e = theme.elevation.page;
   painter.save();
   painter.setPen(Qt::NoPen);
@@ -32,8 +33,9 @@ void paint_page_surface(QPainter& painter, const QRectF& page, const Theme& them
     const double grow = i * 0.5;
     painter.drawRect(page.translated(0, e.offset_y).adjusted(-grow, -grow, grow, grow));
   }
-  painter.fillRect(page, to_qcolor(theme.colors.page));
-  if (theme.scheme == Scheme::kDark) {  // 다크 캔버스는 그림자가 묻히므로 가장자리 선
+  painter.fillRect(page, to_qcolor(paper != nullptr ? *paper : theme.colors.page));
+  // 다크 캔버스는 그림자가 묻히므로 가장자리 선. 어두운 종이도 캔버스와 가까워 같이 긋는다
+  if (theme.scheme == Scheme::kDark || paper != nullptr) {
     painter.setPen(QPen(to_qcolor(theme.colors.page_border), 1));
     painter.setBrush(Qt::NoBrush);
     painter.drawRect(page.adjusted(-0.5, -0.5, 0.5, 0.5));

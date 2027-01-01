@@ -14,6 +14,7 @@ engine::TaskHandle DocumentTileSource::request(const view::TileRequest& request,
                                                view::TileCallback on_done) {
   engine::RenderOptions options;
   options.scale = static_cast<float>(view::dequantize_scale(request.key.scale_q));
+  options.dark_paper = dark_paper_;
   const view::TileKey key = request.key;
   UiDispatcher* dispatcher = &dispatcher_;
   QPointer<QObject> owner = owner_;

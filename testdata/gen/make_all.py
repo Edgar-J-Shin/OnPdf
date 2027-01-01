@@ -84,6 +84,7 @@ GENERATED = {
     "redact-marked.pdf": docs.make_redact_marked,
     "redact-quote.pdf": docs.make_redact_quote,
     "compress-images.pdf": docs.make_compress_images,
+    "dark-paper.pdf": docs.make_dark_paper,
 }
 
 

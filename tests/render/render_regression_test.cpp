@@ -42,6 +42,7 @@ struct RenderCase {
   const char* expected;
   bool printing = false;  // FPDF_PRINTING (인쇄 플래그 주석 규칙)
   int rotation = 0;
+  bool dark_paper = false;  // 어두운 종이 (#479) — 기본 색
 };
 
 bool update_references() {
@@ -56,6 +57,7 @@ void expect_matches_reference(const RenderCase& c) {
   options.scale = c.scale;
   options.printing = c.printing;
   options.rotation = c.rotation;
+  if (c.dark_paper) options.dark_paper = engine::DarkPaper{};
   auto actual = doc->render_page(c.page, options);
   ASSERT_TRUE(actual) << actual.error().message;
 
@@ -87,6 +89,11 @@ constexpr RenderCase kReferenceCases[] = {
     {"print-flags.pdf", 0, 0.5f, "print-flags-p0-screen.png"},
     {"print-flags.pdf", 0, 0.5f, "print-flags-p0-print.png", true},
     {"simple.pdf", 1, 0.5f, "simple-p1-rot270.png", true, 270},
+    // 어두운 종이 (#479): 그림은 원래 색, 폼 위젯(FFLDraw)·주석 AP 도 같이 바뀐다
+    {"dark-paper.pdf", 0, 1.0f, "dark-paper-p0-dark.png", false, 0, true},
+    {"form-acro.pdf", 0, 1.0f, "form-acro-p0-dark.png", false, 0, true},
+    {"annotations.pdf", 0, 1.0f, "annotations-p0-dark.png", false, 0, true},
+    {"annotation-stamps.pdf", 0, 1.0f, "annotation-stamps-p0-dark.png", false, 0, true},
 };
 
 // 렌더 자식 프로세스(#137)로 그려도 기준 PNG 와 같다 — 자식은 이 테스트 바이너리 자신
@@ -107,6 +114,7 @@ TEST(RenderRegression, ChildProcessMatchesReferences) {
     o.scale = c.scale;
     o.printing = c.printing;
     o.rotation = c.rotation;
+    if (c.dark_paper) o.dark_paper = engine::DarkPaper{};
     std::promise<Result<Bitmap>> promise;
     auto future = promise.get_future();
     process.render_page(c.page, o, engine::Priority::kNormal,
@@ -117,6 +125,11 @@ TEST(RenderRegression, ChildProcessMatchesReferences) {
     expect_bitmap_matches_png(*actual, testdata("expected") / c.expected, c.expected);
   }
   EXPECT_EQ(process.stats().restarts, 0);
+}
+
+TEST(RenderRegression, DarkPaper) {
+  for (const RenderCase& c : kReferenceCases)
+    if (c.dark_paper) expect_matches_reference(c);
 }
 
 TEST(RenderRegression, SimplePage0) {

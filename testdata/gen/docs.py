@@ -2275,3 +2275,47 @@ def make_compress_images() -> bytes:
     root = g.catalog(w, pages)
     info = g.info_dict(w, "Compress images (#473)")
     return w.write(root=root, info=info, file_id=g.file_id_for("compress-images.pdf"))
+
+
+def make_dark_paper() -> bytes:
+    """어두운 종이(#479) 측정 쪽: 검은 글, 외곽선 글(검은 채움 경로), 흰 사각형 위 글, 진한 파랑 머리 위 흰 글,
+    색 막대 5개(빨강·초록·파랑·노랑·연회색), 파란 글, 쪽 직속 그림(왼쪽 아래 72,80 180×135)과 Form XObject 안
+    그림(오른쪽 아래 340,80 150×100). 그림은 흰 칸이 섞인 색 체크라 "원래 색" 을 픽셀로 비교할 수 있다."""
+    w = PdfWriter()
+    pages = w.reserve()
+    helv = g.simple_font(w)
+    px = bytearray()
+    for y in range(48):
+        for x in range(64):
+            if (x // 8 + y // 8) % 2 == 0:
+                px += bytes((255, 255, 255))
+            else:
+                px += bytes((40 + x * 3, 200 - y * 3, 60 + x + y))
+    img = w.stream(b"/Type /XObject /Subtype /Image /Width 64 /Height 48 /ColorSpace /DeviceRGB /BitsPerComponent 8",
+                   bytes(px))
+    form = w.stream(b"/Type /XObject /Subtype /Form /BBox [0 0 150 100] /Matrix [1 0 0 1 340 80] "
+                    b"/Resources << /XObject << /Im1 %d 0 R >> >>" % img,
+                    content("q 150 0 0 100 0 0 cm /Im1 Do Q"), compress=False)
+    res = b"<< /Font << /F1 %d 0 R >> /XObject << /Im1 %d 0 R /Fm1 %d 0 R >> >>" % (helv, img, form)
+    outline = " ".join(f"{72 + i * 30} 650 6 40 re {72 + i * 30} 684 20 6 re" for i in range(12))
+    c = w.stream(b"", content(
+        "0 g BT /F1 24 Tf 72 720 Td (Plain black text 0123) Tj ET",
+        f"0 g {outline} f",
+        "1 g 72 480 468 120 re f",
+        "0 g BT /F1 20 Tf 92 540 Td (Text on a white box) Tj ET",
+        "0.08 0.16 0.47 rg 72 420 468 40 re f",
+        "1 g BT /F1 18 Tf 92 432 Td (White header text) Tj ET",
+        "0.86 0.16 0.16 rg 72 300 80 80 re f",
+        "0.16 0.63 0.24 rg 170 300 80 80 re f",
+        "0.16 0.31 0.86 rg 268 300 80 80 re f",
+        "0.94 0.78 0.16 rg 366 300 80 80 re f",
+        "0.9 0.9 0.9 rg 464 300 76 80 re f",
+        "0.08 0.24 0.78 rg BT /F1 20 Tf 320 240 Td (Blue text) Tj ET",
+        "q 180 0 0 135 72 80 cm /Im1 Do Q",
+        "/Fm1 Do"), compress=False)
+    p0 = g.page(w, pages, g.LETTER, c, res)
+    g.pages_tree(w, pages, [p0])
+    root = g.catalog(w, pages)
+    info = g.info_dict(w, "Dark paper: text, outlined text, boxes, bars and pictures")
+    return w.write(root=root, info=info, file_id=g.file_id_for("dark-paper.pdf"))
+
