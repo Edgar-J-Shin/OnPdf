@@ -3308,8 +3308,8 @@ void DocumentView::mousePressEvent(QMouseEvent* event) {
       } else {
         if (selected_text_) clear_text_box_selection();
         clear_line_selection();
-        // 편집 탭 (#342): 편집할 수 있는 기존 줄의 두 번 클릭 = 수정 (문단이면 문단). 편집할 수
-        // 없는 줄은 아래 낱말 선택 그대로
+        // 보기·주석·편집 탭 (#342·#469): 편집할 수 있는 기존 줄의 두 번 클릭 = 수정 (문단이면
+        // 문단). 편집할 수 없는 줄은 아래 낱말 선택 그대로
         if (click_count_ == 2 && double_click_edits_ && text_editable_) {
           if (const engine::TextLineInfo* line = text_line_at(page, pt);
               line != nullptr && line->editable) {
