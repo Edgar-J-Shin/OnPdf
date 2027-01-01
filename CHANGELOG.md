@@ -6,6 +6,7 @@
 
 ### 문서
 
+- **0.23.2 Windows 배포본 QA 기록**(#459): 설치기·zip 의 체크섬·Inno Setup 설치기 구성·zip 구성(PDFium chromium/8244·qpdf 12.4.4, 디버그 파일 없음)·서명 없음(예상)을 macOS 에서 정적으로 확인하고, release.yml 의 설치기 리허설(0.23.1 → 0.23.2 업그레이드·설치된 exe 한글·이모지 경로 self-test·레지스트리·제거 잔여)을 `docs/qa-checklist.md` 진행 기록에 남겼다(Windows 10/11 실기기 확인은 아니다)
 - **0.23.2 x64 배포본 QA 기록**(#457): Apple Silicon 의 Rosetta 로 `OnPdf-0.23.2-macos-x64.dmg` 체크섬·번들(Mach-O 12개 x86_64·minos 13.0, Developer ID 서명·공증 accepted)·한글 경로 self-test·구성 요소 탐지·`jpx_numcomps.pdf` self-test 를 `docs/qa-checklist.md` 진행 기록에 남겼다(Intel Mac·macOS 13 실기기 확인은 아니다)
 - **0.23.2 배포본 QA 기록**(#455): macOS 26.7.3 Apple Silicon 에서 `OnPdf-0.23.2-macos-arm64.dmg` 체크섬·번들(0.23.2, minos 13.0, Developer ID 서명·공증 accepted)·한글 경로 self-test·구성 요소 탐지(PDFium chromium/8244·qpdf 12.4.4)·`jpx_numcomps.pdf` self-test 를 `docs/qa-checklist.md` 진행 기록에 남겼다
 
