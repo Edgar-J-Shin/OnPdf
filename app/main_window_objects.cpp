@@ -138,14 +138,14 @@ void MainWindow::update_object_actions() {
   const auto object = view_->selected_object();
   const bool image = object.has_value() && object->kind == engine::ObjectKind::kImage;
   const bool ours = image && !view_->selected_object_original();
-  const bool signed_doc = session_.has_document() && session_.handle().info().signature_count > 0;
+  const bool signed_doc = session_->has_document() && session_->handle().info().signature_count > 0;
   const bool editable = ours && content_edits_allowed_;
   rotate_image_action_->setEnabled(editable);
   for (QAction* action : {replace_image_action_, image_front_action_, image_back_action_}) {
     action->setEnabled(editable && !signed_doc);  // 문서 바이트를 다시 쓴다
     action->setStatusTip(ours && signed_doc ? tr("Not available in a signed document") : QString());
   }
-  const bool may_copy = session_.has_document() && session_.handle().info().permissions.extract;
+  const bool may_copy = session_->has_document() && session_->handle().info().permissions.extract;
   export_image_action_->setEnabled(image && may_copy);
   export_image_action_->setStatusTip(
       image && !may_copy ? tr("This document does not allow copying its content") : QString());
@@ -154,10 +154,10 @@ void MainWindow::update_object_actions() {
 // ---------------------------------------------------------------- 텍스트
 
 std::optional<MainWindow::TextTarget> MainWindow::text_target() const {
-  if (view_->selected_annotation() || !session_.has_document()) return std::nullopt;
+  if (view_->selected_annotation() || !session_->has_document()) return std::nullopt;
   TextTarget out;
   if (const auto line = view_->selected_line()) {
-    if (!line->info.editable || session_.handle().info().signature_count > 0) return std::nullopt;
+    if (!line->info.editable || session_->handle().info().signature_count > 0) return std::nullopt;
     out.page = line->page;
     out.key = line->info.id;
     out.existing_line = true;
@@ -251,7 +251,7 @@ std::shared_ptr<const edit::FontFace> MainWindow::face_in_family(const QString& 
   if (family.isEmpty()) return text_font_;
   if (font_catalog_ == nullptr) return nullptr;
   const std::string want = family.toStdString();
-  const bool allow_cff = session_.handle().info().signature_count == 0;
+  const bool allow_cff = session_->handle().info().signature_count == 0;
   for (const edit::FontEntry* entry : font_catalog_->match(want, allow_cff, style)) {
     if (entry->family != want) continue;
     if (auto face = load_catalog_font(*entry)) return face;
@@ -265,7 +265,7 @@ std::shared_ptr<const edit::FontFace> MainWindow::face_in_family(const QString& 
 }
 
 void MainWindow::refresh_font_popup() {
-  const bool allow_cff = !session_.has_document() || session_.handle().info().signature_count == 0;
+  const bool allow_cff = !session_->has_document() || session_->handle().info().signature_count == 0;
   QStringList families;
   if (font_catalog_ != nullptr) {
     for (const std::string& family : font_catalog_->families(allow_cff))
@@ -428,7 +428,7 @@ bool MainWindow::rotate_selected_image() {
 
 bool MainWindow::reorder_selected_image(engine::ObjectOrder order) {
   const auto image = editable_image();
-  if (!image || session_.handle().info().signature_count > 0) return false;
+  if (!image || session_->handle().info().signature_count > 0) return false;
   auto command = std::make_shared<edit::ReorderObjectCommand>(image->first, image->second, order);
   pending_reorder_ = command;
   if (edit_->run(command)) return true;
@@ -438,12 +438,12 @@ bool MainWindow::reorder_selected_image(engine::ObjectOrder order) {
 
 bool MainWindow::replace_selected_image(QString path) {
   const auto image = editable_image();
-  if (!image || session_.handle().info().signature_count > 0) return false;
+  if (!image || session_->handle().info().signature_count > 0) return false;
   if (path.isEmpty()) {
     const int document = document_generation_;
     path = QFileDialog::getOpenFileName(
         this, tr("Replace Image"),
-        start_dir(DirKind::kImage, QFileInfo(session_.path()).absolutePath()), image_file_filter());
+        start_dir(DirKind::kImage, QFileInfo(session_->path()).absolutePath()), image_file_filter());
     if (path.isEmpty() || document != document_generation_) return false;
     remember_dir(DirKind::kImage, path);
   }
@@ -533,12 +533,12 @@ bool MainWindow::object_edit_failed(onpdf::ErrorCode code, const QString& messag
 void MainWindow::export_selected_image(const QString& path) {
   const auto object = view_->selected_object();
   if (!object || object->kind != engine::ObjectKind::kImage ||
-      !session_.handle().info().permissions.extract)
+      !session_->handle().info().permissions.extract)
     return;
   QPointer<MainWindow> self(this);
   UiDispatcher* dispatcher = &dispatcher_;
   const int document = document_generation_;
-  session_.handle().extract_image(
+  session_->handle().extract_image(
       object->page, object->box, engine::Priority::kHigh,
       [self, dispatcher, document, path](onpdf::Result<engine::ImageSource> result) {  // 워커
         if (!result && (result.error().code == ErrorCode::kCancelled ||
@@ -561,7 +561,7 @@ void MainWindow::save_exported_image(const engine::ImageSource& image, QString p
   const QString suffix = image_source_suffix(image);
   if (path.isEmpty()) {
     if (QApplication::activeModalWidget() != nullptr) return;  // 그새 다른 창을 열었다
-    const QFileInfo document(session_.path());
+    const QFileInfo document(session_->path());
     const QString name = document.completeBaseName() + QStringLiteral("-image.") + suffix;
     path = QFileDialog::getSaveFileName(
         this, tr("Save Image As"),
@@ -614,14 +614,14 @@ void MainWindow::apply_right_panel() {
   const bool has = RightPanel::has_content(work_tab_);
   const bool on = has && right_visible_[static_cast<int>(work_tab_)];
   if (properties_action_ != nullptr) {
-    properties_action_->setEnabled(has && session_.has_document() && !reading_mode_);
+    properties_action_->setEnabled(has && session_->has_document() && !reading_mode_);
     properties_action_->setChecked(on);
     properties_action_->setStatusTip(
         has ? tr("Show annotations or the selection's properties on the right")
             : tr("The View and Pages tabs have no right panel"));
   }
   right_panel_->show_for(work_tab_);
-  const bool visible = on && session_.has_document() && !reading_mode_;
+  const bool visible = on && session_->has_document() && !reading_mode_;
   right_panel_->setVisible(visible);
   if (visible) {
     update_properties_panel();
@@ -655,7 +655,7 @@ void MainWindow::update_history_gate() {
   if (right_panel_ == nullptr) return;
   const bool printing = document_in_use();
   QString reason;
-  if (!session_.has_document())
+  if (!session_->has_document())
     reason = tr("No document is open");
   else if (edit_->busy())
     reason = tr("Wait until the current edit finishes");
@@ -670,12 +670,12 @@ void MainWindow::update_history_gate() {
 
 void MainWindow::jump_history(int position) {
   const bool printing = document_in_use();
-  if (position < 0 || saving_ || printing || !session_.has_document()) return;
+  if (position < 0 || saving_ || printing || !session_->has_document()) return;
   edit_->jump_to(static_cast<std::size_t>(position));
 }
 
 void MainWindow::show_undo_history() {
-  if (!session_.has_document()) return;
+  if (!session_->has_document()) return;
   if (reading_mode_) set_work_tab(WorkTab::kEdit);  // 읽기 모드를 끝내고 편집 탭으로
   if (work_tab_ != WorkTab::kEdit) set_work_tab(WorkTab::kEdit);
   if (!right_visible_[static_cast<int>(WorkTab::kEdit)] && properties_action_->isEnabled())
@@ -686,13 +686,13 @@ void MainWindow::show_undo_history() {
 
 void MainWindow::update_document_info() {
   if (right_panel_ == nullptr) return;
-  if (!session_.has_document()) {
+  if (!session_->has_document()) {
     right_panel_->properties()->set_document(std::nullopt);
     return;
   }
-  const engine::DocumentInfo& info = session_.handle().info();
+  const engine::DocumentInfo& info = session_->handle().info();
   DocumentFieldValues values;
-  values.file_name = QFileInfo(session_.path()).fileName();
+  values.file_name = QFileInfo(session_->path()).fileName();
   values.page_count = info.page_count;
   values.current_page = std::max(0, view_->current_page());
   if (values.current_page < static_cast<int>(info.page_sizes.size())) {

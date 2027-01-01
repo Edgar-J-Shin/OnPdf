@@ -36,12 +36,12 @@ QString page_list(const std::vector<int>& pages) {
 }  // namespace
 
 bool MainWindow::exporting_page_images() const noexcept {
-  return page_image_job_ && page_image_job_->active();
+  return tab_->page_image_job && tab_->page_image_job->active();
 }
 
 void MainWindow::on_export_page_images() {
-  if (!export_pages_action_->isEnabled() || !session_.has_document()) return;
-  const engine::DocumentInfo info = session_.handle().info();
+  if (!export_pages_action_->isEnabled() || !session_->has_document()) return;
+  const engine::DocumentInfo info = session_->handle().info();
   const PageImageDialog::Context context{info.page_sizes, std::max(0, view_->current_page()),
                                          target_pages(), !view_->redaction_marks().empty()};
   const int document = document_generation_;
@@ -52,7 +52,7 @@ void MainWindow::on_export_page_images() {
   if (pages.empty()) return;
   settings_->set_page_image_options(options);
 
-  const QFileInfo source(session_.path());
+  const QFileInfo source(session_->path());
   const QString start = start_dir(DirKind::kImage, source.absolutePath());
   const QString suffix = page_image_suffix(options.format);
   QStringList paths;
@@ -104,10 +104,10 @@ bool MainWindow::confirm_page_image_overwrite(const QStringList& paths) {
 
 bool MainWindow::export_page_images(const std::vector<int>& pages, const PageImageOptions& options,
                                     const QStringList& paths) {
-  if (!session_.has_document() || !session_.handle().valid() || exporting_page_images())
+  if (!session_->has_document() || !session_->handle().valid() || exporting_page_images())
     return false;
   if (pages.empty() || pages.size() != static_cast<std::size_t>(paths.size())) return false;
-  const engine::DocumentInfo info = session_.handle().info();
+  const engine::DocumentInfo info = session_->handle().info();
   if (!info.permissions.extract) {
     show_transient(tr("This document does not allow copying its content"));
     return false;
@@ -124,9 +124,9 @@ bool MainWindow::export_page_images(const std::vector<int>& pages, const PageIma
     items.push_back(
         {page, info.page_sizes[static_cast<std::size_t>(page)], paths[static_cast<qsizetype>(i)]});
   }
-  page_image_job_ =
-      std::make_unique<PageImageJob>(session_.handle(), dispatcher_, std::move(items), options);
-  PageImageJob* job = page_image_job_.get();
+  tab_->page_image_job =
+      std::make_unique<PageImageJob>(session_->handle(), dispatcher_, std::move(items), options);
+  PageImageJob* job = tab_->page_image_job.get();
   delete page_image_progress_;
   page_image_progress_ =
       new QProgressDialog(tr("Exporting pages…"), tr("Cancel"), 0, job->total(), this);
@@ -158,8 +158,8 @@ void MainWindow::close_page_image_progress() {
 }
 
 void MainWindow::discard_page_image_job() {
-  if (!page_image_job_) return;
-  page_image_job_.reset();
+  if (!tab_->page_image_job) return;
+  tab_->page_image_job.reset();
   close_page_image_progress();
 }
 
@@ -173,18 +173,18 @@ bool MainWindow::confirm_cancel_page_images_for(const QString& path) {
   box.setDefaultButton(box.addButton(tr("Keep Exporting"), QMessageBox::RejectRole));
   box.exec();
   if (box.clickedButton() != go) return false;
-  if (page_image_job_) page_image_job_->cancel();
+  if (tab_->page_image_job) tab_->page_image_job->cancel();
   return true;
 }
 
 void MainWindow::on_page_images_finished() {
-  if (!page_image_job_ || page_image_job_->active()) return;  // 그새 버렸거나 다시 시작했다
+  if (!tab_->page_image_job || tab_->page_image_job->active()) return;  // 그새 버렸거나 다시 시작했다
   close_page_image_progress();
   update_edit_actions();
-  const PageImageJob::Report report = page_image_job_->report();
-  const int total = page_image_job_->total();
+  const PageImageJob::Report report = tab_->page_image_job->report();
+  const int total = tab_->page_image_job->total();
   const auto written = static_cast<int>(report.written.size());
-  page_image_job_.reset();
+  tab_->page_image_job.reset();
   if (report.cancelled) {
     show_transient(written == 0
                        ? tr("Export cancelled")

@@ -162,7 +162,7 @@ void MainWindow::choose_stamp_image(const QString& path) {
   if (chosen.isEmpty()) {
     chosen = QFileDialog::getOpenFileName(
         this, tr("Stamp Image"),
-        start_dir(DirKind::kImage, QFileInfo(session_.path()).absolutePath()), image_file_filter());
+        start_dir(DirKind::kImage, QFileInfo(session_->path()).absolutePath()), image_file_filter());
     if (chosen.isEmpty()) return;
     remember_dir(DirKind::kImage, chosen);
   }
@@ -199,11 +199,11 @@ QString MainWindow::stamp_change_block(const engine::AnnotationInfo& info) const
 bool MainWindow::stamp_delete_blocked(const engine::AnnotationInfo& info) const {
   // 다른 프로그램 도장·소스 없는 이미지 도장의 삭제 취소는 상태 토큰(문서 바이트) — 서명 문서는
   // 토큰을 뜰 수 없어 지우지 않는다
-  if (!info.stamp || !session_.has_document()) return false;
+  if (!info.stamp || !session_->has_document()) return false;
   const bool snapshot_ok =
       info.stamp->ours &&
       (info.stamp->kind == engine::StampKind::kText || info.stamp->has_source);
-  return !snapshot_ok && session_.handle().info().signature_count > 0;
+  return !snapshot_ok && session_->handle().info().signature_count > 0;
 }
 
 void MainWindow::on_stamp_requested(int page, onpdf::Rect rect) {
@@ -219,7 +219,7 @@ bool MainWindow::add_stamp_image_file(const QString& path, int page, onpdf::Rect
 
 bool MainWindow::place_stamp(int page, onpdf::Rect rect) {
   if (!stamp_allowed_ || !view_->has_document()) return false;
-  const auto& sizes = session_.handle().info().page_sizes;
+  const auto& sizes = session_->handle().info().page_sizes;
   if (page < 0 || static_cast<std::size_t>(page) >= sizes.size()) return false;
   if (!warn_signature_once()) return false;
   const engine::PageSize size = sizes[static_cast<std::size_t>(page)];

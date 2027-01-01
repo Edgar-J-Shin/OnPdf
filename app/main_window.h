@@ -111,7 +111,9 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] SearchPanel* search_panel() const noexcept { return search_panel_; }
   [[nodiscard]] QString save_state_text() const;
   [[nodiscard]] QString font_notice_text() const;
-  [[nodiscard]] const view::SearchSession* search_session() const noexcept { return search_.get(); }
+  [[nodiscard]] const view::SearchSession* search_session() const noexcept {
+    return tab_->search.get();
+  }
   [[nodiscard]] SidePanel* sidebar() const noexcept { return sidebar_; }
   [[nodiscard]] StatusStrip* status_strip() const noexcept { return status_strip_; }
   // 읽기 모드 (#326): 좌·우 패널과 도구를 숨긴 문서 전용 상태. 보기 탭으로 가고, 끄면 돌아온다
@@ -184,7 +186,7 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] ViewControlBar* view_control_bar() const noexcept { return view_bar_; }
   [[nodiscard]] StartPage* start_page() const noexcept { return start_page_; }
   [[nodiscard]] QAction* print_action() const noexcept { return print_action_; }
-  [[nodiscard]] PrintJob* print_job() const noexcept { return print_job_.get(); }
+  [[nodiscard]] PrintJob* print_job() const noexcept { return tab_->print_job.get(); }
   [[nodiscard]] engine::TaskHandle outline_task() const { return outline_task_; }  // 테스트용
   [[nodiscard]] EditController* edit_controller() const noexcept { return edit_; }
   [[nodiscard]] QAction* save_action() const noexcept { return save_action_; }
@@ -212,10 +214,10 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] QAction* clear_redaction_marks_action() const noexcept {
     return clear_redaction_marks_action_;
   }
-  [[nodiscard]] const DocumentSession& session() const noexcept { return session_; }
+  [[nodiscard]] const DocumentSession& session() const noexcept { return *session_; }
   [[nodiscard]] StructureJob* structure_job() const noexcept { return structure_job_; }
   [[nodiscard]] QAction* export_pages_action() const noexcept { return export_pages_action_; }
-  [[nodiscard]] PageImageJob* page_image_job() const noexcept { return page_image_job_.get(); }
+  [[nodiscard]] PageImageJob* page_image_job() const noexcept { return tab_->page_image_job.get(); }
   // 쪽(0 기준)마다 paths 의 같은 자리에 이미지로 쓴다 (#385). 끝나면 결과를 알린다
   bool export_page_images(const std::vector<int>& pages, const PageImageOptions& options,
                           const QStringList& paths);
@@ -393,7 +395,7 @@ class MainWindow : public QMainWindow {
   bool extract_pages(const std::vector<int>& pages, const QString& output);
   [[nodiscard]] QAction* extract_pages_action() const noexcept { return extract_pages_action_; }
   void session_open_for_test(const QString& path, const QString& password) {
-    session_.open(path, password);
+    session_->open(path, password);
   }  // 암호 대화상자 우회
   // 이 경로로 저장한다 (대화상자 없이 — 다른 이름으로 저장의 뒷부분, 테스트용). 시작하면 true
   bool save_to(const QString& path);
@@ -437,7 +439,7 @@ class MainWindow : public QMainWindow {
     render_process_forced_ = true;
   }
   [[nodiscard]] std::shared_ptr<engine::RenderProcess> render_process() const {
-    return session_.render_process();
+    return session_->render_process();
   }
   [[nodiscard]] QMenu* recent_menu() const noexcept { return recent_menu_; }
 
@@ -948,14 +950,14 @@ class MainWindow : public QMainWindow {
   void fail_screenshot(const QString& reason);    // --screenshot 모드에서 실패 시 종료
 
   std::unique_ptr<Settings> settings_;  // 가장 먼저 — 다른 멤버 초기값이 읽는다 (#129)
-  // 기억한 파일 다시 열기 (#360 샌드박스 북마크). 접근 권한(lease)은 session_ 보다 먼저 선언해
-  // 문서가 닫힌 뒤에 놓는다
+  // 기억한 파일 다시 열기 (#360 샌드박스 북마크). 열린 문서의 접근 권한은 그 탭(Tab::document_access)
   std::unique_ptr<FileAccessService> file_access_;
-  std::shared_ptr<void> document_access_;  // 열린 문서의 접근 권한 (저장·백업이 같은 파일에 쓴다)
-  std::shared_ptr<void> pending_access_;   // 여는 중인 문서의 접근 권한 (성공하면 위로 옮긴다)
+  std::shared_ptr<void> pending_access_;  // 여는 중인 문서의 접근 권한 (성공하면 탭으로 옮긴다)
   UiDispatcher& dispatcher_;
   engine::PdfiumWorker& worker_;  // 멈춤 감시용 (#121). main.cpp 의 스택 객체 — 창보다 오래 산다
-  DocumentSession session_;
+  // 지금 탭(tab_)의 것을 가리키는 별칭 (#481) — activate 만 고친다. 탭은 늘 하나 이상이라 null 이
+  // 아니다
+  DocumentSession* session_ = nullptr;
   DocumentView* view_ = nullptr;
   QSpinBox* page_spin_ = nullptr;
   QLabel* page_total_label_ = nullptr;
@@ -1358,7 +1360,6 @@ class MainWindow : public QMainWindow {
       0;  // 목차 로드마다 증가 (문서 열기·구조 편집 뒤 재로드). 늦게 온 목차를 버린다
   int edit_generation_ = 0;  // 문서가 바뀔 때마다 증가 (편집·취소) — 줄 id 를 쓰는 비동기 요청용
   int document_generation_ = 0;  // 문서를 열 때마다 증가. 늦게 온 저장·위치 변환 결과를 버린다
-  std::unique_ptr<view::SearchSession> search_;
   struct TextReplace {  // 실행 중인 바꾸기 (#467)
     std::shared_ptr<edit::ReplaceMatchesCommand> command;
     std::shared_ptr<std::atomic_bool> stop;
@@ -1376,11 +1377,36 @@ class MainWindow : public QMainWindow {
   int search_scroll_anchor_ =
       0;  // 검색 시작 시 스크롤 위치. 사용자가 움직였으면 첫 결과로 끌고 가지 않는다
   QString screenshot_path_;
-  // 선언 순서 중요: print_job_ 이 printer_ 를 참조하므로 printer_ 가 먼저 선언되어 나중에 소멸한다
+  // 선언 순서 중요: 탭의 print_job 이 printer_ 를 참조하므로 printer_ 가 tabs_ 보다 먼저 선언되어
+  // 나중에 소멸한다
   std::unique_ptr<QPrinter> printer_;
-  std::unique_ptr<PrintJob> print_job_;
-  std::unique_ptr<PageImageJob> page_image_job_;  // (#385)
   QProgressDialog* page_image_progress_ = nullptr;
+
+  // ---- 문서 탭 (#481) ----
+  // 문서마다의 상태. 탭은 늘 하나 이상 있고, 문서가 없는 탭이 시작 화면을 보인다(세션에 문서 없음).
+  // 여기 없는 멤버는 창의 것(도구·메뉴·셸·설정·글꼴·멈춤 감시·구조 작업·새 PDF). 멤버 순서 = 소멸의
+  // 역순: 작업(인쇄·이미지) → 검색 → 색인·편집 → 세션 → 접근 권한
+  struct Tab {
+    Tab(engine::PdfiumWorker& worker, UiDispatcher& dispatcher);
+    ~Tab();
+    Tab(const Tab&) = delete;
+    Tab& operator=(const Tab&) = delete;
+
+    // 열린 문서의 접근 권한 (#360): 저장·백업이 같은 파일에 쓴다. 세션보다 먼저 — 문서가 닫힌 뒤에
+    // 놓는다
+    std::shared_ptr<void> document_access;
+    DocumentSession session;                          // 부모 없음 — 탭이 소유한다
+    std::unique_ptr<EditController> edit;             // 실행 취소 스택
+    std::unique_ptr<AnnotationIndex> annotation_index;  // 주석 트리·카드 공용 데이터 (#334)
+    DocumentView* view = nullptr;                     // Qt 부모(중앙 열)가 소유
+    std::unique_ptr<view::SearchSession> search;
+    std::unique_ptr<PrintJob> print_job;
+    std::unique_ptr<PageImageJob> page_image_job;  // (#385)
+  };
+  Tab& add_tab();           // 빈 탭을 만든다 (신호는 connect_tab 이 따로)
+  void activate(Tab& tab);  // tab_ 과 별칭 포인터를 그 탭으로
+  std::vector<std::unique_ptr<Tab>> tabs_;  // 마지막 데이터 멤버 — 다른 멤버보다 먼저 사라진다
+  Tab* tab_ = nullptr;                      // 지금 탭 (늘 유효)
 };
 
 }  // namespace onpdf::app

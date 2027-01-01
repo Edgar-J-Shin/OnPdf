@@ -27,7 +27,7 @@ edit::FaceProvider MainWindow::replace_faces() const {
   struct Cache {
     std::vector<std::pair<std::string, std::shared_ptr<const edit::FontFace>>> faces;
   };
-  const bool allow_cff = session_.handle().info().signature_count == 0;
+  const bool allow_cff = session_->handle().info().signature_count == 0;
   return [catalog = font_catalog_, bundled = text_font_, allow_cff,
           cache = std::make_shared<Cache>()](const std::string& name, FontStyle style,
                                              const std::string& utf8) {
@@ -48,12 +48,12 @@ edit::FaceProvider MainWindow::replace_faces() const {
 }
 
 bool MainWindow::replace_ready() {
-  if (!session_.has_document() || !search_ || replace_planning_) return false;
-  if (!session_.handle().info().permissions.modify_contents) {
+  if (!session_->has_document() || !tab_->search || replace_planning_) return false;
+  if (!session_->handle().info().permissions.modify_contents) {
     show_transient(tr("This document does not allow content changes"));
     return false;
   }
-  if (session_.handle().info().signature_count > 0) {
+  if (session_->handle().info().signature_count > 0) {
     show_transient(tr("Text in a signed document cannot be edited"));
     return false;
   }
@@ -62,21 +62,21 @@ bool MainWindow::replace_ready() {
     return false;
   }
   if (!text_edits_allowed_) return false;  // 다른 편집·저장 중
-  if (!search_->active() ||
-      search_->query() != view::normalize_query(search_panel_->query().toUtf8().toStdString())) {
+  if (!tab_->search->active() ||
+      tab_->search->query() != view::normalize_query(search_panel_->query().toUtf8().toStdString())) {
     on_search_query(search_panel_->query(), search_panel_->options());  // 먼저 찾는다
     return false;
   }
-  if (search_->total() == 0) return false;
+  if (tab_->search->total() == 0) return false;
   return fonts_ready({});
 }
 
 void MainWindow::on_replace_requested() {
   if (!replace_ready()) return;
-  const auto hit = search_->current();
+  const auto hit = tab_->search->current();
   if (!hit) return;
-  const auto* hits = search_->hits_on(hit->page);
-  const auto* rects = search_->rects_on(hit->page);
+  const auto* hits = tab_->search->hits_on(hit->page);
+  const auto* rects = tab_->search->rects_on(hit->page);
   if (hits == nullptr || rects == nullptr) return;
   const auto index =
       static_cast<std::size_t>(std::find(hits->begin(), hits->end(), hit->range) - hits->begin());
@@ -89,21 +89,21 @@ void MainWindow::on_replace_requested() {
 
 void MainWindow::on_replace_all_requested() {
   if (!replace_ready()) return;
-  if (search_->searching()) {
+  if (tab_->search->searching()) {
     show_transient(tr("Still searching. Try again when the search is done"));
     return;
   }
   edit::ReplaceRequest request;
-  for (const int page : search_->pages_with_hits())
-    if (const auto* rects = search_->rects_on(page)) request.pages.push_back({page, *rects});
+  for (const int page : tab_->search->pages_with_hits())
+    if (const auto* rects = tab_->search->rects_on(page)) request.pages.push_back({page, *rects});
   plan_replace(std::move(request));
 }
 
 void MainWindow::plan_replace(edit::ReplaceRequest request) {
-  request.query = search_->query();
+  request.query = tab_->search->query();
   request.replacement =
       search_panel_->replacement().normalized(QString::NormalizationForm_C).toUtf8().toStdString();
-  request.options = {search_->options().match_case, search_->options().whole_word};
+  request.options = {tab_->search->options().match_case, tab_->search->options().whole_word};
   replace_planning_ = true;
   update_replace_state();
   auto plan = std::make_shared<onpdf::Result<edit::ReplacePlan>>();
@@ -112,7 +112,7 @@ void MainWindow::plan_replace(edit::ReplaceRequest request) {
   QPointer<MainWindow> self(this);
   const int document = document_generation_;
   const auto last = edit_->undo_command();
-  session_.handle().modify(
+  session_->handle().modify(
       // 문서는 바꾸지 않는다 (계획만)
       [plan, faces, request](engine::EditableDocument& doc) -> onpdf::Result<engine::ChangeSet> {
         *plan = edit::plan_replacements(doc, request, faces);
@@ -213,12 +213,12 @@ bool MainWindow::announce_replace(bool failed) {
 // 하나 바꾼 뒤 다시 찾은 결과에서 그다음 것을 고른다. 바꾼 글이 쪽 내용의 끝으로 가 검색 순서가
 // 달라지므로 자리(위 → 아래, 왼쪽 → 오른쪽)로 찾는다
 void MainWindow::select_after_replace() {
-  if (!replace_next_ || edit_->busy() || !search_ || !search_->active() || search_->searching())
+  if (!replace_next_ || edit_->busy() || !tab_->search || !tab_->search->active() || tab_->search->searching())
     return;
   const ReplaceNext next = *replace_next_;
   replace_next_.reset();
-  if (search_->total() == 0) return;
-  if (const auto* rects = search_->rects_on(next.page); rects != nullptr) {
+  if (tab_->search->total() == 0) return;
+  if (const auto* rects = tab_->search->rects_on(next.page); rects != nullptr) {
     std::vector<std::tuple<double, double, std::size_t>> after;
     const double line = next.at.y + next.at.h / 2;
     for (std::size_t k = 0; k < rects->size(); ++k) {
@@ -231,21 +231,21 @@ void MainWindow::select_after_replace() {
     }
     std::sort(after.begin(), after.end());
     if (next.inner < after.size()) {
-      search_->select(next.page, std::get<2>(after[next.inner]));
+      tab_->search->select(next.page, std::get<2>(after[next.inner]));
       return;
     }
   }
-  const std::vector<int> pages = search_->pages_with_hits();
+  const std::vector<int> pages = tab_->search->pages_with_hits();
   const auto it = std::upper_bound(pages.begin(), pages.end(), next.page);
-  search_->select(it != pages.end() ? *it : pages.front(), 0);
+  tab_->search->select(it != pages.end() ? *it : pages.front(), 0);
 }
 
 void MainWindow::update_replace_state() {
   const bool running = text_replace_ && text_replace_->all;
-  const bool found = search_ && search_->active() && search_->total() > 0;
+  const bool found = tab_->search && tab_->search->active() && tab_->search->total() > 0;
   search_panel_->set_replace_state(
       found && text_edits_allowed_ && !replace_planning_,
-      found && text_edits_allowed_ && !replace_planning_ && !search_->searching(), running);
+      found && text_edits_allowed_ && !replace_planning_ && !tab_->search->searching(), running);
 }
 
 }  // namespace onpdf::app

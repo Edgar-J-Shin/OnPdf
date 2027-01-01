@@ -293,7 +293,7 @@ void MainWindow::update_font_substitution(const QString& text, const std::u32str
 }
 
 void MainWindow::request_glyph_tables(const std::map<int, std::u32string>& chars) {
-  if (!inline_edit_ || chars.empty() || !session_.has_document()) return;
+  if (!inline_edit_ || chars.empty() || !session_->has_document()) return;
   const TextEditTarget& target = inline_edit_->target;
   std::vector<std::string> run_chars(target.runs.size());
   std::vector<std::u32string> asked(target.runs.size());
@@ -306,7 +306,7 @@ void MainWindow::request_glyph_tables(const std::map<int, std::u32string>& chars
   QPointer<MainWindow> self(this);
   UiDispatcher* dispatcher = &dispatcher_;
   const int serial = inline_edit_->serial;
-  session_.handle().load_glyph_tables(
+  session_->handle().load_glyph_tables(
       target.page, target.id, std::move(run_chars), engine::Priority::kHigh,
       [self, dispatcher, serial,
        asked = std::move(asked)](onpdf::Result<engine::DocumentHandle::GlyphTables> result) {
@@ -334,11 +334,11 @@ void MainWindow::request_glyph_tables(const std::map<int, std::u32string>& chars
 }
 
 void MainWindow::request_inline_paragraph() {
-  if (!inline_edit_ || !session_.has_document()) return;
+  if (!inline_edit_ || !session_->has_document()) return;
   QPointer<MainWindow> self(this);
   UiDispatcher* dispatcher = &dispatcher_;
   const int serial = inline_edit_->serial;
-  session_.handle().load_text_paragraph(
+  session_->handle().load_text_paragraph(
       inline_edit_->target.page, inline_edit_->target.id, engine::Priority::kHigh,
       [self, dispatcher, serial](onpdf::Result<engine::TextParagraphInfo> result) {
         if (!result) return;  // 근사 배치 그대로
