@@ -216,7 +216,7 @@ class DocumentView : public QAbstractScrollArea {
   [[nodiscard]] InlineTextEditor* inline_editor() const;
   // 닫기만 한다 (확정·취소는 MainWindow). 대상이 사라져 뷰가 닫으면 inline_editor_discarded
   void close_inline_editor();
-  // 편집 탭: 선택 도구로 편집할 수 있는 기존 줄을 두 번 누르면 수정 (보기·주석 탭은 낱말 선택)
+  // 선택 도구로 편집할 수 있는 기존 줄을 두 번 누르면 수정 (#342·#469: 페이지 탭 말고 모든 탭)
   void set_double_click_edits(bool on) { double_click_edits_ = on; }
   [[nodiscard]] bool double_click_edits() const noexcept { return double_click_edits_; }
   // 마지막 수정 요청을 만든 두 번 클릭 자리 (쪽, 쪽 pt). 한 번 읽으면 비운다 — 커서 놓기

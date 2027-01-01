@@ -4222,7 +4222,7 @@ bool MainWindow::cut_selected_text_box() {
 void MainWindow::edit_text_at(int page, onpdf::Point pt) {
   if (!text_edits_allowed_ || text_font_ == nullptr || !view_->has_document()) return;
   // 보기·주석 탭의 "텍스트 편집" (#342): 편집 탭으로 가서 연다 (도구 줄이 생겨 쪽이 내려가므로
-  // 두 번 클릭으로 여는 편집기는 탭을 바꾸지 않는다)
+  // 두 번 클릭으로 여는 편집기(#469)는 탭을 바꾸지 않는다)
   if (work_tab_ != WorkTab::kEdit) set_work_tab(WorkTab::kEdit);
   if (const auto box = view_->text_box_at(page, pt);
       box && box->kind == engine::ObjectKind::kText) {
@@ -4788,7 +4788,9 @@ void MainWindow::set_work_tab(WorkTab tab) {
   if (QAction* a = work_tab_actions_[static_cast<int>(tab)]; a != nullptr && !a->isChecked())
     a->setChecked(true);
   if (top_bar_ != nullptr) top_bar_->set_current_tab(tab);
-  view_->set_double_click_edits(tab == WorkTab::kEdit);  // (#342)
+  // 두 번 클릭 = 그 자리 편집 (#342 편집 탭 → #469 보기·주석 탭도). 선택 도구일 때만이고, 편집할
+  // 수 없는 줄은 낱말 선택 그대로. 페이지 탭은 격자라 문서 보기가 없다
+  view_->set_double_click_edits(tab != WorkTab::kPages);
   // 2단계 (#326): 탭별 왼쪽 패널·상태 바 묶음·보기 플로팅 바. 페이지 탭은 격자가 썸네일이라 왼쪽
   // 패널을 숨긴다 (#336 — 기억하지 않는다: 다른 탭으로 가면 그 탭 기억대로)
   if (tab != WorkTab::kPages && !reading_mode_) apply_panel_state(tab);

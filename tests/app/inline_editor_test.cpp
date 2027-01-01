@@ -241,16 +241,56 @@ TEST_F(InlineEditorTest, RepaintRectsMatchTheLaidOutLines) {
   editor->cancel();
 }
 
-TEST_F(InlineEditorTest, ViewTabDoubleClickStillSelectsAWord) {
+TEST_F(InlineEditorTest, ViewTabDoubleClickOpensEditorWithoutSwitchingTabs) {
+  // #469: 보기 탭에서도 두 번 클릭이 편집기를 연다 (낱말 선택이 아니다). 탭은 그대로
   open_copy("text-lines-basic.pdf");
   ASSERT_TRUE(wait_lines(0));
   ASSERT_EQ(window_.work_tab(), WorkTab::kView);
   const auto line = line_containing(0, QStringLiteral("The quick brown fox"));
   ASSERT_TRUE(line.has_value());
   double_click(center_of(0, line->bbox));
-  onpdf::test::pump_events(50);
+  InlineTextEditor* editor = nullptr;
+  spin_until([&] { return (editor = find_inline_editor()) != nullptr; });
+  ASSERT_NE(editor, nullptr);
+  EXPECT_EQ(editor->text(), QString::fromStdString(line->text));
+  EXPECT_EQ(window_.work_tab(), WorkTab::kView) << "두 번 클릭 편집은 탭을 바꾸지 않는다";
+  EXPECT_FALSE(view()->has_selection()) << "두 번 클릭이 낱말을 고르지 않았다";
+  editor->set_text(QStringLiteral("Edited from the view tab"));
+  key(editor->text_edit(), Qt::Key_Return);
   EXPECT_EQ(find_inline_editor(), nullptr);
-  EXPECT_TRUE(view()->has_selection());
+  ASSERT_TRUE(wait_text_contains(0, QStringLiteral("Edited from the view tab")));
+  EXPECT_TRUE(window_.isWindowModified());
+}
+
+TEST_F(InlineEditorTest, AnnotateTabDoubleClickOpensEditorWithSelectTool) {
+  // #469: 주석 탭도 선택 도구면 두 번 클릭 = 편집
+  open_copy("text-lines-basic.pdf");
+  window_.set_work_tab(WorkTab::kAnnotate);
+  ASSERT_TRUE(wait_lines(0));
+  ASSERT_EQ(view()->tool(), AnnotationTool::kSelect);
+  const auto line = line_containing(0, QStringLiteral("The quick brown fox"));
+  ASSERT_TRUE(line.has_value());
+  double_click(center_of(0, line->bbox));
+  InlineTextEditor* editor = nullptr;
+  spin_until([&] { return (editor = find_inline_editor()) != nullptr; });
+  ASSERT_NE(editor, nullptr);
+  EXPECT_EQ(window_.work_tab(), WorkTab::kAnnotate);
+  editor->cancel();
+  EXPECT_EQ(find_inline_editor(), nullptr);
+  EXPECT_FALSE(window_.isWindowModified());
+}
+
+TEST_F(InlineEditorTest, AnnotateTabDoubleClickWithHighlightToolDoesNotEdit) {
+  // #469: 주석 도구가 켜져 있으면 두 번 클릭은 그 도구 몫이다
+  open_copy("text-lines-basic.pdf");
+  window_.set_work_tab(WorkTab::kAnnotate);
+  view()->set_tool(AnnotationTool::kHighlight);
+  ASSERT_TRUE(wait_lines(0));
+  const auto line = line_containing(0, QStringLiteral("The quick brown fox"));
+  ASSERT_TRUE(line.has_value());
+  double_click(center_of(0, line->bbox));
+  onpdf::test::pump_events(100);
+  EXPECT_EQ(find_inline_editor(), nullptr);
 }
 
 TEST_F(InlineEditorTest, EscapeCancelsWithoutChangingTheDocument) {
