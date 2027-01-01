@@ -24,6 +24,8 @@
 #include <QTextEdit>
 #include <QTimer>
 #include <algorithm>
+#include <map>
+#include <set>
 
 namespace onpdf::app {
 
@@ -141,7 +143,7 @@ void MainWindow::begin_text_edit(TextEditTarget target) {
   });
   inline_edit_ = InlineEditSession{
       std::move(target), model,  editor, ++inline_edit_serial_, document_generation_,
-      edit_generation_,  refresh};
+      edit_generation_,  refresh, {}, {}};
   view_->open_inline_editor(editor);
   if (caret)
     editor->set_cursor_position(editor->position_at(*caret));
@@ -223,12 +225,70 @@ void MainWindow::refresh_inline_edit() {
   if (!inline_edit_ || !inline_edit_->editor) return;
   InlineTextEditor* editor = inline_edit_->editor.data();
   const QString text = editor->text().normalized(QString::NormalizationForm_C);
-  editor->set_missing(missing_chars(inline_edit_->target, text));
-  if (inline_edit_->model->mode() != InlineEditModel::Mode::kParagraph) return;
-  // 구간 대체 글꼴은 글에 따라 바뀐다 (확정과 같은 고르기)
-  inline_edit_->model->set_run_faces(run_fonts_for(inline_edit_->target.runs, text).faces);
-  editor->relayout();
-  const auto unknown = inline_edit_->model->take_unknown();
+  const std::u32string missing = missing_chars(inline_edit_->target, text);
+  editor->set_missing(missing);
+  if (inline_edit_->model->mode() == InlineEditModel::Mode::kParagraph) {
+    // 구간 대체 글꼴은 글에 따라 바뀐다 (확정과 같은 고르기)
+    inline_edit_->model->set_run_faces(run_fonts_for(inline_edit_->target.runs, text).faces);
+    editor->relayout();
+    const auto unknown = inline_edit_->model->take_unknown();
+    if (!unknown.empty()) request_glyph_tables(unknown);
+  }
+  update_font_substitution(text, missing);
+}
+
+void MainWindow::update_font_substitution(const QString& text, const std::u32string& missing) {
+  if (!inline_edit_ || !inline_edit_->editor) return;
+  InlineEditSession& edit = *inline_edit_;
+  const TextEditTarget& target = edit.target;
+  // 원래 글꼴이 있는 것은 다른 프로그램의 줄·문단뿐이다 — OnPdf 상자·텍스트 상자는 늘 넣은 글꼴
+  const bool original = target.kind == TextEditTarget::Kind::kLine ||
+                        target.kind == TextEditTarget::Kind::kParagraph;
+  std::u32string substituted;
+  std::set<int> sources;  // 대체 글꼴로 바뀔 구간
+  std::map<int, std::u32string> unknown;
+  if (original && !target.runs.empty()) {
+    const std::string utf8 = text.toUtf8().toStdString();
+    for (const auto& piece : edit::style_paragraph_text(target.runs, utf8)) {
+      // 확정 뒤 글꼴 대체 카드(#334)와 같은 기준: 임베딩 글꼴 구간만. 비임베딩·Type3 구간은 원래도
+      // 늘 대체 글꼴로 그리므로(확인 창 #239 가 따로 묻는다) 알리지 않는다
+      if (piece.source < 0 || piece.source >= static_cast<int>(target.runs.size())) continue;
+      const engine::TextRunInfo& run = target.runs[static_cast<std::size_t>(piece.source)];
+      if (!run.font_embedded || run.font_type3) continue;
+      const std::map<char32_t, bool>& table = edit.coverage[piece.source];
+      const std::u32string& asked = edit.asked[piece.source];
+      for (const char32_t c : piece.text) {
+        if (c == U'\n' || QChar::isSpace(c) || missing.find(c) != std::u32string::npos) continue;
+        if (const auto known = table.find(c); known != table.end()) {
+          if (!known->second) {
+            if (substituted.find(c) == std::u32string::npos) substituted += c;
+            sources.insert(piece.source);
+          }
+        } else if (asked.find(c) == std::u32string::npos &&
+                   unknown[piece.source].find(c) == std::u32string::npos) {
+          unknown[piece.source] += c;
+        }
+      }
+    }
+  }
+  QString note;
+  if (!sources.empty()) {
+    const RunFonts fonts = run_fonts_for(target.runs, text);
+    QStringList families;
+    for (const int s : sources) {
+      const auto i = static_cast<std::size_t>(s);
+      const auto face = i < fonts.faces.size() && fonts.faces[i] != nullptr
+                            ? fonts.faces[i]
+                            : fallback_font_for(target.runs[i].font_name, text);
+      const QString family = face != nullptr && face != text_font_
+                                 ? QString::fromStdString(face->family_name())
+                                 : decoration_font_family();
+      if (!families.contains(family)) families.push_back(family);
+    }
+    note = tr("Some characters aren't in the original font, so this text will use %1")
+               .arg(families.join(QStringLiteral(", ")));
+  }
+  edit.editor->set_substituted(substituted, note);
   if (!unknown.empty()) request_glyph_tables(unknown);
 }
 
@@ -241,6 +301,7 @@ void MainWindow::request_glyph_tables(const std::map<int, std::u32string>& chars
     if (source < 0 || source >= static_cast<int>(target.runs.size())) continue;
     run_chars[static_cast<std::size_t>(source)] = edit::encode_utf8(cs);
     asked[static_cast<std::size_t>(source)] = cs;
+    inline_edit_->asked[source] += cs;  // 대체 글자 판정이 같은 글자를 다시 묻지 않게 (#477)
   }
   QPointer<MainWindow> self(this);
   UiDispatcher* dispatcher = &dispatcher_;
@@ -258,7 +319,16 @@ void MainWindow::request_glyph_tables(const std::map<int, std::u32string>& chars
               edit->edit_generation != window->edit_generation_)
             return;
           edit->model->merge_tables(*tables, asked);
+          // 원래 글꼴의 포함 여부 (#477): 표의 nullopt = 원래 글꼴이 못 그린다
+          for (std::size_t s = 0; s < asked.size() && s < tables->size(); ++s) {
+            const std::u32string& cs = asked[s];
+            const auto& table = (*tables)[s];
+            for (std::size_t k = 0; k < cs.size() && k < table.size(); ++k)
+              edit->coverage[static_cast<int>(s)][cs[k]] = table[k].has_value();
+          }
           edit->editor->relayout();
+          const QString text = edit->editor->text().normalized(QString::NormalizationForm_C);
+          window->update_font_substitution(text, edit->editor->missing());
         });
       });
 }
