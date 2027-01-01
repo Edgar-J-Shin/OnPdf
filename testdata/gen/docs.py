@@ -2186,3 +2186,92 @@ def make_annotation_freetext() -> bytes:
     root = g.catalog(w, pages)
     info = g.info_dict(w, "FreeText annotations")
     return w.write(root=root, info=info, file_id=g.file_id_for("annotation-freetext.pdf"))
+
+
+# ----------------------------------------------------------------- compress-images (#473)
+
+
+def _photo(width: int, height: int, comps: int, seed: int, *, bits: int = 8) -> bytes:
+    """사진처럼 부드러운 무늬 + 작은 잡음 (JPEG 이 Flate 보다 작아지는 그림). 16비트는 큰 끝."""
+    import math
+    rnd = g.lcg(seed)
+    out = bytearray()
+    for y in range(height):
+        for x in range(width):
+            base = 128 + 70 * math.sin(x / 23.0 + seed) * math.cos(y / 31.0)
+            for c in range(comps):
+                v = int(base + 40 * math.sin((x + y) / (17.0 + 5 * c)) + (next(rnd) % 5) - 2)
+                v = max(0, min(255, v))
+                out += bytes((v, v)) if bits == 16 else bytes((v,))
+    return bytes(out)
+
+
+def make_compress_images() -> bytes:
+    """용량 줄이기(#473) 판정별 11쪽. 쪽 번호(1부터)와 기대(균형 225→150dpi):
+    1 RGB 320² 를 1인치 (320dpi → 150px)  2 Gray 300² 를 1인치·0.5인치 (큰 자리 300dpi → 150px)
+    3 RGB 240² + SMask 240² 를 0.5인치 (→ 75px, SMask 도)  4 CMYK 200² 를 0.5인치 (→ 75px)
+    5 16비트 Gray 200² 를 0.5인치 (→ 75px, 8비트)  6 Form /Matrix 0.5 안 Gray 240² — 2인치 cm × 0.5 = 1인치
+    (240dpi → 150px)  7 Indexed 64² 와 ImageMask 64² (건너뜀)  8 타일링 패턴 안 Gray 200² (크기 모름)
+    9 도장 주석 AP 안 Gray 240² — /Rect 1인치 (→ 150px)  10 /UserUnit 2 쪽의 Gray 240² 를 1단위 (실제 2인치
+    120dpi — 그대로)  11 Gray 72² 를 1인치 (72dpi — 그대로)."""
+    w = PdfWriter()
+    pages = w.reserve()
+    kids = []
+
+    def image(label: str, width: int, height: int, cs: bytes, data: bytes, bits: int = 8,
+              extra: bytes = b"") -> int:
+        # /Name 은 테스트가 사본에서 그림을 찾는 표 (qpdf 재작성이 객체 번호를 바꾼다)
+        return w.stream(b"/Type /XObject /Subtype /Image /Name /%s /Width %d /Height %d /ColorSpace %s "
+                        b"/BitsPerComponent %d%s" % (label.encode(), width, height, cs, bits, extra), data)
+
+    def add(ops: str, xobjects: dict[str, int], *, extra: bytes = b"", res_extra: bytes = b"",
+            annots: list[int] | None = None, num: int | None = None) -> int:
+        xo = b" ".join(b"/%s %d 0 R" % (k.encode(), v) for k, v in xobjects.items())
+        c = w.stream(b"", content(ops))
+        res = b"<< /XObject << " + xo + b" >>" + res_extra + b" >>"
+        return g.page(w, pages, g.LETTER, c, res, extra=extra, annots=annots, num=num)
+
+    im1 = image("P1", 320, 320, b"/DeviceRGB", _photo(320, 320, 3, 1))
+    kids.append(add("q 72 0 0 72 100 600 cm /Im1 Do Q", {"Im1": im1}))
+    im2 = image("P2", 300, 300, b"/DeviceGray", _photo(300, 300, 1, 2))
+    kids.append(add("q 72 0 0 72 100 600 cm /Im1 Do Q q 36 0 0 36 300 600 cm /Im1 Do Q", {"Im1": im2}))
+    alpha = image("P3a", 240, 240, b"/DeviceGray", _photo(240, 240, 1, 3))
+    im3 = image("P3", 240, 240, b"/DeviceRGB", _photo(240, 240, 3, 4), extra=b" /SMask %d 0 R" % alpha)
+    kids.append(add("0.2 0.4 0.8 rg 90 590 56 56 re f q 36 0 0 36 100 600 cm /Im1 Do Q", {"Im1": im3}))
+    im4 = image("P4", 200, 200, b"/DeviceCMYK", _photo(200, 200, 4, 5))
+    kids.append(add("q 36 0 0 36 100 600 cm /Im1 Do Q", {"Im1": im4}))
+    im5 = image("P5", 200, 200, b"/DeviceGray", _photo(200, 200, 1, 6, bits=16), bits=16)
+    kids.append(add("q 36 0 0 36 100 600 cm /Im1 Do Q", {"Im1": im5}))
+    im6 = image("P6", 240, 240, b"/DeviceGray", _photo(240, 240, 1, 7))
+    form = w.stream(b"/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Matrix [0.5 0 0 0.5 0 0] "
+                    b"/Resources << /XObject << /Im1 %d 0 R >> >>" % im6, content("/Im1 Do"))
+    kids.append(add("q 144 0 0 144 100 600 cm /Fm1 Do Q", {"Fm1": form}))
+    palette = bytes(v for k in range(4) for v in (60 * k, 255 - 60 * k, 128))
+    idx = bytes((x // 16 + y // 16) % 4 for y in range(64) for x in range(64))
+    im7 = image("P7", 64, 64, b"[/Indexed /DeviceRGB 3 <%s>]" % palette.hex().upper().encode(), idx)
+    bits = bytes(0xAA if (y // 8) % 2 else 0x55 for y in range(64) for _ in range(8))
+    mask = w.stream(b"/Type /XObject /Subtype /Image /Name /P7m /Width 64 /Height 64 /ImageMask true /BitsPerComponent 1",
+                    bits)
+    kids.append(add("q 18 0 0 18 100 600 cm /Im1 Do Q 0.8 0.1 0.1 rg q 18 0 0 18 200 600 cm /Im2 Do Q",
+                    {"Im1": im7, "Im2": mask}))
+    im8 = image("P8", 200, 200, b"/DeviceGray", _photo(200, 200, 1, 8))
+    pattern = w.stream(b"/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 36 36] "
+                       b"/XStep 36 /YStep 36 /Resources << /XObject << /Im1 %d 0 R >> >>" % im8,
+                       content("q 36 0 0 36 0 0 cm /Im1 Do Q"))
+    c8 = w.stream(b"", content("/Pattern cs /P1 scn 100 600 144 72 re f"))
+    kids.append(g.page(w, pages, g.LETTER, c8, b"<< /Pattern << /P1 %d 0 R >> >>" % pattern))
+    im9 = image("P9", 240, 240, b"/DeviceGray", _photo(240, 240, 1, 9))
+    ap = w.stream(b"/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /Im1 %d 0 R >> >>"
+                  % im9, content("q 100 0 0 100 0 0 cm /Im1 Do Q"))
+    page9 = w.reserve()
+    stamp = w.add(b"<< /Type /Annot /Subtype /Stamp /Rect [100 600 172 672] /F 4 /NM (cmp-stamp) /Name /Approved "
+                  b"/P %d 0 R /AP << /N %d 0 R >> >>" % (page9, ap))
+    kids.append(add("", {}, annots=[stamp], num=page9))
+    im10 = image("P10", 240, 240, b"/DeviceGray", _photo(240, 240, 1, 10))
+    kids.append(add("q 72 0 0 72 100 300 cm /Im1 Do Q", {"Im1": im10}, extra=b"/UserUnit 2"))
+    im11 = image("P11", 72, 72, b"/DeviceGray", _photo(72, 72, 1, 11))
+    kids.append(add("q 72 0 0 72 100 600 cm /Im1 Do Q", {"Im1": im11}))
+    g.pages_tree(w, pages, kids)
+    root = g.catalog(w, pages)
+    info = g.info_dict(w, "Compress images (#473)")
+    return w.write(root=root, info=info, file_id=g.file_id_for("compress-images.pdf"))

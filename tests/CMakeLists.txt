@@ -87,6 +87,9 @@ onpdf_add_test(onpdf_unit_tests
   unit/save_test.cpp
   unit/document_security_test.cpp
   unit/structure_test.cpp
+  unit/compress_test.cpp
+  unit/compress_plan_test.cpp
+  unit/resample_test.cpp
   unit/redaction_test.cpp
   unit/redaction_commands_test.cpp
   unit/outline_edit_test.cpp
@@ -191,6 +194,7 @@ if(ONPDF_BUILD_APP)
     app/merge_split_test.cpp
     app/compare_test.cpp
     app/repair_test.cpp
+    app/compress_test.cpp
     app/document_security_test.cpp
     app/password_prep_test.cpp
     app/text_tool_test.cpp
