@@ -9,6 +9,7 @@
 #include <QLineEdit>
 #include <QListView>
 #include <QPainter>
+#include <QPushButton>
 #include <QStyledItemDelegate>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -202,9 +203,16 @@ SearchPanel::SearchPanel(QWidget* parent) : QWidget(parent) {
   next_ = make_button(QStringLiteral("›"), tr("Next result (Enter)"));
   case_ = make_button(QStringLiteral("Aa"), tr("Match case"), true);
   word_ = make_button(tr("Word"), tr("Match whole words"), true);
+  replace_toggle_ = make_button(QStringLiteral("⇄"), tr("Show replace"), true);
+  replace_toggle_->setObjectName(QStringLiteral("replace_toggle"));
   close_ = make_button(QStringLiteral("✕"), tr("Close (Esc)"));
 
-  layout->addWidget(edit_, 1);
+  auto* find_row = new QHBoxLayout;
+  find_row->setContentsMargins(0, 0, 0, 0);
+  find_row->setSpacing(design::space::kXs);
+  find_row->addWidget(edit_, 1);
+  find_row->addWidget(replace_toggle_);
+  layout->addLayout(find_row);
   auto* tools = new QHBoxLayout;
   tools->setContentsMargins(0, 0, 0, 0);
   tools->setSpacing(design::space::kXs);
@@ -215,6 +223,40 @@ SearchPanel::SearchPanel(QWidget* parent) : QWidget(parent) {
   tools->addWidget(word_);
   tools->addWidget(close_);
   layout->addLayout(tools);
+
+  // 바꾸기 (#467)
+  replace_row_ = new QWidget(this);
+  auto* replace_layout = new QVBoxLayout(replace_row_);
+  replace_layout->setContentsMargins(0, 0, 0, 0);
+  replace_layout->setSpacing(design::space::kXs);
+  replace_edit_ = new QLineEdit(replace_row_);
+  replace_edit_->setPlaceholderText(tr("Replace with"));
+  replace_edit_->setClearButtonEnabled(true);
+  replace_edit_->setObjectName(QStringLiteral("replace_edit"));
+  replace_edit_->installEventFilter(this);
+  replace_layout->addWidget(replace_edit_);
+  auto* replace_buttons = new QHBoxLayout;
+  replace_buttons->setSpacing(design::space::kXs);
+  replace_one_ = new QPushButton(tr("Replace"), replace_row_);
+  replace_one_->setObjectName(QStringLiteral("replace_one"));
+  replace_one_->setToolTip(tr("Replace this result and go to the next (Enter)"));
+  replace_all_ = new QPushButton(tr("Replace All..."), replace_row_);
+  replace_all_->setObjectName(QStringLiteral("replace_all"));
+  replace_all_->setToolTip(tr("Preview and replace every result"));
+  replace_buttons->addWidget(replace_one_, 1);
+  replace_buttons->addWidget(replace_all_, 1);
+  replace_layout->addLayout(replace_buttons);
+  layout->addWidget(replace_row_);
+  replace_row_->hide();
+  set_replace_state(false, false, false);
+  connect(replace_toggle_, &QToolButton::toggled, replace_row_, &QWidget::setVisible);
+  connect(replace_one_, &QPushButton::clicked, this, &SearchPanel::replace_requested);
+  connect(replace_all_, &QPushButton::clicked, this, [this] {
+    if (replace_running_)
+      emit stop_requested();
+    else
+      emit replace_all_requested();
+  });
 
   model_ = new SearchResultsModel(this);
   results_ = new QListView(this);
@@ -254,6 +296,26 @@ void SearchPanel::open_with(const QString& initial) {
   }
   edit_->setFocus(Qt::ShortcutFocusReason);
   edit_->selectAll();
+}
+
+void SearchPanel::show_replace(bool shown) {
+  replace_toggle_->setChecked(shown);
+  if (shown && !edit_->text().isEmpty()) replace_edit_->setFocus(Qt::ShortcutFocusReason);
+}
+
+bool SearchPanel::replace_shown() const {
+  return replace_toggle_->isChecked();
+}
+
+QString SearchPanel::replacement() const {
+  return replace_edit_->text();
+}
+
+void SearchPanel::set_replace_state(bool one, bool all, bool running) {
+  replace_running_ = running;
+  replace_one_->setEnabled(one && !running);
+  replace_all_->setEnabled(all || running);
+  replace_all_->setText(running ? tr("Stop") : tr("Replace All..."));
 }
 
 QString SearchPanel::query() const {
@@ -347,6 +409,17 @@ void SearchPanel::set_status(std::size_t ordinal, std::size_t total, bool search
 }
 
 bool SearchPanel::eventFilter(QObject* watched, QEvent* event) {
+  if (watched == replace_edit_ && event->type() == QEvent::KeyPress) {  // (#467)
+    const int key = static_cast<QKeyEvent*>(event)->key();
+    if (key == Qt::Key_Return || key == Qt::Key_Enter) {
+      if (replace_one_->isEnabled()) emit replace_requested();
+      return true;
+    }
+    if (key == Qt::Key_Escape) {
+      close_bar();
+      return true;
+    }
+  }
   if (watched == edit_ && event->type() == QEvent::KeyPress) {
     auto* key = static_cast<QKeyEvent*>(event);
     if (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) {

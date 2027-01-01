@@ -71,6 +71,9 @@ QKeySequence shortcut(Shortcut which, Platform platform) {
       return mac ? QKeySequence(Qt::META | Qt::CTRL | Qt::Key_R) : QKeySequence(Qt::Key_F9);
     case Shortcut::kNewDocument:
       return QKeySequence(Qt::CTRL | Qt::Key_N);
+    case Shortcut::kReplace:
+      return mac ? QKeySequence(Qt::ALT | Qt::CTRL | Qt::Key_F)
+                 : QKeySequence(Qt::CTRL | Qt::Key_H);
   }
   return {};
 }

@@ -357,6 +357,17 @@ class EditableDocument {
   // 상태 토큰의 바이트로 문서를 되돌린다 (토큰은 유지 — 호출자가 drop)
   [[nodiscard]] virtual Result<void> restore_document_state(DocumentStateId id) = 0;
   virtual void drop_document_state(DocumentStateId id) noexcept = 0;
+  // 지금 상태를 토큰으로 (여러 수술을 묶는 Command 용, #467). 서명 문서는 kUnsupported
+  [[nodiscard]] virtual Result<DocumentStateId> capture_document_state() = 0;
+  // 이 토큰은 메모리 상한을 넘어도 버리지 않는다 (묶음 실행 동안만). 0 이면 풀기
+  virtual void pin_document_state(DocumentStateId id) noexcept { (void)id; }
+  // box 오른쪽으로 아무것도 그려지지 않은 폭 (쪽 포인트, 주석 제외, #467). 바탕은 box 바로 오른쪽
+  // 색
+  [[nodiscard]] virtual Result<double> blank_right_of(int page_index, const Rect& box) const {
+    (void)page_index;
+    (void)box;
+    return 1e9;
+  }
 
   // ---- 폼 채우기 (#51). 위젯은 필드 이름 + 컨트롤 index 로 가리킨다. 결과는 값이 바뀐 쪽들 (같은
   // 필드의 다른 위젯 포함) ---- 쪽의 위젯 (폼이 없으면 빈 목록)
