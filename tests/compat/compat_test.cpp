@@ -1176,6 +1176,28 @@ TEST_P(CompatTest, EditedOriginalImages) {
   expect_same_rendering(saved, "original-images");
 }
 
+// 원본 글 옮기기 (#465): 이어지는 Tj·' "·배율·클립·세로 방향 글을 모두 옮겨도 다른 뷰어와 같다
+TEST_P(CompatTest, MovedOriginalText) {
+  auto doc = PdfiumDocument::open(testdata("text-move.pdf"));
+  ASSERT_TRUE(doc);
+  for (int page = 0; page < 2; ++page) {
+    const auto lines = *doc->text_lines(page);
+    for (const TextLineInfo& line : lines) {
+      if (line.text == "Shared cell") continue;
+      edit::MoveOriginalTextCommand move(page, line.id, {18, 7});
+      auto moved = move.execute(*doc);
+      ASSERT_TRUE(moved) << line.text << ": " << moved.error().message;
+    }
+  }
+  const auto saved = out("text-move.pdf");
+  ASSERT_TRUE(save_document_safely(*doc, saved, {}));
+  auto checked = QpdfTools::check(saved);
+  ASSERT_TRUE(checked) << checked.error().message;
+  EXPECT_TRUE(checked->warnings.empty());
+  expect_no_new_syntax_problems(testdata("text-move.pdf"), saved);
+  expect_same_rendering(saved, "text-move");
+}
+
 // 새 글꼴·가운데·오른쪽 정렬 상자 (#331)
 TEST_P(CompatTest, RestyledTextBoxes) {
   auto doc = PdfiumDocument::open(testdata("simple.pdf"));

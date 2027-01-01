@@ -422,6 +422,12 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
           &MainWindow::on_text_line_edit_requested);
   connect(view_, &DocumentView::text_line_delete_requested, this,
           &MainWindow::on_text_line_delete_requested);
+  connect(view_, &DocumentView::text_line_move_requested, this,
+          [this](int page, const QString& id, onpdf::Point delta) {
+            run_text_line_move(page, id.toStdString(), delta, false);
+          });
+  connect(view_, &DocumentView::text_line_nudge_requested, this,
+          &MainWindow::on_text_line_nudge_requested);
   connect(view_, &DocumentView::text_paragraph_edit_requested, this,
           &MainWindow::on_text_paragraph_edit_requested);
   connect(view_, &DocumentView::form_field_clicked, this, &MainWindow::on_form_field_clicked);
@@ -1254,6 +1260,7 @@ QString MainWindow::command_label(std::string_view id) const {
   if (id == "format_line") return tr("Format Line");
   if (id == "edit_paragraph") return tr("Edit Paragraph");  // (#248)
   if (id == "format_paragraph") return tr("Format Paragraph");
+  if (id == "move_text") return tr("Move Text");  // (#465)
   if (id == "remove_line") return tr("Delete Line");
   if (id == "form_text") return tr("Fill Form Field");
   if (id == "form_check" || id == "form_choice") return tr("Choose Form Option");
@@ -2179,6 +2186,7 @@ void MainWindow::cancel_image_import() {
 }
 
 void MainWindow::on_edit_failed(onpdf::ErrorCode code, const QString& message) {
+  view_->line_move_failed();         // (#465) 미리 옮긴 선택 테두리를 되돌린다
   last_decoration_command_.reset();  // (#260) 결과 안내는 성공했을 때만
   if (pending_paragraph_) {          // 문단 리플로우 (#248)
     PendingParagraph pending = std::move(*pending_paragraph_);
@@ -3964,8 +3972,8 @@ void MainWindow::sync_line_menus() {
 void MainWindow::on_object_nudge_requested(int page, const std::vector<std::string>& ids,
                                            onpdf::Point delta) {
   if (!view_->has_document() || !session_.handle().info().permissions.modify_contents) return;
-  if (pending_nudge_ &&
-      (pending_nudge_->annotation || pending_nudge_->page != page || pending_nudge_->ids != ids))
+  if (pending_nudge_ && (pending_nudge_->annotation || pending_nudge_->original_text ||
+                         pending_nudge_->page != page || pending_nudge_->ids != ids))
     pending_nudge_.reset();
   if (!pending_nudge_) pending_nudge_ = PendingNudge{page, ids, {0.0, 0.0}};
   pending_nudge_->delta.x += delta.x;
@@ -3983,8 +3991,40 @@ void MainWindow::flush_pending_nudge() {
     run_annotation_move(nudge.page, nudge.ids.front(), nudge.delta, true);
     return;
   }
+  if (nudge.original_text) {
+    run_text_line_move(nudge.page, nudge.ids.front(), nudge.delta, true);
+    return;
+  }
   if (!warn_signature_once()) return;
   edit_->run(std::make_shared<edit::MoveObjectsCommand>(nudge.page, nudge.ids, nudge.delta, true));
+}
+
+// 원본 글 옮기기 (#465)
+void MainWindow::on_text_line_nudge_requested(int page, const QString& id, onpdf::Point delta) {
+  if (!view_->has_document() || !session_.handle().info().permissions.modify_contents) return;
+  const std::vector<std::string> ids{id.toStdString()};
+  if (pending_nudge_ && (!pending_nudge_->original_text || pending_nudge_->page != page ||
+                         pending_nudge_->ids != ids))
+    pending_nudge_.reset();
+  if (!pending_nudge_) pending_nudge_ = PendingNudge{page, ids, {0.0, 0.0}, false, true};
+  pending_nudge_->delta.x += delta.x;
+  pending_nudge_->delta.y += delta.y;
+  flush_pending_nudge();
+}
+
+void MainWindow::run_text_line_move(int page, const std::string& id, onpdf::Point delta,
+                                    bool keyboard) {
+  if (session_.handle().info().signature_count > 0) {
+    show_transient(tr("Text in a signed document cannot be edited"));
+    view_->line_move_failed();
+    return;
+  }
+  if (!content_edits_allowed_ ||
+      !edit_->run(std::make_shared<edit::MoveOriginalTextCommand>(page, id, delta, keyboard))) {
+    view_->line_move_failed();
+    return;
+  }
+  view_->keep_line_selection();
 }
 
 // ---------------------------------------------------------------- 폼 채우기 (#51)

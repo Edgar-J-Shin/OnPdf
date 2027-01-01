@@ -330,6 +330,14 @@ class EditableDocument {
   [[nodiscard]] virtual Result<LineEditResult> replace_paragraph(
       int page_index, std::string_view id, const ParagraphReplacement& replacement) = 0;
   // 줄 삭제: qpdf 수술 → 다시 열기. 결과 before 가 수술 전 상태 토큰 (호출자가 drop)
+  // 문서에 원래 있던 글을 쪽 포인트 Δ 만큼 옮긴다 (#465). id = 줄 id 또는 문단 id("q:…").
+  // 글꼴·글자· 자간은 그대로이고 자리만 바뀐다(표시 연산자 앞뒤의 TJ 수·Ts, 자기 클립이 있으면 q …
+  // Q 블록째). 돌려주는 값 = 수술 전 상태 토큰. 못 옮기면 kUnsupported kOriginalTextRefused 머리말
+  // + 사유
+  // ("clip" 이면 다른 내용과 함께 쓰는 틀 밖이다, "form" 은 Form 안의 글)
+  [[nodiscard]] virtual Result<DocumentStateId> move_original_text(int page_index,
+                                                                   std::string_view id,
+                                                                   Point delta_pt) = 0;
   [[nodiscard]] virtual Result<LineEditResult> remove_text_line(int page_index,
                                                                 std::string_view line_id) = 0;
   // 줄 교체: 새 텍스트(원본 글꼴 재사용 또는 fallback)를 넣고 원래 줄을 수술로 지운다. line_id 가

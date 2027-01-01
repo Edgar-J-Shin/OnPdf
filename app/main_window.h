@@ -560,6 +560,8 @@ class MainWindow : public QMainWindow {
   void on_object_resize_requested(int page, const QString& id, onpdf::Rect before,
                                   onpdf::Rect after);
   void on_text_width_requested(int page, const QString& box, double left_x, double width);
+  void on_text_line_nudge_requested(int page, const QString& id, onpdf::Point delta);  // (#465)
+  void run_text_line_move(int page, const std::string& id, onpdf::Point delta, bool keyboard);
   void on_object_nudge_requested(int page, const std::vector<std::string>& ids, onpdf::Point delta);
   // 펜·도형·메모 이동 (#217): 끌기는 바로, 화살표는 바쁘면 모았다가
   void on_annotation_move_requested(int page, const QString& id, onpdf::Point delta);
@@ -1243,6 +1245,7 @@ class MainWindow : public QMainWindow {
     std::vector<std::string> ids;
     onpdf::Point delta;
     bool annotation = false;  // 주석 이동 (#217) — ids 는 주석 id 하나
+    bool original_text = false;  // 원본 글 (#465) — ids 는 줄 또는 문단 id 하나
   };
   // "#index" 주석은 첫 이동에서 NM 이 붙어 뷰가 선택을 푼다 → 끝나면 새 id 로 다시 고른다 (#217)
   struct AnnotationMoveReselect {

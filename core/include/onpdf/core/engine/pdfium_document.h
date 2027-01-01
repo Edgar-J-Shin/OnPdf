@@ -247,6 +247,8 @@ class PdfiumDocument final : public EditableDocument {
                                                            std::string_view line_id) const override;
   [[nodiscard]] Result<bool> run_font_covers(int page_index, std::string_view line_id, int run,
                                              std::string_view utf8) const override;
+  [[nodiscard]] Result<DocumentStateId> move_original_text(int page_index, std::string_view id,
+                                                           Point delta_pt) override;
   [[nodiscard]] Result<LineEditResult> remove_text_line(int page_index,
                                                         std::string_view line_id) override;
   [[nodiscard]] Result<LineEditResult> replace_text_line(

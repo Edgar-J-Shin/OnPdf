@@ -215,8 +215,11 @@ void DocumentView::invalidate_pages(const std::vector<int>& pages, bool sizes_ch
     if (selected_line_ &&
         selected_line_->page ==
             page) {  // 편집 뒤 줄 id 가 바뀐다 → 해제 (새 상자는 select_after_refresh 로)
-      selected_line_.reset();
-      emit text_line_selected(false, page, engine::TextLineInfo{});
+      // 옮기기만 한 줄은 id 가 그대로다: 새 목록이 오면 on_text_lines 가 맞춘다 (#465)
+      if (!std::exchange(keep_line_selection_, false)) {
+        selected_line_.reset();
+        emit text_line_selected(false, page, engine::TextLineInfo{});
+      }
     }
     form_cache_.erase(page);  // 값·외형이 바뀌었다 (열린 편집기는 칸 위치만 쓰므로 그대로)
     if (selected_text_ && selected_text_->page == page) {  // 편집 뒤 같은 상자를 조용히 다시 고른다
@@ -1675,6 +1678,11 @@ void DocumentView::set_text_editable(bool editable) {
   if (text_editable_ == editable) return;
   text_editable_ = editable;
   if (!editable && (drag_ == Drag::kMoveText || drag_ == Drag::kResize)) cancel_text_drag();
+  if (!editable && drag_ == Drag::kMoveLine) {  // (#465)
+    drag_ = Drag::kNone;
+    move_delta_ = {};
+    viewport()->update();
+  }
   update_hover(viewport()->mapFromGlobal(QCursor::pos()));
 }
 
@@ -1785,7 +1793,66 @@ void DocumentView::on_text_lines(int page, int generation,
   line_requested_.erase(page);
   if (cancelled) return;
   line_cache_[page] = list ? list : std::make_shared<const std::vector<engine::TextLineInfo>>();
+  if (selected_line_ && selected_line_->page == page && drag_ != Drag::kMoveLine)
+    resync_line_selection();
   update_page(page);
+}
+
+void DocumentView::resync_line_selection() {
+  if (!selected_line_) return;
+  const int page = selected_line_->page;
+  const auto* lines = text_lines(page);
+  if (lines == nullptr) return;  // 목록이 오면 다시 부른다
+  const std::string id =
+      selected_line_->paragraph ? selected_line_->info.paragraph->id : selected_line_->info.id;
+  for (const engine::TextLineInfo& l : *lines) {
+    if (selected_line_->paragraph ? (l.paragraph == nullptr || l.paragraph->id != id) : l.id != id)
+      continue;
+    selected_line_->info = l;
+    update_page(page);
+    return;
+  }
+  clear_line_selection();  // 옆 글과 한 줄이 되는 등 줄이 달라졌다
+}
+
+QString DocumentView::selected_line_id() const {
+  if (!selected_line_) return {};
+  return QString::fromStdString(selected_line_->paragraph && selected_line_->info.paragraph
+                                    ? selected_line_->info.paragraph->id
+                                    : selected_line_->info.id);
+}
+
+onpdf::Rect DocumentView::selected_line_box() const {
+  if (!selected_line_) return {};
+  return selected_line_->paragraph && selected_line_->info.paragraph
+             ? selected_line_->info.paragraph->bbox
+             : selected_line_->info.bbox;
+}
+
+onpdf::Point DocumentView::clamp_line_delta(onpdf::Point delta) const {
+  const engine::PageSize size = layout_->page_size_pt(selected_line_->page);
+  const onpdf::Rect b = selected_line_box();
+  return {std::clamp(delta.x, std::min(0.0, -b.x), std::max(0.0, size.width - b.right())),
+          std::clamp(delta.y, std::min(0.0, -b.y), std::max(0.0, size.height - b.bottom()))};
+}
+
+void DocumentView::start_line_drag(int page, QPointF viewport_pos) {
+  if (!selected_line_ || !selected_line_->info.movable()) return;
+  drag_ = Drag::kMoveLine;
+  move_start_pt_ = page_point_on(page, viewport_pos);
+  move_delta_ = {};
+}
+
+void DocumentView::shift_selected_line(onpdf::Point delta) {
+  selected_line_->info.bbox.x += delta.x;
+  selected_line_->info.bbox.y += delta.y;
+  if (selected_line_->paragraph && selected_line_->info.paragraph) {
+    auto moved = std::make_shared<engine::TextParagraphInfo>(*selected_line_->info.paragraph);
+    moved->bbox.x += delta.x;
+    moved->bbox.y += delta.y;
+    selected_line_->info.paragraph = std::move(moved);
+  }
+  update_page(selected_line_->page);
 }
 
 void DocumentView::select_text_box_internal(int page, const SelectedTextBox& box) {
@@ -2184,18 +2251,16 @@ void DocumentView::paint_annotations(QPainter& painter, int page, const QRectF& 
       }
     }
   }
-  if (selected_line_ && selected_line_->page == page &&
-      !under_editor(selected_line_->paragraph && selected_line_->info.paragraph
-                        ? selected_line_->info.paragraph->bbox
-                        : selected_line_->info.bbox)) {
-    const onpdf::Rect& r = selected_line_->paragraph && selected_line_->info.paragraph
-                               ? selected_line_->info.paragraph->bbox
-                               : selected_line_->info.bbox;
+  if (selected_line_ && selected_line_->page == page && !under_editor(selected_line_box())) {
+    const onpdf::Rect r = selected_line_box();
+    const QRectF box(page_logical.x() + r.x * k, page_logical.y() + r.y * k, r.w * k, r.h * k);
     painter.setBrush(Qt::NoBrush);
     painter.setPen(design::selection_pen(selected_line_->info.editable));
-    painter.drawRect(
-        QRectF(page_logical.x() + r.x * k, page_logical.y() + r.y * k, r.w * k, r.h * k)
-            .adjusted(-2, -2, 2, 2));
+    painter.drawRect(box.adjusted(-2, -2, 2, 2));
+    if (drag_ == Drag::kMoveLine) {  // (#465)
+      painter.setPen(design::selection_pen(true, 1, Qt::DashLine));
+      painter.drawRect(box.translated(move_delta_.x * k, move_delta_.y * k));
+    }
   }
   if (selected_text_ && selected_text_->page == page && !under_editor(selected_text_->bbox)) {
     const onpdf::Rect& r = selected_text_->bbox;
@@ -2623,6 +2688,9 @@ void DocumentView::update_hover(QPointF viewport_pos) {
     if (tool_ == AnnotationTool::kText && text_editable_) {
       if (const engine::TextLineInfo* line = text_line_at(page, pt)) {
         cursor = line->editable ? Qt::IBeamCursor : Qt::ForbiddenCursor;
+        if (selected_line_ && selected_line_->page == page && selected_line_->info.movable() &&
+            selected_line_box().contains(pt))
+          cursor = Qt::SizeAllCursor;  // 고른 줄은 끌어 옮긴다 (#465)
         hover_now = std::make_pair(page, line->id);
       }
     }
@@ -2797,6 +2865,25 @@ void DocumentView::keyPressEvent(QKeyEvent* event) {
       update_page(selected_annot_->page);
       emit annotation_nudge_requested(selected_annot_->page,
                                       QString::fromStdString(selected_annot_->info.id), delta);
+    }
+    event->accept();
+    return;
+  }
+  // 화살표: 고른 기존 줄·문단을 1pt(Shift 10pt) 옮긴다 (#465)
+  if (selected_line_ && nudge_enabled_ && selected_line_->info.movable() &&
+      (event->key() == Qt::Key_Left || event->key() == Qt::Key_Right ||
+       event->key() == Qt::Key_Up || event->key() == Qt::Key_Down)) {
+    line_edit_timer_.stop();
+    const double step = (event->modifiers() & Qt::ShiftModifier) ? 10.0 : 1.0;
+    const onpdf::Point delta = clamp_line_delta({event->key() == Qt::Key_Left    ? -step
+                                                 : event->key() == Qt::Key_Right ? step
+                                                                                 : 0.0,
+                                                 event->key() == Qt::Key_Up     ? -step
+                                                 : event->key() == Qt::Key_Down ? step
+                                                                                : 0.0});
+    if (delta.x != 0.0 || delta.y != 0.0) {
+      shift_selected_line(delta);  // 연타가 누적되게 테두리를 먼저 옮긴다
+      emit text_line_nudge_requested(selected_line_->page, selected_line_id(), delta);
     }
     event->accept();
     return;
@@ -2990,7 +3077,11 @@ void DocumentView::mousePressEvent(QMouseEvent* event) {
                                     selected_line_->info.paragraph != nullptr &&
                                     selected_line_->info.paragraph->id == line->paragraph->id;
         if (same_paragraph) {
-          if (click_count_ == 2) emit text_paragraph_edit_requested(page, selected_line_->info);
+          if (click_count_ == 2) {
+            emit text_paragraph_edit_requested(page, selected_line_->info);
+          } else if (click_count_ == 1) {
+            start_line_drag(page, event->position());
+          }
           return;
         }
         const bool same =
@@ -3013,6 +3104,8 @@ void DocumentView::mousePressEvent(QMouseEvent* event) {
           emit text_line_selected(true, page, selected_line_->info);
         } else if (click_count_ == 2) {
           emit text_line_edit_requested(page, selected_line_->info);
+        } else if (click_count_ == 1) {
+          start_line_drag(page, event->position());
         }
         return;
       }
@@ -3364,6 +3457,14 @@ void DocumentView::mouseMoveEvent(QMouseEvent* event) {
     }
     return;
   }
+  if (drag_ == Drag::kMoveLine) {
+    if (selected_line_) {
+      const onpdf::Point now = page_point_on(selected_line_->page, event->position());
+      move_delta_ = clamp_line_delta({now.x - move_start_pt_.x, now.y - move_start_pt_.y});
+      update_page(selected_line_->page);
+    }
+    return;
+  }
   if (drag_ == Drag::kMoveText) {
     if (selected_text_) {
       const int page = selected_text_->page;
@@ -3541,6 +3642,18 @@ void DocumentView::mouseReleaseEvent(QMouseEvent* event) {
       if (std::abs(delta.x) >= kMoveThresholdPt || std::abs(delta.y) >= kMoveThresholdPt) {
         emit annotation_move_requested(selected_annot_->page,
                                        QString::fromStdString(selected_annot_->info.id), delta);
+      }
+    }
+    return;
+  }
+  if (drag_ == Drag::kMoveLine) {  // (#465)
+    drag_ = Drag::kNone;
+    const onpdf::Point delta = std::exchange(move_delta_, {});
+    if (selected_line_) {
+      update_page(selected_line_->page);
+      if (std::abs(delta.x) >= kMoveThresholdPt || std::abs(delta.y) >= kMoveThresholdPt) {
+        shift_selected_line(delta);
+        emit text_line_move_requested(selected_line_->page, selected_line_id(), delta);
       }
     }
     return;

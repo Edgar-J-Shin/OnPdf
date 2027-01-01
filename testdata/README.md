@@ -80,6 +80,7 @@
 | `redact-quote.pdf` | ok |  | 1 | gen | Apache-2.0 | 리댁션(#207) 글리프 분할: 50 Tz·Tw·Tc 줄(아래 줄 전부에 걸림), 커닝 TJ, '·" 연산자, 같은 BT 의 두 Tj(tail_adjust), CID 한글, Type3 |
 | `image-order.pdf` | ok |  | 2 | gen | Apache-2.0 | 이미지 순서(#331): 닫히지 않은 cm(Chrome 형태, 스트림 2개) 쪽 + 흰 배경을 칠하는 쪽 |
 | `original-images.pdf` | ok |  | 4 | gen | Apache-2.0 | 원본 이미지 옮기기·크기·삭제(#463): 자기 클립·함께 쓰는 클립·인라인·감싸지 않은 배율·회전 쪽(뒤집힘·30°)·공유 스트림 |
+| `text-move.pdf` | ok |  | 3 | gen | Apache-2.0 | 원본 글 옮기기(#465): 이어지는 Tj·커닝으로 벌린 칸·' 와 " 연산자·자기 클립·함께 쓰는 클립·Tz/Ts/Tm 배율·회전 쪽·Form 안·붙여 쓴 연산자 |
 <!-- manifest:end -->
 
 ## 출처·라이선스
