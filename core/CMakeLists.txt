@@ -12,6 +12,7 @@ add_library(onpdf_core STATIC
   src/engine/save.cpp
   src/engine/document_security.cpp
   src/engine/structure.cpp
+  src/engine/compress.cpp
   src/engine/new_document.cpp
   src/engine/qpdf_tools.cpp
   src/engine/cff_charset.cpp
@@ -20,6 +21,7 @@ add_library(onpdf_core STATIC
   src/byte_store.cpp
   src/page_ranges.cpp
   src/image/png_io.cpp
+  src/image/resample.cpp
   src/platform/fs_sync.cpp
   src/platform/ipc.cpp
   src/platform/font_dirs.cpp
@@ -67,6 +69,6 @@ get_property(ONPDF_QPDF_LINKS TARGET ${ONPDF_QPDF_TARGET} PROPERTY INTERFACE_LIN
 list(TRANSFORM ONPDF_QPDF_LINKS REPLACE "^z$" "ZLIB::ZLIB")
 list(TRANSFORM ONPDF_QPDF_LINKS REPLACE "^jpeg$" "JPEG::JPEG")
 set_property(TARGET ${ONPDF_QPDF_TARGET} PROPERTY INTERFACE_LINK_LIBRARIES "${ONPDF_QPDF_LINKS}")
-target_link_libraries(onpdf_core PRIVATE ${ONPDF_QPDF_TARGET} ZLIB::ZLIB)
+target_link_libraries(onpdf_core PRIVATE ${ONPDF_QPDF_TARGET} ZLIB::ZLIB JPEG::JPEG)  # JPEG: 용량 줄이기의 Pl_DCT (#473)
 
 onpdf_set_warnings(onpdf_core)
