@@ -2254,6 +2254,273 @@ Result<ReorderReport> QpdfTools::reorder_content_stream(const std::vector<std::u
   return report;
 }
 
+// ---- 원본 이미지 옮기기·크기 (#463) ----
+namespace {
+
+// 클립 하나의 경계. 축에 맞는 사각형이 아니거나 모르는 가림(글자 클립·소프트 마스크)이면 nullopt
+using ClipBox = std::optional<PlaceBox>;
+
+bool box_contains(const PlaceBox& outer, const PlaceBox& inner) {
+  constexpr double kSlack = 0.1;
+  return outer[0] <= inner[0] + kSlack && outer[1] <= inner[1] + kSlack &&
+         outer[2] >= inner[2] - kSlack && outer[3] >= inner[3] - kSlack;
+}
+
+// 점들이 축에 맞는 사각형 하나의 꼭짓점을 차례로 돈 것인가
+ClipBox rect_of_points(const std::vector<std::pair<double, double>>& points) {
+  if (points.size() < 4 || points.size() > 5) return std::nullopt;
+  if (points.size() == 5 && (std::abs(points[4].first - points[0].first) > 1e-3 ||
+                             std::abs(points[4].second - points[0].second) > 1e-3))
+    return std::nullopt;
+  PlaceBox box{1e300, 1e300, -1e300, -1e300};
+  for (std::size_t k = 0; k < 4; ++k) {
+    const auto [x, y] = points[k];
+    const auto [nx, ny] = points[(k + 1) % 4];
+    const bool horizontal = std::abs(y - ny) < 1e-3, vertical = std::abs(x - nx) < 1e-3;
+    const auto [ox, oy] = points[(k + 2) % 4];
+    const bool next_horizontal = std::abs(oy - ny) < 1e-3, next_vertical = std::abs(ox - nx) < 1e-3;
+    if (!(horizontal && next_vertical) && !(vertical && next_horizontal)) return std::nullopt;
+    box = {std::min(box[0], x), std::min(box[1], y), std::max(box[2], x), std::max(box[3], y)};
+  }
+  return box;
+}
+
+struct PlacementState {
+  Mat6 ctm = kIdentity;
+  std::vector<ClipBox> clips;
+  double render_mode = 0;
+};
+struct OpenBlock {
+  std::size_t op = 0;  // q 의 자리
+  PlacementState at;   // q 시점 (블록 바깥) 의 상태
+  bool in_text = false;
+};
+
+std::string matrix_bytes(const Mat6& m) {
+  std::string out;
+  for (const double v : m)
+    out += QPDFObjectHandle::newReal(std::abs(v) < 1e-9 ? 0.0 : v, 9).unparse() + " ";
+  return out;
+}
+
+Mat6 cm_operands(const ContentOp& op) {
+  Mat6 m{};
+  if (op.operands.size() < 6) return kIdentity;
+  for (std::size_t k = 0; k < 6; ++k) {
+    const QPDFObjectHandle& h = op.operands[op.operands.size() - 6 + k];
+    m[k] = h.isNumber() ? h.getNumericValue() : 0.0;
+  }
+  return m;
+}
+
+// 이미지 순번 하나의 좌표 변환만 바꾸는 편집. 그 이미지를 자르는 클립은 함께 옮겨야 모양이
+// 남는다 → 바깥에 남는 클립이 옛 자리와 새 자리를 모두 담는 가장 작은 q … Q 블록(없으면 연산자
+// 자신)을 고른다. 블록은 이 이미지 하나만 그려야 한다. 거절이면 사유
+std::string placement_edit(const std::vector<ContentOp>& ops, const std::string& data,
+                           const std::function<int(const std::string&)>& do_kind,
+                           QPDFObjectHandle resources, const ImagePlacementEdit& edit,
+                           std::vector<ContentEdit>& edits) {
+  PlacementState now;
+  std::vector<OpenBlock> open;
+  std::vector<std::pair<double, double>> points;
+  bool path_rect = true, path_clip = false, in_text = false, text_clip = false;
+  int images = 0;
+  std::size_t open_bi = ops.size(), first = ops.size(), last = ops.size();
+  PlacementState at_image;
+  std::vector<OpenBlock> around;
+  bool image_in_text = false;
+  const auto found = [&](std::size_t from, std::size_t to) {
+    if (images++ != edit.ordinal) return;
+    first = from;
+    last = to;
+    at_image = now;
+    around = open;
+    image_in_text = in_text;
+  };
+  for (std::size_t i = 0; i < ops.size(); ++i) {
+    const ContentOp& op = ops[i];
+    const std::string& nm = op.name;
+    const auto number = [&](std::size_t from_end) {
+      if (op.operands.size() < from_end) return 0.0;
+      const QPDFObjectHandle& h = op.operands[op.operands.size() - from_end];
+      return h.isNumber() ? h.getNumericValue() : 0.0;
+    };
+    if (nm == "q") {
+      open.push_back({i, now, in_text});
+    } else if (nm == "Q") {
+      if (!open.empty()) {
+        now = std::move(open.back().at);
+        open.pop_back();
+      }
+    } else if (nm == "cm") {
+      now.ctm = mat_mul(cm_operands(op), now.ctm);
+    } else if (nm == "BT") {
+      in_text = true;
+      text_clip = false;
+    } else if (nm == "ET") {
+      in_text = false;
+      if (text_clip) now.clips.push_back(std::nullopt);
+    } else if (nm == "Tr") {
+      now.render_mode = number(1);
+    } else if (is_show_op(nm)) {
+      text_clip = text_clip || now.render_mode >= 4;
+    } else if (nm == "gs" && !op.operands.empty() && op.operands.back().isName()) {
+      QPDFObjectHandle states =
+          resources.isDictionary() ? resources.getKey("/ExtGState") : QPDFObjectHandle::newNull();
+      QPDFObjectHandle state = states.isDictionary() ? states.getKey(op.operands.back().getName())
+                                                     : QPDFObjectHandle::newNull();
+      // 소프트 마스크는 gs 시점의 좌표에 놓인다 — 클립처럼 이미지와 함께 옮겨야 한다
+      if (state.isDictionary() && state.getKey("/SMask").isDictionary())
+        now.clips.push_back(std::nullopt);
+    } else if (nm == "re") {
+      const double x = number(4), y = number(3), w = number(2), h = number(1);
+      for (const auto& [px, py] :
+           {std::pair{x, y}, std::pair{x + w, y}, std::pair{x + w, y + h}, std::pair{x, y + h}})
+        points.push_back(mat_apply(now.ctm, px, py));
+    } else if (nm == "m" || nm == "l") {
+      points.push_back(mat_apply(now.ctm, number(2), number(1)));
+    } else if (nm == "c" || nm == "v" || nm == "y") {
+      path_rect = false;
+    } else if (nm == "W" || nm == "W*") {
+      path_clip = true;
+    } else if (is_path_paint(nm)) {
+      if (path_clip) now.clips.push_back(path_rect ? rect_of_points(points) : std::nullopt);
+      points.clear();
+      path_rect = true;
+      path_clip = false;
+    } else if (nm == "Do" && !op.operands.empty() && op.operands.back().isName()) {
+      if (do_kind(op.operands.back().getName()) == 1) found(i, i);
+    } else if (nm == "BI") {
+      open_bi = i;
+    } else if (nm == "EI" && open_bi < i) {
+      found(open_bi, i);
+      open_bi = ops.size();
+    }
+  }
+  if (images != edit.image_count || first == ops.size()) return "count";
+  if (image_in_text) return "in-text-object";
+
+  const PlaceBox unit{0, 0, 1, 1};
+  const PlaceBox old_box = mat_box(at_image.ctm, unit);
+  const PlaceBox new_box = mat_box(mat_mul(at_image.ctm, edit.transform), unit);
+  // 쪽 밖은 어차피 보이지 않는다
+  const auto visible = [&](PlaceBox b) {
+    return PlaceBox{std::max(b[0], edit.page_box[0]), std::max(b[1], edit.page_box[1]),
+                    std::min(b[2], edit.page_box[2]), std::min(b[3], edit.page_box[3])};
+  };
+  const auto free_of = [&](const std::vector<ClipBox>& clips) {
+    return std::all_of(clips.begin(), clips.end(), [&](const ClipBox& c) {
+      return c && box_contains(*c, visible(old_box)) && box_contains(*c, visible(new_box));
+    });
+  };
+  Mat6 outer = at_image.ctm;
+  if (!free_of(at_image.clips)) {
+    bool chosen = false;
+    for (auto block = around.rbegin(); block != around.rend() && !chosen; ++block) {
+      int depth = 0, painted = 0;
+      std::size_t end = block->op;
+      for (; end < ops.size(); ++end) {
+        if (ops[end].name == "q") ++depth;
+        if (paints(ops[end])) ++painted;
+        if (ops[end].name == "Q" && --depth == 0) break;
+      }
+      if (end == ops.size() || painted != 1) return "clip";  // 다른 내용도 함께 잘리는 클립
+      if (block->in_text || !free_of(block->at.clips)) continue;
+      first = block->op;
+      last = end;
+      outer = block->at.ctm;
+      chosen = true;
+    }
+    if (!chosen) return "clip";
+  }
+  // M × outer × T = M' × outer. 블록 바로 앞뒤가 `q … cm` · `Q` 이면(생성기의 보통 모양이자 앞선
+  // 편집이 감싼 모양) 그 cm 을 고쳐 쓰고, 아니면 새로 감싼다 — 연타해도 겹이 쌓이지 않는다
+  const auto fixed = [&](const Mat6& m, const Mat6& base) -> std::optional<std::string> {
+    const auto inverse = mat_inverse(base);
+    if (!inverse) return std::nullopt;
+    return matrix_bytes(mat_mul(mat_mul(mat_mul(m, base), edit.transform), *inverse)) + "cm";
+  };
+  const auto replace_cm = [&](std::size_t at, const Mat6& base) -> std::string {
+    const auto text = fixed(cm_operands(ops[at]), base);
+    if (!text) return "singular";
+    edits.push_back({ops[at].start, ops[at].end, *text});
+    return {};
+  };
+  if (first >= 2 && last + 1 < ops.size() && ops[first - 1].name == "cm" &&
+      ops[first - 1].operands.size() == 6 && ops[first - 2].name == "q" &&
+      ops[last + 1].name == "Q") {
+    const auto inverse = mat_inverse(cm_operands(ops[first - 1]));
+    if (!inverse) return "singular";
+    return replace_cm(first - 1, mat_mul(*inverse, outer));
+  }
+  if (ops[first].name == "q" && ops[first + 1].name == "cm" && ops[first + 1].operands.size() == 6)
+    return replace_cm(first + 1, outer);
+  const auto wrap = fixed(kIdentity, outer);
+  if (!wrap) return "singular";
+  const std::size_t from = ops[first].start, to = ops[last].end;
+  edits.push_back({from, to, "q " + *wrap + " " + data.substr(from, to - from) + " Q"});
+  return {};
+}
+
+}  // namespace
+
+Result<ImagePlacementReport> QpdfTools::place_image(const std::vector<std::uint8_t>& in,
+                                                    std::string_view password, int page_index,
+                                                    const ImagePlacementEdit& edit) {
+  ImagePlacementReport report;
+  const auto refuse = [&](std::string why) {
+    report.refusal = std::move(why);
+    return report;
+  };
+  try {
+    const auto owned = open_qpdf_memory(in, password);  // (#264)
+    QPDF& q = *owned;
+    auto pages = QPDFPageDocumentHelper(q).getAllPages();
+    if (page_index < 0 || page_index >= static_cast<int>(pages.size()))
+      return make_error(ErrorCode::kInvalidArgument, "page index out of range");
+    QPDFPageObjectHelper& page = pages[static_cast<std::size_t>(page_index)];
+    std::vector<QPDFObjectHandle> streams = content_streams_of(page);
+    if (any_shared(streams, content_stream_users(pages))) return refuse("shared-content");
+    std::string joined;
+    std::vector<std::pair<std::size_t, std::size_t>> segments;
+    for (QPDFObjectHandle& stream : streams) {
+      if (!joined.empty()) joined += '\n';
+      const std::size_t from = joined.size();
+      joined += stream_bytes(stream);
+      segments.emplace_back(from, joined.size());
+    }
+    CollectOps parsed;
+    auto scratch = QPDFObjectHandle::newStream(&q, joined);  // 파서용 임시 객체
+    QPDFObjectHandle::parseContentStream(scratch, &parsed);
+    if (parsed.dangling) return refuse("dangling");
+    QPDFObjectHandle resources = page.getAttribute("/Resources", false);
+    if (!check_places(parsed.ops, kIdentity, resources, {{-1, edit.expected}}, -1).empty())
+      return refuse("object-map-mismatch");
+    std::vector<ContentEdit> edits;
+    if (auto why =
+            placement_edit(parsed.ops, joined, do_kind_of(resources), resources, edit, edits);
+        !why.empty())
+      return refuse(std::move(why));
+    for (std::size_t k = 0; k < streams.size(); ++k) {
+      bool changed = false;
+      const std::string out =
+          apply_edits(joined, edits, segments[k].first, segments[k].second, &changed);
+      if (changed)
+        streams[k].replaceStreamData(out, QPDFObjectHandle::newNull(), QPDFObjectHandle::newNull());
+    }
+    QPDFWriter w(q);
+    w.setOutputMemory();
+    w.setPreserveEncryption(true);
+    w.setObjectStreamMode(qpdf_o_preserve);
+    w.write();
+    auto result = w.getBufferSharedPointer();
+    report.bytes.assign(result->getBuffer(), result->getBuffer() + result->getSize());
+  } catch (const std::exception& e) {
+    return make_error(ErrorCode::kJobFailed, std::string("qpdf: ") + e.what());
+  }
+  return report;
+}
+
 // ---- 리댁션 수술 (#207) ----
 namespace {
 

@@ -174,8 +174,7 @@ PropertiesPanel::PropertiesPanel(QWidget* parent) : QWidget(parent) {
   resolution_ = selectable_label(image);
   resolution_->setObjectName(QStringLiteral("properties_resolution"));
   format_ = selectable_label(image);
-  image_locked_ = new QLabel(
-      tr("This image was in the original document, so it can't be moved or resized."), image);
+  image_locked_ = new QLabel(image);
   image_locked_->setWordWrap(true);
   design::style_notice_banner(*image_locked_);
   image_form->addRow(tr("Position"), position);
@@ -405,7 +404,8 @@ void PropertiesPanel::show_image(const ImageFieldValues& values) {
                      static_cast<QWidget*>(image_w_), static_cast<QWidget*>(image_h_),
                      static_cast<QWidget*>(aspect_lock_)})
     w->setEnabled(!values.locked);
-  image_locked_->setVisible(values.locked);
+  image_locked_->setText(values.locked_reason);
+  image_locked_->setVisible(!values.locked_reason.isEmpty());
   QString resolution = QStringLiteral("%1×%2 px").arg(values.pixel_width).arg(values.pixel_height);
   if (values.rect.w > 0 && values.pixel_width > 0)
     resolution +=

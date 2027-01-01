@@ -160,7 +160,13 @@ class PdfiumDocument final : public EditableDocument {
   [[nodiscard]] Result<std::string> add_image_object(int page_index,
                                                      const ImageSpec& spec) override;
   [[nodiscard]] Result<std::vector<PageObjectInfo>> page_objects(int page_index) const override;
-  [[nodiscard]] Result<std::string> mark_object(int page_index, std::string_view id) override;
+  // "#obj<n>" 이미지에 마크를 붙인다. 원본 스트림이 재생성되므로(#57) 편집에는 쓰지 않는다 —
+  // 재생성 손실을 재는 스파이크 전용
+  [[nodiscard]] Result<std::string> mark_object(int page_index, std::string_view id);
+  [[nodiscard]] Result<DocumentStateId> place_original_image(int page_index, std::string_view id,
+                                                             Rect rect_pt) override;
+  [[nodiscard]] Result<DocumentStateId> remove_original_image(int page_index,
+                                                              std::string_view id) override;
   [[nodiscard]] Result<void> set_object_rect(int page_index, std::string_view id,
                                              Rect rect_pt) override;
   [[nodiscard]] Result<void> rotate_object(int page_index, std::string_view id, int quarter_turns,
@@ -374,6 +380,9 @@ class PdfiumDocument final : public EditableDocument {
                                                            view::SearchOptions options) const;
 
  private:
+  // 원본 이미지 수술의 공통 경로 (#463). target 이 없으면 지운다
+  [[nodiscard]] Result<DocumentStateId> edit_original_image(int page_index, std::string_view id,
+                                                            std::optional<Rect> target);
   PdfiumDocument(std::vector<std::uint8_t> data, ScopedDocument doc);
 
   Result<ScopedPage> load_page(int page_index) const;

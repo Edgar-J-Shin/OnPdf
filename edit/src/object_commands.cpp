@@ -11,15 +11,36 @@ Result<engine::ChangeSet> page_change(int page) {
   return change;
 }
 
-// "#obj<n>" 은 마크를 붙여 안정된 id 로 바꾼다 (첫 실행에서 한 번)
-Result<void> stabilize(engine::EditableDocument& doc, int page, std::vector<std::string>& ids) {
-  for (auto& id : ids) {
-    if (!id.starts_with("#obj")) continue;
-    auto marked = doc.mark_object(page, id);
-    if (!marked) return std::unexpected(marked.error());
-    id = std::move(*marked);
-  }
-  return {};
+// 원본 이미지 하나인가 (#463). 다른 객체와 섞이면 오류
+Result<bool> original_image(const std::vector<std::string>& ids) {
+  if (ids.empty()) return make_error(ErrorCode::kInvalidArgument, "no ids");
+  if (ids.size() == 1) return engine::is_original_image_id(ids.front());
+  for (const std::string& id : ids)
+    if (engine::is_original_image_id(id))
+      return make_error(ErrorCode::kInvalidArgument, "original images are edited one at a time");
+  return false;
+}
+
+void drop_state(engine::EditableDocument& doc, engine::DocumentStateId& state) noexcept {
+  if (state != 0) doc.drop_document_state(state);
+  state = 0;
+}
+
+// 수술 결과를 받아 둔다. 다시 실행이면 앞선 토큰은 버린다
+Result<engine::ChangeSet> keep_state(engine::EditableDocument& doc, int page,
+                                     engine::DocumentStateId& state,
+                                     const Result<engine::DocumentStateId>& before) {
+  if (!before) return std::unexpected(before.error());
+  drop_state(doc, state);
+  state = *before;
+  return page_change(page);
+}
+
+Result<engine::ChangeSet> restore_state(engine::EditableDocument& doc, int page,
+                                        engine::DocumentStateId state) {
+  if (auto restored = doc.restore_document_state(state); !restored)
+    return std::unexpected(restored.error());
+  return page_change(page);
 }
 
 }  // namespace
@@ -66,9 +87,21 @@ MoveObjectsCommand::MoveObjectsCommand(int page, std::vector<std::string> ids, P
     : page_(page), ids_(std::move(ids)), delta_(delta), keyboard_(keyboard) {}
 
 Result<engine::ChangeSet> MoveObjectsCommand::execute(engine::EditableDocument& doc) {
-  if (ids_.empty()) return make_error(ErrorCode::kInvalidArgument, "no ids");
-  if (!executed_) {
-    if (auto stable = stabilize(doc, page_, ids_); !stable) return std::unexpected(stable.error());
+  const auto original = original_image(ids_);
+  if (!original) return std::unexpected(original.error());
+  if (*original) {
+    auto objects = doc.page_objects(page_);
+    if (!objects) return std::unexpected(objects.error());
+    for (const auto& o : *objects) {
+      if (o.id != ids_.front()) continue;
+      auto change = keep_state(
+          doc, page_, before_,
+          doc.place_original_image(page_, o.id,
+                                   {o.bbox.x + delta_.x, o.bbox.y + delta_.y, o.bbox.w, o.bbox.h}));
+      executed_ = executed_ || change.has_value();
+      return change;
+    }
+    return make_error(ErrorCode::kInvalidArgument, "image not found");
   }
   if (auto moved = doc.move_page_objects(page_, ids_, delta_); !moved)
     return std::unexpected(moved.error());
@@ -78,6 +111,7 @@ Result<engine::ChangeSet> MoveObjectsCommand::execute(engine::EditableDocument& 
 
 Result<engine::ChangeSet> MoveObjectsCommand::undo(engine::EditableDocument& doc) {
   if (!executed_) return make_error(ErrorCode::kInvalidState, "undo before execute");
+  if (before_ != 0) return restore_state(doc, page_, before_);
   if (auto moved = doc.move_page_objects(page_, ids_, {-delta_.x, -delta_.y}); !moved)
     return std::unexpected(moved.error());
   return page_change(page_);
@@ -90,7 +124,11 @@ bool MoveObjectsCommand::merge_with(const Command& next) {
     return false;
   delta_.x += other->delta_.x;
   delta_.y += other->delta_.y;
-  return true;
+  return true;  // 상태 토큰은 첫 이동 전 것을 남긴다 (other 의 것은 호출자가 discard)
+}
+
+void MoveObjectsCommand::discard(engine::EditableDocument& doc) noexcept {
+  drop_state(doc, before_);
 }
 
 // ---------------------------------------------------------------- Resize
@@ -99,10 +137,11 @@ ResizeObjectCommand::ResizeObjectCommand(int page, std::string id, Rect before, 
     : page_(page), object_id_(std::move(id)), before_(before), after_(after) {}
 
 Result<engine::ChangeSet> ResizeObjectCommand::execute(engine::EditableDocument& doc) {
-  if (!executed_ && object_id_.starts_with("#obj")) {
-    auto marked = doc.mark_object(page_, object_id_);
-    if (!marked) return std::unexpected(marked.error());
-    object_id_ = std::move(*marked);
+  if (engine::is_original_image_id(object_id_)) {
+    auto change =
+        keep_state(doc, page_, before_state_, doc.place_original_image(page_, object_id_, after_));
+    executed_ = executed_ || change.has_value();
+    return change;
   }
   if (auto set = doc.set_object_rect(page_, object_id_, after_); !set)
     return std::unexpected(set.error());
@@ -112,9 +151,14 @@ Result<engine::ChangeSet> ResizeObjectCommand::execute(engine::EditableDocument&
 
 Result<engine::ChangeSet> ResizeObjectCommand::undo(engine::EditableDocument& doc) {
   if (!executed_) return make_error(ErrorCode::kInvalidState, "undo before execute");
+  if (before_state_ != 0) return restore_state(doc, page_, before_state_);
   if (auto set = doc.set_object_rect(page_, object_id_, before_); !set)
     return std::unexpected(set.error());
   return page_change(page_);
+}
+
+void ResizeObjectCommand::discard(engine::EditableDocument& doc) noexcept {
+  drop_state(doc, before_state_);
 }
 
 // ---------------------------------------------------------------- Remove
@@ -123,10 +167,10 @@ RemoveObjectsCommand::RemoveObjectsCommand(int page, std::vector<std::string> id
     : page_(page), ids_(std::move(ids)) {}
 
 Result<engine::ChangeSet> RemoveObjectsCommand::execute(engine::EditableDocument& doc) {
-  if (ids_.empty()) return make_error(ErrorCode::kInvalidArgument, "no ids");
-  if (!executed_) {
-    if (auto stable = stabilize(doc, page_, ids_); !stable) return std::unexpected(stable.error());
-  }
+  const auto original = original_image(ids_);
+  if (!original) return std::unexpected(original.error());
+  if (*original)
+    return keep_state(doc, page_, before_, doc.remove_original_image(page_, ids_.front()));
   auto detached = doc.detach_objects(page_, ids_);
   if (!detached) return std::unexpected(detached.error());
   detached_ = *detached;
@@ -135,6 +179,7 @@ Result<engine::ChangeSet> RemoveObjectsCommand::execute(engine::EditableDocument
 }
 
 Result<engine::ChangeSet> RemoveObjectsCommand::undo(engine::EditableDocument& doc) {
+  if (before_ != 0) return restore_state(doc, page_, before_);
   if (!executed_ || detached_ == 0)
     return make_error(ErrorCode::kInvalidState, "undo before execute");
   if (auto reattached = doc.reattach_objects(detached_); !reattached)
@@ -144,6 +189,7 @@ Result<engine::ChangeSet> RemoveObjectsCommand::undo(engine::EditableDocument& d
 }
 
 void RemoveObjectsCommand::discard(engine::EditableDocument& doc) noexcept {
+  drop_state(doc, before_);
   if (detached_ != 0) doc.drop_detached(detached_);
   detached_ = 0;
 }

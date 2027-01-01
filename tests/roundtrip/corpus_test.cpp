@@ -212,6 +212,54 @@ TEST_P(CorpusRoundtrip, SameLengthLineEdit) {
   RecordProperty("swapped", swapped);
 }
 
+// 원본 이미지 옮기기·삭제 (#463): 거절이 아니면 새 자리에 놓이고, 취소하면 원래 그림이다. 다른
+// 내용이 바뀌지 않는지는 엔진이 스스로 확인한다
+TEST_P(CorpusRoundtrip, OriginalImageEdits) {
+  const CorpusEntry& e = GetParam();
+  const auto file = corpus_file(e);
+  if (!std::filesystem::is_regular_file(file) || e.expect == "invalid") GTEST_SKIP();
+  if (e.size > 1'000'000) GTEST_SKIP() << "이미지마다 문서를 다시 저장한다 — 큰 파일은 뺀다";
+  auto doc = PdfiumDocument::open(file, e.password);
+  ASSERT_TRUE(doc) << e.name;
+  int placed = 0, removed = 0, refused = 0;
+  std::string reasons;
+  const auto refuse = [&](const Error& error) {
+    ++refused;
+    reasons += error.message + "; ";
+  };
+  for (int page = 0; page < std::min(doc->page_count(), 3); ++page) {
+    auto objects = doc->page_objects(page);
+    if (!objects) continue;
+    int on_page = 0;
+    for (const PageObjectInfo& image : *objects) {
+      if (image.kind != ObjectKind::kImage || image.marked || ++on_page > 3) continue;
+      const Rect target{image.bbox.x + 4, image.bbox.y + 5, image.bbox.w * 0.9, image.bbox.h * 0.9};
+      if (!(target.w > 0) || !(target.h > 0)) continue;
+      if (auto before = doc->place_original_image(page, image.id, target); before) {
+        ++placed;
+        ASSERT_TRUE(doc->restore_document_state(*before)) << e.name;
+        doc->drop_document_state(*before);
+      } else {
+        refuse(before.error());
+      }
+      if (auto before = doc->remove_original_image(page, image.id); before) {
+        ++removed;
+        ASSERT_TRUE(doc->restore_document_state(*before)) << e.name;
+        doc->drop_document_state(*before);
+      } else {
+        refuse(before.error());
+      }
+      auto back = doc->page_objects(page);
+      ASSERT_TRUE(back);
+      EXPECT_EQ(back->size(), objects->size()) << e.name;
+    }
+  }
+  RecordProperty("placed", placed);
+  RecordProperty("removed", removed);
+  RecordProperty("refused", refused);
+  RecordProperty("reasons", reasons);
+}
+
 // 목차 편집(#256): 편집 가능한 문서마다 첫 항목 이름 바꾸기 + 최상위 항목 추가 → 저장 → 다시
 // 연 목차가 편집 결과와 같다 (원본 순번 대응·재작성·검증 경로 전체)
 TEST_P(CorpusRoundtrip, OutlineEditSurvivesSave) {

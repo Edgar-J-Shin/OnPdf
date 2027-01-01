@@ -2,8 +2,8 @@
 
 // 쪽 객체(텍스트 상자 줄·이미지) 공용 Command (#49): 이미지 추가, 이동(키보드 연속 이동 병합),
 // 이미지 크기, 삭제. 삭제·추가 취소는 객체를 다시 만들지 않고 문서가 떼어 보관한 객체를 다시 붙인다
-// (Command 는 DetachedId 만 쥔다). 다른 프로그램이 넣은 이미지("#obj<index>")는 첫 실행에서
-// mark_object 로 마크를 붙이고 그 id 로 바꿔 쥔다
+// (Command 는 DetachedId 만 쥔다). 문서에 원래 있던 이미지("#obj<index>")는 이동·크기·삭제가
+// 엔진의 제자리 수술이고 취소는 수술 전 상태 토큰이다 (#463)
 
 #include "onpdf/core/engine/page_object.h"
 #include "onpdf/edit/command.h"
@@ -40,6 +40,7 @@ class MoveObjectsCommand final : public Command {
   Result<engine::ChangeSet> execute(engine::EditableDocument& doc) override;
   Result<engine::ChangeSet> undo(engine::EditableDocument& doc) override;
   bool merge_with(const Command& next) override;
+  void discard(engine::EditableDocument& doc) noexcept override;
   [[nodiscard]] const std::vector<std::string>& ids() const noexcept { return ids_; }
   [[nodiscard]] Point delta() const noexcept { return delta_; }
 
@@ -49,6 +50,7 @@ class MoveObjectsCommand final : public Command {
   Point delta_;
   bool keyboard_;
   bool executed_ = false;
+  engine::DocumentStateId before_ = 0;  // 원본 이미지: 수술 전 상태
 };
 
 // 이미지 크기·자리: 이전·이후 사각형 (쪽 포인트)
@@ -58,6 +60,7 @@ class ResizeObjectCommand final : public Command {
   [[nodiscard]] std::string_view id() const noexcept override { return "resize_object"; }
   Result<engine::ChangeSet> execute(engine::EditableDocument& doc) override;
   Result<engine::ChangeSet> undo(engine::EditableDocument& doc) override;
+  void discard(engine::EditableDocument& doc) noexcept override;
   [[nodiscard]] const std::string& object_id() const noexcept { return object_id_; }
 
  private:
@@ -66,6 +69,7 @@ class ResizeObjectCommand final : public Command {
   Rect before_;
   Rect after_;
   bool executed_ = false;
+  engine::DocumentStateId before_state_ = 0;  // 원본 이미지: 수술 전 상태
 };
 
 // 삭제 (텍스트 상자 줄들·이미지): 떼어 문서가 보관, 취소는 같은 자리에 다시 붙인다
@@ -81,7 +85,8 @@ class RemoveObjectsCommand final : public Command {
  private:
   int page_;
   std::vector<std::string> ids_;
-  engine::DetachedId detached_ = 0;  // 실행된 상태에서만 보관
+  engine::DetachedId detached_ = 0;     // 실행된 상태에서만 보관
+  engine::DocumentStateId before_ = 0;  // 원본 이미지: 수술 전 상태
   bool executed_ = false;
 };
 

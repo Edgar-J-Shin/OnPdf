@@ -244,9 +244,16 @@ class EditableDocument {
                                                              const ImageSpec& spec) = 0;
   // 텍스트(마크 있는 것)·이미지(쪽 직속 전부) 목록, 쪽 객체 순서대로
   [[nodiscard]] virtual Result<std::vector<PageObjectInfo>> page_objects(int page_index) const = 0;
-  // "#obj<n>" 이면 그 이미지에 마크를 붙이고 새 id 를, 이미 마크 id 면 그대로 돌려준다 (기존 이미지
-  // 첫 편집)
-  [[nodiscard]] virtual Result<std::string> mark_object(int page_index, std::string_view id) = 0;
+  // 문서에 원래 있던 이미지("#obj<n>")를 쪽 포인트 사각형으로 옮기고 크기를 바꾼다 / 지운다 (#463).
+  // PDFium 재생성 대신 그 연산자만 고치는 qpdf 수술 → 다시 열기 → 검증 — 다른 내용의 바이트는
+  // 그대로다 (#57). 돌려주는 값 = 수술 전 상태 토큰 (호출자가 drop). 자리를 바꿔도 id 는 그대로,
+  // 지우면 뒤 객체의 "#obj<n>" 이 하나씩 당겨진다. 못 고치면 kUnsupported 이고 문서는 그대로
+  // (클립에 잘리면 kImageClipped)
+  [[nodiscard]] virtual Result<DocumentStateId> place_original_image(int page_index,
+                                                                     std::string_view id,
+                                                                     Rect rect_pt) = 0;
+  [[nodiscard]] virtual Result<DocumentStateId> remove_original_image(int page_index,
+                                                                      std::string_view id) = 0;
   // 이미지를 쪽 포인트 사각형에 맞춘다 (행렬 교체, 회전 쪽 기저 반영)
   [[nodiscard]] virtual Result<void> set_object_rect(int page_index, std::string_view id,
                                                      Rect rect_pt) = 0;

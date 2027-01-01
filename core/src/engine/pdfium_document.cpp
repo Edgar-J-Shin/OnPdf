@@ -6649,6 +6649,144 @@ PixelRect pixel_rect_of(const Rect& r, double pad) {
 
 }  // namespace
 
+// ---- 원본 이미지 옮기기·크기·삭제 (#463) ----
+
+Result<DocumentStateId> PdfiumDocument::place_original_image(int page_index, std::string_view id,
+                                                             Rect rect_pt) {
+  if (!(rect_pt.w > 0.0) || !(rect_pt.h > 0.0))
+    return make_error(ErrorCode::kInvalidArgument, "rect must be positive");
+  return edit_original_image(page_index, id, rect_pt);
+}
+
+Result<DocumentStateId> PdfiumDocument::remove_original_image(int page_index, std::string_view id) {
+  return edit_original_image(page_index, id, std::nullopt);
+}
+
+Result<DocumentStateId> PdfiumDocument::edit_original_image(int page_index, std::string_view id,
+                                                            std::optional<Rect> target) {
+  PdfiumLibrary::assert_current_thread();
+  if (!is_original_image_id(id))
+    return make_error(ErrorCode::kInvalidArgument, "not an original image: " + std::string(id));
+  if (signature_count() > 0)
+    return make_error(ErrorCode::kUnsupported, "signed document: content cannot be rewritten");
+  if (hazard_for(page_index) != nullptr)
+    return make_error(ErrorCode::kUnsupported, "page cannot be rendered");
+  struct Found {
+    Rect bbox;
+    std::array<double, 4> user{};  // left, bottom, right, top
+    int objects = 0, ordinal = 0, images = 0;
+    ExpectedPlaces expected;
+    std::array<double, 4> page_box{}, target{};
+  };
+  const auto look = [&]() -> Result<Found> {
+    auto page = load_page(page_index);
+    if (!page) return std::unexpected(page.error());
+    auto [obj, index] = find_page_object(page->get(), id);
+    float l = 0, b = 0, r = 0, t = 0;
+    if (obj == nullptr || FPDFPageObj_GetType(obj) != FPDF_PAGEOBJ_IMAGE ||
+        !text_object_id_of(obj).empty() || !FPDFPageObj_GetBounds(obj, &l, &b, &r, &t))
+      return make_error(ErrorCode::kInvalidArgument, "image not found: " + std::string(id));
+    const detail::PageSpace space = detail::PageSpace::of(page->get());
+    Found out;
+    out.bbox = space.to_rect(l, r, b, t);
+    out.user = {l, b, r, t};
+    out.objects = FPDFPage_CountObjects(page->get());
+    for (int i = 0; i < out.objects; ++i) {
+      if (FPDFPageObj_GetType(FPDFPage_GetObject(page->get(), i)) != FPDF_PAGEOBJ_IMAGE) continue;
+      if (i < index) ++out.ordinal;
+      ++out.images;
+    }
+    expect_place(out.expected, obj, out.ordinal);
+    out.page_box = space.user_rect_of(
+        {0, 0, FPDF_GetPageWidthF(page->get()), FPDF_GetPageHeightF(page->get())});
+    if (target) out.target = space.user_rect_of(*target);
+    return out;
+  };
+  if (auto found = look(); !found) return std::unexpected(found.error());
+
+  // 떼어 둔 객체는 맨 뒤에 되돌린다 — 원본 이미지의 순번은 그대로다
+  auto parked = park_detached();
+  if (!parked) return std::unexpected(parked.error());
+  const auto fail = [&](Error error) -> Result<DocumentStateId> {
+    (void)unpark_detached(*parked);
+    return std::unexpected(std::move(error));
+  };
+  auto before = look();
+  if (!before) return fail(before.error());
+  RenderOptions render;
+  render.scale = 1.0f;
+  render.render_annotations = false;
+  auto before_render = render_page(page_index, render);
+  if (!before_render) return fail(before_render.error());
+  auto pre = save_to_memory();
+  if (!pre) return fail(pre.error());
+
+  std::vector<std::uint8_t> bytes;
+  std::string refusal;
+  if (target) {
+    const auto& u = before->user;
+    const auto& n = before->target;
+    const double w = u[2] - u[0], h = u[3] - u[1];
+    if (!(w > 1e-6) || !(h > 1e-6))
+      return fail(Error{ErrorCode::kUnsupported, "image has an empty bounding box"});
+    const double sx = (n[2] - n[0]) / w, sy = (n[3] - n[1]) / h;
+    ImagePlacementEdit edit;
+    edit.ordinal = before->ordinal;
+    edit.image_count = before->images;
+    edit.transform = {sx, 0, 0, sy, n[0] - u[0] * sx, n[1] - u[1] * sy};
+    edit.page_box = before->page_box;
+    edit.expected = before->expected;
+    auto report = QpdfTools::place_image(*pre, password_, page_index, edit);
+    if (!report) return fail(report.error());
+    refusal = std::move(report->refusal);
+    bytes = std::move(report->bytes);
+  } else {
+    RedactionSurgery surgery;
+    surgery.page_index = page_index;
+    surgery.image_ordinals[-1] = {before->ordinal};
+    surgery.image_counts[-1] = before->images;
+    surgery.expected[-1] = before->expected;
+    auto report = QpdfTools::redact_content(*pre, password_, {surgery}, false);
+    if (!report) return fail(report.error());
+    refusal = std::move(report->refusal);
+    bytes = std::move(report->bytes);
+  }
+  if (refusal == "clip") return fail(Error{ErrorCode::kUnsupported, std::string(kImageClipped)});
+  if (!refusal.empty())
+    return fail(Error{ErrorCode::kUnsupported, std::string(kOriginalImageRefused) + refusal});
+  if (auto replaced = replace_bytes(std::move(bytes)); !replaced)
+    return fail(replaced.error());  // 옛 문서가 그대로 살아 있다
+  const auto rollback = [&](Error error) -> Result<DocumentStateId> {
+    (void)replace_bytes(*pre);
+    return fail(std::move(error));
+  };
+  std::vector<PixelRect> mask{pixel_rect_of(before->bbox, 2.0)};
+  if (target) {
+    auto after = look();
+    if (!after) return rollback(after.error());
+    const auto off = [](double a, double b) { return std::abs(a - b) > 0.05; };
+    if (after->objects != before->objects || off(after->bbox.x, target->x) ||
+        off(after->bbox.y, target->y) || off(after->bbox.w, target->w) ||
+        off(after->bbox.h, target->h))
+      return rollback(Error{ErrorCode::kSaveVerifyFailed,
+                            std::string(kOriginalImageRefused) + "other objects changed"});
+    mask.push_back(pixel_rect_of(*target, 2.0));
+  } else {
+    auto page = load_page(page_index);
+    if (!page) return rollback(page.error());
+    if (FPDFPage_CountObjects(page->get()) != before->objects - 1)
+      return rollback(Error{ErrorCode::kSaveVerifyFailed,
+                            std::string(kOriginalImageRefused) + "other objects changed"});
+  }
+  auto after_render = render_page(page_index, render);
+  if (!after_render) return rollback(after_render.error());
+  if (!same_outside_mask(*before_render, *after_render, mask))
+    return rollback(Error{ErrorCode::kSaveVerifyFailed,
+                          std::string(kOriginalImageRefused) + "other content changed"});
+  if (auto unparked = unpark_detached(*parked); !unparked) return rollback(unparked.error());
+  return store_state(std::move(*pre));
+}
+
 namespace {
 
 using UserBox = std::array<double, 4>;  // l, b, r, t (쪽 사용자 좌표)

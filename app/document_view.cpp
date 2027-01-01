@@ -1380,12 +1380,8 @@ std::optional<DocumentView::SelectedTextBox> DocumentView::text_box_by_id(
     int page, const std::string& box) const {
   const auto* objects = page_objects(page);
   if (objects == nullptr) return std::nullopt;
-  // 기존 이미지("#obj<n>")는 첫 편집에서 마크 id 로 바뀌지만 쪽 객체 순서는 그대로다 → index 로도
-  // 찾는다 (재선택)
-  int foreign_index = -1;
-  if (box.starts_with("#obj")) foreign_index = std::atoi(box.c_str() + 4);
   for (const engine::PageObjectInfo& o : *objects) {  // 이미지: id 로 바로
-    if (o.kind != engine::ObjectKind::kImage || (o.id != box && o.index != foreign_index)) continue;
+    if (o.kind != engine::ObjectKind::kImage || o.id != box) continue;
     SelectedObject image;
     image.kind = engine::ObjectKind::kImage;
     image.page = page;
@@ -1680,6 +1676,20 @@ void DocumentView::set_text_editable(bool editable) {
   text_editable_ = editable;
   if (!editable && (drag_ == Drag::kMoveText || drag_ == Drag::kResize)) cancel_text_drag();
   update_hover(viewport()->mapFromGlobal(QCursor::pos()));
+}
+
+void DocumentView::set_original_images_editable(bool editable) {
+  if (original_images_editable_ == editable) return;
+  original_images_editable_ = editable;
+  if (selected_object_original()) update_page(selected_text_->page);  // 핸들
+}
+
+bool DocumentView::covers_page(const SelectedObject& object) const {
+  if (layout_ == nullptr || object.page < 0 || object.page >= layout_->page_count()) return false;
+  const engine::PageSize size = layout_->page_size_pt(object.page);
+  const double w = std::min(object.bbox.right(), size.width) - std::max(object.bbox.x, 0.0);
+  const double h = std::min(object.bbox.bottom(), size.height) - std::max(object.bbox.y, 0.0);
+  return w > 0.0 && h > 0.0 && w * h >= 0.9 * size.width * size.height;
 }
 
 // ---- 기존 텍스트 줄 (#65) ----
@@ -2206,7 +2216,7 @@ void DocumentView::paint_annotations(QPainter& painter, int page, const QRectF& 
           image ? std::vector<QPointF>{box.topLeft(), box.topRight(), box.bottomLeft(),
                                        box.bottomRight()}
                 : std::vector<QPointF>{mid_left, mid_right};
-      if (!selected_object_locked()) {  // 기존 이미지는 핸들 없음 (#57)
+      if (!selected_object_locked()) {  // 잠긴 원본 이미지는 핸들 없음 (#57)
         for (const QPointF& c : handles) design::paint_handle(painter, c);
       }
       painter.setBrush(Qt::NoBrush);
@@ -2795,7 +2805,7 @@ void DocumentView::keyPressEvent(QKeyEvent* event) {
   if (selected_text_ && nudge_enabled_ &&
       (event->key() == Qt::Key_Left || event->key() == Qt::Key_Right ||
        event->key() == Qt::Key_Up || event->key() == Qt::Key_Down)) {
-    if (selected_object_locked()) {  // 기존 이미지: 화살표 이동 없음 (#57)
+    if (selected_object_locked()) {  // 잠긴 원본 이미지 (#57)
       emit locked_object_edit_attempted();
       event->accept();
       return;
@@ -2878,7 +2888,7 @@ void DocumentView::keyPressEvent(QKeyEvent* event) {
   }
   if ((event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace) &&
       selected_object_locked()) {
-    emit locked_object_edit_attempted();  // 기존 이미지 삭제 막음 (#57)
+    emit locked_object_edit_attempted();  // 잠긴 원본 이미지 (#57)
     event->accept();
     return;
   }
@@ -3182,7 +3192,7 @@ void DocumentView::mousePressEvent(QMouseEvent* event) {
           drag_ = Drag::kNone;
           return;
         }
-        if (selected_object_locked()) {  // 기존 이미지: 선택만 (#57)
+        if (selected_object_locked()) {  // 잠긴 원본 이미지: 선택만 (#57)
           emit locked_object_edit_attempted();
           drag_ = Drag::kNone;
           return;

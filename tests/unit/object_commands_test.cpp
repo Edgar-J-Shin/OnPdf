@@ -100,27 +100,72 @@ TEST(ObjectCommands, MoveResizeRemoveOnFake) {
   EXPECT_EQ(doc.text_objects_on(0)[0].id, text.object_ids()[0]);
 }
 
-TEST(ObjectCommands, ForeignImageIsMarkedOnFirstEdit) {
+// 문서에 원래 있던 이미지 (#463): 마크를 붙이지 않고 제자리 수술, 취소는 상태 토큰
+TEST(ObjectCommands, OriginalImageEditsUseStateTokens) {
   FakeDocument doc({{612, 792}});
   doc.add_foreign_image(0, {50, 50, 100, 100});
-  const std::string foreign = doc.images_on(0)[0].id;
-  ASSERT_EQ(foreign.rfind("#obj", 0), 0u);
-  MoveObjectsCommand move(0, {foreign}, {10, 0});
+  doc.add_foreign_image(0, {300, 300, 50, 50});
+  const std::string id = doc.images_on(0)[0].id;
+  ASSERT_TRUE(engine::is_original_image_id(id));
+  MoveObjectsCommand move(0, {id}, {10, 0});
+  ASSERT_FALSE(move.undo(doc));
   ASSERT_TRUE(move.execute(doc));
-  ASSERT_EQ(move.ids().size(), 1u);
-  EXPECT_NE(move.ids()[0], foreign) << "마크 id 로 바뀐다";
-  EXPECT_TRUE(doc.images_on(0)[0].marked);
+  EXPECT_EQ(move.ids()[0], id);
+  EXPECT_FALSE(doc.images_on(0)[0].marked);
+  EXPECT_DOUBLE_EQ(doc.images_on(0)[0].rect.x, 60);
   ASSERT_TRUE(move.undo(doc));
   EXPECT_DOUBLE_EQ(doc.images_on(0)[0].rect.x, 50);
   ASSERT_TRUE(move.execute(doc));
   EXPECT_DOUBLE_EQ(doc.images_on(0)[0].rect.x, 60);
-  doc.add_foreign_image(0, {300, 300, 50, 50});
-  const std::string second = doc.images_on(0)[1].id;
-  ResizeObjectCommand resize(0, second, {300, 300, 50, 50}, {300, 300, 25, 25});
+  EXPECT_EQ(doc.document_state_count(), 1) << "다시 실행이 앞선 토큰을 버린다";
+
+  ResizeObjectCommand resize(0, id, {60, 50, 100, 100}, {60, 50, 25, 25});
   ASSERT_TRUE(resize.execute(doc));
-  EXPECT_NE(resize.object_id(), second);
+  EXPECT_DOUBLE_EQ(doc.images_on(0)[0].rect.w, 25);
   ASSERT_TRUE(resize.undo(doc));
-  EXPECT_DOUBLE_EQ(doc.images_on(0)[1].rect.w, 50);
+  EXPECT_DOUBLE_EQ(doc.images_on(0)[0].rect.w, 100);
+
+  RemoveObjectsCommand remove(0, {id});
+  ASSERT_TRUE(remove.execute(doc));
+  ASSERT_EQ(doc.images_on(0).size(), 1u);
+  EXPECT_DOUBLE_EQ(doc.images_on(0)[0].rect.x, 300);
+  ASSERT_TRUE(remove.undo(doc));
+  ASSERT_EQ(doc.images_on(0).size(), 2u);
+  ASSERT_TRUE(remove.execute(doc));
+  EXPECT_EQ(doc.images_on(0).size(), 1u);
+
+  move.discard(doc);
+  resize.discard(doc);
+  remove.discard(doc);
+  EXPECT_EQ(doc.document_state_count(), 0);
+
+  // 거절: 문서는 그대로, 토큰도 남지 않는다. 여럿을 한 번에 고치지 않는다
+  doc.original_image_clipped = true;
+  MoveObjectsCommand refused(0, {doc.images_on(0)[0].id}, {10, 0});
+  auto result = refused.execute(doc);
+  ASSERT_FALSE(result);
+  EXPECT_EQ(result.error().message, engine::kImageClipped);
+  EXPECT_EQ(doc.document_state_count(), 0);
+  EXPECT_FALSE(RemoveObjectsCommand(0, {"#obj0", "#obj1"}).execute(doc));
+}
+
+TEST(ObjectCommands, OriginalImageKeyboardMovesMerge) {
+  FakeDocument doc({{612, 792}});
+  doc.add_foreign_image(0, {50, 50, 100, 100});
+  const std::vector<std::string> ids{doc.images_on(0)[0].id};
+  UndoStack stack;
+  for (int k = 0; k < 3; ++k) {
+    auto command = std::make_shared<MoveObjectsCommand>(0, ids, Point{1, 2}, true);
+    ASSERT_TRUE(command->execute(doc));
+    for (const auto& gone : stack.push(command)) gone->discard(doc);
+  }
+  EXPECT_EQ(stack.size(), 1u);
+  EXPECT_EQ(doc.document_state_count(), 1) << "첫 이동 전 상태만 남는다";
+  ASSERT_TRUE(stack.undo_target()->undo(doc));
+  EXPECT_DOUBLE_EQ(doc.images_on(0)[0].rect.x, 50);
+  ASSERT_TRUE(stack.undo_target()->execute(doc));
+  EXPECT_DOUBLE_EQ(doc.images_on(0)[0].rect.x, 53);
+  EXPECT_DOUBLE_EQ(doc.images_on(0)[0].rect.y, 56);
 }
 
 TEST(ObjectCommands, KeyboardMovesMergeInUndoStack) {
@@ -193,17 +238,18 @@ TEST(ObjectCommands, ExecuteUndoRedoOnPdfium) {
   remove.discard(*doc);
   EXPECT_EQ(doc->detached_count(), 0);
 
-  auto scanned = engine::PdfiumDocument::open(testdata("scanned.pdf"));
-  ASSERT_TRUE(scanned);
-  const auto foreign = scanned->page_objects(0)->front();
+  auto original = engine::PdfiumDocument::open(testdata("original-images.pdf"));
+  ASSERT_TRUE(original);
+  const auto foreign = original->page_objects(0)->front();
   ASSERT_FALSE(foreign.marked);
   MoveObjectsCommand move_foreign(0, {foreign.id}, {-10, -10});
-  ASSERT_TRUE(move_foreign.execute(*scanned));
-  const auto moved = scanned->page_objects(0)->front();
-  EXPECT_TRUE(moved.marked);
-  EXPECT_NEAR(moved.bbox.x, foreign.bbox.x - 10, 0.5);
-  ASSERT_TRUE(move_foreign.undo(*scanned));
-  EXPECT_NEAR(scanned->page_objects(0)->front().bbox.x, foreign.bbox.x, 0.5);
+  ASSERT_TRUE(move_foreign.execute(*original));
+  const auto moved = original->page_objects(0)->front();
+  EXPECT_FALSE(moved.marked);
+  EXPECT_EQ(moved.id, foreign.id);
+  EXPECT_NEAR(moved.bbox.x, foreign.bbox.x - 10, 0.02);
+  ASSERT_TRUE(move_foreign.undo(*original));
+  EXPECT_NEAR(original->page_objects(0)->front().bbox.x, foreign.bbox.x, 0.02);
 }
 
 // #66: 떼어 둔 객체의 쪽 번호는 쪽 삭제·이동·삽입 뒤에도 맞아야 한다 (삭제된 쪽의 것은 lost)

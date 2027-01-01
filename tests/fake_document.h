@@ -242,17 +242,31 @@ class FakeDocument final : public engine::EditableDocument {
     }
     return out;
   }
-  [[nodiscard]] Result<std::string> mark_object(int page, std::string_view id) override {
+  bool original_image_clipped = false;  // place_original_image 가 클립 때문에 거절한다 (#463)
+  [[nodiscard]] Result<engine::DocumentStateId> place_original_image(int page, std::string_view id,
+                                                                     onpdf::Rect rect) override {
+    if (original_image_clipped)
+      return make_error(ErrorCode::kUnsupported, std::string(engine::kImageClipped));
     for (auto& i : images_[page]) {
-      if (i.id != id) continue;
-      if (!i.marked) {
-        i.marked = true;
-        i.id = "fake-image-" + std::to_string(next_text_++);
-        renumber_foreign(page);
-      }
-      return i.id;
+      if (i.id != id || i.marked) continue;
+      const engine::DocumentStateId before = next_state_++;
+      states_[before] = FakeState{texts_, lines_, images_, redactions_, std::nullopt};
+      i.rect = rect;
+      return before;
     }
     return make_error(ErrorCode::kInvalidArgument, "image not found");
+  }
+  [[nodiscard]] Result<engine::DocumentStateId> remove_original_image(
+      int page, std::string_view id) override {
+    auto& images = images_[page];
+    const auto it = std::find_if(images.begin(), images.end(),
+                                 [&](const FakeImage& i) { return i.id == id && !i.marked; });
+    if (it == images.end()) return make_error(ErrorCode::kInvalidArgument, "image not found");
+    const engine::DocumentStateId before = next_state_++;
+    states_[before] = FakeState{texts_, lines_, images_, redactions_, std::nullopt};
+    images.erase(it);
+    renumber_foreign(page);
+    return before;
   }
   [[nodiscard]] Result<void> set_object_rect(int page, std::string_view id,
                                              onpdf::Rect rect) override {

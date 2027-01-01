@@ -1724,6 +1724,48 @@ def make_image_order() -> bytes:
     return w.write(root=root, info=info, file_id=g.file_id_for("image-order.pdf"))
 
 
+def make_original_images() -> bytes:
+    """원본 이미지 옮기기·크기·삭제(#463). 쪽 0: 0) 보통 `q cm Do Q` 1) 이미지 안쪽만 보이는 자기 클립 2) 인라인
+    이미지 3)·4) 사각형과 함께 쓰는 한 클립 안의 두 이미지 5) q 로 감싸지 않은 배율 안의 이미지. 쪽 1 은 /Rotate 90
+    에 좌우로 뒤집힌 이미지와 30° 돌린 이미지. 쪽 2·3 은 콘텐츠 스트림을 함께 쓴다."""
+    w = PdfWriter()
+    pages = w.reserve()
+    helv = g.simple_font(w)
+    px = bytearray()
+    for y in range(30):
+        for x in range(40):
+            px += bytes((220, 40 + y * 4, 40)) if x < 20 else bytes((40, 60 + x * 4, 200 if y < 15 else 90))
+    img = w.stream(b"/Type /XObject /Subtype /Image /Width 40 /Height 30 /ColorSpace /DeviceRGB /BitsPerComponent 8",
+                   bytes(px))
+    res = b"<< /Font << /F1 %d 0 R >> /XObject << /Im1 %d 0 R >> >>" % (helv, img)
+    gray = "".join("%02X" % (40 + 12 * k) for k in range(16))
+    c0 = w.stream(b"", content(
+        "BT /F1 14 Tf 0.5 Tc 72 720 Td (Original images stay put) Tj ET",
+        "q 120 0 0 90 72 600 cm /Im1 Do Q",
+        "q 250 610 80 60 re W n q 120 0 0 90 230 600 cm /Im1 Do Q Q",
+        f"q 60 0 0 60 400 600 cm BI /W 4 /H 4 /CS /G /BPC 8 /F /AHx ID {gray}> EI Q",
+        "q 72 400 400 120 re W n",
+        "q 100 0 0 100 80 410 cm /Im1 Do Q",
+        "q 100 0 0 100 340 410 cm /Im1 Do Q",
+        "0 0.6 0.9 0.1 k 200 420 100 60 re f Q",
+        "q 0.5 0 0 0.5 0 0 cm 200 0 0 150 600 300 cm /Im1 Do 0.01 0 0 0.01 0 0 cm Q",
+        "0.2 0.4 0.8 RG 3 w 72 90 m 540 90 l S"), compress=False)
+    p0 = g.page(w, pages, g.LETTER, c0, res)
+    c1 = w.stream(b"", content(
+        "BT /F1 14 Tf 72 700 Td (Rotated page) Tj ET",
+        "q -100 0 0 80 300 500 cm /Im1 Do Q",
+        "q 103.923 60 -40 69.282 300 200 cm /Im1 Do Q"), compress=False)
+    p1 = w.add(b"<< /Type /Page /Parent %d 0 R /MediaBox [0 0 612 792] /Rotate 90 /Contents %d 0 R /Resources %s >>"
+               % (pages, c1, res))
+    shared = w.stream(b"", content("q 100 0 0 80 72 600 cm /Im1 Do Q"), compress=False)
+    p2 = g.page(w, pages, g.LETTER, shared, res)
+    p3 = g.page(w, pages, g.LETTER, shared, res)
+    g.pages_tree(w, pages, [p0, p1, p2, p3])
+    root = g.catalog(w, pages)
+    info = g.info_dict(w, "Original images with clips, inline data and rotation")
+    return w.write(root=root, info=info, file_id=g.file_id_for("original-images.pdf"))
+
+
 def make_redact_marked() -> bytes:
     """리댁션(#207 리뷰 F1·F4): 대체 문자열이 붙은 마크 콘텐츠 — 인라인 /ActualText, 이름 자원
     /Properties(/ActualText·/Alt), 구조 트리(MCID → StructElem 과 조상의 /ActualText·/Alt) — 와 Tm 으로
