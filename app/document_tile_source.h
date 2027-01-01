@@ -12,6 +12,7 @@
 #include <QString>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <utility>
 
 namespace onpdf::app {
@@ -30,11 +31,15 @@ class DocumentTileSource : public view::TileSource {
   using RefusedCallback = std::function<void(int page, const QString& reason)>;
   void set_on_refused(RefusedCallback on_refused) { on_refused_ = std::move(on_refused); }
 
+  // 어두운 종이 (#479): 다음 요청부터 엔진이 휘도를 뒤집는다. 이미 캐시된 타일은 호출자가 버린다
+  void set_dark_paper(std::optional<engine::DarkPaper> colors) { dark_paper_ = colors; }
+
  private:
   engine::DocumentHandle handle_;
   UiDispatcher& dispatcher_;
   QPointer<QObject> owner_;
   RefusedCallback on_refused_;
+  std::optional<engine::DarkPaper> dark_paper_;
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);  // 늦은 거부 통지 보호 (#121)
 };
 

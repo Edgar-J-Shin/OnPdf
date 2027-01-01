@@ -220,6 +220,23 @@ TEST_F(StatusStripTest, FloatingBarButtonsFollowViewState) {
   EXPECT_TRUE(fit->isChecked());
 }
 
+// 어두운 종이 (#479) 는 문서 화면만 — 썸네일은 원래 색이다
+TEST_F(StatusStripTest, DarkPaperLeavesThumbnailsInColor) {
+  ASSERT_TRUE(open("dark-paper.pdf"));
+  window_.dark_paper_action()->trigger();
+  ASSERT_TRUE(window_.document_view()->dark_paper());
+  ThumbnailPanel* thumbs = window_.thumbnail_panel();
+  ASSERT_TRUE(spin_until([&] { return !thumbs->thumbnail(0).isNull(); }));
+  const QImage image = thumbs->thumbnail(0);
+  const double k = image.width() / 612.0;
+  EXPECT_GT(image.pixelColor(QPoint(int(10 * k), int(10 * k))).lightness(), 200);  // 흰 여백
+  // 진한 파랑 머리도 원래 색 (어두운 종이면 밝은 파랑이 된다)
+  const QColor header = image.pixelColor(QPoint(int(300 * k), int((792 - 440) * k)));
+  EXPECT_LT(header.lightness(), 90);
+  EXPECT_GT(header.blue(), header.red() + 50);
+  window_.dark_paper_action()->trigger();
+}
+
 TEST_F(StatusStripTest, ReadingModeHidesPanelsAndRestoresThem) {
   EXPECT_FALSE(window_.reading_mode_action()->isEnabled());  // 문서가 없다
   ASSERT_TRUE(open("simple.pdf"));

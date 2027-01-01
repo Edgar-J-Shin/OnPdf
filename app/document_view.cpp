@@ -159,6 +159,7 @@ void DocumentView::set_document(const engine::DocumentHandle& handle, UiDispatch
   source_ = std::make_unique<DocumentTileSource>(handle, dispatcher, this);
   source_->set_on_refused(
       [this](int page, const QString& reason) { on_tile_refused(page, reason); });
+  source_->set_dark_paper(dark_paper_colors());
   refused_.clear();
   scheduler_ = std::make_unique<view::TileScheduler>(*source_, cache_);
   scheduler_->set_layout(layout_.get());
@@ -289,8 +290,6 @@ void DocumentView::rebuild_pages(int keep_page) {
   for (auto& [page, task] : text_requested_) task.cancel();
   text_requested_.clear();
   text_cache_.clear();
-  cache_.clear();
-  stale_tiles_.clear();
   annot_cache_.clear();
   for (auto& [page, task] : annot_requested_) task.cancel();
   annot_requested_.clear();
@@ -314,9 +313,7 @@ void DocumentView::rebuild_pages(int keep_page) {
   const int scale_q = layout_->scale_q();
   layout_ = make_layout();
   layout_->set_scale_q(scale_q);
-  scheduler_ = std::make_unique<view::TileScheduler>(*source_, cache_);
-  scheduler_->set_on_tile([this](const view::TileKey& key) { on_tile_ready(key); });
-  scheduler_->set_layout(layout_.get());
+  reset_tiles();
   relayout();
   const int count = layout_->page_count();
   if (count > 0) go_to_page(std::clamp(keep_page, 0, count - 1));
@@ -423,9 +420,34 @@ void DocumentView::set_two_page(bool on) {
   go_to_page(page);
 }
 
+void DocumentView::reset_tiles() {
+  // 타일을 모두 버리고 스케줄러를 새로 만든다 — 옛 스케줄러에 걸린 늦은 타일(옛 모양·옛 색)은
+  // 스케줄러의 weak_ptr 가 죽어 버려진다 (#219)
+  cache_.clear();
+  stale_tiles_.clear();
+  scheduler_ = std::make_unique<view::TileScheduler>(*source_, cache_);
+  scheduler_->set_on_tile([this](const view::TileKey& key) { on_tile_ready(key); });
+  scheduler_->set_layout(layout_.get());
+}
+
+std::optional<engine::DarkPaper> DocumentView::dark_paper_colors() const {
+  if (!dark_paper_) return std::nullopt;
+  const auto argb = [](const design::Rgba& c) {
+    return 0xFF000000u | (std::uint32_t{c.r} << 16) | (std::uint32_t{c.g} << 8) | c.b;
+  };
+  const design::ColorRoles& colors = design::current().colors;
+  return engine::DarkPaper{argb(colors.dark_page), argb(colors.dark_page_text)};
+}
+
 void DocumentView::set_dark_paper(bool on) {
   if (dark_paper_ == on) return;
   dark_paper_ = on;
+  // 엔진이 색을 바꿔 그린다 (#479): 그림은 원래 색, 글·바탕만. 다른 색의 타일을 섞지 않게 다시 요청
+  if (source_ && layout_) {
+    source_->set_dark_paper(dark_paper_colors());
+    reset_tiles();
+    schedule_update();
+  }
   viewport()->update();
 }
 
@@ -699,8 +721,12 @@ void DocumentView::paintEvent(QPaintEvent* event) {
 
 void DocumentView::paint_page(QPainter& painter, int page, const QRectF& page_logical) {
   const double d = dpr();
-  design::paint_page_surface(painter, page_logical);
-  if (refused_.contains(page)) {  // 렌더 거부 쪽 (#121): 타일 대신 안내만
+  const bool refused = refused_.contains(page);
+  // 어두운 종이 (#479): 타일이 오기 전에도 종이가 어둡다. 거부 쪽 안내는 흰 종이 위에 쓴다
+  const design::Rgba dark_paper = design::current().colors.dark_page;
+  design::paint_page_surface(painter, page_logical, design::current(),
+                             dark_paper_ && !refused ? &dark_paper : nullptr);
+  if (refused) {  // 렌더 거부 쪽 (#121): 타일 대신 안내만
     design::paint_page_notice(painter, page_logical, tr("This page cannot be displayed"), font());
     return;
   }
@@ -776,15 +802,6 @@ void DocumentView::paint_page(QPainter& painter, int page, const QRectF& page_lo
     const onpdf::Rect src = view::tile_rect_px(key, pt);
     painter.drawImage(QPointF(page_logical.x() + src.x / d, page_logical.y() + src.y / d),
                       to_qimage_shared(bitmap, d));  // 복사 없음
-  }
-
-  // 3-1. 어두운 종이: 흰색과의 차이 합성 = 색 뒤집기 (흰 종이 → 검정, 검은 글자 → 흰색). 흰색은
-  //      테마 색이 아니라 뒤집기 연산의 상수다
-  if (dark_paper_) {
-    painter.save();
-    painter.setCompositionMode(QPainter::CompositionMode_Difference);
-    painter.fillRect(page_logical, Qt::white);
-    painter.restore();
   }
 
   // 4. 폼 칸 강조 (#51), 검색 결과 (선택 아래)

@@ -420,6 +420,10 @@ class PdfiumDocument final : public EditableDocument {
   // 로 걸고 되돌린다 (#417)
   [[nodiscard]] Result<FPDF_PAGE> page_for_render(int page_index, ScopedPage& owned,
                                                   bool hide_replies) const;
+  // 어두운 종이 (#479) 에서 원래 색으로 둘 그림 사각형(쪽 포인트). 보관한 렌더 핸들이 그 쪽이면
+  // 거기에 한 번만 센다, 아니면 scratch 에 센다
+  [[nodiscard]] const std::vector<Rect>& render_image_rects(int page_index, FPDF_PAGE page,
+                                                            std::vector<Rect>& scratch) const;
   [[nodiscard]] static EditPermissions permissions_of(FPDF_DOCUMENT doc);
   [[nodiscard]] FPDF_FORMHANDLE form_handle() const noexcept;
   // 구조 편집(쪽 삭제·이동·삽입) 뒤 필드·페이지 뷰를 다시 맞춘다
@@ -728,6 +732,7 @@ class PdfiumDocument final : public EditableDocument {
     int objects = 0;
     bool replies_hidden = false;  // 렌더 전용 문서에서 답글 Hidden 을 걸었다 (#417)
     ScopedPage page;
+    std::optional<std::vector<Rect>> image_rects;  // 어두운 종이의 그림 사각형 (#479)
   };
   mutable std::vector<RenderPage> render_pages_;
   mutable std::shared_ptr<detail::ReadPage> read_page_;  // (#471) 쪽 번호는 read_page_index_

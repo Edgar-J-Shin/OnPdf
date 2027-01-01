@@ -521,21 +521,38 @@ TEST_F(DocumentViewTest, TwoPageViewPlacesPagesSideBySide) {
 }
 
 // 어두운 종이: 쪽 바탕이 어둡게 보인다 (타일이 오기 전 흰 바탕도 뒤집힌다)
-TEST_F(DocumentViewTest, DarkPaperInvertsThePageOnScreen) {
-  ASSERT_TRUE(open("simple.pdf"));
-  ASSERT_TRUE(wait_first_view());
-  // 1쪽 왼쪽 위 여백 (글자가 없는 곳)
-  const QPoint spot = (view_.page_point_to_viewport(0, {10, 10})).toPoint();
-  const auto lightness = [&] {
+// 어두운 종이 (#479): 켜자마자 종이가 어둡고(옛 흰 타일을 섞지 않는다), 다시 그린 타일에서 그림은
+// 원래 색이다. dark-paper.pdf 쪽 직속 그림의 녹색 칸 = 쪽 포인트 (105.75, 588.25)
+TEST_F(DocumentViewTest, DarkPaperDarkensTextButKeepsPictures) {
+  ASSERT_TRUE(open("dark-paper.pdf"));
+  view_.set_zoom_mode(ZoomMode::kFitPage);  // 그림 칸까지 한 화면에
+  ASSERT_TRUE(spin_until([&] { return view_.pending_visible_tiles() == 0; }));
+  const QPoint margin = view_.page_point_to_viewport(0, {10, 10}).toPoint();
+  const QPoint picture = view_.page_point_to_viewport(0, {105.75, 588.25}).toPoint();
+  const auto color_at = [&](QPoint at) {
     view_.viewport()->repaint();
-    return view_.viewport()->grab().toImage().pixelColor(spot).lightness();
+    return view_.viewport()->grab().toImage().pixelColor(at);
   };
-  EXPECT_GT(lightness(), 200);
+  const QColor original = color_at(picture);
+  ASSERT_GT(original.green(), original.red() + 60) << "그림의 녹색 칸";
+  EXPECT_GT(color_at(margin).lightness(), 200);
+
   view_.set_dark_paper(true);
   EXPECT_TRUE(view_.dark_paper());
-  EXPECT_LT(lightness(), 60);
+  EXPECT_LT(color_at(margin).lightness(), 60);  // 타일이 오기 전에도 어둡다
+  const auto same = [](const QColor& a, const QColor& b) {
+    return std::abs(a.red() - b.red()) <= 8 && std::abs(a.green() - b.green()) <= 8 &&
+           std::abs(a.blue() - b.blue()) <= 8;
+  };
+  EXPECT_TRUE(spin_until([&] { return view_.pending_visible_tiles() == 0; }));
+  EXPECT_TRUE(spin_until([&] { return same(color_at(picture), original); }))
+      << "그림은 원래 색 " << color_at(picture).name().toStdString();
+  EXPECT_LT(color_at(margin).lightness(), 60);
+
   view_.set_dark_paper(false);
-  EXPECT_GT(lightness(), 200);
+  EXPECT_TRUE(spin_until([&] {
+    return color_at(margin).lightness() > 200 && same(color_at(picture), original);
+  }));
 }
 
 // 화면 끌기 (#384): 휠 단추로 끌면 가로·세로로 따라오고 고른 도구는 그대로다

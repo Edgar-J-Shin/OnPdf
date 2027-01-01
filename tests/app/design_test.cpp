@@ -36,6 +36,7 @@ TEST(DesignTokens, TextRolesMeetWcagAA) {
       EXPECT_GE(contrast_ratio(c.page_muted_text, c.page), 4.5);
       EXPECT_GE(contrast_ratio(c.critical_text, c.critical_bg), 4.5);
       EXPECT_GE(contrast_ratio(c.caution_text, c.caution_bg), 4.5);
+      EXPECT_GE(contrast_ratio(c.dark_page_text, c.dark_page), 7.0);  // 어두운 종이 (#479)
     }
   }
 }
