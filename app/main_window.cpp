@@ -4351,7 +4351,11 @@ QString MainWindow::line_reason_text(const engine::TextLineInfo& info) const {
   return tr("This line cannot be edited");
 }
 
-void MainWindow::on_text_line_selected(bool has, int, const engine::TextLineInfo& info) {
+void MainWindow::on_text_line_selected(bool has, int page, const engine::TextLineInfo& info) {
+  // 고른 글은 곧 고치거나 옮긴다 — 입력하는 동안 준비해 둔다 (#471)
+  if (has && content_edits_allowed_ && session_.has_document() &&
+      session_.handle().info().signature_count == 0 && (info.editable || info.movable()))
+    (void)session_.handle().warm_page_edit(page);
   update_edit_actions();
   update_property_buttons();
   if (has) ensure_font_catalog();

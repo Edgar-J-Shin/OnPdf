@@ -17,6 +17,7 @@ add_library(onpdf_core STATIC
   src/engine/cff_charset.cpp
   src/engine/object_map.cpp
   src/engine/outline_overlay.cpp
+  src/byte_store.cpp
   src/page_ranges.cpp
   src/image/png_io.cpp
   src/platform/fs_sync.cpp
@@ -66,6 +67,6 @@ get_property(ONPDF_QPDF_LINKS TARGET ${ONPDF_QPDF_TARGET} PROPERTY INTERFACE_LIN
 list(TRANSFORM ONPDF_QPDF_LINKS REPLACE "^z$" "ZLIB::ZLIB")
 list(TRANSFORM ONPDF_QPDF_LINKS REPLACE "^jpeg$" "JPEG::JPEG")
 set_property(TARGET ${ONPDF_QPDF_TARGET} PROPERTY INTERFACE_LINK_LIBRARIES "${ONPDF_QPDF_LINKS}")
-target_link_libraries(onpdf_core PRIVATE ${ONPDF_QPDF_TARGET})
+target_link_libraries(onpdf_core PRIVATE ${ONPDF_QPDF_TARGET} ZLIB::ZLIB)
 
 onpdf_set_warnings(onpdf_core)
