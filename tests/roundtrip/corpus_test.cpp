@@ -260,6 +260,46 @@ TEST_P(CorpusRoundtrip, OriginalImageEdits) {
   RecordProperty("reasons", reasons);
 }
 
+// 원본 글 옮기기 (#465): 쪽마다 앞·가운데·끝 줄과 첫 문단을 옮겨 본다. 옮겼으면 그 글만 Δ 만큼
+// 움직였다는 것은 엔진이 확인하므로(아니면 되돌리고 거절) 여기서는 통계와 취소를 본다
+TEST_P(CorpusRoundtrip, OriginalTextMoves) {
+  const CorpusEntry& e = GetParam();
+  const auto file = corpus_file(e);
+  if (!std::filesystem::is_regular_file(file) || e.expect == "invalid") GTEST_SKIP();
+  if (e.size > 1'000'000) GTEST_SKIP() << "줄마다 문서를 다시 저장한다 — 큰 파일은 뺀다";
+  auto doc = PdfiumDocument::open(file, e.password);
+  ASSERT_TRUE(doc) << e.name;
+  int moved = 0, refused = 0;
+  std::string reasons;
+  for (int page = 0; page < std::min(doc->page_count(), 2); ++page) {
+    auto lines = doc->text_lines(page);
+    if (!lines || lines->empty()) continue;
+    std::set<std::string> ids{lines->front().id, (*lines)[lines->size() / 2].id, lines->back().id};
+    for (const auto& l : *lines)
+      if (l.paragraph) {
+        ids.insert(l.paragraph->id);
+        break;
+      }
+    for (const std::string& id : ids) {
+      auto before = doc->move_original_text(page, id, {3, -4});
+      if (!before) {
+        ++refused;
+        reasons += before.error().message + "; ";
+        continue;
+      }
+      ++moved;
+      ASSERT_TRUE(doc->restore_document_state(*before)) << e.name;
+      doc->drop_document_state(*before);
+      auto back = doc->text_lines(page);
+      ASSERT_TRUE(back);
+      EXPECT_EQ(back->size(), lines->size()) << e.name;
+    }
+  }
+  RecordProperty("moved", moved);
+  RecordProperty("refused", refused);
+  RecordProperty("reasons", reasons);
+}
+
 // 목차 편집(#256): 편집 가능한 문서마다 첫 항목 이름 바꾸기 + 최상위 항목 추가 → 저장 → 다시
 // 연 목차가 편집 결과와 같다 (원본 순번 대응·재작성·검증 경로 전체)
 TEST_P(CorpusRoundtrip, OutlineEditSurvivesSave) {

@@ -6730,13 +6730,13 @@ Result<DocumentStateId> PdfiumDocument::edit_original_image(int page_index, std:
     if (!(w > 1e-6) || !(h > 1e-6))
       return fail(Error{ErrorCode::kUnsupported, "image has an empty bounding box"});
     const double sx = (n[2] - n[0]) / w, sy = (n[3] - n[1]) / h;
-    ImagePlacementEdit edit;
-    edit.ordinal = before->ordinal;
+    ContentRelocation edit;
+    edit.image = before->ordinal;
     edit.image_count = before->images;
     edit.transform = {sx, 0, 0, sy, n[0] - u[0] * sx, n[1] - u[1] * sy};
     edit.page_box = before->page_box;
     edit.expected = before->expected;
-    auto report = QpdfTools::place_image(*pre, password_, page_index, edit);
+    auto report = QpdfTools::relocate(*pre, password_, page_index, edit);
     if (!report) return fail(report.error());
     refusal = std::move(report->refusal);
     bytes = std::move(report->bytes);
@@ -6783,6 +6783,141 @@ Result<DocumentStateId> PdfiumDocument::edit_original_image(int page_index, std:
   if (!same_outside_mask(*before_render, *after_render, mask))
     return rollback(Error{ErrorCode::kSaveVerifyFailed,
                           std::string(kOriginalImageRefused) + "other content changed"});
+  if (auto unparked = unpark_detached(*parked); !unparked) return rollback(unparked.error());
+  return store_state(std::move(*pre));
+}
+
+// ---- 원본 글 옮기기 (#465) ----
+
+Result<DocumentStateId> PdfiumDocument::move_original_text(int page_index, std::string_view id,
+                                                           Point delta_pt) {
+  PdfiumLibrary::assert_current_thread();
+  if (signature_count() > 0)
+    return make_error(ErrorCode::kUnsupported, "signed document: content cannot be rewritten");
+  if (hazard_for(page_index) != nullptr)
+    return make_error(ErrorCode::kUnsupported, "page cannot be rendered");
+  if (!std::isfinite(delta_pt.x) || !std::isfinite(delta_pt.y))
+    return make_error(ErrorCode::kInvalidArgument, "delta must be finite");
+  struct Found {
+    ContentRelocation edit;
+    std::vector<PixelRect> mask;
+    std::set<int> targets;  // 쪽 객체 index
+    double du = 0, dv = 0;
+  };
+  const auto refused = [](std::string_view why) {
+    return make_error(ErrorCode::kUnsupported,
+                      std::string(kOriginalTextRefused) + std::string(why));
+  };
+  const auto look = [&]() -> Result<Found> {
+    auto page = load_page(page_index);
+    if (!page) return std::unexpected(page.error());
+    const detail::PageSpace space = detail::PageSpace::of(page->get());
+    ScopedTextPage text_page(FPDFText_LoadPage(page->get()));
+    if (!text_page) return make_error(ErrorCode::kInvalidState, "FPDFText_LoadPage failed");
+    const detail::PageAnalysis analysis = detail::analyze_page(page->get(), text_page.get());
+    std::set<std::string> lines;
+    if (id.starts_with(kParagraphPrefix)) {
+      for (const auto& para : build_paragraphs(doc_.get(), page->get(), analysis, space))
+        if (para.info->id == id)
+          lines.insert(para.info->line_ids.begin(), para.info->line_ids.end());
+    } else {
+      lines.insert(std::string(id));
+    }
+    Found out;
+    const auto basis = space.user_matrix_at({0.0, 0.0});
+    out.du = basis[0] * delta_pt.x - basis[2] * delta_pt.y;
+    out.dv = basis[1] * delta_pt.x - basis[3] * delta_pt.y;
+    std::size_t matched = 0;
+    for (const detail::AnalyzedLine& line : analysis.lines) {
+      if (line.members.empty() || !lines.contains(detail::line_id_of(analysis, line))) continue;
+      ++matched;
+      const TextLineInfo info = line_info_of(doc_.get(), analysis, line, space);
+      if (!info.movable()) return refused(info.reason);
+      for (const int member : line.members) {
+        const auto& o = analysis.objects[static_cast<std::size_t>(member)];
+        if (o.container >= 0) return refused("form");
+        if (o.ordinal < 0 || !o.has_bounds) return refused("no-objects");
+        out.edit.text[o.ordinal] = {o.left, o.bottom, o.right, o.top};
+        expect_place(out.edit.expected, o.handle, o.ordinal);
+        out.targets.insert(o.index);
+        const Rect box = space.to_rect(o.left, o.right, o.bottom, o.top);
+        out.mask.push_back(pixel_rect_of(box, 2.0));
+        out.mask.push_back(
+            pixel_rect_of({box.x + delta_pt.x, box.y + delta_pt.y, box.w, box.h}, 2.0));
+      }
+    }
+    if (matched == 0 || matched != lines.size())
+      return make_error(ErrorCode::kInvalidArgument, "text not found: " + std::string(id));
+    out.edit.text_count = analysis.page_text_objects;
+    out.edit.transform = {1, 0, 0, 1, out.du, out.dv};
+    out.edit.page_box = space.user_rect_of(
+        {0, 0, FPDF_GetPageWidthF(page->get()), FPDF_GetPageHeightF(page->get())});
+    return out;
+  };
+  // 쪽 객체의 종류와 자리 — 고른 글만 Δ 만큼 움직였는지 본다
+  struct ObjectPlace {
+    int type = 0;
+    FS_MATRIX matrix{};
+  };
+  const auto places = [&]() -> Result<std::vector<ObjectPlace>> {
+    auto page = load_page(page_index);
+    if (!page) return std::unexpected(page.error());
+    std::vector<ObjectPlace> out(
+        static_cast<std::size_t>(std::max(0, FPDFPage_CountObjects(page->get()))));
+    for (std::size_t i = 0; i < out.size(); ++i) {
+      FPDF_PAGEOBJECT obj = FPDFPage_GetObject(page->get(), static_cast<int>(i));
+      out[i].type = FPDFPageObj_GetType(obj);
+      (void)FPDFPageObj_GetMatrix(obj, &out[i].matrix);
+    }
+    return out;
+  };
+  if (auto found = look(); !found) return std::unexpected(found.error());
+
+  auto parked = park_detached();
+  if (!parked) return std::unexpected(parked.error());
+  const auto fail = [&](Error error) -> Result<DocumentStateId> {
+    (void)unpark_detached(*parked);
+    return std::unexpected(std::move(error));
+  };
+  auto found = look();
+  if (!found) return fail(found.error());
+  auto before = places();
+  if (!before) return fail(before.error());
+  RenderOptions render;
+  render.scale = 1.0f;
+  render.render_annotations = false;
+  auto before_render = render_page(page_index, render);
+  if (!before_render) return fail(before_render.error());
+  auto pre = save_to_memory();
+  if (!pre) return fail(pre.error());
+  auto report = QpdfTools::relocate(*pre, password_, page_index, found->edit);
+  if (!report) return fail(report.error());
+  if (!report->refusal.empty()) return fail(refused(report->refusal).error());
+  if (auto replaced = replace_bytes(std::move(report->bytes)); !replaced)
+    return fail(replaced.error());  // 옛 문서가 그대로 살아 있다
+  const auto rollback = [&](Error error) -> Result<DocumentStateId> {
+    (void)replace_bytes(*pre);
+    return fail(std::move(error));
+  };
+  const auto changed = [&](const char* what) {
+    return rollback(Error{ErrorCode::kSaveVerifyFailed, std::string(kOriginalTextRefused) + what});
+  };
+  auto after = places();
+  if (!after) return rollback(after.error());
+  if (after->size() != before->size()) return changed("other objects changed");
+  for (std::size_t i = 0; i < after->size(); ++i) {
+    const FS_MATRIX &a = (*before)[i].matrix, &b = (*after)[i].matrix;
+    const bool ours = found->targets.contains(static_cast<int>(i));
+    const double ex = a.e + (ours ? found->du : 0.0), ey = a.f + (ours ? found->dv : 0.0);
+    if ((*before)[i].type != (*after)[i].type || std::abs(b.e - ex) > 0.05 ||
+        std::abs(b.f - ey) > 0.05 || std::abs(a.a - b.a) > 1e-3 || std::abs(a.b - b.b) > 1e-3 ||
+        std::abs(a.c - b.c) > 1e-3 || std::abs(a.d - b.d) > 1e-3)
+      return changed("other objects changed");
+  }
+  auto after_render = render_page(page_index, render);
+  if (!after_render) return rollback(after_render.error());
+  if (!same_outside_mask(*before_render, *after_render, found->mask))
+    return changed("other content changed");
   if (auto unparked = unpark_detached(*parked); !unparked) return rollback(unparked.error());
   return store_state(std::move(*pre));
 }

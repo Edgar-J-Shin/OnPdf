@@ -3856,6 +3856,22 @@ The current file was not changed.</source>
         <source>Images that were already in a signed document cannot be changed</source>
         <translation>서명된 문서에 원래 있던 이미지는 바꿀 수 없습니다</translation>
     </message>
+    <message>
+        <source>This text shares a frame with other content, so it can only be moved inside it</source>
+        <translation>이 글은 다른 내용과 틀을 함께 써서 그 틀 안에서만 옮길 수 있습니다</translation>
+    </message>
+    <message>
+        <source>This text is part of a reusable block, so it cannot be moved</source>
+        <translation>이 글은 여러 곳에서 쓰는 묶음 안에 있어 옮길 수 없습니다</translation>
+    </message>
+    <message>
+        <source>This text cannot be moved without affecting other content</source>
+        <translation>다른 내용을 건드리지 않고는 이 글을 옮길 수 없습니다</translation>
+    </message>
+    <message>
+        <source>Move Text</source>
+        <translation>글 옮기기</translation>
+    </message>
 </context>
 <context>
     <name>onpdf::app::NewDocumentDialog</name>

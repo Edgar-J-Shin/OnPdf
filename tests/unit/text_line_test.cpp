@@ -1206,6 +1206,105 @@ TEST(TextLines, ScaledMatrixLineReportsEffectiveSize) {
   EXPECT_NEAR(it->font_size, 36.0, 0.05) << "행렬 배율을 곱한 유효 크기";
 }
 
+// ---- 원본 글 옮기기 (#465) ----
+
+const TextLineInfo* line_with(const std::vector<TextLineInfo>& lines, std::string_view text) {
+  for (const auto& l : lines)
+    if (l.text == text) return &l;
+  return nullptr;
+}
+
+TEST(OriginalTextMove, MovesOnlyTheChosenLine) {
+  for (const auto& [page, text] :
+       std::vector<std::pair<int, std::string>>{{0, "Plain line"},
+                                                {0, "Tighter"},
+                                                {0, "Packed"},
+                                                {0, "First second part"},
+                                                {0, "Next row"},
+                                                {0, "Name"},
+                                                {0, "Value"},
+                                                {0, "Alpha row"},
+                                                {0, "Beta row"},
+                                                {0, "Gamma row here"},
+                                                {0, "Own cell"},
+                                                {0, "Scaled text"},
+                                                {1, "Upright on a rotated page"}}) {
+    SCOPED_TRACE(text);
+    auto doc = PdfiumDocument::open(testdata("text-move.pdf"));
+    ASSERT_TRUE(doc);
+    const auto lines = *doc->text_lines(page);
+    const TextLineInfo* line = line_with(lines, text);
+    ASSERT_NE(line, nullptr);
+    auto first = doc->render_page(page, {.scale = 1.0f});
+    auto before = doc->move_original_text(page, line->id, {17, -9});
+    ASSERT_TRUE(before) << before.error().message;
+    auto now = *doc->text_lines(page);
+    ASSERT_EQ(now.size(), lines.size());
+    for (std::size_t k = 0; k < now.size(); ++k) {
+      const bool ours = lines[k].id == line->id;
+      const TextLineInfo* same = line_with(now, lines[k].text);
+      ASSERT_NE(same, nullptr) << lines[k].text;
+      EXPECT_EQ(same->id, lines[k].id);
+      EXPECT_NEAR(same->bbox.x, lines[k].bbox.x + (ours ? 17 : 0), 0.05) << lines[k].text;
+      EXPECT_NEAR(same->bbox.y, lines[k].bbox.y - (ours ? 9 : 0), 0.05) << lines[k].text;
+      EXPECT_NEAR(same->bbox.w, lines[k].bbox.w, 0.05) << lines[k].text;
+    }
+    // 연타해도 겹이 쌓이지 않는다
+    for (int k = 0; k < 10; ++k) {
+      auto token = doc->move_original_text(page, line->id, {1, 1});
+      ASSERT_TRUE(token) << token.error().message;
+      doc->drop_document_state(*token);
+    }
+    const auto source =
+        QpdfTools::page_content(onpdf::test::read_bytes(testdata("text-move.pdf")), {}, page);
+    const auto content = QpdfTools::page_content(*doc->save_to_memory(), {}, page);
+    ASSERT_TRUE(source && content);
+    EXPECT_LT(content->size(), source->size() + 170);
+    // 저장 왕복, 취소
+    onpdf::test::ScopedTempDir dir;
+    ASSERT_TRUE(save_document_safely(*doc, dir / "moved.pdf", {}));
+    auto reopened = PdfiumDocument::open(dir / "moved.pdf");
+    ASSERT_TRUE(reopened);
+    const auto saved = *reopened->text_lines(page);
+    ASSERT_NE(line_with(saved, text), nullptr);
+    EXPECT_NEAR(line_with(saved, text)->bbox.x, line->bbox.x + 27, 0.1);
+    EXPECT_NEAR(line_with(saved, text)->bbox.y, line->bbox.y + 1, 0.1);
+    ASSERT_TRUE(doc->restore_document_state(*before));
+    EXPECT_EQ(doc->render_page(page, {.scale = 1.0f})->pixels, first->pixels);
+  }
+}
+
+TEST(OriginalTextMove, MovesParagraphsTogetherAndRefusesSafely) {
+  auto doc = PdfiumDocument::open(testdata("text-paragraphs.pdf"));
+  ASSERT_TRUE(doc);
+  const auto lines = *doc->text_lines(0);
+  const auto paragraph = lines.front().paragraph;
+  ASSERT_NE(paragraph, nullptr);
+  ASSERT_TRUE(doc->move_original_text(0, paragraph->id, {5, -6}));
+  const auto now = *doc->text_lines(0);
+  ASSERT_EQ(now.size(), lines.size());
+  for (std::size_t k = 0; k < now.size(); ++k) {
+    const bool ours = lines[k].paragraph && lines[k].paragraph->id == paragraph->id;
+    EXPECT_NEAR(now[k].bbox.x, lines[k].bbox.x + (ours ? 5 : 0), 0.05) << k;
+    EXPECT_NEAR(now[k].bbox.y, lines[k].bbox.y - (ours ? 6 : 0), 0.05) << k;
+  }
+  EXPECT_EQ(now.front().paragraph->id, paragraph->id);
+
+  auto cells = PdfiumDocument::open(testdata("text-move.pdf"));
+  ASSERT_TRUE(cells);
+  const auto refused = [&](int page, const std::string& id, Point delta) {
+    auto r = cells->move_original_text(page, id, delta);
+    return r ? std::string("moved") : r.error().message;
+  };
+  const std::string prefix(kOriginalTextRefused);
+  const auto page0 = *cells->text_lines(0);
+  EXPECT_EQ(refused(0, line_with(page0, "Shared cell")->id, {0, 60}), prefix + "clip");
+  EXPECT_EQ(refused(0, line_with(page0, "Shared cell")->id, {20, 0}), "moved")
+      << "틀 안에서는 된다";
+  EXPECT_EQ(refused(2, cells->text_lines(2)->front().id, {5, 5}), prefix + "form");
+  EXPECT_NE(refused(0, "p/99/0", {5, 5}), "moved");
+}
+
 }  // namespace
 }  // namespace onpdf::engine
 

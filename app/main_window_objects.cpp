@@ -514,6 +514,19 @@ bool MainWindow::object_edit_failed(onpdf::ErrorCode code, const QString& messag
     show_transient(tr("This image cannot be changed without affecting other content"));
     return true;
   }
+  // 원본 글 옮기기 (#465): 문서는 그대로다
+  if (message.startsWith(QLatin1String(engine::kOriginalTextRefused))) {
+    const QString why = message.mid(static_cast<qsizetype>(engine::kOriginalTextRefused.size()));
+    if (why == QLatin1String("clip")) {
+      show_transient(
+          tr("This text shares a frame with other content, so it can only be moved inside it"));
+    } else if (why == QLatin1String("form")) {
+      show_transient(tr("This text is part of a reusable block, so it cannot be moved"));
+    } else {
+      show_transient(tr("This text cannot be moved without affecting other content"));
+    }
+    return true;
+  }
   return false;
 }
 

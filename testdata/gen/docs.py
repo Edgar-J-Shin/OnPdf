@@ -1766,6 +1766,39 @@ def make_original_images() -> bytes:
     return w.write(root=root, info=info, file_id=g.file_id_for("original-images.pdf"))
 
 
+def make_text_move() -> bytes:
+    """원본 글 옮기기(#465). 쪽 0: 보통 줄, 띄어쓰기 없이 붙여 쓴 연산자, 한 BT 에서 이어지는 두 Tj 와 다음 줄, 커닝 수로 벌린 두 칸, ' 와 "
+    연산자, 자기 클립이 있는 칸, 사각형과 함께 쓰는 클립 안의 칸, Tz·Ts·Tm 배율, 공백 폭. 쪽 1 은 /Rotate 90,
+    쪽 2 는 Form 안의 글."""
+    w = PdfWriter()
+    pages = w.reserve()
+    helv = g.simple_font(w)
+    res = b"<< /Font << /F1 %d 0 R >> >>" % helv
+    c0 = w.stream(b"", content(
+        "BT /F1 12 Tf 72 720 Td (Plain line) Tj ET",
+        "BT/F1 12 Tf 320 720 Td[(Tight)]TJ(er)Tj 0 -30 Td[(Packed)]TJ ET",
+        "BT /F1 12 Tf 72 680 Td (First ) Tj (second part) Tj 0 -30 Td (Next row) Tj ET",
+        "BT /F1 12 Tf 72 610 Td (Name) Tj [-15000] TJ (Value) Tj ET",
+        "BT /F1 12 Tf 30 TL 72 580 Td (Alpha row) Tj (Beta row) ' 2 0.3 (Gamma row here) \" ET",
+        "q 70 470 120 20 re W n BT /F1 12 Tf 72 476 Td (Own cell) Tj ET Q",
+        "q 300 470 200 20 re W n BT /F1 12 Tf 302 476 Td (Shared cell) Tj ET 0.2 0.6 0.2 rg 460 474 20 8 re f Q",
+        "q 2 0 0 2 0 0 cm BT /F1 1 Tf 80 Tz 0.2 Ts 7 0 0 7 36 215 Tm (Scaled text) Tj ET Q",
+        "0.8 0.2 0.2 RG 2 w 72 400 m 540 400 l S"), compress=False)
+    p0 = g.page(w, pages, g.LETTER, c0, res)
+    c1 = w.stream(b"", content("BT /F1 14 Tf 0 1 -1 0 300 200 Tm (Upright on a rotated page) Tj ET"),
+                  compress=False)
+    p1 = w.add(b"<< /Type /Page /Parent %d 0 R /MediaBox [0 0 612 792] /Rotate 90 /Contents %d 0 R /Resources %s >>"
+               % (pages, c1, res))
+    form = w.stream(b"/Type /XObject /Subtype /Form /BBox [0 0 300 40] /Resources %s" % res,
+                    content("BT /F1 12 Tf 4 10 Td (Text inside a form) Tj ET"))
+    c2 = w.stream(b"", content("q 1 0 0 1 72 600 cm /Fm0 Do Q"), compress=False)
+    p2 = g.page(w, pages, g.LETTER, c2, b"<< /XObject << /Fm0 %d 0 R >> >>" % form)
+    g.pages_tree(w, pages, [p0, p1, p2])
+    root = g.catalog(w, pages)
+    info = g.info_dict(w, "Original text with continued runs, quotes and clips")
+    return w.write(root=root, info=info, file_id=g.file_id_for("text-move.pdf"))
+
+
 def make_redact_marked() -> bytes:
     """리댁션(#207 리뷰 F1·F4): 대체 문자열이 붙은 마크 콘텐츠 — 인라인 /ActualText, 이름 자원
     /Properties(/ActualText·/Alt), 구조 트리(MCID → StructElem 과 조상의 /ActualText·/Alt) — 와 Tm 으로

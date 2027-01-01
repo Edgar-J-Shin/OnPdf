@@ -2254,7 +2254,7 @@ Result<ReorderReport> QpdfTools::reorder_content_stream(const std::vector<std::u
   return report;
 }
 
-// ---- 원본 이미지 옮기기·크기 (#463) ----
+// ---- 원본 객체 옮기기·크기 (#463 이미지·#465 글) ----
 namespace {
 
 // 클립 하나의 경계. 축에 맞는 사각형이 아니거나 모르는 가림(글자 클립·소프트 마스크)이면 nullopt
@@ -2288,12 +2288,24 @@ ClipBox rect_of_points(const std::vector<std::pair<double, double>>& points) {
 struct PlacementState {
   Mat6 ctm = kIdentity;
   std::vector<ClipBox> clips;
-  double render_mode = 0;
+  // 글 상태. 글 행렬도 q/Q 로 저장·복원된다 (PDFium 과 같다). 선형부만 쓴다
+  Mat6 tm = kIdentity;
+  double render_mode = 0, rise = 0, h_scale = 1, font_size = 0;
+  bool font_known = false;  // 크기를 알고 가로쓰기다
 };
 struct OpenBlock {
   std::size_t op = 0;  // q 의 자리
   PlacementState at;   // q 시점 (블록 바깥) 의 상태
   bool in_text = false;
+};
+// 옮길 객체 하나
+struct Relocated {
+  std::size_t first = 0, last = 0;  // 그리는 연산자 (인라인 이미지는 BI … EI)
+  bool text = false;
+  bool in_text = false;
+  PlacementState at;
+  std::vector<OpenBlock> around;
+  PlaceBox box{};  // 옛 자리
 };
 
 std::string matrix_bytes(const Mat6& m) {
@@ -2313,29 +2325,79 @@ Mat6 cm_operands(const ContentOp& op) {
   return m;
 }
 
-// 이미지 순번 하나의 좌표 변환만 바꾸는 편집. 그 이미지를 자르는 클립은 함께 옮겨야 모양이
-// 남는다 → 바깥에 남는 클립이 옛 자리와 새 자리를 모두 담는 가장 작은 q … Q 블록(없으면 연산자
-// 자신)을 고른다. 블록은 이 이미지 하나만 그려야 한다. 거절이면 사유
-std::string placement_edit(const std::vector<ContentOp>& ops, const std::string& data,
-                           const std::function<int(const std::string&)>& do_kind,
-                           QPDFObjectHandle resources, const ImagePlacementEdit& edit,
-                           std::vector<ContentEdit>& edits) {
+// 수 하나뿐인 TJ 면 그 수
+std::optional<double> lone_kern(const ContentOp& op) {
+  if (op.name != "TJ" || op.operands.size() != 1 || !op.operands[0].isArray() ||
+      op.operands[0].getArrayNItems() != 1)
+    return std::nullopt;
+  QPDFObjectHandle item = op.operands[0].getArrayItem(0);
+  return item.isNumber() ? std::optional<double>(item.getNumericValue()) : std::nullopt;
+}
+
+// 표시 연산자 하나를 그 자리에서 옮긴다: 가로는 앞뒤 TJ 수(합이 0), 세로는 글 올림(Ts). 글 행렬과
+// 줄 위치가 그대로라 같은 BT 에서 이어지는 글이 밀리지 않는다 (Td 는 이어짐을 끊는다)
+std::string text_edit(const std::vector<ContentOp>& ops, const std::string& data,
+                      const Relocated& item, const Mat6& transform,
+                      std::vector<ContentEdit>& edits) {
+  const PlacementState& at = item.at;
+  const double unit = at.font_size * at.h_scale / 1000.0;
+  if (!at.font_known || std::abs(unit) < 1e-9) return "font";
+  const auto inverse = mat_inverse(mat_mul(at.tm, at.ctm));
+  if (!inverse) return "singular";
+  const double dx = transform[4], dy = transform[5];
+  double kern = -(dx * (*inverse)[0] + dy * (*inverse)[2]) / unit;
+  double rise = at.rise + dx * (*inverse)[1] + dy * (*inverse)[3];
+  const auto before = [&](double r) { return real(rise) + " Ts [" + real(r) + "] TJ "; };
+  const auto after = [&](double r, double old_rise) {
+    return " [" + real(-r) + "] TJ " + real(old_rise) + " Ts";
+  };
+  const std::size_t i = item.first;
+  const ContentOp& op = ops[i];
+  // 앞선 이동이 감싼 모양이면 그 값을 고친다 — 연타해도 겹이 쌓이지 않는다
+  if (i >= 2 && i + 2 < ops.size() && ops[i - 2].name == "Ts" && ops[i + 2].name == "Ts" &&
+      ops[i + 2].operands.size() == 1 && ops[i + 2].operands[0].isNumber() &&
+      (op.name == "Tj" || op.name == "TJ")) {
+    const auto lead = lone_kern(ops[i - 1]), trail = lone_kern(ops[i + 1]);
+    if (lead && trail && std::abs(*lead + *trail) < 1e-6) {
+      kern += *lead;
+      edits.push_back({ops[i - 2].start, op.start, before(kern)});
+      edits.push_back(
+          {op.end, ops[i + 2].end, after(kern, ops[i + 2].operands[0].getNumericValue())});
+      return {};
+    }
+  }
+  std::string lead, show = data.substr(op.start, op.end - op.start);
+  if (op.name == "'" || op.name == "\"") {  // 줄 바꿈이 먼저다
+    if (op.operands.empty()) return "font";
+    if (op.name == "\"" && op.operands.size() >= 3)
+      lead = op.operands[op.operands.size() - 3].unparse() + " Tw " +
+             op.operands[op.operands.size() - 2].unparse() + " Tc ";
+    lead += "T* ";
+    show = op.operands.back().unparse() + " Tj";
+  }
+  edits.push_back({op.start, op.end, lead + before(kern) + show + after(kern, at.rise)});
+  return {};
+}
+
+// 고른 객체의 자리만 바꾸는 편집. 객체를 자르는 클립은 함께 옮겨야 모양이 남는다 → 바깥에 남는
+// 클립이 옛 자리와 새 자리를 모두 담는 가장 작은 q … Q 블록(없으면 연산자 자신)을 고른다. 블록은
+// 고른 객체만 그려야 한다. 거절이면 사유
+std::string relocation_edits(const std::vector<ContentOp>& ops, const std::string& data,
+                             const std::function<int(const std::string&)>& do_kind,
+                             QPDFObjectHandle resources, const ContentRelocation& edit,
+                             std::vector<ContentEdit>& edits) {
   PlacementState now;
   std::vector<OpenBlock> open;
   std::vector<std::pair<double, double>> points;
   bool path_rect = true, path_clip = false, in_text = false, text_clip = false;
-  int images = 0;
-  std::size_t open_bi = ops.size(), first = ops.size(), last = ops.size();
-  PlacementState at_image;
-  std::vector<OpenBlock> around;
-  bool image_in_text = false;
-  const auto found = [&](std::size_t from, std::size_t to) {
-    if (images++ != edit.ordinal) return;
-    first = from;
-    last = to;
-    at_image = now;
-    around = open;
-    image_in_text = in_text;
+  int images = 0, texts = 0;
+  std::size_t open_bi = ops.size();
+  std::vector<Relocated> items;
+  std::set<std::size_t> painted_by_us;  // 고른 객체를 그리는 연산자 (paints() 기준)
+  const auto found_image = [&](std::size_t from, std::size_t to) {
+    if (edit.image != images++) return;
+    items.push_back({from, to, false, in_text, now, open, mat_box(now.ctm, {0, 0, 1, 1})});
+    painted_by_us.insert(from);
   };
   for (std::size_t i = 0; i < ops.size(); ++i) {
     const ContentOp& op = ops[i];
@@ -2357,21 +2419,40 @@ std::string placement_edit(const std::vector<ContentOp>& ops, const std::string&
     } else if (nm == "BT") {
       in_text = true;
       text_clip = false;
+      now.tm = kIdentity;
     } else if (nm == "ET") {
       in_text = false;
       if (text_clip) now.clips.push_back(std::nullopt);
+    } else if (nm == "Tm") {
+      now.tm = cm_operands(op);
     } else if (nm == "Tr") {
       now.render_mode = number(1);
+    } else if (nm == "Ts") {
+      now.rise = number(1);
+    } else if (nm == "Tz") {
+      now.h_scale = number(1) / 100.0;
+    } else if (nm == "Tf") {
+      now.font_size = number(1);
+      now.font_known = op.operands.size() >= 2 && op.operands[op.operands.size() - 2].isName() &&
+                       !is_vertical_font(
+                           font_resource(resources, op.operands[op.operands.size() - 2].getName()));
     } else if (is_show_op(nm)) {
       text_clip = text_clip || now.render_mode >= 4;
+      if (non_empty_show(nm, op.operands)) {
+        if (const auto it = edit.text.find(texts++); it != edit.text.end()) {
+          items.push_back({i, i, true, in_text, now, open, it->second});
+          painted_by_us.insert(i);
+        }
+      }
     } else if (nm == "gs" && !op.operands.empty() && op.operands.back().isName()) {
       QPDFObjectHandle states =
           resources.isDictionary() ? resources.getKey("/ExtGState") : QPDFObjectHandle::newNull();
       QPDFObjectHandle state = states.isDictionary() ? states.getKey(op.operands.back().getName())
                                                      : QPDFObjectHandle::newNull();
-      // 소프트 마스크는 gs 시점의 좌표에 놓인다 — 클립처럼 이미지와 함께 옮겨야 한다
+      // 소프트 마스크는 gs 시점의 좌표에 놓인다 — 클립처럼 객체와 함께 옮겨야 한다
       if (state.isDictionary() && state.getKey("/SMask").isDictionary())
         now.clips.push_back(std::nullopt);
+      if (state.isDictionary() && state.hasKey("/Font")) now.font_known = false;
     } else if (nm == "re") {
       const double x = number(4), y = number(3), w = number(2), h = number(1);
       for (const auto& [px, py] :
@@ -2389,50 +2470,30 @@ std::string placement_edit(const std::vector<ContentOp>& ops, const std::string&
       path_rect = true;
       path_clip = false;
     } else if (nm == "Do" && !op.operands.empty() && op.operands.back().isName()) {
-      if (do_kind(op.operands.back().getName()) == 1) found(i, i);
+      if (do_kind(op.operands.back().getName()) == 1) found_image(i, i);
     } else if (nm == "BI") {
       open_bi = i;
     } else if (nm == "EI" && open_bi < i) {
-      found(open_bi, i);
+      found_image(open_bi, i);
       open_bi = ops.size();
     }
   }
-  if (images != edit.image_count || first == ops.size()) return "count";
-  if (image_in_text) return "in-text-object";
+  if ((edit.image && images != edit.image_count) ||
+      (!edit.text.empty() && texts != edit.text_count) ||
+      items.size() != edit.text.size() + (edit.image ? 1 : 0))
+    return "count";
 
-  const PlaceBox unit{0, 0, 1, 1};
-  const PlaceBox old_box = mat_box(at_image.ctm, unit);
-  const PlaceBox new_box = mat_box(mat_mul(at_image.ctm, edit.transform), unit);
   // 쪽 밖은 어차피 보이지 않는다
-  const auto visible = [&](PlaceBox b) {
+  const auto visible = [&](const PlaceBox& b) {
     return PlaceBox{std::max(b[0], edit.page_box[0]), std::max(b[1], edit.page_box[1]),
                     std::min(b[2], edit.page_box[2]), std::min(b[3], edit.page_box[3])};
   };
-  const auto free_of = [&](const std::vector<ClipBox>& clips) {
+  const auto free_of = [&](const std::vector<ClipBox>& clips, const PlaceBox& box) {
     return std::all_of(clips.begin(), clips.end(), [&](const ClipBox& c) {
-      return c && box_contains(*c, visible(old_box)) && box_contains(*c, visible(new_box));
+      return c && box_contains(*c, visible(box)) &&
+             box_contains(*c, visible(mat_box(edit.transform, box)));
     });
   };
-  Mat6 outer = at_image.ctm;
-  if (!free_of(at_image.clips)) {
-    bool chosen = false;
-    for (auto block = around.rbegin(); block != around.rend() && !chosen; ++block) {
-      int depth = 0, painted = 0;
-      std::size_t end = block->op;
-      for (; end < ops.size(); ++end) {
-        if (ops[end].name == "q") ++depth;
-        if (paints(ops[end])) ++painted;
-        if (ops[end].name == "Q" && --depth == 0) break;
-      }
-      if (end == ops.size() || painted != 1) return "clip";  // 다른 내용도 함께 잘리는 클립
-      if (block->in_text || !free_of(block->at.clips)) continue;
-      first = block->op;
-      last = end;
-      outer = block->at.ctm;
-      chosen = true;
-    }
-    if (!chosen) return "clip";
-  }
   // M × outer × T = M' × outer. 블록 바로 앞뒤가 `q … cm` · `Q` 이면(생성기의 보통 모양이자 앞선
   // 편집이 감싼 모양) 그 cm 을 고쳐 쓰고, 아니면 새로 감싼다 — 연타해도 겹이 쌓이지 않는다
   const auto fixed = [&](const Mat6& m, const Mat6& base) -> std::optional<std::string> {
@@ -2446,28 +2507,93 @@ std::string placement_edit(const std::vector<ContentOp>& ops, const std::string&
     edits.push_back({ops[at].start, ops[at].end, *text});
     return {};
   };
-  if (first >= 2 && last + 1 < ops.size() && ops[first - 1].name == "cm" &&
-      ops[first - 1].operands.size() == 6 && ops[first - 2].name == "q" &&
-      ops[last + 1].name == "Q") {
-    const auto inverse = mat_inverse(cm_operands(ops[first - 1]));
-    if (!inverse) return "singular";
-    return replace_cm(first - 1, mat_mul(*inverse, outer));
+  const auto move_range = [&](std::size_t first, std::size_t last,
+                              const Mat6& outer) -> std::string {
+    if (first >= 2 && last + 1 < ops.size() && ops[first - 1].name == "cm" &&
+        ops[first - 1].operands.size() == 6 && ops[first - 2].name == "q" &&
+        ops[last + 1].name == "Q") {
+      const auto inverse = mat_inverse(cm_operands(ops[first - 1]));
+      if (!inverse) return "singular";
+      return replace_cm(first - 1, mat_mul(*inverse, outer));
+    }
+    if (ops[first].name == "q" && ops[first + 1].name == "cm" &&
+        ops[first + 1].operands.size() == 6)
+      return replace_cm(first + 1, outer);
+    const auto wrap = fixed(kIdentity, outer);
+    if (!wrap) return "singular";
+    const std::size_t from = ops[first].start, to = ops[last].end;
+    edits.push_back({from, to, "q " + *wrap + " " + data.substr(from, to - from) + " Q"});
+    return {};
+  };
+  struct Block {
+    std::size_t last = 0;
+    Mat6 outer = kIdentity;
+  };
+  std::map<std::size_t, Block> blocks;  // 여는 q 의 자리 → 옮길 블록
+  std::vector<const Relocated*> in_place;
+  for (const Relocated& item : items) {
+    if (item.in_text && !item.text) return "in-text-object";
+    if (free_of(item.at.clips, item.box)) {
+      in_place.push_back(&item);
+      continue;
+    }
+    bool chosen = false;
+    for (auto block = item.around.rbegin(); block != item.around.rend() && !chosen; ++block) {
+      int depth = 0;
+      std::size_t end = block->op;
+      bool only_ours = true;
+      for (; end < ops.size(); ++end) {
+        if (ops[end].name == "q") ++depth;
+        if (paints(ops[end]) && !painted_by_us.contains(end)) only_ours = false;
+        if (ops[end].name == "Q" && --depth == 0) break;
+      }
+      if (end == ops.size() || !only_ours) return "clip";  // 다른 내용도 함께 잘리는 클립
+      if (block->in_text) continue;
+      // 블록 안의 고른 객체가 모두 바깥 클립에 걸리지 않아야 한다
+      bool free = true;
+      for (const Relocated& other : items)
+        if (other.first > block->op && other.last < end)
+          free = free && free_of(block->at.clips, other.box);
+      if (!free) continue;
+      blocks[block->op] = {end, block->at.ctm};
+      chosen = true;
+    }
+    if (!chosen) return "clip";
   }
-  if (ops[first].name == "q" && ops[first + 1].name == "cm" && ops[first + 1].operands.size() == 6)
-    return replace_cm(first + 1, outer);
-  const auto wrap = fixed(kIdentity, outer);
-  if (!wrap) return "singular";
-  const std::size_t from = ops[first].start, to = ops[last].end;
-  edits.push_back({from, to, "q " + *wrap + " " + data.substr(from, to - from) + " Q"});
+  // 바깥 블록이 이미 옮기는 것은 두 번 옮기지 않는다
+  const auto covered = [&](std::size_t first) {
+    return std::any_of(blocks.begin(), blocks.end(),
+                       [&](const auto& b) { return b.first < first && first < b.second.last; });
+  };
+  for (const auto& [first, block] : blocks) {
+    if (covered(first)) continue;
+    if (auto why = move_range(first, block.last, block.outer); !why.empty()) return why;
+  }
+  for (const Relocated* item : in_place) {
+    if (covered(item->first)) continue;
+    const std::string why = item->text ? text_edit(ops, data, *item, edit.transform, edits)
+                                       : move_range(item->first, item->last, item->at.ctm);
+    if (!why.empty()) return why;
+  }
+  // "Td[(…)]TJ" 처럼 붙여 쓴 내용: 넣는 글이 앞뒤 연산자와 한 낱말이 되지 않게 띄운다
+  const auto spaced = [&](std::size_t at) {
+    return at >= data.size() || std::string_view(" \t\r\n\f").contains(data[at]);
+  };
+  for (ContentEdit& e : edits) {
+    if (e.start > 0 && !spaced(e.start - 1)) e.text.insert(0, 1, ' ');
+    if (!spaced(e.end)) e.text += ' ';
+  }
+  std::sort(edits.begin(), edits.end(),
+            [](const ContentEdit& a, const ContentEdit& b) { return a.start < b.start; });
   return {};
 }
 
 }  // namespace
 
-Result<ImagePlacementReport> QpdfTools::place_image(const std::vector<std::uint8_t>& in,
-                                                    std::string_view password, int page_index,
-                                                    const ImagePlacementEdit& edit) {
-  ImagePlacementReport report;
+Result<RelocationReport> QpdfTools::relocate(const std::vector<std::uint8_t>& in,
+                                             std::string_view password, int page_index,
+                                             const ContentRelocation& edit) {
+  RelocationReport report;
   const auto refuse = [&](std::string why) {
     report.refusal = std::move(why);
     return report;
@@ -2498,7 +2624,7 @@ Result<ImagePlacementReport> QpdfTools::place_image(const std::vector<std::uint8
       return refuse("object-map-mismatch");
     std::vector<ContentEdit> edits;
     if (auto why =
-            placement_edit(parsed.ops, joined, do_kind_of(resources), resources, edit, edits);
+            relocation_edits(parsed.ops, joined, do_kind_of(resources), resources, edit, edits);
         !why.empty())
       return refuse(std::move(why));
     for (std::size_t k = 0; k < streams.size(); ++k) {

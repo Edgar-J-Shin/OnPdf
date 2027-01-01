@@ -572,6 +572,23 @@ class FakeDocument final : public engine::EditableDocument {
       if (l.id == line_id) return l.covers;
     return make_error(ErrorCode::kInvalidArgument, "line not found");
   }
+  std::map<std::string, onpdf::Point> moved_text;  // move_original_text 누적 (상태 토큰에 든다)
+  std::string refuse_text_move;                    // 비어 있지 않으면 이 사유로 거절
+  [[nodiscard]] Result<engine::DocumentStateId> move_original_text(int page, std::string_view id,
+                                                                   onpdf::Point delta) override {
+    if (!refuse_text_move.empty())
+      return make_error(ErrorCode::kUnsupported,
+                        std::string(engine::kOriginalTextRefused) + refuse_text_move);
+    const auto& lines = lines_on(page);
+    if (std::none_of(lines.begin(), lines.end(), [&](const FakeLine& l) { return l.id == id; }))
+      return make_error(ErrorCode::kInvalidArgument, "text not found");
+    const engine::DocumentStateId before = next_state_++;
+    states_[before] = FakeState{texts_, lines_, images_, redactions_, std::nullopt};
+    states_[before].moved_text = moved_text;
+    onpdf::Point& at = moved_text[std::string(id)];
+    at = {at.x + delta.x, at.y + delta.y};
+    return before;
+  }
   [[nodiscard]] Result<engine::LineEditResult> remove_text_line(int page,
                                                                 std::string_view line_id) override {
     return edit_fake_line(page, line_id, nullptr);
@@ -588,6 +605,7 @@ class FakeDocument final : public engine::EditableDocument {
     images_ = it->second.images;
     redactions_ = it->second.redactions;
     if (it->second.annots) annots_ = *it->second.annots;
+    if (it->second.moved_text) moved_text = *it->second.moved_text;
     return {};
   }
   void drop_document_state(engine::DocumentStateId id) noexcept override { states_.erase(id); }
@@ -1659,6 +1677,7 @@ class FakeDocument final : public engine::EditableDocument {
     std::map<int, std::vector<FakeImage>> images;
     std::map<int, std::vector<onpdf::Rect>> redactions;
     std::optional<std::map<int, std::vector<FakeAnnot>>> annots;  // 도장 토큰만 (#392)
+    std::optional<std::map<std::string, onpdf::Point>> moved_text{};  // 글 이동 토큰만 (#465)
   };
   std::map<int, std::vector<onpdf::Rect>> redactions_;
   // text_lines 와 같은 규칙의 줄 bbox (원문, 상자)
