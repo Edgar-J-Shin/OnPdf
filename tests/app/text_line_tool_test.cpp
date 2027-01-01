@@ -663,7 +663,7 @@ TEST_F(TextLineToolTest, DragAndArrowsMoveTheSelectedLine) {
   drag("Shared cell", {0, 80});
   ASSERT_TRUE(wait_idle());
   EXPECT_TRUE(spin_until([&] {
-    return window_.statusBar()->currentMessage().contains(u8"틀을 함께");
+    return window_.statusBar()->currentMessage().contains(QStringLiteral("틀을 함께"));
   })) << window_.statusBar()->currentMessage().toStdString();
   ASSERT_TRUE(view()->selected_line());
   EXPECT_NEAR(view()->selected_line()->info.bbox.y, shared.y, 0.01);
