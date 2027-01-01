@@ -761,8 +761,8 @@ class MainWindow : public QMainWindow {
     std::shared_ptr<InlineEditModel> model;
     QPointer<InlineTextEditor> editor;
     int serial = 0;
-    int document_generation = 0;
-    int edit_generation = 0;
+    std::uint64_t document_generation = 0;
+    std::uint64_t edit_generation = 0;
     QTimer* refresh = nullptr;  // 편집기가 소유
     // 구간마다 원래 글꼴이 그 글자를 그리는지 (load_glyph_tables 결과)와 이미 물어본 글자 (#477)
     std::map<int, std::map<char32_t, bool>> coverage;
@@ -854,7 +854,7 @@ class MainWindow : public QMainWindow {
   // 세션 상태라 닫기·열기·분할 전에 confirm_discard_redaction_marks 가 묻는다
   void on_redact_tool_triggered();
   void on_apply_redactions();
-  void on_redaction_preview(int generation, std::vector<engine::RedactionMark> marks,
+  void on_redaction_preview(std::uint64_t generation, std::vector<engine::RedactionMark> marks,
                             engine::RedactionOptions options,
                             onpdf::Result<engine::RedactionPreview> preview);
   void on_clear_redaction_marks();
@@ -1199,7 +1199,7 @@ class MainWindow : public QMainWindow {
   struct PendingImagePages {
     QStringList paths;
     int at = 0;
-    int document = 0;        // 시작 때의 document_generation_
+    std::uint64_t document = 0;  // 시작 때의 Tab::document_generation
     bool retried = false;    // 픽셀 재시도를 했다
     std::vector<bool> jpeg;  // 파일별: 원본 JPEG 바이트로 넣는다 (재시도 대상)
     std::optional<std::vector<engine::ImageSource>> images;  // 디코딩이 끝났으면
@@ -1209,7 +1209,7 @@ class MainWindow : public QMainWindow {
   // 넣으면 JPEG 만 픽셀로 한 번 더 (#349 와 같다)
   // 저장 질문에서 "저장 안 함" 을 고른 순간의 상태 (리뷰 W1): 열 때까지 그대로면 다시 묻지 않는다
   struct DiscardedChanges {
-    int edits = 0;          // edit_generation_
+    std::uint64_t edits = 0;  // Tab::edit_generation
     bool security = false;  // security_pending_
   };
   struct PendingNewDocument {
@@ -1320,10 +1320,11 @@ class MainWindow : public QMainWindow {
     std::optional<ReplaceNext> replace_next;  // 하나 바꾼 뒤 고를 다음 결과
     bool replace_planning = false;
     // 세대 번호: 늦게 온 결과를 버린다. 문서를 열 때(document)·문서가 바뀔 때(edit — 줄 id 를 쓰는
-    // 비동기 요청용)·목차를 읽을 때(outline) 증가한다
-    int document_generation = 0;
-    int edit_generation = 0;
-    int outline_generation = 0;
+    // 비동기 요청용)·목차를 읽을 때(outline) 창의 generation_counter_ 에서 새 값을 받는다 — 창 안의
+    // 모든 탭에서 유일하므로 다른 탭의 늦은 결과도 비교에서 떨어진다. 0 = 아직 없음
+    std::uint64_t document_generation = 0;
+    std::uint64_t edit_generation = 0;
+    std::uint64_t outline_generation = 0;
     engine::TaskHandle outline_task;   // 진행 중인 목차 로드 (문서 교체 시 취소)
     engine::TaskHandle snapshot_task;  // 진행 중인 스냅숏 렌더 (#395) — 새 요청이 앞 것을 취소
     int snapshot_ticket = 0;           // 늦게 온 스냅숏 결과를 버린다
@@ -1364,8 +1365,8 @@ class MainWindow : public QMainWindow {
     // 대화상자는 쪽을 훑지 않는다 — 편집하면 지운다), 이 문서(세대)에서 고른 워터마크 이미지 지문 →
     // 원본(원본 파일 경로는 남기지 않는다)
     std::shared_ptr<edit::ApplyPageDecorationsCommand> last_decoration_command;
-    std::optional<int> decorations_absent_for;
-    int decoration_images_generation = -1;
+    std::optional<std::uint64_t> decorations_absent_for;
+    std::uint64_t decoration_images_generation = 0;  // 0 = 아직 없음
     std::map<std::string, std::shared_ptr<const edit::DecorationImageSource>> decoration_images;
     // 목차 편집 (#256·#264): 바쁠 때 확정한 이름(버리지 않고 편집이 끝나면 차례로), 마지막 추가
     std::deque<std::pair<QString, QString>> pending_bookmark_renames;
@@ -1413,6 +1414,7 @@ class MainWindow : public QMainWindow {
     std::unique_ptr<PrintJob> print_job;
     std::unique_ptr<PageImageJob> page_image_job;  // (#385)
   };
+  std::uint64_t generation_counter_ = 0;  // 모든 탭의 세대 번호 — 늘 ++ 해서 쓴다 (0 은 없음)
   Tab& add_tab();           // 빈 탭을 만든다 (신호는 connect_tab 이 따로)
   void activate(Tab& tab);  // tab_ 과 별칭 포인터를 그 탭으로
   void connect_tab(Tab& tab);  // 뷰·편집·세션·색인·복구 타이머·이미지 가져오기의 신호를 창에

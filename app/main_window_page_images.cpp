@@ -44,7 +44,7 @@ void MainWindow::on_export_page_images() {
   const engine::DocumentInfo info = session_->handle().info();
   const PageImageDialog::Context context{info.page_sizes, std::max(0, view_->current_page()),
                                          target_pages(), !view_->redaction_marks().empty()};
-  const int document = tab_->document_generation;
+  const std::uint64_t document = tab_->document_generation;
   PageImageDialog dialog(context, settings_->page_image_options(), this);
   if (dialog.exec() != QDialog::Accepted) return;
   const std::vector<int> pages = dialog.pages();

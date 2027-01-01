@@ -162,7 +162,8 @@ void MainWindow::choose_stamp_image(const QString& path) {
   if (chosen.isEmpty()) {
     chosen = QFileDialog::getOpenFileName(
         this, tr("Stamp Image"),
-        start_dir(DirKind::kImage, QFileInfo(session_->path()).absolutePath()), image_file_filter());
+        start_dir(DirKind::kImage, QFileInfo(session_->path()).absolutePath()),
+        image_file_filter());
     if (chosen.isEmpty()) return;
     remember_dir(DirKind::kImage, chosen);
   }

@@ -63,7 +63,8 @@ bool MainWindow::replace_ready() {
   }
   if (!text_edits_allowed_) return false;  // 다른 편집·저장 중
   if (!tab_->search->active() ||
-      tab_->search->query() != view::normalize_query(search_panel_->query().toUtf8().toStdString())) {
+      tab_->search->query() !=
+          view::normalize_query(search_panel_->query().toUtf8().toStdString())) {
     on_search_query(search_panel_->query(), search_panel_->options());  // 먼저 찾는다
     return false;
   }
@@ -110,7 +111,7 @@ void MainWindow::plan_replace(edit::ReplaceRequest request) {
   const auto faces = replace_faces();
   UiDispatcher* dispatcher = &dispatcher_;
   QPointer<MainWindow> self(this);
-  const int document = tab_->document_generation;
+  const std::uint64_t document = tab_->document_generation;
   const auto last = edit_->undo_command();
   session_->handle().modify(
       // 문서는 바꾸지 않는다 (계획만)
@@ -213,7 +214,8 @@ bool MainWindow::announce_replace(bool failed) {
 // 하나 바꾼 뒤 다시 찾은 결과에서 그다음 것을 고른다. 바꾼 글이 쪽 내용의 끝으로 가 검색 순서가
 // 달라지므로 자리(위 → 아래, 왼쪽 → 오른쪽)로 찾는다
 void MainWindow::select_after_replace() {
-  if (!tab_->replace_next || edit_->busy() || !tab_->search || !tab_->search->active() || tab_->search->searching())
+  if (!tab_->replace_next || edit_->busy() || !tab_->search || !tab_->search->active() ||
+      tab_->search->searching())
     return;
   const ReplaceNext next = *tab_->replace_next;
   tab_->replace_next.reset();

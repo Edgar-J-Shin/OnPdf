@@ -265,7 +265,8 @@ std::shared_ptr<const edit::FontFace> MainWindow::face_in_family(const QString& 
 }
 
 void MainWindow::refresh_font_popup() {
-  const bool allow_cff = !session_->has_document() || session_->handle().info().signature_count == 0;
+  const bool allow_cff =
+      !session_->has_document() || session_->handle().info().signature_count == 0;
   QStringList families;
   if (font_catalog_ != nullptr) {
     for (const std::string& family : font_catalog_->families(allow_cff))
@@ -440,10 +441,11 @@ bool MainWindow::replace_selected_image(QString path) {
   const auto image = editable_image();
   if (!image || session_->handle().info().signature_count > 0) return false;
   if (path.isEmpty()) {
-    const int document = tab_->document_generation;
+    const std::uint64_t document = tab_->document_generation;
     path = QFileDialog::getOpenFileName(
         this, tr("Replace Image"),
-        start_dir(DirKind::kImage, QFileInfo(session_->path()).absolutePath()), image_file_filter());
+        start_dir(DirKind::kImage, QFileInfo(session_->path()).absolutePath()),
+        image_file_filter());
     if (path.isEmpty() || document != tab_->document_generation) return false;
     remember_dir(DirKind::kImage, path);
   }
@@ -537,7 +539,7 @@ void MainWindow::export_selected_image(const QString& path) {
     return;
   QPointer<MainWindow> self(this);
   UiDispatcher* dispatcher = &dispatcher_;
-  const int document = tab_->document_generation;
+  const std::uint64_t document = tab_->document_generation;
   session_->handle().extract_image(
       object->page, object->box, engine::Priority::kHigh,
       [self, dispatcher, document, path](onpdf::Result<engine::ImageSource> result) {  // 워커
