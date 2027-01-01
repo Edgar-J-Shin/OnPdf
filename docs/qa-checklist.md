@@ -206,6 +206,21 @@ DMG 판과 같은 기능 스모크(C 절)를 하되, 샌드박스 때문에 다�
 
 ### 진행 기록
 
+#### 0.23.2 Windows x64 — 2027-01-01, 배포물 정적 점검(macOS 26.7.3) + release.yml 리허설(Windows Server 2025 러너) (#459)
+
+**GitHub Release `v0.23.2` 의 `OnPdf-0.23.2-windows-x64-setup.exe`·`OnPdf-0.23.2-windows-x64.zip`** 을 이 Mac 에서 받아 실행하지 않고 파일만 살폈고(PE 머리·Authenticode 디렉터리·버전 리소스·zip 목록·문자열), 실행 확인은 태그 빌드 `windows-x64` 잡(실행 52989092939, 러너 이미지 `windows-2025-vs2026`)의 설치기 리허설 로그로 갈음했다. **Windows 10/11 실기기 확인(A 절, #117 ②)은 아니다.**
+
+| ID | Windows x64 | 비고 |
+|---|---|---|
+| 체크섬 | 통과 | 설치기 `6ad04b8d…5c72`·zip `3886858d…6944` 모두 `SHA256SUMS.txt` 와 일치 |
+| 설치기 구성 | 통과 | Inno Setup 6.7.0 설치기(스텁 PE32 x86 — Inno 기본), 버전 리소스 ProductVersion 0.23.2 · FileDescription "OnPdf Setup" |
+| zip 구성(A-9 일부) | 통과 | 56항목, 한 폴더 `OnPdf-0.23.2-windows-x64/`. `onpdf_app.exe` PE32+ x64, `pdfium.dll`, `qpdf30.dll`, Qt 6 DLL 5개 + `platforms/qwindows.dll`·`styles/qmodernwindowsstyle.dll`·이미지 형식 4개, MSVC 런타임, 번들 글꼴 `fonts/NotoSansKR[wght].ttf` + OFL, `LICENSE`·`THIRD_PARTY_NOTICES.md`·`licenses/pdfium/`. `.pdb`·업그레이드 점검용 `stale.dll` 없음 |
+| 구성 요소 탐지 | 통과 | `onpdf_app.exe` 에 PDFium 판 `chromium/8244`(UTF-16), `qpdf30.dll` 에 `12.4.4`. 옛 `chromium/8193`·`12.4.2` 없음 |
+| 자동 리허설(A-1·A-5·A-6 일부) | 통과 | 잡 로그: stage 의 `--self-test` 한글·이모지 경로 3개 종료 코드 0 → `upgrade v0.23.1 (0.23.1) -> 0.23.2 OK`(DisplayVersion·사용자 설정 키 유지·이전 판 파일 잔여 없음) → `stale.dll` 든 이전 판 위 조용한 업그레이드가 그 파일을 지움 → 설치된 exe `--self-test` 한글·이모지 경로 0 → `OpenWithProgids`·`pdfdefault` 작업 확인 → 조용한 제거 뒤 설치 폴더·`OnPdf.Document` ProgId 잔여 없음 → `installer self-test OK` |
+| A-8 | 보류(서명 없음) | 설치기·exe 모두 Authenticode 디렉터리 0바이트 — 잡 로그 "Windows 서명 비밀이 없어 서명 없이 배포한다"(`signing provider: none`). 예상 결과(#117 ①, Azure 계정·비밀 값 준비 대기) |
+| 관찰 | 참고 | `onpdf_app.exe` 에 버전 리소스(VERSIONINFO)가 없다(`app/onpdf.rc` 는 아이콘만) — 탐색기 속성 "자세히" 에 파일·제품 버전이 비어 보인다. 설치기에는 있다 |
+| A-1~A-9 화면·실기기 | 보류 | Windows 10/11 기기에서 설치 화면·UAC·시작 메뉴·연결 프로그램·SmartScreen·한글 사용자 이름은 확인하지 않았다 |
+
 #### 0.23.2 x64 — 2027-01-01, macOS 26.7.3 Apple Silicon, Rosetta (#457)
 
 앱은 **GitHub Release `v0.23.2` 의 `OnPdf-0.23.2-macos-x64.dmg`**(배포물 그대로, Developer ID 서명·공증)를 읽기 전용으로 마운트해 꺼낸 것이고, 실행은 이 Apple Silicon Mac 의 **Rosetta** 다. `/Applications` 에는 설치하지 않았다. Intel Mac·macOS 13 실기기 확인(#117 ②)은 아니다 — 그 항목은 그대로 남는다.
