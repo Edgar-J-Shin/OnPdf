@@ -22,6 +22,7 @@ add_library(onpdf_core STATIC
   src/page_ranges.cpp
   src/image/png_io.cpp
   src/image/resample.cpp
+  src/image/dark_paper.cpp
   src/platform/fs_sync.cpp
   src/platform/ipc.cpp
   src/platform/font_dirs.cpp

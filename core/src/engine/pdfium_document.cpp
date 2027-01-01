@@ -4,6 +4,7 @@
 #include "onpdf/core/engine/qpdf_tools.h"
 #include "onpdf/core/engine/text_page.h"
 #include "onpdf/core/font_style.h"
+#include "onpdf/core/image/dark_paper.h"
 #include "onpdf/core/platform/path.h"
 
 #include <fpdf_annot.h>
@@ -4416,6 +4417,119 @@ void PdfiumDocument::set_render_page_cache(int capacity) {
   if (render_pages_.size() > render_page_capacity_) render_pages_.resize(render_page_capacity_);
 }
 
+namespace {
+
+// ---- 어두운 종이 (#479): 그림 사각형 ----
+constexpr int kMaxFormDepth = 8;
+
+using Affine = std::array<double, 6>;  // PDF 행 벡터 규약 [a b c d e f]
+
+Affine then(const Affine& m, const Affine& n) {  // m 다음 n
+  return {m[0] * n[0] + m[1] * n[2],        m[0] * n[1] + m[1] * n[3],
+          m[2] * n[0] + m[3] * n[2],        m[2] * n[1] + m[3] * n[3],
+          m[4] * n[0] + m[5] * n[2] + n[4], m[4] * n[1] + m[5] * n[3] + n[5]};
+}
+
+bool holds_image(FPDF_PAGEOBJECT obj, int depth) {
+  const int type = FPDFPageObj_GetType(obj);
+  if (type == FPDF_PAGEOBJ_IMAGE) return true;
+  if (type != FPDF_PAGEOBJ_FORM || depth >= kMaxFormDepth) return false;
+  const int n = FPDFFormObj_CountObjects(obj);
+  for (int i = 0; i < n; ++i) {
+    FPDF_PAGEOBJECT child = FPDFFormObj_GetObject(obj, static_cast<unsigned long>(i));
+    if (child != nullptr && holds_image(child, depth + 1)) return true;
+  }
+  return false;
+}
+
+// to_page = 이 객체 좌표(Form 안이면 Form 공간) → 쪽 사용자 좌표
+void collect_images(FPDF_PAGEOBJECT obj, const Affine& to_page, int depth,
+                    const detail::PageSpace& space, std::vector<Rect>& out) {
+  const int type = FPDFPageObj_GetType(obj);
+  if (type == FPDF_PAGEOBJ_IMAGE) {
+    float l = 0, b = 0, r = 0, t = 0;
+    if (!FPDFPageObj_GetBounds(obj, &l, &b, &r, &t)) return;
+    double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;
+    for (const auto& [x, y] : {std::pair<double, double>{l, b}, {r, b}, {l, t}, {r, t}}) {
+      const double ux = to_page[0] * x + to_page[2] * y + to_page[4];
+      const double uy = to_page[1] * x + to_page[3] * y + to_page[5];
+      x0 = std::min(x0, ux), x1 = std::max(x1, ux), y0 = std::min(y0, uy), y1 = std::max(y1, uy);
+    }
+    if (std::isfinite(x0) && std::isfinite(y0) && std::isfinite(x1) && std::isfinite(y1))
+      out.push_back(space.to_rect(x0, x1, y0, y1));
+    return;
+  }
+  if (type != FPDF_PAGEOBJ_FORM || depth >= kMaxFormDepth) return;
+  // Form 안 객체의 GetBounds 는 Form 공간이다 — Form 행렬을 곱해 바깥으로
+  Affine inner = to_page;
+  FS_MATRIX m{};
+  if (FPDFPageObj_GetMatrix(obj, &m)) inner = then({m.a, m.b, m.c, m.d, m.e, m.f}, to_page);
+  const int n = FPDFFormObj_CountObjects(obj);
+  for (int i = 0; i < n; ++i) {
+    FPDF_PAGEOBJECT child = FPDFFormObj_GetObject(obj, static_cast<unsigned long>(i));
+    if (child != nullptr) collect_images(child, inner, depth + 1, space, out);
+  }
+}
+
+// 쪽 직속 그림 + Form 안 그림 + 그림이 든 주석 AP 의 /Rect (AP 행렬은 공개 API 로 못 읽는다 —
+// 이미지 도장은 /Rect 가 곧 그림). 쪽 포인트. 객체 수를 못 읽으면 빈 목록(쪽 전체 변환)
+std::vector<Rect> collect_image_rects(FPDF_PAGE page) {
+  std::vector<Rect> out;
+  const detail::PageSpace space = detail::PageSpace::of(page);
+  const Affine identity{1, 0, 0, 1, 0, 0};
+  const int n = FPDFPage_CountObjects(page);
+  for (int i = 0; i < n; ++i) {
+    FPDF_PAGEOBJECT obj = FPDFPage_GetObject(page, i);
+    if (obj != nullptr) collect_images(obj, identity, 0, space, out);
+  }
+  const int annots = FPDFPage_GetAnnotCount(page);
+  for (int i = 0; i < annots; ++i) {
+    ScopedAnnotation annot(FPDFPage_GetAnnot(page, i));
+    if (!annot) continue;
+    const int count = FPDFAnnot_GetObjectCount(annot.get());
+    bool image = false;
+    for (int k = 0; k < count && !image; ++k) {
+      FPDF_PAGEOBJECT obj = FPDFAnnot_GetObject(annot.get(), k);
+      image = obj != nullptr && holds_image(obj, 0);
+    }
+    FS_RECTF r{};
+    if (image && FPDFAnnot_GetRect(annot.get(), &r))
+      out.push_back(space.to_rect(r.left, r.right, r.bottom, r.top));
+  }
+  return out;
+}
+
+// 쪽 포인트 사각형 → 비트맵 px (origin = 비트맵 왼쪽 위의 쪽 px 자리). 바깥으로 반올림 — 그림
+// 가장자리의 보간 픽셀까지 원래 색
+std::vector<image::PixelRect> to_pixel_rects(const std::vector<Rect>& rects, double scale,
+                                             double origin_x, double origin_y) {
+  std::vector<image::PixelRect> out;
+  out.reserve(rects.size());
+  const auto px = [](double v) {
+    return static_cast<int>(std::clamp(v, -1.0e9, 1.0e9));
+  };
+  for (const Rect& r : rects) {
+    out.push_back({px(std::floor(r.x * scale - origin_x)), px(std::floor(r.y * scale - origin_y)),
+                   px(std::ceil((r.x + r.w) * scale - origin_x)),
+                   px(std::ceil((r.y + r.h) * scale - origin_y))});
+  }
+  return out;
+}
+
+}  // namespace
+
+const std::vector<Rect>& PdfiumDocument::render_image_rects(int page_index, FPDF_PAGE page,
+                                                            std::vector<Rect>& scratch) const {
+  if (!render_pages_.empty() && render_pages_.front().index == page_index &&
+      render_pages_.front().page.get() == page) {
+    auto& cached = render_pages_.front().image_rects;
+    if (!cached) cached = collect_image_rects(page);
+    return *cached;
+  }
+  scratch = collect_image_rects(page);
+  return scratch;
+}
+
 Result<FPDF_PAGE> PdfiumDocument::page_for_render(int page_index, ScopedPage& owned,
                                                   bool hide_replies) const {
   // 렌더 전용 문서(#417): 답글 Hidden 을 영구로 — 저장하지 않으므로 되돌릴 필요가 없고, 핸들마다 한
@@ -4445,7 +4559,7 @@ Result<FPDF_PAGE> PdfiumDocument::page_for_render(int page_index, ScopedPage& ow
     render_pages_.resize(render_page_capacity_ - 1);  // 가장 오래 안 쓴 쪽을 닫는다
   const int objects = std::max(0, FPDFPage_CountObjects(page->get()));
   render_pages_.insert(render_pages_.begin(),
-                       RenderPage{page_index, objects, hide_permanently, std::move(*page)});
+                       RenderPage{page_index, objects, hide_permanently, std::move(*page), {}});
   // 해석한 쪽은 객체 수만큼 메모리를 쓴다 (6만 개에 약 15MB). 무거운 쪽이 이어지면 덜 보관한다 —
   // 방금 연 쪽은 늘 남긴다
   std::int64_t total = 0;
@@ -4496,6 +4610,8 @@ Result<Bitmap> PdfiumDocument::render_page(int page_index, const RenderOptions& 
     default:
       return make_error(ErrorCode::kInvalidArgument, "rotation must be 0/90/180/270");
   }
+  if (options.dark_paper && rotate != 0)  // 화면 타일만 쓴다 — 회전 렌더는 인쇄·썸네일 (#479)
+    return make_error(ErrorCode::kInvalidArgument, "dark-paper-rotation");
 
   ScopedPage owned;  // 핸들 보관을 껐을 때만 쓴다 (#375)
   auto page = page_for_render(page_index, owned, options.hide_replies);
@@ -4543,6 +4659,12 @@ Result<Bitmap> PdfiumDocument::render_page(int page_index, const RenderOptions& 
         out.pixels.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(out.stride),
         buffer + static_cast<std::size_t>(y) * static_cast<std::size_t>(stride),
         static_cast<std::size_t>(out.stride));
+  }
+  if (options.dark_paper) {
+    std::vector<Rect> scratch;
+    const auto keep = to_pixel_rects(render_image_rects(page_index, *page, scratch),
+                                     options.scale, 0.0, 0.0);
+    image::apply_dark_paper(out, *options.dark_paper, keep);
   }
   return out;
 }
@@ -4614,6 +4736,12 @@ Result<Bitmap> PdfiumDocument::render_region(int page_index, const RenderOptions
         out.pixels.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(out.stride),
         buffer + static_cast<std::size_t>(y) * static_cast<std::size_t>(stride),
         static_cast<std::size_t>(out.stride));
+  }
+  if (options.dark_paper) {  // 위젯까지 그린 뒤 (#479)
+    std::vector<Rect> scratch;
+    const auto keep = to_pixel_rects(render_image_rects(page_index, *page, scratch),
+                                     options.scale, region_px.x, region_px.y);
+    image::apply_dark_paper(out, *options.dark_paper, keep);
   }
   return out;
 }
