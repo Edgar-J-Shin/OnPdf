@@ -10,15 +10,16 @@
 #include "onpdf/core/platform/path.h"
 #include "onpdf/edit/add_text_command.h"
 #include "onpdf/edit/annotation_commands.h"
-#include "onpdf/edit/line_appearance.h"
 #include "onpdf/edit/delete_pages.h"
 #include "onpdf/edit/form_appearance.h"
 #include "onpdf/edit/form_commands.h"
 #include "onpdf/edit/insert_pages.h"
+#include "onpdf/edit/line_appearance.h"
 #include "onpdf/edit/move_pages.h"
 #include "onpdf/edit/object_commands.h"
 #include "onpdf/edit/page_decoration_command.h"
 #include "onpdf/edit/redaction_commands.h"
+#include "onpdf/edit/replace_matches.h"
 #include "onpdf/edit/text_line_commands.h"
 
 #include "../test_support.h"
@@ -1196,6 +1197,37 @@ TEST_P(CompatTest, MovedOriginalText) {
   EXPECT_TRUE(checked->warnings.empty());
   expect_no_new_syntax_problems(testdata("text-move.pdf"), saved);
   expect_same_rendering(saved, "text-move");
+}
+
+// 찾아 바꾸기 (#467): 원래 글꼴로 바꾼 줄과 대체 글꼴로 바꾼 줄이 섞여도 다른 뷰어와 같다
+TEST_P(CompatTest, ReplacedMatches) {
+  const edit::FaceProvider faces = [](const std::string&, FontStyle, const std::string&) {
+    return edit::FaceChoice{korean_font(), false};
+  };
+  for (const auto& [query, replacement] :
+       std::vector<std::pair<std::string, std::string>>{{"the", "that"}, {"and", "한글"}}) {
+    auto doc = PdfiumDocument::open(testdata("text-paragraphs.pdf"));
+    ASSERT_TRUE(doc);
+    edit::ReplaceRequest request;
+    request.query = query;
+    request.replacement = replacement;
+    for (int page = 0; page < doc->page_count(); ++page)
+      request.pages.push_back({page, doc->search_page(page, query, {})->rects});
+    auto plan = edit::plan_replacements(*doc, request, faces);
+    ASSERT_TRUE(plan) << plan.error().message;
+    edit::ReplaceMatchesCommand command(*plan, faces);
+    auto done = command.execute(*doc);
+    ASSERT_TRUE(done) << done.error().message;
+    EXPECT_GT(command.replaced(), 0);
+    const auto saved = out("replaced.pdf");
+    ASSERT_TRUE(save_document_safely(*doc, saved, {}));
+    auto checked = QpdfTools::check(saved);
+    ASSERT_TRUE(checked) << checked.error().message;
+    EXPECT_TRUE(checked->warnings.empty());
+    EXPECT_TRUE(contains(text_of(saved, 1), replacement));
+    expect_no_new_syntax_problems(testdata("text-paragraphs.pdf"), saved);
+    expect_same_rendering(saved, "replaced");
+  }
 }
 
 // 새 글꼴·가운데·오른쪽 정렬 상자 (#331)

@@ -215,6 +215,7 @@ TaskHandle DocumentHandleAccess::post_document_task(const DocumentHandle& handle
           } else if (PdfiumDocument* doc = impl->find_document(state->id); doc == nullptr) {
             result = make_error(ErrorCode::kInvalidState, "document not registered");
           } else {
+            doc->allow_read_page();  // 앞 작업은 끝났다 (#471)
             result = fn(*doc);
           }
         } catch (const std::exception& e) {
@@ -377,6 +378,13 @@ std::future<Result<std::vector<TextLineInfo>>> DocumentHandle::load_text_lines(
       [=, this](std::function<void(Result<std::vector<TextLineInfo>>)> cb) {
         return load_text_lines(page_index, priority, std::move(cb));
       });
+}
+
+TaskHandle DocumentHandle::warm_page_edit(int page_index, Priority priority) const {
+  return DocumentHandleAccess::post_document_task<void>(
+      *this, priority, TaskKind::kQuery, -1,
+      [page_index](PdfiumDocument& doc) { return doc.warm_page_edit(page_index); },
+      [](Result<void>) {});
 }
 
 TaskHandle DocumentHandle::load_glyph_tables(

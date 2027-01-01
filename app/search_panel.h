@@ -14,6 +14,7 @@
 
 class QLabel;
 class QLineEdit;
+class QPushButton;
 class QListView;
 class QToolButton;
 
@@ -49,6 +50,14 @@ class SearchPanel : public QWidget {
   };
   [[nodiscard]] Row result_row(int row) const;
 
+  // 바꾸기 줄 (#467): 기본은 접혀 있다
+  void show_replace(bool shown);
+  [[nodiscard]] bool replace_shown() const;
+  [[nodiscard]] QString replacement() const;
+  [[nodiscard]] QLineEdit* replace_edit() const noexcept { return replace_edit_; }
+  // one·all: 단추를 쓸 수 있는가. running 이면 "모두 바꾸기" 자리가 [중단]
+  void set_replace_state(bool one, bool all, bool running);
+
   static constexpr int kDebounceMs = 300;
 
  signals:
@@ -56,6 +65,9 @@ class SearchPanel : public QWidget {
   void next_requested();
   void previous_requested();
   void closed();
+  void replace_requested();
+  void replace_all_requested();
+  void stop_requested();
   void result_activated(int page, std::size_t index_on_page);
 
  protected:
@@ -73,6 +85,12 @@ class SearchPanel : public QWidget {
   QToolButton* case_ = nullptr;
   QToolButton* word_ = nullptr;
   QToolButton* close_ = nullptr;
+  QToolButton* replace_toggle_ = nullptr;
+  QWidget* replace_row_ = nullptr;
+  QLineEdit* replace_edit_ = nullptr;
+  QPushButton* replace_one_ = nullptr;
+  QPushButton* replace_all_ = nullptr;
+  bool replace_running_ = false;
   QListView* results_ = nullptr;
   SearchResultsModel* model_ = nullptr;
   QTimer debounce_;

@@ -29,6 +29,7 @@ add_library(onpdf_edit STATIC
   src/form_commands.cpp
   src/text_line_commands.cpp
   src/line_runs.cpp
+  src/replace_matches.cpp
   src/paragraph_layout.cpp
   src/redaction_commands.cpp
   src/outline_commands.cpp

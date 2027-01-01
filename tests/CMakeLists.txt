@@ -70,6 +70,9 @@ onpdf_add_test(onpdf_unit_tests
   unit/text_box_commands_test.cpp
   unit/text_line_test.cpp
   unit/text_line_commands_test.cpp
+  unit/replace_matches_test.cpp
+  unit/byte_store_test.cpp
+  unit/read_page_test.cpp
   unit/line_runs_test.cpp
   unit/paragraph_test.cpp
   unit/page_object_test.cpp
@@ -118,6 +121,7 @@ onpdf_add_test(onpdf_corpus_tests NO_CTEST
   roundtrip/corpus_test.cpp
 )
 target_compile_definitions(onpdf_corpus_tests PRIVATE ONPDF_TEST_GLOBAL_PDFIUM=1)
+target_link_libraries(onpdf_corpus_tests PRIVATE onpdf::edit)  # 찾아 바꾸기 (#467)
 # 260개 × 5 테스트를 한 항목으로 돌리면 병렬 ctest(#411)에서도 그 항목(Windows 266초)이 전체 시간이다(#413)
 # → 앱 테스트(#396)처럼 gtest 샤딩으로 ctest 항목 ONPDF_CORPUS_TEST_SHARDS 개(onpdf_corpus_tests_<k>).
 # 샤드는 테스트 순번(파일 순 × 테스트 종류)으로 나뉜다 — 한 파일(pdfjs/bug1978317.pdf)이 코퍼스 시간의
@@ -168,6 +172,7 @@ if(ONPDF_BUILD_APP)
   onpdf_add_test(onpdf_app_tests NO_GTEST_MAIN NO_CTEST
     app/test_main.cpp
     app/i18n_test.cpp
+    app/replace_test.cpp
     app/qt_image_test.cpp
     app/document_session_test.cpp
     app/document_view_test.cpp

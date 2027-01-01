@@ -130,6 +130,9 @@ class DocumentHandle {
                              std::function<void(Result<std::vector<TextLineInfo>>)> on_done) const;
   [[nodiscard]] std::future<Result<std::vector<TextLineInfo>>> load_text_lines(
       int page_index, Priority priority = Priority::kLow) const;
+  // 글 수정 준비 (#471): 쪽 분석과 비교 렌더를 미리 해 둔다. 결과는 쓰지 않는다 — 없어도 수정은
+  // 된다
+  TaskHandle warm_page_edit(int page_index, Priority priority = Priority::kLow) const;
   // 제자리 편집기 (#342): 구간마다 글자별 원본 글꼴 폭(없으면 nullopt — run_glyph_table) 을 작업
   // 하나로. run_chars[i] 는 구간 i 의 글자들(UTF-8), 결과도 같은 순서
   using GlyphTables = std::vector<std::vector<std::optional<double>>>;

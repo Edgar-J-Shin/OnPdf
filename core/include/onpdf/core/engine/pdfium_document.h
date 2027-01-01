@@ -1,6 +1,7 @@
 #pragma once
 
 #include "onpdf/core/bitmap.h"
+#include "onpdf/core/byte_store.h"
 #include "onpdf/core/engine/document_metadata.h"
 #include "onpdf/core/engine/document_security.h"
 #include "onpdf/core/engine/editable_document.h"
@@ -37,6 +38,7 @@ namespace detail {
 class OutlineOverlay;
 struct FormEnvironment;
 struct PageSpace;
+class ReadPage;
 }  // namespace detail
 
 // 열린 PDF 문서. 이동만 가능하며 PDFium 워커 스레드에서만 사용한다.
@@ -72,6 +74,11 @@ class PdfiumDocument final : public EditableDocument {
   // 쪽을 다시 해석하지 않아 도면처럼 무거운 쪽이 몇 배 빠르다. 기본 0 = 끔. 보관한 핸들은 편집을
   // 모르므로 편집하지 않는 문서(렌더 자식·CLI 측정)에서만 켠다
   void set_render_page_cache(int capacity);
+  // 쪽 하나의 글 수정을 미리 준비한다 (#471): 줄 분석과 "수술 전" 비교 렌더를 보관해 확정이
+  // 빨라진다
+  [[nodiscard]] Result<void> warm_page_edit(int page_index) const;
+  // 읽은 쪽 보관을 다시 허용한다. 작업과 작업 사이(바꾸는 중이 아닐 때)에만 부른다
+  void allow_read_page() const noexcept;
   // 렌더 전용 문서(렌더 자식, #417): 저장·편집하지 않으므로 RenderOptions::hide_replies 의 Hidden
   // 을 쪽 핸들을 만들 때 답글 /F 에 영구로 건다 — 타일마다 주석을 걷지 않는다. 끄면(기본, 워커
   // 문서) 렌더 동안만 걸고 원래 플래그로 되돌려 저장본의 /F 가 바뀌지 않는다
@@ -268,9 +275,16 @@ class PdfiumDocument final : public EditableDocument {
   std::function<void(PdfiumDocument&)> redact_verify_hook_for_testing;
   [[nodiscard]] Result<void> restore_document_state(DocumentStateId id) override;
   void drop_document_state(DocumentStateId id) noexcept override;
+  [[nodiscard]] Result<DocumentStateId> capture_document_state() override;
+  void pin_document_state(DocumentStateId id) noexcept override { pinned_state_ = id; }
+  [[nodiscard]] Result<double> blank_right_of(int page_index, const Rect& box) const override;
   [[nodiscard]] int document_state_count() const noexcept {
     return static_cast<int>(states_.size());
   }  // 테스트용
+  // 상태 토큰들이 실제로 쓰는 바이트 (겹치는 부분은 한 번, #471)
+  [[nodiscard]] std::size_t document_state_bytes() const noexcept {
+    return state_store_.stored_bytes();
+  }
   void set_state_byte_limit(std::size_t bytes) noexcept { state_byte_limit_ = bytes; }  // 테스트용
   // 자간 재적용 (#87): 이번 편집에서 재생성한 쪽의 OnPdf 객체 가운데 Tc 를 잃은 것에 마크 ls 로
   // 다시 넣는다 (qpdf 유효 Tc 추적으로 멱등, 고칠 것이 없으면 다시 열지 않는다)
@@ -391,7 +405,16 @@ class PdfiumDocument final : public EditableDocument {
   // 문서를 바꾸는(비 const) 함수에서 부르면 이쪽이 골라져 그 쪽을 "건드린 쪽" 으로 적는다 (#376) —
   // 편집 함수마다 따로 적지 않아도 빠지지 않는다. 읽기만 한 쪽이 섞일 수 있지만 더 검사할 뿐이다
   Result<ScopedPage> load_page(int page_index);
-  void note_touched(int page_index) const;
+  void note_touched(int page_index) const;  // 바꾸려고 쪽을 연다
+  void mark_touched(int page_index) const;  // 저장 검증이 볼 쪽으로만 적는다
+  // ---- 읽은 쪽 (#471) ---- 마지막으로 읽은 쪽 하나의 핸들·줄 분석·비교 렌더. 문서를 건드리면
+  // (note_touched·replace_bytes·쪽 구조) 버리고 **그 작업이 끝날 때까지 새로 보관하지 않는다** —
+  // 바꾸는 도중에 읽은 쪽은 곧 옛것이 된다. DocumentHandle 이 작업마다 다시 허용한다
+  [[nodiscard]] Result<std::shared_ptr<detail::ReadPage>> read_page(int page_index) const;
+  // 수술 전후 비교용 쪽 렌더 (배율 1, 주석 없이). 보관한 것이 있으면 그것
+  [[nodiscard]] Result<std::shared_ptr<const Bitmap>> verify_render(int page_index) const;
+  void drop_read_page() const noexcept;
+  void block_read_page() const noexcept;
   // 렌더할 쪽: 보관한 핸들이 있으면 그것을, 없으면 연다. 보관을 껐으면 owned 가 소유한다 (#375)
   // hide_replies 면 답글을 Hidden 으로 — 렌더 전용 문서는 영구(핸들에 표시), 아니면 호출자가 RAII
   // 로 걸고 되돌린다 (#417)
@@ -511,7 +534,7 @@ class PdfiumDocument final : public EditableDocument {
   void remap_detached_pages(const std::vector<int>& new_index_of_old);
   [[nodiscard]] bool image_hidden(int page_index, std::string_view id, const Rect& bbox) const;
   // 상태 토큰 저장 (상한을 넘으면 오래된 것부터 폐기). 리댁션 영역도 함께 (복원 때 되돌린다)
-  DocumentStateId store_state(std::vector<std::uint8_t> bytes);
+  DocumentStateId store_state(const std::vector<std::uint8_t>& bytes);
   // 지금 상태(떼어 둔 객체 포함)를 토큰으로 (#331). 서명 문서는 kUnsupported — 복원이 문서를 다시
   // 쓰므로 증분 저장을 할 수 없게 된다
   [[nodiscard]] Result<DocumentStateId> capture_state();
@@ -673,13 +696,14 @@ class PdfiumDocument final : public EditableDocument {
   // 줄 수정·리댁션의 상태 토큰 (#65·#207): 수술 전 문서 바이트 + 그때의 리댁션 영역. 합계 상한을
   // 넘으면 오래된 것부터 폐기한다
   struct StoredState {
-    std::vector<std::uint8_t> bytes;
+    ByteStore::Entry bytes;
     std::map<int, std::vector<Rect>> redactions;
   };
   std::unordered_map<DocumentStateId, StoredState> states_;
   std::map<int, std::vector<Rect>> redacted_regions_;  // 현재 바이트의 리댁션 영역 (#207)
   std::deque<DocumentStateId> state_order_;
-  std::size_t state_bytes_ = 0;
+  ByteStore state_store_;             // 단계 사이에 겹치는 부분은 한 번만 (#471)
+  DocumentStateId pinned_state_ = 0;  // (#467)
   std::size_t state_byte_limit_ = static_cast<std::size_t>(256) << 20;
   DocumentStateId next_state_ = 1;
   std::set<int> spacing_pending_;  // 자간 재적용 후보 쪽 (#87)
@@ -706,6 +730,10 @@ class PdfiumDocument final : public EditableDocument {
     ScopedPage page;
   };
   mutable std::vector<RenderPage> render_pages_;
+  mutable std::shared_ptr<detail::ReadPage> read_page_;  // (#471) 쪽 번호는 read_page_index_
+  mutable std::shared_ptr<const Bitmap> read_render_;
+  mutable int read_page_index_ = -1;
+  mutable bool read_page_blocked_ = false;
   std::size_t render_page_capacity_ = 0;
   bool render_only_ = false;
   mutable std::unordered_map<std::string, std::vector<int>> field_pages_;

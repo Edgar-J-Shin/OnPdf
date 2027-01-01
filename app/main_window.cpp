@@ -476,6 +476,7 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
     update_history();
     update_title();
     announce_line_edit();
+    (void)announce_replace(false);                      // (#467)
     if (annotation_move_reselect_ && !edit_->busy()) {  // (#217)
       const AnnotationMoveReselect r =
           std::exchange(annotation_move_reselect_, std::nullopt).value();
@@ -565,6 +566,10 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   connect(search_panel_, &SearchPanel::query_changed, this, &MainWindow::on_search_query);
   connect(search_panel_, &SearchPanel::next_requested, this, &MainWindow::on_find_next);
   connect(search_panel_, &SearchPanel::previous_requested, this, &MainWindow::on_find_previous);
+  connect(search_panel_, &SearchPanel::replace_requested, this, &MainWindow::on_replace_requested);
+  connect(search_panel_, &SearchPanel::replace_all_requested, this,
+          &MainWindow::on_replace_all_requested);
+  connect(search_panel_, &SearchPanel::stop_requested, this, &MainWindow::stop_replace);
   connect(search_panel_, &SearchPanel::closed, this, &MainWindow::on_search_closed);
   connect(search_panel_, &SearchPanel::result_activated, this, [this](int page, std::size_t index) {
     if (search_) search_->select(page, index);
@@ -775,6 +780,10 @@ void MainWindow::build_menus() {
   edit->addSeparator();
   name_action(edit->addAction(tr("&Find..."), QKeySequence::Find, this, &MainWindow::open_find),
               "find");
+  QAction* replace_action =
+      edit->addAction(tr("Find and R&eplace..."), this, &MainWindow::open_replace);
+  replace_action->setShortcut(design::shortcut(design::Shortcut::kReplace));
+  name_action(replace_action, "find_replace");  // (#467)
   find_next_action_ =
       edit->addAction(tr("Find &Next"), QKeySequence::FindNext, this, &MainWindow::on_find_next);
   find_previous_action_ = edit->addAction(tr("Find &Previous"), QKeySequence::FindPrevious, this,
@@ -1261,6 +1270,7 @@ QString MainWindow::command_label(std::string_view id) const {
   if (id == "edit_paragraph") return tr("Edit Paragraph");  // (#248)
   if (id == "format_paragraph") return tr("Format Paragraph");
   if (id == "move_text") return tr("Move Text");  // (#465)
+  if (id == "replace_matches") return tr("Replace Text");  // (#467)
   if (id == "remove_line") return tr("Delete Line");
   if (id == "form_text") return tr("Fill Form Field");
   if (id == "form_check" || id == "form_choice") return tr("Choose Form Option");
@@ -1612,6 +1622,7 @@ void MainWindow::update_edit_actions() {
     content_edits_allowed_ = idle && can_edit_contents;
     if (paste_action_ != nullptr) paste_action_->setEnabled(can_edit_contents);
     // 상자 안의 글자를 골랐으면 끈다: 일부만 골랐는데 상자가 통째로 지워지지 않게
+    update_replace_state();  // (#467)
     cut_action_->setEnabled(content_edits_allowed_ && !view_->has_selection() &&
                             view_->selected_text_box().has_value());
     view_->set_original_images_editable(!session_.has_document() ||
@@ -2228,6 +2239,7 @@ void MainWindow::on_edit_failed(onpdf::ErrorCode code, const QString& message) {
       return;
     }
   }
+  if (announce_replace(true)) return;             // (#467)
   if (object_edit_failed(code, message)) return;  // (#331)
   if (last_image_pages_command_) {                // 이미지 쪽 삽입 (#349): 문서는 그대로다
     last_image_pages_command_.reset();
@@ -3356,42 +3368,46 @@ std::shared_ptr<const edit::FontFace> MainWindow::fallback_font_for(
 
 std::shared_ptr<const edit::FontFace> MainWindow::fallback_font_for(
     const std::string& base_font_name, const QString& text, FontStyle style, bool* matched) {
+  if (font_catalog_ == nullptr) ensure_font_catalog();  // 끝나기 전에는 번들
+  return choose_fallback_font(
+      font_catalog_.get(), text_font_, session_.handle().info().signature_count == 0,
+      base_font_name, text.toUtf8().toStdString(), style,
+      [this](const edit::FontEntry& entry) { return load_catalog_font(entry); }, matched);
+}
+
+std::shared_ptr<const edit::FontFace> MainWindow::choose_fallback_font(
+    const edit::FontCatalog* catalog, const std::shared_ptr<const edit::FontFace>& bundled,
+    bool allow_cff, const std::string& base_font_name, const std::string& utf8, FontStyle style,
+    const std::function<std::shared_ptr<const edit::FontFace>(const edit::FontEntry&)>& load,
+    bool* matched) {
   if (matched != nullptr) *matched = false;
   // 번들 글꼴로 쓴 글은 번들 글꼴로 — 같은 이름의 시스템 글꼴이 없다고 한글 기본 글꼴로 바꾸지
   // 않는다
-  if (is_bundled_font(base_font_name) && text_font_->missing(text.toUtf8().toStdString()).empty()) {
+  if (bundled != nullptr && base_font_name == bundled->postscript_name() &&
+      bundled->missing(utf8).empty()) {
     if (matched != nullptr) *matched = true;
-    return text_font_;
+    return bundled;
   }
-  if (font_catalog_ == nullptr) {
-    ensure_font_catalog();  // 끝나기 전에는 번들
-    return text_font_;
-  }
-  const bool allow_cff = session_.handle().info().signature_count == 0;
-  const std::string utf8 = text.toUtf8().toStdString();
-  std::vector<const edit::FontEntry*> candidates =
-      font_catalog_->match(base_font_name, allow_cff, style);
+  if (catalog == nullptr) return bundled;
+  std::vector<const edit::FontEntry*> candidates = catalog->match(base_font_name, allow_cff, style);
   const std::size_t named = candidates.size();
-  bool hangul = false;
-  for (const QChar ch : text) {
-    const ushort u = ch.unicode();
-    if ((u >= 0xAC00 && u <= 0xD7A3) || (u >= 0x1100 && u <= 0x11FF) ||
-        (u >= 0x3130 && u <= 0x318F))
-      hangul = true;
-  }
+  const std::u32string text = edit::decode_utf8(utf8);
+  const bool hangul = std::any_of(text.begin(), text.end(), [](char32_t u) {
+    return (u >= 0xAC00 && u <= 0xD7A3) || (u >= 0x1100 && u <= 0x11FF) ||
+           (u >= 0x3130 && u <= 0x318F);
+  });
   if (hangul) {
-    if (const edit::FontEntry* sans = font_catalog_->default_hangul_sans(allow_cff);
-        sans != nullptr)
+    if (const edit::FontEntry* sans = catalog->default_hangul_sans(allow_cff); sans != nullptr)
       candidates.push_back(sans);
   }
   for (std::size_t i = 0; i < candidates.size(); ++i) {
-    auto face = load_catalog_font(*candidates[i]);
+    auto face = load(*candidates[i]);
     if (face != nullptr && face->missing(utf8).empty()) {
       if (matched != nullptr) *matched = i < named;
       return face;
     }
   }
-  return text_font_;
+  return bundled;
 }
 
 MainWindow::RunFonts MainWindow::run_fonts_for(const std::vector<engine::TextRunInfo>& runs,
@@ -4335,7 +4351,11 @@ QString MainWindow::line_reason_text(const engine::TextLineInfo& info) const {
   return tr("This line cannot be edited");
 }
 
-void MainWindow::on_text_line_selected(bool has, int, const engine::TextLineInfo& info) {
+void MainWindow::on_text_line_selected(bool has, int page, const engine::TextLineInfo& info) {
+  // 고른 글은 곧 고치거나 옮긴다 — 입력하는 동안 준비해 둔다 (#471)
+  if (has && content_edits_allowed_ && session_.has_document() &&
+      session_.handle().info().signature_count == 0 && (info.editable || info.movable()))
+    (void)session_.handle().warm_page_edit(page);
   update_edit_actions();
   update_property_buttons();
   if (has) ensure_font_catalog();
@@ -7424,8 +7444,11 @@ void MainWindow::update_search_status() {
   if (!search_) {
     search_panel_->set_status(0, 0, false, false, false);
     refresh_search_results();
+    update_replace_state();
     return;
   }
+  if (replace_next_ && !search_->searching()) select_after_replace();  // (#467)
+  update_replace_state();
   search_panel_->set_status(search_->current_ordinal(), search_->total(), search_->searching(),
                             search_->truncated(), search_->no_text());
   // 결과 목록: 검색 중에는 쪽마다 다시 채우지 않게 모아서, 비었거나 끝났으면 바로

@@ -609,6 +609,11 @@ class FakeDocument final : public engine::EditableDocument {
     return {};
   }
   void drop_document_state(engine::DocumentStateId id) noexcept override { states_.erase(id); }
+  [[nodiscard]] Result<engine::DocumentStateId> capture_document_state() override {
+    const engine::DocumentStateId id = next_state_++;
+    states_[id] = FakeState{texts_, lines_, images_, redactions_, std::nullopt};
+    return id;
+  }
 
   // ---- 리댁션 (#207): 표시와 겹치는 가짜 줄(bbox 는 text_lines 와 같은 규칙)·이미지를 지운다 ----
   bool fail_next_redact = false;
