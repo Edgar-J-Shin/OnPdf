@@ -5,9 +5,11 @@
 #include "../test_support.h"
 #include "onpdf/core/engine/pdfium_document.h"
 #include <filesystem>
+#include <fstream>
 #include <gtest/gtest.h>
 #include <map>
 #include <string>
+#include <vector>
 
 namespace onpdf::engine {
 namespace {
@@ -302,6 +304,50 @@ TEST(Compress, ProgressReachesTheEnd) {
   ASSERT_TRUE(r && r->saved);
   EXPECT_TRUE(monotonic);
   EXPECT_EQ(last, 100);
+}
+
+// 압축 폭탄 (리뷰 W2): 선언은 512×512 회색(256KiB)인데 RunLength 본문이 8MiB 로 풀린다. 해독은 선언
+// 크기 언저리에서 멈추고 그 그림만 too-large 로 건너뛴다 — 사본 만들기는 실패하지 않는다
+TEST(Compress, DecompressionBombIsSkipped) {
+  std::string body;
+  for (int i = 0; i < 8 * 1024 * 1024 / 128; ++i) body += "\x81\x7f";  // 128바이트씩 0x7f
+  body += '\x80';                                                      // EOD
+  std::vector<std::string> objects = {
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R "
+      "/Resources << /XObject << /Im0 5 0 R >> >> >>",
+  };
+  const std::string content = "q 50 0 0 50 10 10 cm /Im0 Do Q";
+  objects.push_back("<< /Length " + std::to_string(content.size()) + " >>\nstream\n" + content +
+                    "\nendstream");
+  objects.push_back("<< /Type /XObject /Subtype /Image /Width 512 /Height 512 /ColorSpace "
+                    "/DeviceGray /BitsPerComponent 8 /Filter /RunLengthDecode /Length " +
+                    std::to_string(body.size()) + " >>\nstream\n" + body + "\nendstream");
+  std::string pdf = "%PDF-1.7\n";
+  std::vector<std::size_t> offsets;
+  for (std::size_t i = 0; i < objects.size(); ++i) {
+    offsets.push_back(pdf.size());
+    pdf += std::to_string(i + 1) + " 0 obj\n" + objects[i] + "\nendobj\n";
+  }
+  const std::size_t xref = pdf.size();
+  pdf += "xref\n0 " + std::to_string(objects.size() + 1) + "\n0000000000 65535 f \n";
+  for (std::size_t off : offsets) {
+    char line[24];
+    std::snprintf(line, sizeof line, "%010zu 00000 n \n", off);
+    pdf += line;
+  }
+  pdf += "trailer\n<< /Size " + std::to_string(objects.size() + 1) +
+         " /Root 1 0 R >>\nstartxref\n" + std::to_string(xref) + "\n%%EOF\n";
+  ScopedTempDir dir;
+  const auto input = dir / "bomb.pdf";
+  std::ofstream(input, std::ios::binary) << pdf;
+
+  auto r = compress_file_safely({input, ""}, dir / "out.pdf", level(CompressLevel::kSmall));
+  ASSERT_TRUE(r) << r.error().message;
+  EXPECT_EQ(r->report.images, 1);
+  EXPECT_EQ(r->report.recompressed, 0);
+  EXPECT_EQ(r->report.skipped["too-large"], 1);
 }
 
 }  // namespace

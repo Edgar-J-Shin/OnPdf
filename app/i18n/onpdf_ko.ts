@@ -2705,6 +2705,10 @@ The original file is not changed.</source>
         <translation>파일 용량을 줄이는 중…</translation>
     </message>
     <message>
+        <source>The pages are too complex to measure how large their images are drawn, so images were left unchanged.</source>
+        <translation>쪽 내용이 너무 복잡해 그림을 얼마나 크게 그리는지 잴 수 없어, 그림은 그대로 두었습니다.</translation>
+    </message>
+    <message>
         <source>This document is already as small as this level can make it, so no file was written.</source>
         <translation>이 단계로는 더 줄일 수 없어 파일을 만들지 않았습니다.</translation>
     </message>

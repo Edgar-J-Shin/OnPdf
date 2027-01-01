@@ -248,7 +248,6 @@ Result<SaveResult> repair_file_safely(const StructureInput& input,
   return results->front();
 }
 
-
 Result<CompressResult> compress_file_safely(const StructureInput& input,
                                             const std::filesystem::path& output,
                                             const CompressOptions& options,

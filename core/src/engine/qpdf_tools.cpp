@@ -16,6 +16,7 @@
 #pragma GCC diagnostic ignored "-Wshadow"
 #endif
 #include <qpdf/Buffer.hh>
+#include <qpdf/Pipeline.hh>
 #include <qpdf/Pl_Buffer.hh>
 #include <qpdf/Pl_DCT.hh>
 #include <qpdf/Pl_Flate.hh>
@@ -47,6 +48,7 @@
 #include <set>
 #include <span>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -4722,6 +4724,51 @@ SmaskFacts smask_facts(QPDFObjectHandle smask, const std::map<QPDFObjGen, int>& 
   return f;
 }
 
+// 해독본을 선언 크기(need)까지만 모은다. 압축 폭탄(작은 /Width 에 큰 Flate 본문)이 메모리를 다
+// 쓰지 않게, 선언보다 한참 많이 나오면 해독을 멈춘다 (리뷰 W2)
+class LimitedSink : public Pipeline {
+ public:
+  explicit LimitedSink(std::size_t need)
+      : Pipeline("onpdf-limited", nullptr), need_(need), cap_(need + need / 2 + (1u << 20)) {
+    data_.reserve(need);
+  }
+  void write(unsigned char const* data, size_t len) override {
+    total_ += len;
+    if (total_ > cap_) {
+      overflow_ = true;
+      throw std::length_error("decoded image larger than declared");
+    }
+    const std::size_t keep = std::min(len, need_ - std::min(need_, data_.size()));
+    data_.append(reinterpret_cast<const char*>(data), keep);
+  }
+  void finish() override {}
+  bool overflow() const { return overflow_; }
+  std::string take() { return std::move(data_); }
+
+ private:
+  std::size_t need_, cap_, total_ = 0;
+  std::string data_;
+  bool overflow_ = false;
+};
+
+enum class DecodeOutcome { kOk, kFailed, kTooLarge };
+
+// need 바이트를 해독해 out 에. 선언보다 짧으면 kFailed, 한참 길면 kTooLarge
+DecodeOutcome decode_limited(QPDFObjectHandle stream, std::size_t need, std::string& out) {
+  LimitedSink sink(need);
+  bool ok = false;
+  try {
+    bool attempted = false;
+    ok = stream.pipeStreamData(&sink, &attempted, 0, qpdf_dl_all, true, false) && attempted;
+  } catch (const std::exception&) {
+    ok = false;
+  }
+  if (sink.overflow()) return DecodeOutcome::kTooLarge;
+  out = sink.take();
+  if (!ok || out.size() < need) return DecodeOutcome::kFailed;
+  return DecodeOutcome::kOk;
+}
+
 // 그림 하나: 해독 → 축소 → JPEG → 왕복 확인 → (SMask 도) → 작아질 때만 교체. 건드리지 않으면 이유
 ImageSkip recompress_image(QPDFObjectHandle image, const ImageFacts& facts,
                            const ImageAction& action, const SmaskFacts& smask,
@@ -4733,16 +4780,18 @@ ImageSkip recompress_image(QPDFObjectHandle image, const ImageFacts& facts,
   before = raw_length(image) + smask_len;
   after = before;
   const int w = facts.width, h = facts.height, comps = facts.components;
-  std::string decoded;
-  try {
-    decoded = stream_bytes(image);
-  } catch (const std::exception&) {
-    return ImageSkip::kDecodeFailed;
-  }
   const std::size_t need = static_cast<std::size_t>(w) * static_cast<std::size_t>(h) *
                            static_cast<std::size_t>(comps) *
                            static_cast<std::size_t>(facts.bits / 8);
-  if (decoded.size() < need) return ImageSkip::kDecodeFailed;
+  std::string decoded;
+  switch (decode_limited(image, need, decoded)) {
+    case DecodeOutcome::kOk:
+      break;
+    case DecodeOutcome::kFailed:
+      return ImageSkip::kDecodeFailed;
+    case DecodeOutcome::kTooLarge:
+      return ImageSkip::kTooLarge;
+  }
   const int nw = action.new_width, nh = action.new_height;
   std::vector<std::uint8_t> px = ::onpdf::image::box_downsample(
       std::span(reinterpret_cast<const std::uint8_t*>(decoded.data()), need), w, h, comps,
@@ -4760,16 +4809,12 @@ ImageSkip recompress_image(QPDFObjectHandle image, const ImageFacts& facts,
                      smask.width);
     snh = std::clamp(static_cast<int>(std::lround(static_cast<double>(smask.height) * nh / h)), 1,
                      smask.height);
-    std::string alpha;
-    try {
-      alpha = stream_bytes(smask_obj);
-    } catch (const std::exception&) {
-      return ImageSkip::kSmask;
-    }
     const std::size_t alpha_need = static_cast<std::size_t>(smask.width) *
                                    static_cast<std::size_t>(smask.height) *
                                    static_cast<std::size_t>(smask.bits / 8);
-    if (alpha.size() < alpha_need) return ImageSkip::kSmask;
+    std::string alpha;
+    if (decode_limited(smask_obj, alpha_need, alpha) != DecodeOutcome::kOk)
+      return ImageSkip::kSmask;
     auto shrunk = ::onpdf::image::box_downsample(
         std::span(reinterpret_cast<const std::uint8_t*>(alpha.data()), alpha_need), smask.width,
         smask.height, 1, smask.bits, snw, snh);
@@ -4816,15 +4861,14 @@ Result<void> compress_images(QPDF& q, const ImagePass& pass, CompressReport& rep
   report.images = static_cast<int>(primary.size());
   if (!lossy) return {};
 
-  PlaceCensus census = collect_image_places(q);
-  report.walk_over_budget = census.over_budget;
+  // 자리 말고는 다 아는 사실을 먼저 읽는다. 자리를 빼면 모두 건너뛸 그림뿐이면 걷지 않는다 —
+  // 선만 있는 큰 도면에서 자리 걷기가 시간의 대부분이다 (리뷰 W1)
+  std::vector<ImageFacts> all_facts(primary.size());
+  std::vector<SmaskFacts> all_smasks(primary.size());
+  bool any_candidate = false;
   for (std::size_t i = 0; i < primary.size(); ++i) {
-    if (pass.should_cancel && pass.should_cancel())
-      return make_error(ErrorCode::kCancelled, "compress cancelled");
-    if (pass.progress) pass.progress(10 + static_cast<int>(75 * i / primary.size()));
-    QPDFObjectHandle image = primary[i];
-    QPDFObjectHandle d = image.getDict();
-    ImageFacts facts;
+    QPDFObjectHandle d = primary[i].getDict();
+    ImageFacts& facts = all_facts[i];
     facts.width = int_key(d, "/Width");
     facts.height = int_key(d, "/Height");
     facts.bits = int_key(d, "/BitsPerComponent");
@@ -4851,8 +4895,25 @@ Result<void> compress_images(QPDF& q, const ImagePass& pass, CompressReport& rep
     facts.components = image_components(d.getKey("/ColorSpace"));
     facts.default_decode = facts.components == 0 || is_default_decode(d.getKey("/Decode"),
                                                                      facts.components);
-    const SmaskFacts smask = smask_facts(d.getKey("/SMask"), smask_users);
-    facts.smask_ok = smask.ok;
+    all_smasks[i] = smask_facts(d.getKey("/SMask"), smask_users);
+    facts.smask_ok = all_smasks[i].ok;
+    // 자리를 모른다고 두면 판정은 자리 앞의 검사를 모두 지난 그림에서만 kUnknownPlace 다
+    ImageFacts probe = facts;
+    probe.unknown_place = true;
+    if (plan_image_action(probe, pass.params).skip == ImageSkip::kUnknownPlace)
+      any_candidate = true;
+  }
+  PlaceCensus census;
+  if (any_candidate) census = collect_image_places(q);
+  report.walk_over_budget = census.over_budget;
+  for (std::size_t i = 0; i < primary.size(); ++i) {
+    if (pass.should_cancel && pass.should_cancel())
+      return make_error(ErrorCode::kCancelled, "compress cancelled");
+    if (pass.progress) pass.progress(10 + static_cast<int>(75 * i / primary.size()));
+    QPDFObjectHandle image = primary[i];
+    QPDFObjectHandle d = image.getDict();
+    ImageFacts& facts = all_facts[i];
+    const SmaskFacts& smask = all_smasks[i];
     const auto use = census.images.find(image.getObjGen());
     if (use != census.images.end()) {
       facts.places = use->second.places;
@@ -4894,7 +4955,6 @@ Result<void> compress_images(QPDF& q, const ImagePass& pass, CompressReport& rep
 }
 
 }  // namespace
-
 
 Result<std::vector<ImageCensusEntry>> QpdfTools::image_census(const std::filesystem::path& file,
                                                              std::string_view password) {

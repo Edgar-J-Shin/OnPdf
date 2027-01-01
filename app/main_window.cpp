@@ -5705,10 +5705,18 @@ void MainWindow::open_structure_copy(const std::filesystem::path& copy,
 
 void MainWindow::show_compress_result(const std::shared_ptr<engine::CompressResult>& result,
                                       const std::vector<std::filesystem::path>& outputs) {
+  // 그림 자리를 다 세지 못했으면 그림을 건드리지 않았다 — 왜 줄지 않았는지 알린다 (리뷰 W1)
+  const QString budget_note =
+      result && result->report.walk_over_budget
+          ? tr("The pages are too complex to measure how large their images are drawn, so "
+               "images were left unchanged.")
+          : QString();
   if (!result || !result->saved || outputs.empty()) {
     QString text = tr("This document is already as small as this level can make it, so no file "
                       "was written.");
-    if (pending_compress_level_ != engine::CompressLevel::kSmall)
+    if (!budget_note.isEmpty())
+      text += QLatin1Char('\n') + budget_note;
+    else if (pending_compress_level_ != engine::CompressLevel::kSmall)
       text += QLatin1Char('\n') + tr("A smaller level may still reduce it.");
     QMessageBox box(QMessageBox::Information, tr("Reduce File Size"), text, QMessageBox::Ok, this);
     box.setObjectName(QStringLiteral("compress_nothing"));
@@ -5728,6 +5736,7 @@ void MainWindow::show_compress_result(const std::shared_ptr<engine::CompressResu
   text += r.recompressed > 0
               ? tr("%n image(s) recompressed.", nullptr, r.recompressed)
               : tr("Images were not changed; the file structure was cleaned up.");
+  if (!budget_note.isEmpty()) text += QLatin1Char('\n') + budget_note;
   text += QLatin1Char('\n') + tr("Open the smaller copy?");
   QMessageBox box(QMessageBox::Information, tr("Reduce File Size"), text, QMessageBox::NoButton,
                   this);
