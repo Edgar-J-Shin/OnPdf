@@ -8,6 +8,7 @@
 
 #include "../test_support.h"
 #include "annotation_dialog.h"
+#include "design/shell_widgets.h"
 #include "design/theme.h"
 #include "dialog_helpers.h"
 #include "document_view.h"
@@ -423,6 +424,31 @@ TEST_F(InlineEditorTest, MissingGlyphIsUnderlinedAndBlocksCommit) {
   EXPECT_TRUE(window_.settle_form_edits());
   EXPECT_EQ(find_inline_editor(), nullptr);
   ASSERT_TRUE(wait_text_contains(0, QStringLiteral("Hello settled")));
+}
+
+// 입력하는 동안 원래(임베딩) 글꼴에 없는 글자를 점선으로 긋고, 편집기 아래에 대체 글꼴을 알린다
+// (#477). 원래 글꼴에 있는 글자만 남기면 밑줄과 안내가 사라진다
+TEST_F(InlineEditorTest, SubstitutedCharactersAreMarkedWhileTyping) {
+  open_copy("text-lines-type3.pdf");
+  InlineTextEditor* editor = open_editor_on(QStringLiteral("한글 텍스트 줄"));
+  ASSERT_NE(editor, nullptr);
+  EXPECT_TRUE(editor->substituted().empty()) << "처음 글은 원래 글꼴에 있다";
+  editor->set_text(QStringLiteral("한글 ABA 텍스트"));
+  ASSERT_TRUE(spin_until([&] { return editor->substituted() == std::u32string(U"AB"); }));
+  EXPECT_TRUE(editor->missing().empty()) << "대체 글꼴로는 그릴 수 있다";
+  design::StatusChip* note = editor->font_note();
+  ASSERT_NE(note, nullptr);
+  EXPECT_TRUE(note->isVisible());
+  EXPECT_EQ(note->tone(), design::StatusChip::Tone::kWarn);
+  EXPECT_GE(note->geometry().top(), editor->geometry().bottom()) << "편집기 아래";
+  editor->set_text(QStringLiteral("한글 텍스트"));
+  ASSERT_TRUE(spin_until([&] { return editor->substituted().empty(); }));
+  EXPECT_FALSE(note->isVisible());
+  key(editor->text_edit(), Qt::Key_Escape);
+  EXPECT_EQ(find_inline_editor(), nullptr);
+  ASSERT_TRUE(spin_until([&] {
+    return window_.findChildren<design::StatusChip*>(QStringLiteral("inline_font_note")).isEmpty();
+  })) << "편집기와 함께 사라진다";
 }
 
 // 리뷰 W1: 확인 창(서식 바뀜)을 거절하면 편집기가 고친 글 그대로 열려 있다 — 정리도 멈춘다

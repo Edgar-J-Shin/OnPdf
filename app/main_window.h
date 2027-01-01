@@ -773,6 +773,9 @@ class MainWindow : public QMainWindow {
     int document_generation = 0;
     int edit_generation = 0;
     QTimer* refresh = nullptr;  // 편집기가 소유
+    // 구간마다 원래 글꼴이 그 글자를 그리는지 (load_glyph_tables 결과)와 이미 물어본 글자 (#477)
+    std::map<int, std::map<char32_t, bool>> coverage;
+    std::map<int, std::u32string> asked;
   };
   // 줄·문단·상자 수정의 입구: 회전 쪽은 모달 입력 창, 나머지는 문서 위 편집기
   void begin_text_edit(TextEditTarget target);
@@ -780,6 +783,8 @@ class MainWindow : public QMainWindow {
   TextCommit commit_text_edit(const TextEditTarget& target, const QString& raw);
   // 확정과 같은 규칙의 글꼴에 없는 글자 (입력 중 밑줄)
   [[nodiscard]] std::u32string missing_chars(const TextEditTarget& target, const QString& text);
+  // 입력 중: 원래 글꼴에 없어 대체 글꼴로 그릴 글자 밑줄 + 안내 (#477). 모르는 글자는 묻는다
+  void update_font_substitution(const QString& text, const std::u32string& missing);
   void edit_text_modal(const TextEditTarget& target);
   void apply_inline_commit();  // 편집기의 확정 요청
   void end_inline_edit();

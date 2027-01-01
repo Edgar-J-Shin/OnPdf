@@ -6,6 +6,7 @@
 // 줄바꿈은 Qt 가 아니라 InlineEditModel 이 정한다 (확정 결과와 같은 줄바꿈 — 스파이크 #340: Qt
 // 줄바꿈은 원본 글꼴 문단에서 최대 63% 만 같았다). 입력기 조합 글도 끼워서 나눈다.
 // 글꼴에 없는 글자는 주황 물결 밑줄 (확정 막힘과 같은 규칙 — 판정은 MainWindow 가 한다).
+// 원래 글꼴에 없어 대체 글꼴로 그릴 글자는 주황 점선 밑줄 + 편집기 아래 안내 칩 (#477).
 //
 // 키: Esc 취소, Ctrl/⌘+Enter·Tab 확정, Enter = 여러 줄이면 줄바꿈·아니면 확정, 포커스 잃음 확정
 // (앱 전환·팝업 제외)
@@ -22,6 +23,10 @@
 #include <vector>
 
 class QTextEdit;
+
+namespace onpdf::app::design {
+class StatusChip;
+}
 
 namespace onpdf::app {
 
@@ -65,6 +70,10 @@ class InlineTextEditor : public QFrame {
   void relayout();  // 모델 표가 바뀌었다
   void set_missing(const std::u32string& chars);
   [[nodiscard]] const std::u32string& missing() const noexcept { return missing_; }
+  // 원래 글꼴에 없어 다른 글꼴로 그릴 글자와 안내 한 줄 (빈 글이면 칩을 숨긴다) — #477
+  void set_substituted(const std::u32string& chars, const QString& note);
+  [[nodiscard]] const std::u32string& substituted() const noexcept { return substituted_; }
+  [[nodiscard]] design::StatusChip* font_note() const noexcept;
   [[nodiscard]] int line_count() const;  // 지금 보이는 줄 수 (조합 글 포함)
 
   // 확정·취소 요청. 한 번만 (끝난 뒤에는 무시). 확정이 거절되면 reopen 으로 다시 받는다
@@ -102,6 +111,8 @@ class InlineTextEditor : public QFrame {
   QString fit_text_;
   std::vector<Span> fit_spans_;
   std::u32string missing_;
+  std::u32string substituted_;
+  QPointer<design::StatusChip> note_;  // 부모(뷰포트)의 자식 — 편집기 아래
 };
 
 }  // namespace onpdf::app

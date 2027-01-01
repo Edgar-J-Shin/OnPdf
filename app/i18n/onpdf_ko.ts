@@ -901,6 +901,10 @@
         <translation>Esc 취소 · %1 적용</translation>
     </message>
     <message>
+        <source>Some characters aren&apos;t in the original font, so this text will use %1</source>
+        <translation>원래 글꼴에 없는 글자가 있어 이 글은 %1 글꼴로 씁니다</translation>
+    </message>
+    <message>
         <source>Some characters are not in the font: %1</source>
         <translation>글꼴에 없는 글자가 있습니다: %1</translation>
     </message>

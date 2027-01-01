@@ -1,5 +1,6 @@
 #include "inline_text_editor.h"
 
+#include "design/shell_widgets.h"
 #include "design/theme.h"
 #include "design/tokens.h"
 #include <QAbstractTextDocumentLayout>
@@ -243,7 +244,7 @@ class EditLayout final : public QAbstractTextDocumentLayout {
   QSizeF size_;
 };
 
-// ---- 글꼴에 없는 글자 물결 밑줄 ----
+// ---- 글꼴에 없는 글자 물결 밑줄, 대체 글꼴로 그릴 글자 점선 밑줄 (#477) ----
 class MissingHighlighter final : public QSyntaxHighlighter {
  public:
   explicit MissingHighlighter(QTextDocument* doc) : QSyntaxHighlighter(doc) {}
@@ -252,15 +253,24 @@ class MissingHighlighter final : public QSyntaxHighlighter {
     missing_ = chars;
     rehighlight();
   }
+  void set_substituted(const std::u32string& chars) {
+    if (chars == substituted_) return;
+    substituted_ = chars;
+    rehighlight();
+  }
 
  protected:
   void highlightBlock(const QString& text) override {
-    if (missing_.empty()) return;
-    QTextCharFormat format;
-    format.setUnderlineStyle(QTextCharFormat::WaveUnderline);
+    if (missing_.empty() && substituted_.empty()) return;
     // 밑줄은 종이(colors.page, 늘 흰색) 위라 모양 테마와 무관한 시안의 경고 색 — 다크 테마의
-    // warn_mark 는 어두운 바탕용이라 흰 종이에서 3:1 이 안 된다 (design_test)
-    format.setUnderlineColor(design::to_qcolor(design::primitive::kWarnMark));
+    // warn_mark 는 어두운 바탕용이라 흰 종이에서 3:1 이 안 된다 (design_test). 두 경우는 색이 아니라
+    // 모양(물결 = 그릴 수 없음, 점선 = 다른 글꼴)으로 나눈다
+    QTextCharFormat missing;
+    missing.setUnderlineStyle(QTextCharFormat::WaveUnderline);
+    missing.setUnderlineColor(design::to_qcolor(design::primitive::kWarnMark));
+    QTextCharFormat substituted;
+    substituted.setUnderlineStyle(QTextCharFormat::DotLine);
+    substituted.setUnderlineColor(design::to_qcolor(design::primitive::kWarnMark));
     for (int i = 0; i < text.size();) {
       int n = 1;
       char32_t c = text[i].unicode();
@@ -268,13 +278,17 @@ class MissingHighlighter final : public QSyntaxHighlighter {
         c = QChar::surrogateToUcs4(text[i], text[i + 1]);
         n = 2;
       }
-      if (missing_.find(c) != std::u32string::npos) setFormat(i, n, format);
+      if (missing_.find(c) != std::u32string::npos)
+        setFormat(i, n, missing);
+      else if (substituted_.find(c) != std::u32string::npos)
+        setFormat(i, n, substituted);
       i += n;
     }
   }
 
  private:
   std::u32string missing_;
+  std::u32string substituted_;
 };
 
 // ---- 편집기 ----
@@ -325,7 +339,9 @@ InlineTextEditor::InlineTextEditor(int page, onpdf::Rect target,
           });
 }
 
-InlineTextEditor::~InlineTextEditor() = default;
+InlineTextEditor::~InlineTextEditor() {
+  delete note_.data();  // 뷰포트가 먼저 사라졌으면 QPointer 가 비어 있다
+}
 
 void InlineTextEditor::set_paper(const QColor& paper) {
   if (!paper.isValid()) return;
@@ -473,6 +489,10 @@ void InlineTextEditor::fit_size() {
   const int h = static_cast<int>(std::ceil(std::max(doc.height(), 4.0)));
   setGeometry(QRect(QPoint(qRound(top_left_.x()) - kInset, qRound(top_left_.y()) - kInset),
                     QSize(w + 2 * kInset, h + 2 * kInset)));
+  if (note_) {  // 편집기 바로 아래, 왼쪽 맞춤 (#477)
+    note_->resize(note_->sizeHint());
+    note_->move(geometry().left(), geometry().bottom() + 1 + design::space::kXs);
+  }
 }
 
 void InlineTextEditor::focus_editor() {
@@ -486,6 +506,28 @@ void InlineTextEditor::relayout() {
 void InlineTextEditor::set_missing(const std::u32string& chars) {
   missing_ = chars;
   highlighter_->set_missing(chars);
+}
+
+design::StatusChip* InlineTextEditor::font_note() const noexcept {
+  return note_.data();
+}
+
+void InlineTextEditor::set_substituted(const std::u32string& chars, const QString& note) {
+  substituted_ = chars;
+  highlighter_->set_substituted(chars);
+  if (note.isEmpty()) {
+    if (note_) note_->hide();
+    return;
+  }
+  if (!note_ && parentWidget() != nullptr) {
+    note_ = new design::StatusChip(parentWidget());
+    note_->setObjectName(QStringLiteral("inline_font_note"));
+  }
+  if (!note_) return;
+  note_->set(note, design::StatusChip::Tone::kWarn);
+  fit_size();
+  note_->show();
+  note_->raise();
 }
 
 int InlineTextEditor::line_count() const {
