@@ -130,6 +130,27 @@ class ReplaceParagraphCommand final : public Command {
   int line_count_ = 0;
 };
 
+// 원본 글 옮기기 (#465): 줄 하나 또는 문단 하나(id "q:…"). 취소는 상태 토큰. keyboard 이동끼리는
+// 같은 글이면 하나로 합친다 (이동해도 줄 id 는 그대로다)
+class MoveOriginalTextCommand final : public Command {
+ public:
+  MoveOriginalTextCommand(int page, std::string text_id, Point delta, bool keyboard = false)
+      : page_(page), text_id_(std::move(text_id)), delta_(delta), keyboard_(keyboard) {}
+  [[nodiscard]] std::string_view id() const noexcept override { return "move_text"; }
+  Result<engine::ChangeSet> execute(engine::EditableDocument& doc) override;
+  Result<engine::ChangeSet> undo(engine::EditableDocument& doc) override;
+  void discard(engine::EditableDocument& doc) noexcept override;
+  bool merge_with(const Command& next) override;
+  [[nodiscard]] Point delta() const noexcept { return delta_; }
+
+ private:
+  int page_;
+  std::string text_id_;
+  Point delta_;
+  bool keyboard_;
+  engine::DocumentStateId before_ = 0;
+};
+
 class RemoveTextLineCommand final : public Command {
  public:
   RemoveTextLineCommand(int page, std::string line_id);

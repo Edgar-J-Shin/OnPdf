@@ -422,6 +422,12 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
           &MainWindow::on_text_line_edit_requested);
   connect(view_, &DocumentView::text_line_delete_requested, this,
           &MainWindow::on_text_line_delete_requested);
+  connect(view_, &DocumentView::text_line_move_requested, this,
+          [this](int page, const QString& id, onpdf::Point delta) {
+            run_text_line_move(page, id.toStdString(), delta, false);
+          });
+  connect(view_, &DocumentView::text_line_nudge_requested, this,
+          &MainWindow::on_text_line_nudge_requested);
   connect(view_, &DocumentView::text_paragraph_edit_requested, this,
           &MainWindow::on_text_paragraph_edit_requested);
   connect(view_, &DocumentView::form_field_clicked, this, &MainWindow::on_form_field_clicked);
@@ -1254,6 +1260,7 @@ QString MainWindow::command_label(std::string_view id) const {
   if (id == "format_line") return tr("Format Line");
   if (id == "edit_paragraph") return tr("Edit Paragraph");  // (#248)
   if (id == "format_paragraph") return tr("Format Paragraph");
+  if (id == "move_text") return tr("Move Text");  // (#465)
   if (id == "remove_line") return tr("Delete Line");
   if (id == "form_text") return tr("Fill Form Field");
   if (id == "form_check" || id == "form_choice") return tr("Choose Form Option");
@@ -1607,6 +1614,8 @@ void MainWindow::update_edit_actions() {
     // 상자 안의 글자를 골랐으면 끈다: 일부만 골랐는데 상자가 통째로 지워지지 않게
     cut_action_->setEnabled(content_edits_allowed_ && !view_->has_selection() &&
                             view_->selected_text_box().has_value());
+    view_->set_original_images_editable(!session_.has_document() ||
+                                        session_.handle().info().signature_count == 0);
     view_->set_text_editable(content_edits_allowed_);  // 이동·크기 조절 (글꼴과 무관)
     view_->set_nudge_enabled(can_edit_contents);       // 화살표는 바쁜 동안에도 받아 모은다
     if (QAction* image_tool = tool_actions_[static_cast<int>(AnnotationTool::kImage)];
@@ -2177,6 +2186,7 @@ void MainWindow::cancel_image_import() {
 }
 
 void MainWindow::on_edit_failed(onpdf::ErrorCode code, const QString& message) {
+  view_->line_move_failed();         // (#465) 미리 옮긴 선택 테두리를 되돌린다
   last_decoration_command_.reset();  // (#260) 결과 안내는 성공했을 때만
   if (pending_paragraph_) {          // 문단 리플로우 (#248)
     PendingParagraph pending = std::move(*pending_paragraph_);
@@ -2798,7 +2808,8 @@ void MainWindow::update_properties_panel() {
                        object->pixel_width,
                        object->pixel_height,
                        object->filter,
-                       view_->selected_object_locked() || !content_edits_allowed_});
+                       view_->selected_object_locked() || !content_edits_allowed_,
+                       view_->selected_object_locked() ? locked_image_reason() : QString()});
     return;
   }
   update_document_info();
@@ -2862,8 +2873,9 @@ void MainWindow::update_selection_toolbar() {
       text_size = object->font_size;
       color = object->color;
     } else {
-      target =
-          view_->selected_object_locked() ? SelectionTarget::kLockedImage : SelectionTarget::kImage;
+      target = view_->selected_object_locked()     ? SelectionTarget::kLockedImage
+               : view_->selected_object_original() ? SelectionTarget::kOriginalImage
+                                                   : SelectionTarget::kImage;
     }
   }
   const bool text_target = target == SelectionTarget::kText;
@@ -3597,18 +3609,9 @@ void MainWindow::on_text_box_selected(bool has, const DocumentView::SelectedText
   selection_status_shown_ = true;
 }
 
-namespace {
-// 마크 없는 기존 이미지 id ("#obj<index>") — 편집하면 원본 스트림이 재생성된다 (#57)
-bool has_foreign_object(const std::vector<std::string>& ids) {
-  return std::any_of(ids.begin(), ids.end(),
-                     [](const std::string& id) { return id.starts_with("#obj"); });
-}
-}  // namespace
-
 void MainWindow::on_text_move_requested(int page, const std::vector<std::string>& ids,
                                         onpdf::Point delta) {
   if (!content_edits_allowed_ || ids.empty()) return;
-  if (has_foreign_object(ids)) return explain_locked_object();
   if (!warn_signature_once()) return;
   edit_->run(std::make_shared<edit::MoveObjectsCommand>(page, ids, delta));
 }
@@ -3969,9 +3972,8 @@ void MainWindow::sync_line_menus() {
 void MainWindow::on_object_nudge_requested(int page, const std::vector<std::string>& ids,
                                            onpdf::Point delta) {
   if (!view_->has_document() || !session_.handle().info().permissions.modify_contents) return;
-  if (has_foreign_object(ids)) return explain_locked_object();
-  if (pending_nudge_ &&
-      (pending_nudge_->annotation || pending_nudge_->page != page || pending_nudge_->ids != ids))
+  if (pending_nudge_ && (pending_nudge_->annotation || pending_nudge_->original_text ||
+                         pending_nudge_->page != page || pending_nudge_->ids != ids))
     pending_nudge_.reset();
   if (!pending_nudge_) pending_nudge_ = PendingNudge{page, ids, {0.0, 0.0}};
   pending_nudge_->delta.x += delta.x;
@@ -3989,8 +3991,40 @@ void MainWindow::flush_pending_nudge() {
     run_annotation_move(nudge.page, nudge.ids.front(), nudge.delta, true);
     return;
   }
+  if (nudge.original_text) {
+    run_text_line_move(nudge.page, nudge.ids.front(), nudge.delta, true);
+    return;
+  }
   if (!warn_signature_once()) return;
   edit_->run(std::make_shared<edit::MoveObjectsCommand>(nudge.page, nudge.ids, nudge.delta, true));
+}
+
+// 원본 글 옮기기 (#465)
+void MainWindow::on_text_line_nudge_requested(int page, const QString& id, onpdf::Point delta) {
+  if (!view_->has_document() || !session_.handle().info().permissions.modify_contents) return;
+  const std::vector<std::string> ids{id.toStdString()};
+  if (pending_nudge_ && (!pending_nudge_->original_text || pending_nudge_->page != page ||
+                         pending_nudge_->ids != ids))
+    pending_nudge_.reset();
+  if (!pending_nudge_) pending_nudge_ = PendingNudge{page, ids, {0.0, 0.0}, false, true};
+  pending_nudge_->delta.x += delta.x;
+  pending_nudge_->delta.y += delta.y;
+  flush_pending_nudge();
+}
+
+void MainWindow::run_text_line_move(int page, const std::string& id, onpdf::Point delta,
+                                    bool keyboard) {
+  if (session_.handle().info().signature_count > 0) {
+    show_transient(tr("Text in a signed document cannot be edited"));
+    view_->line_move_failed();
+    return;
+  }
+  if (!content_edits_allowed_ ||
+      !edit_->run(std::make_shared<edit::MoveOriginalTextCommand>(page, id, delta, keyboard))) {
+    view_->line_move_failed();
+    return;
+  }
+  view_->keep_line_selection();
 }
 
 // ---------------------------------------------------------------- 폼 채우기 (#51)
@@ -4286,7 +4320,6 @@ void MainWindow::on_text_width_requested(int page, const QString& box, double le
 void MainWindow::on_object_resize_requested(int page, const QString& id, onpdf::Rect before,
                                             onpdf::Rect after) {
   if (!content_edits_allowed_) return;
-  if (has_foreign_object({id.toStdString()})) return explain_locked_object();
   if (!warn_signature_once()) return;
   edit_->run(std::make_shared<edit::ResizeObjectCommand>(page, id.toStdString(), before, after));
 }
@@ -4543,12 +4576,14 @@ void MainWindow::on_text_paragraph_edit_requested(int page, const engine::TextLi
   begin_text_edit(std::move(target));
 }
 
+QString MainWindow::locked_image_reason() const {
+  return view_->original_images_editable()
+             ? tr("This image covers the whole page, so it cannot be moved, resized or deleted")
+             : tr("Images that were already in a signed document cannot be changed");
+}
+
 void MainWindow::explain_locked_object() {
-  // 다른 프로그램이 만든 이미지를 옮기면 PDFium 이 그 쪽 내용 스트림을 통째로 다시 써 글자
-  // 모양·색이 바뀔 수 있다 (#57)
-  statusBar()->showMessage(tr("Images that were already in the document cannot be moved, resized "
-                              "or deleted — the page content could be damaged"),
-                           6000);
+  statusBar()->showMessage(locked_image_reason(), 6000);
 }
 
 bool MainWindow::delete_selected_text_box() {
@@ -5786,7 +5821,9 @@ void MainWindow::populate_view_menu(QMenu* menu,
   } else if (object && object->kind == engine::ObjectKind::kText) {
     target = MenuTarget::kTextBox;
   } else if (object) {
-    target = view_->selected_object_locked() ? MenuTarget::kLockedImage : MenuTarget::kImage;
+    target = view_->selected_object_locked()     ? MenuTarget::kLockedImage
+             : view_->selected_object_original() ? MenuTarget::kOriginalImage
+                                                 : MenuTarget::kImage;
   }
   const bool refused = clicked && view_->refused_pages().contains(clicked->first);  // (#121)
 

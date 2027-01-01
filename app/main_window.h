@@ -560,6 +560,8 @@ class MainWindow : public QMainWindow {
   void on_object_resize_requested(int page, const QString& id, onpdf::Rect before,
                                   onpdf::Rect after);
   void on_text_width_requested(int page, const QString& box, double left_x, double width);
+  void on_text_line_nudge_requested(int page, const QString& id, onpdf::Point delta);  // (#465)
+  void run_text_line_move(int page, const std::string& id, onpdf::Point delta, bool keyboard);
   void on_object_nudge_requested(int page, const std::vector<std::string>& ids, onpdf::Point delta);
   // 펜·도형·메모 이동 (#217): 끌기는 바로, 화살표는 바쁘면 모았다가
   void on_annotation_move_requested(int page, const QString& id, onpdf::Point delta);
@@ -613,7 +615,8 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] QString stamp_change_block(const engine::AnnotationInfo& info) const;
   [[nodiscard]] bool stamp_delete_blocked(const engine::AnnotationInfo& info) const;
   [[nodiscard]] const engine::AnnotationInfo* annotation_info(int page, const std::string& id) const;
-  void explain_locked_object();  // 기존 이미지 편집을 막은 이유 (#57)
+  void explain_locked_object();  // 원본 이미지 편집을 막은 이유 (#57)
+  [[nodiscard]] QString locked_image_reason() const;
   void on_form_field_clicked(int page, const onpdf::engine::FormWidgetInfo& widget);
   void on_form_text_committed(int page, const onpdf::engine::FormWidgetInfo& widget,
                               const QString& text);
@@ -1242,6 +1245,7 @@ class MainWindow : public QMainWindow {
     std::vector<std::string> ids;
     onpdf::Point delta;
     bool annotation = false;  // 주석 이동 (#217) — ids 는 주석 id 하나
+    bool original_text = false;  // 원본 글 (#465) — ids 는 줄 또는 문단 id 하나
   };
   // "#index" 주석은 첫 이동에서 NM 이 붙어 뷰가 선택을 푼다 → 끝나면 새 id 로 다시 고른다 (#217)
   struct AnnotationMoveReselect {

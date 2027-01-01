@@ -99,6 +99,11 @@ class TextLineToolTest : public ::testing::Test {
     send_mouse(QEvent::MouseButtonPress, at, Qt::LeftButton, Qt::LeftButton);
     send_mouse(QEvent::MouseButtonRelease, at, Qt::LeftButton, Qt::NoButton);
   }
+  void wait_past_double_click() {
+    QElapsedTimer timer;
+    timer.start();
+    spin_until([&] { return timer.elapsed() > 600; });
+  }
   QPointF center_of(int page, const engine::TextLineInfo& line) {
     return view()->page_point_to_viewport(
         page, {line.bbox.x + line.bbox.w / 2, line.bbox.y + line.bbox.h / 2});
@@ -600,6 +605,68 @@ TEST_F(TextLineToolTest, FallbackFontComesFromCatalog) {
   ASSERT_TRUE(spin_until([&] { return view()->selected_text_box().has_value(); }));
   EXPECT_EQ(view()->selected_text_box()->font_name, "NotoSansKR-subset") << "카탈로그가 비면 번들";
   EXPECT_TRUE(window_.has_font_catalog()) << "주입한 카탈로그가 스캔 결과로 덮이지 않는다";
+}
+
+// 원본 글 옮기기 (#465): 고른 줄을 끌기·화살표, 선택 유지, 취소, 못 옮길 때 안내
+TEST_F(TextLineToolTest, DragAndArrowsMoveTheSelectedLine) {
+  open_copy("text-move.pdf");
+  window_.tool_action(AnnotationTool::kText)->trigger();
+  ASSERT_TRUE(wait_lines(0));
+  const auto box_of = [&](const char* text) { return line_containing(0, text)->bbox; };
+  const onpdf::Rect start = box_of("Plain line"), other = box_of("Next row");
+  const auto drag = [&](const char* text, onpdf::Point by) {
+    const engine::TextLineInfo line = *line_containing(0, text);
+    const QPointF from = center_of(0, line);
+    const QPointF to = view()->page_point_to_viewport(
+        0, {line.bbox.x + line.bbox.w / 2 + by.x, line.bbox.y + line.bbox.h / 2 + by.y});
+    send_mouse(QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton);
+    send_mouse(QEvent::MouseMove, (from + to) / 2, Qt::NoButton, Qt::LeftButton);
+    send_mouse(QEvent::MouseMove, to, Qt::NoButton, Qt::LeftButton);
+    send_mouse(QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton);
+  };
+  const auto settled = [&](const char* text, double x, double y) {
+    return spin_until([&] {
+      if (!idle() || view()->text_lines(0) == nullptr) return false;
+      const auto* line = line_containing(0, text);
+      return line != nullptr && std::abs(line->bbox.x - x) < 1.0 &&
+             std::abs(line->bbox.y - y) < 1.0;
+    });
+  };
+  drag("Plain line", {40, 20});  // 고르지 않은 줄은 끌어도 그대로 — 고르기만 한다
+  ASSERT_TRUE(wait_idle());
+  ASSERT_TRUE(view()->selected_line());
+  EXPECT_EQ(window_.edit_controller()->undo_command(), nullptr);
+  wait_past_double_click();
+  drag("Plain line", {40, 20});
+  ASSERT_TRUE(settled("Plain line", start.x + 40, start.y + 20));
+  EXPECT_NEAR(box_of("Next row").x, other.x, 0.01);
+  ASSERT_TRUE(view()->selected_line()) << "옮긴 뒤에도 고른 채로 남는다";
+  EXPECT_NEAR(view()->selected_line()->info.bbox.x, start.x + 40, 1.0);
+
+  const double x = box_of("Plain line").x;
+  QKeyEvent right(QEvent::KeyPress, Qt::Key_Right, Qt::NoModifier);
+  for (int k = 0; k < 5; ++k) QApplication::sendEvent(view(), &right);
+  ASSERT_TRUE(settled("Plain line", x + 5, start.y + 20));
+  ASSERT_TRUE(view()->selected_line());
+  EXPECT_NEAR(view()->selected_line()->info.bbox.x, x + 5, 0.1);
+  ASSERT_TRUE(window_.edit_controller()->undo());  // 화살표 다섯 번 = 한 번
+  ASSERT_TRUE(settled("Plain line", x, start.y + 20));
+  ASSERT_TRUE(window_.edit_controller()->undo());
+  ASSERT_TRUE(settled("Plain line", start.x, start.y));
+  EXPECT_EQ(window_.edit_controller()->undo_command(), nullptr);
+
+  // 다른 내용과 클립을 나눠 쓰는 글: 틀 밖으로는 못 옮긴다 — 안내하고 테두리도 제자리
+  view()->clear_line_selection();
+  const onpdf::Rect shared = box_of("Shared cell");
+  click(center_of(0, *line_containing(0, "Shared cell")));
+  wait_past_double_click();
+  drag("Shared cell", {0, 80});
+  ASSERT_TRUE(wait_idle());
+  EXPECT_TRUE(spin_until([&] {
+    return window_.statusBar()->currentMessage().contains(QStringLiteral("틀을 함께"));
+  })) << window_.statusBar()->currentMessage().toStdString();
+  ASSERT_TRUE(view()->selected_line());
+  EXPECT_NEAR(view()->selected_line()->info.bbox.y, shared.y, 0.01);
 }
 
 TEST_F(TextLineToolTest, UneditableLineAndSignedDocumentAreExplained) {

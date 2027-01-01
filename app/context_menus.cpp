@@ -15,6 +15,9 @@ MenuLayout menu_layout(MenuTarget target) {
       return {{kReplaceImage, kRotateImage, kExportImage, kSeparator, kBringToFront, kSendToBack,
                kSeparator, kDelete},
               {kPaste, kZoomIn, kZoomOut}};
+    case MenuTarget::kOriginalImage:
+      return {{kExportImage, kSeparator, kPaste, kAddNote, kSeparator, kDelete},
+              {kZoomIn, kZoomOut, kFitWidth, kFitPage}};
     case MenuTarget::kLockedImage:
       // 스캔본은 쪽 전체가 이 이미지다 → 빈 곳의 일(메모·회전 등)도 할 수 있어야 한다
       return {

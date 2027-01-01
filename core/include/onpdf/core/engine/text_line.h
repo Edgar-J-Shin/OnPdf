@@ -57,6 +57,8 @@ struct TextLineInfo {
   bool editable = true;       // false 면 reason
   bool upright = true;  // 화면에서 가로로 읽힌다(쪽 /Rotate 0 + 글 방향 +x) — 제자리 편집기 (#342)
   std::string reason;   // "nested-form" | "multi-line-object" | "vertical" | "no-objects"
+  // 그대로 옮길 수 있다 (#465): 고칠 수 있는 줄과, 글자를 다시 만들지 않으므로 세로 방향 줄도
+  [[nodiscard]] bool movable() const { return editable || reason == "vertical"; }
   int object_count = 0;
   double text_width = 0.0;        // 잉크 폭(앞뒤 공백 제외, 쪽 포인트) (#77)
   double letter_spacing = 0.0;    // 원 줄의 글자당 추가 간격(pt) = (잉크 폭 − 같은 글꼴 자연
@@ -161,6 +163,9 @@ struct ParagraphOverlap {
 }
 
 using DocumentStateId = std::uint64_t;  // 0 = 없음. 수술 전 문서 바이트를 가리킨다
+
+// move_original_text 오류의 머리말 (#465)
+inline constexpr std::string_view kOriginalTextRefused = "original text: ";
 
 struct LineEditResult {
   DocumentStateId before = 0;      // 수술을 했으면 수술 전 상태 토큰 (OnPdf 상자 재수정은 0)

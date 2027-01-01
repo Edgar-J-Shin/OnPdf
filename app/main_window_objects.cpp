@@ -137,7 +137,7 @@ void MainWindow::update_object_actions() {
 
   const auto object = view_->selected_object();
   const bool image = object.has_value() && object->kind == engine::ObjectKind::kImage;
-  const bool ours = image && !view_->selected_object_locked();
+  const bool ours = image && !view_->selected_object_original();
   const bool signed_doc = session_.has_document() && session_.handle().info().signature_count > 0;
   const bool editable = ours && content_edits_allowed_;
   rotate_image_action_->setEnabled(editable);
@@ -414,7 +414,7 @@ bool MainWindow::paste_style() {
 
 std::optional<std::pair<int, std::string>> MainWindow::editable_image() const {
   const auto object = view_->selected_object();
-  if (!object || object->kind != engine::ObjectKind::kImage || view_->selected_object_locked() ||
+  if (!object || object->kind != engine::ObjectKind::kImage || view_->selected_object_original() ||
       !content_edits_allowed_)
     return std::nullopt;
   return std::pair{object->page, object->box};
@@ -501,6 +501,29 @@ bool MainWindow::object_edit_failed(onpdf::ErrorCode code, const QString& messag
                          : tr("The image is already at the front"));
     } else {
       show_transient(tr("The order cannot be changed on this page"));
+    }
+    return true;
+  }
+  // 원본 이미지 (#463): 문서는 그대로다
+  if (message == QLatin1String(engine::kImageClipped)) {
+    show_transient(
+        tr("This image shares a frame with other content, so it can only be placed inside it"));
+    return true;
+  }
+  if (message.startsWith(QLatin1String(engine::kOriginalImageRefused))) {
+    show_transient(tr("This image cannot be changed without affecting other content"));
+    return true;
+  }
+  // 원본 글 옮기기 (#465): 문서는 그대로다
+  if (message.startsWith(QLatin1String(engine::kOriginalTextRefused))) {
+    const QString why = message.mid(static_cast<qsizetype>(engine::kOriginalTextRefused.size()));
+    if (why == QLatin1String("clip")) {
+      show_transient(
+          tr("This text shares a frame with other content, so it can only be moved inside it"));
+    } else if (why == QLatin1String("form")) {
+      show_transient(tr("This text is part of a reusable block, so it cannot be moved"));
+    } else {
+      show_transient(tr("This text cannot be moved without affecting other content"));
     }
     return true;
   }
