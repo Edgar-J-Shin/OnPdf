@@ -47,9 +47,59 @@
 #include <tuple>
 #include <unordered_map>
 #include <utility>
+#include <zlib.h>
 
 namespace onpdf::engine {
 namespace {
+
+// 콘텐츠의 수. qpdf 의 getNumericValue 는 실수마다 istringstream 을 만들어 연산자 수십만 개인
+// 도면에서 눈에 띄게 느리다 (#471). 유효 숫자 15 자리까지는 정수 ÷ 10^n 이 정확한 반올림이라 결과가
+// 같다
+double number_value(const QPDFObjectHandle& h) {
+  if (!h.isReal()) return h.isNumber() ? h.getNumericValue() : 0.0;
+  const std::string text = h.getRealValue();
+  static constexpr double kPow10[] = {1e0, 1e1, 1e2,  1e3,  1e4,  1e5,  1e6,  1e7,
+                                      1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15};
+  std::size_t i = 0;
+  const bool negative = !text.empty() && text[0] == '-';
+  if (negative || (!text.empty() && text[0] == '+')) ++i;
+  std::int64_t digits = 0;
+  int count = 0, decimals = 0;
+  bool point = false;
+  for (; i < text.size(); ++i) {
+    const char c = text[i];
+    if (c == '.' && !point) {
+      point = true;
+    } else if (c >= '0' && c <= '9' && ++count <= 15) {
+      digits = digits * 10 + (c - '0');
+      if (point) ++decimals;
+    } else {
+      return h.getNumericValue();  // 긴 수·특이한 표기는 qpdf 에 맡긴다
+    }
+  }
+  if (count == 0) return h.getNumericValue();
+  const double value = static_cast<double>(digits) / kPow10[decimals];
+  return negative ? -value : value;
+}
+
+// 고친 콘텐츠를 스트림에 넣는다. 큰 콘텐츠는 빠른 단계로 직접 압축한다 — qpdf 가 쓸 때의 기본
+// 단계는 수 MB 도면에서 줄 수정 시간의 큰 몫이었다 (#471). 작은 것은 qpdf 가 압축한다
+void set_content(QPDFObjectHandle& stream, const std::string& data) {
+  constexpr std::size_t kFastDeflateBytes = std::size_t{256} << 10;
+  if (data.size() >= kFastDeflateBytes) {
+    uLongf size = compressBound(static_cast<uLong>(data.size()));
+    std::string packed(size, '\0');
+    if (compress2(reinterpret_cast<Bytef*>(packed.data()), &size,
+                  reinterpret_cast<const Bytef*>(data.data()), static_cast<uLong>(data.size()),
+                  Z_BEST_SPEED) == Z_OK) {
+      packed.resize(size);
+      stream.replaceStreamData(packed, QPDFObjectHandle::newName("/FlateDecode"),
+                               QPDFObjectHandle::newNull());
+      return;
+    }
+  }
+  stream.replaceStreamData(data, QPDFObjectHandle::newNull(), QPDFObjectHandle::newNull());
+}
 
 // ---- RAII ----
 struct JobDeleter {
@@ -1423,9 +1473,7 @@ std::string shift_edits(const std::vector<ContentOp>& ops, const std::string& da
     }
     return false;
   };
-  const auto number = [](const QPDFObjectHandle& h) {
-    return h.isNumber() ? h.getNumericValue() : 0.0;
-  };
+  const auto number = [](const QPDFObjectHandle& h) { return number_value(h); };
   for (std::size_t i = 0; i < ops.size(); ++i) {
     const ContentOp& op = ops[i];
     const std::string& nm = op.name;
@@ -1544,7 +1592,7 @@ Mat6 matrix_of(QPDFObjectHandle h) {  // 사전의 /Matrix. 없거나 잘못됐�
   if (!h.isArray() || h.getArrayNItems() != 6) return m;
   for (int k = 0; k < 6; ++k) {
     QPDFObjectHandle v = h.getArrayItem(k);
-    m[static_cast<std::size_t>(k)] = v.isNumber() ? v.getNumericValue() : 0.0;
+    m[static_cast<std::size_t>(k)] = number_value(v);
   }
   return m;
 }
@@ -1630,7 +1678,7 @@ ContentPlaces trace_places(const std::vector<ContentOp>& ops, const Mat6& base,
     const auto num = [&](std::size_t k) {
       if (k >= op.operands.size()) return 0.0;
       const QPDFObjectHandle& h = op.operands[op.operands.size() - 1 - k];
-      return h.isNumber() ? h.getNumericValue() : 0.0;
+      return number_value(h);
     };
     const auto matrix = [&] { return Mat6{num(5), num(4), num(3), num(2), num(1), num(0)}; };
     if (nm == "q") {
@@ -1709,7 +1757,7 @@ ContentPlaces trace_places(const std::vector<ContentOp>& ops, const Mat6& base,
         for (auto& item : op.operands.back().getArrayAsVector()) {
           if (item.isString() && !item.getStringValue().empty()) break;
           if (!item.isNumber()) continue;
-          const double kern = item.getNumericValue() * s.font_size / 1000.0;
+          const double kern = number_value(item) * s.font_size / 1000.0;
           (s.vertical ? y : x) -= s.vertical ? kern : kern * s.h_scale;
         }
       }
@@ -1978,8 +2026,7 @@ Result<SurgeryReport> QpdfTools::remove_text_show_ops(const std::vector<std::uin
       bool changed = false;
       const std::string out =
           apply_edits(joined, r.edits, segments[k].first, segments[k].second, &changed);
-      if (changed)
-        streams[k].replaceStreamData(out, QPDFObjectHandle::newNull(), QPDFObjectHandle::newNull());
+      if (changed) set_content(streams[k], out);
     }
     report.page_show_ops = r.show_ops;
     report.place_mismatch =
@@ -2042,8 +2089,7 @@ Result<SurgeryReport> QpdfTools::remove_text_show_ops(const std::vector<std::uin
         }
         bool changed = false;
         const std::string out = apply_edits(form_data, fr.edits, 0, form_data.size(), &changed);
-        if (changed)
-          form.replaceStreamData(out, QPDFObjectHandle::newNull(), QPDFObjectHandle::newNull());
+        if (changed) set_content(form, out);
       }
     }
     QPDFWriter w(q);
@@ -2098,7 +2144,7 @@ struct ImageState {
       Mat6 m{};
       for (std::size_t k = 0; k < 6; ++k) {
         const QPDFObjectHandle& h = op.operands[op.operands.size() - 6 + k];
-        m[k] = h.isNumber() ? h.getNumericValue() : 0.0;
+        m[k] = number_value(h);
       }
       ctm = mat_mul(m, ctm);
     } else if (op.name == "gs" && !op.operands.empty() && op.operands.back().isName()) {
@@ -2320,7 +2366,7 @@ Mat6 cm_operands(const ContentOp& op) {
   if (op.operands.size() < 6) return kIdentity;
   for (std::size_t k = 0; k < 6; ++k) {
     const QPDFObjectHandle& h = op.operands[op.operands.size() - 6 + k];
-    m[k] = h.isNumber() ? h.getNumericValue() : 0.0;
+    m[k] = number_value(h);
   }
   return m;
 }
@@ -2331,7 +2377,7 @@ std::optional<double> lone_kern(const ContentOp& op) {
       op.operands[0].getArrayNItems() != 1)
     return std::nullopt;
   QPDFObjectHandle item = op.operands[0].getArrayItem(0);
-  return item.isNumber() ? std::optional<double>(item.getNumericValue()) : std::nullopt;
+  return item.isNumber() ? std::optional<double>(number_value(item)) : std::nullopt;
 }
 
 // 표시 연산자 하나를 그 자리에서 옮긴다: 가로는 앞뒤 TJ 수(합이 0), 세로는 글 올림(Ts). 글 행렬과
@@ -2405,7 +2451,7 @@ std::string relocation_edits(const std::vector<ContentOp>& ops, const std::strin
     const auto number = [&](std::size_t from_end) {
       if (op.operands.size() < from_end) return 0.0;
       const QPDFObjectHandle& h = op.operands[op.operands.size() - from_end];
-      return h.isNumber() ? h.getNumericValue() : 0.0;
+      return number_value(h);
     };
     if (nm == "q") {
       open.push_back({i, now, in_text});
@@ -2631,8 +2677,7 @@ Result<RelocationReport> QpdfTools::relocate(const std::vector<std::uint8_t>& in
       bool changed = false;
       const std::string out =
           apply_edits(joined, edits, segments[k].first, segments[k].second, &changed);
-      if (changed)
-        streams[k].replaceStreamData(out, QPDFObjectHandle::newNull(), QPDFObjectHandle::newNull());
+      if (changed) set_content(streams[k], out);
     }
     QPDFWriter w(q);
     w.setOutputMemory();
@@ -2678,7 +2723,7 @@ std::vector<ShowPiece> show_pieces(const ContentOp& op) {
       if (item.isString()) {
         pieces.push_back({false, 0.0, item.getStringValue()});
       } else if (item.isNumber()) {
-        pieces.push_back({true, item.getNumericValue(), {}});
+        pieces.push_back({true, number_value(item), {}});
       }
     }
   } else if (last.isString()) {
@@ -3172,9 +3217,7 @@ Result<RedactionReport> QpdfTools::redact_content(const std::vector<std::uint8_t
           bool changed = false;
           const std::string out =
               apply_edits(joined, pr.edits, segments[k].first, segments[k].second, &changed);
-          if (changed)
-            streams[k].replaceStreamData(out, QPDFObjectHandle::newNull(),
-                                         QPDFObjectHandle::newNull());
+          if (changed) set_content(streams[k], out);
         }
         for (auto& [dict, name] : pr.touched_properties) strip_alternate_text(dict);
         strip_struct_alternate_text(q, page.getObjectHandle(), page.getObjectHandle(),
@@ -3241,8 +3284,7 @@ Result<RedactionReport> QpdfTools::redact_content(const std::vector<std::uint8_t
           bool changed = false;
           const std::string form_data = stream_bytes(form);
           const std::string out = apply_edits(form_data, fr.edits, 0, form_data.size(), &changed);
-          if (changed)
-            form.replaceStreamData(out, QPDFObjectHandle::newNull(), QPDFObjectHandle::newNull());
+          if (changed) set_content(form, out);
           for (auto& [dict, name] : fr.touched_properties) strip_alternate_text(dict);
           strip_struct_alternate_text(q, form.getDict(), page.getObjectHandle(), fr.touched_mcids);
         }
@@ -3748,9 +3790,7 @@ Result<CodeSwapReport> QpdfTools::swap_codes(const std::vector<std::uint8_t>& in
           bool changed = false;
           const std::string out =
               apply_edits(joined, edits, segments[k].first, segments[k].second, &changed);
-          if (changed)
-            streams[k].replaceStreamData(out, QPDFObjectHandle::newNull(),
-                                         QPDFObjectHandle::newNull());
+          if (changed) set_content(streams[k], out);
         }
         continue;
       }
@@ -3773,8 +3813,7 @@ Result<CodeSwapReport> QpdfTools::swap_codes(const std::vector<std::uint8_t>& in
           !why.empty())
         return refuse(std::move(why));
       std::sort(edits.begin(), edits.end(), by_start);
-      form.replaceStreamData(apply_edits(data, edits, 0, data.size(), nullptr),
-                             QPDFObjectHandle::newNull(), QPDFObjectHandle::newNull());
+      set_content(form, apply_edits(data, edits, 0, data.size(), nullptr));
     }
     QPDFWriter w(q);
     w.setOutputMemory();
@@ -4192,7 +4231,7 @@ std::vector<LineScan> lines_of(QPDF& q) {
           QPDFObjectHandle d = bs.getKey("/D");
           if (d.isArray()) {
             for (auto& item : d.getArrayAsVector())
-              if (item.isNumber()) scan.dash.push_back(item.getNumericValue());
+              if (item.isNumber()) scan.dash.push_back(number_value(item));
           }
           if (scan.dash.empty()) scan.dash = {3.0};  // 규격 기본값 [3]
         }

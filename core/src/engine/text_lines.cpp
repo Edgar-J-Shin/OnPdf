@@ -366,12 +366,19 @@ struct Extraction {
   // 객체 → 그 객체 글자의 추출 순번 [처음, 끝]. 줄 단위 훑기를 멤버 글자 범위로 줄인다 (#252 —
   // 범위 밖은 결과에 영향이 없다: 앞은 글이 비어 있고, 뒤는 대기 공백만 바뀐다)
   std::map<FPDF_PAGEOBJECT, std::pair<std::size_t, std::size_t>> obj_range;
+  // blanks[i] = chars[0, i) 의 공백·줄바꿈 수. 건너뛴 구간에 공백이 있었는지 바로 안다 (#471)
+  std::vector<std::uint32_t> blanks{0};
+  [[nodiscard]] bool blank_between(std::size_t from, std::size_t to) const {
+    return blanks[to] != blanks[from];
+  }
 };
 
-// 멤버 객체 글자의 추출 순번 범위 [begin, end). 글자가 없으면 빈 범위
+// 멤버 객체 글자가 있는 추출 순번 구간 [begin, end) 들 — 겹친 것은 합치고 순번 순으로. 도면처럼 한
+// 줄의 글이 추출 순서로 멀리 떨어져 있으면 사이의 남의 글자 수만 자를 훑게 되므로 건너뛴다 (#471)
 template <typename Members>
-std::pair<std::size_t, std::size_t> char_range(const Extraction& ex, const Members& members) {
-  std::size_t b = ex.chars.size(), e = 0;
+std::vector<std::pair<std::size_t, std::size_t>> char_segments(const Extraction& ex,
+                                                               const Members& members) {
+  std::vector<std::pair<std::size_t, std::size_t>> out;
   for (const auto& m : members) {
     FPDF_PAGEOBJECT o = nullptr;
     if constexpr (std::is_same_v<std::decay_t<decltype(m)>, FPDF_PAGEOBJECT>) {
@@ -380,11 +387,18 @@ std::pair<std::size_t, std::size_t> char_range(const Extraction& ex, const Membe
       o = m.first;
     }
     const auto it = ex.obj_range.find(o);
-    if (it == ex.obj_range.end()) continue;
-    b = std::min(b, it->second.first);
-    e = std::max(e, it->second.second + 1);
+    if (it != ex.obj_range.end()) out.emplace_back(it->second.first, it->second.second + 1);
   }
-  return b < e ? std::pair{b, e} : std::pair{std::size_t{0}, std::size_t{0}};
+  std::sort(out.begin(), out.end());
+  std::size_t kept = 0;
+  for (std::size_t k = 1; k < out.size(); ++k) {
+    if (out[k].first <= out[kept].second)
+      out[kept].second = std::max(out[kept].second, out[k].second);
+    else
+      out[++kept] = out[k];
+  }
+  if (!out.empty()) out.resize(kept + 1);
+  return out;
 }
 
 Extraction extract(FPDF_TEXTPAGE tp) {
@@ -396,6 +410,7 @@ Extraction extract(FPDF_TEXTPAGE tp) {
     const char32_t c = static_cast<char32_t>(FPDFText_GetUnicode(tp, i));
     FPDF_PAGEOBJECT o = FPDFText_GetTextObject(tp, i);
     ex.chars.push_back(c);
+    ex.blanks.push_back(ex.blanks.back() + (is_space(c) || c == U'\r' || c == U'\n' ? 1U : 0U));
     ex.char_obj.push_back(o);
     if (o != nullptr) {
       const auto idx = static_cast<std::size_t>(i);
@@ -426,23 +441,27 @@ std::u32string line_text(const Extraction& ex, const std::set<FPDF_PAGEOBJECT>& 
                          std::vector<int>* source = nullptr) {
   std::u32string out;
   bool pending_space = false;
-  const auto [from, to] = char_range(ex, members);
-  for (std::size_t i = from; i < to; ++i) {
-    const char32_t c = ex.chars[i];
-    if (c == U'\r' || c == U'\n') {
-      if (!out.empty()) pending_space = true;
-      continue;
-    }
-    if (ex.char_obj[i] != nullptr && members.count(ex.char_obj[i]) != 0) {
-      if (pending_space && !out.empty() && !is_space(out.back()) && !is_space(c)) {
-        out += U' ';
-        if (source != nullptr) source->push_back(-1);
+  std::size_t at = 0;  // 여기까지 훑었다
+  for (const auto& [from, to] : char_segments(ex, members)) {
+    if (!out.empty() && ex.blank_between(at, from)) pending_space = true;
+    at = to;
+    for (std::size_t i = from; i < to; ++i) {
+      const char32_t c = ex.chars[i];
+      if (c == U'\r' || c == U'\n') {
+        if (!out.empty()) pending_space = true;
+        continue;
       }
-      pending_space = false;
-      out += c;
-      if (source != nullptr) source->push_back(static_cast<int>(i));
-    } else if (!out.empty() && is_space(c)) {
-      pending_space = true;
+      if (ex.char_obj[i] != nullptr && members.count(ex.char_obj[i]) != 0) {
+        if (pending_space && !out.empty() && !is_space(out.back()) && !is_space(c)) {
+          out += U' ';
+          if (source != nullptr) source->push_back(-1);
+        }
+        pending_space = false;
+        out += c;
+        if (source != nullptr) source->push_back(static_cast<int>(i));
+      } else if (!out.empty() && is_space(c)) {
+        pending_space = true;
+      }
     }
   }
   if (source != nullptr) {  // trim 과 같은 만큼 앞뒤를 뺀다
@@ -467,24 +486,28 @@ bool fill_run_texts(const Extraction& ex, const std::map<FPDF_PAGEOBJECT, int>& 
   std::vector<Owned> seq;
   bool pending_space = false;
   int last_run = -1;
-  const auto [from, to] = char_range(ex, run_of);
-  for (std::size_t i = from; i < to; ++i) {
-    const char32_t c = ex.chars[i];
-    if (c == U'\r' || c == U'\n') {
-      if (!seq.empty()) pending_space = true;
-      continue;
-    }
-    const auto it = ex.char_obj[i] != nullptr ? run_of.find(ex.char_obj[i]) : run_of.end();
-    if (it != run_of.end()) {
-      const int run = it->second;
-      if (run < last_run) return false;
-      if (pending_space && !seq.empty() && !is_space(seq.back().c) && !is_space(c))
-        seq.push_back({U' ', run == last_run ? run : -1});
-      pending_space = false;
-      seq.push_back({c, run});
-      last_run = run;
-    } else if (!seq.empty() && is_space(c)) {
-      pending_space = true;
+  std::size_t at = 0;
+  for (const auto& [from, to] : char_segments(ex, run_of)) {
+    if (!seq.empty() && ex.blank_between(at, from)) pending_space = true;
+    at = to;
+    for (std::size_t i = from; i < to; ++i) {
+      const char32_t c = ex.chars[i];
+      if (c == U'\r' || c == U'\n') {
+        if (!seq.empty()) pending_space = true;
+        continue;
+      }
+      const auto it = ex.char_obj[i] != nullptr ? run_of.find(ex.char_obj[i]) : run_of.end();
+      if (it != run_of.end()) {
+        const int run = it->second;
+        if (run < last_run) return false;
+        if (pending_space && !seq.empty() && !is_space(seq.back().c) && !is_space(c))
+          seq.push_back({U' ', run == last_run ? run : -1});
+        pending_space = false;
+        seq.push_back({c, run});
+        last_run = run;
+      } else if (!seq.empty() && is_space(c)) {
+        pending_space = true;
+      }
     }
   }
   // 앞뒤 공백 제거 (line_text 의 trim 과 같다)
@@ -650,13 +673,14 @@ PageAnalysis analyze_page(FPDF_PAGE page, FPDF_TEXTPAGE text_page) {
         }
       }
       cur.merged_lines = extract_ids.size() > 1;
-      const auto [ink_from, ink_to] = char_range(ex, members);
-      for (std::size_t i = ink_from; i < ink_to;
-           ++i) {  // 잉크 폭: 멤버 객체의 비공백 글자 상자 (#77)
-        if (!ex.has_box[i] || !members.count(ex.char_obj[i])) continue;
-        cur.ink_left = std::min(cur.ink_left, ex.boxes[i][0]);
-        cur.ink_right = std::max(cur.ink_right, ex.boxes[i][2]);
-        ++cur.ink_chars;
+      const auto segments = char_segments(ex, members);
+      for (const auto& [from, to] : segments) {  // 잉크 폭: 멤버 객체의 비공백 글자 상자 (#77)
+        for (std::size_t i = from; i < to; ++i) {
+          if (!ex.has_box[i] || !members.count(ex.char_obj[i])) continue;
+          cur.ink_left = std::min(cur.ink_left, ex.boxes[i][0]);
+          cur.ink_right = std::max(cur.ink_right, ex.boxes[i][2]);
+          ++cur.ink_chars;
+        }
       }
       cur.invisible =
           obj(cur.members.front()).render_mode == 3 || obj(cur.members.front()).render_mode == 7;
@@ -687,14 +711,16 @@ PageAnalysis analyze_page(FPDF_PAGE page, FPDF_TEXTPAGE text_page) {
           run_of[o.handle] = static_cast<int>(cur.runs.size()) - 1;
         }
         cur.runs_consistent = fill_run_texts(ex, run_of, cur.runs);
-        for (std::size_t i = ink_from; i < ink_to; ++i) {  // 구간 잉크 폭 (#242)
-          if (!ex.has_box[i]) continue;
-          const auto it = run_of.find(ex.char_obj[i]);
-          if (it == run_of.end()) continue;
-          auto& run = cur.runs[static_cast<std::size_t>(it->second)];
-          run.ink_left = std::min(run.ink_left, ex.boxes[i][0]);
-          run.ink_right = std::max(run.ink_right, ex.boxes[i][2]);
-          ++run.ink_chars;
+        for (const auto& [from, to] : segments) {  // 구간 잉크 폭 (#242)
+          for (std::size_t i = from; i < to; ++i) {
+            if (!ex.has_box[i]) continue;
+            const auto it = run_of.find(ex.char_obj[i]);
+            if (it == run_of.end()) continue;
+            auto& run = cur.runs[static_cast<std::size_t>(it->second)];
+            run.ink_left = std::min(run.ink_left, ex.boxes[i][0]);
+            run.ink_right = std::max(run.ink_right, ex.boxes[i][2]);
+            ++run.ink_chars;
+          }
         }
         if (cur.runs_consistent) {
           std::u32string joined;
