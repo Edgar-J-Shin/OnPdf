@@ -4486,6 +4486,9 @@ std::vector<Rect> collect_image_rects(FPDF_PAGE page) {
   for (int i = 0; i < annots; ++i) {
     ScopedAnnotation annot(FPDFPage_GetAnnot(page, i));
     if (!annot) continue;
+    // 그려지지 않는 주석(숨김 — 답글 숨김 #417 포함)은 빈자리에 밝은 사각형만 남긴다
+    if ((FPDFAnnot_GetFlags(annot.get()) & (FPDF_ANNOT_FLAG_HIDDEN | FPDF_ANNOT_FLAG_NOVIEW)) != 0)
+      continue;
     const int count = FPDFAnnot_GetObjectCount(annot.get());
     bool image = false;
     for (int k = 0; k < count && !image; ++k) {
@@ -4500,18 +4503,22 @@ std::vector<Rect> collect_image_rects(FPDF_PAGE page) {
 }
 
 // 쪽 포인트 사각형 → 비트맵 px (origin = 비트맵 왼쪽 위의 쪽 px 자리). 바깥으로 반올림 — 그림
-// 가장자리의 보간 픽셀까지 원래 색
+// 가장자리의 보간 픽셀까지 원래 색. 비트맵(width × height)과 겹치지 않는 것은 버린다 — 변환이
+// 줄마다 사각형을 훑으므로 그림 많은 쪽의 타일에서 남은 것만 센다
 std::vector<image::PixelRect> to_pixel_rects(const std::vector<Rect>& rects, double scale,
-                                             double origin_x, double origin_y) {
+                                             double origin_x, double origin_y, int width,
+                                             int height) {
   std::vector<image::PixelRect> out;
-  out.reserve(rects.size());
   const auto px = [](double v) {
     return static_cast<int>(std::clamp(v, -1.0e9, 1.0e9));
   };
   for (const Rect& r : rects) {
-    out.push_back({px(std::floor(r.x * scale - origin_x)), px(std::floor(r.y * scale - origin_y)),
-                   px(std::ceil((r.x + r.w) * scale - origin_x)),
-                   px(std::ceil((r.y + r.h) * scale - origin_y))});
+    const image::PixelRect p{px(std::floor(r.x * scale - origin_x)),
+                             px(std::floor(r.y * scale - origin_y)),
+                             px(std::ceil((r.x + r.w) * scale - origin_x)),
+                             px(std::ceil((r.y + r.h) * scale - origin_y))};
+    if (p.x1 <= 0 || p.y1 <= 0 || p.x0 >= width || p.y0 >= height) continue;
+    out.push_back(p);
   }
   return out;
 }
@@ -4663,7 +4670,7 @@ Result<Bitmap> PdfiumDocument::render_page(int page_index, const RenderOptions& 
   if (options.dark_paper) {
     std::vector<Rect> scratch;
     const auto keep = to_pixel_rects(render_image_rects(page_index, *page, scratch),
-                                     options.scale, 0.0, 0.0);
+                                     options.scale, 0.0, 0.0, out.width, out.height);
     image::apply_dark_paper(out, *options.dark_paper, keep);
   }
   return out;
@@ -4740,7 +4747,8 @@ Result<Bitmap> PdfiumDocument::render_region(int page_index, const RenderOptions
   if (options.dark_paper) {  // 위젯까지 그린 뒤 (#479)
     std::vector<Rect> scratch;
     const auto keep = to_pixel_rects(render_image_rects(page_index, *page, scratch),
-                                     options.scale, region_px.x, region_px.y);
+                                     options.scale, region_px.x, region_px.y, out.width,
+                                     out.height);
     image::apply_dark_paper(out, *options.dark_paper, keep);
   }
   return out;

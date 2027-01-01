@@ -11,6 +11,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace onpdf::image {
@@ -19,6 +20,7 @@ namespace {
 using engine::DarkPaper;
 using engine::PdfiumDocument;
 using engine::RenderOptions;
+using onpdf::test::read_bytes;
 using onpdf::test::testdata;
 
 const DarkPaper kColors{};  // 바탕 (30,30,28), 글 (236,235,230)
@@ -224,6 +226,26 @@ TEST(DarkPaperRender, ImageStampAndScannedPageAreUntouched) {
     ASSERT_TRUE(normal && darkened);
     EXPECT_EQ(normal->pixels, darkened->pixels);  // 쪽 전체가 그림 (PRD: 스캔본은 그대로)
   }
+}
+
+// 숨긴 주석은 그려지지 않으므로 그 자리도 어두운 종이 — 밝은 사각형이 남지 않는다 (리뷰 W-1)
+TEST(DarkPaperRender, HiddenImageStampLeavesNoLightBox) {
+  auto bytes = read_bytes(testdata("annotation-stamps.pdf"));
+  const std::string from = "/F 4 /P 3 0 R /NM (st-image)";
+  const std::string to = "/F 6 /P 3 0 R /NM (st-image)";  // 같은 길이 — xref 그대로 (Print|Hidden)
+  auto at = std::search(bytes.begin(), bytes.end(), from.begin(), from.end());
+  ASSERT_NE(at, bytes.end());
+  std::copy(to.begin(), to.end(), at);
+  auto doc = PdfiumDocument::open_from_memory(std::move(bytes));
+  ASSERT_TRUE(doc);
+  auto darkened = doc->render_page(0, dark(1.0f));
+  ASSERT_TRUE(darkened);
+  // st-image /Rect [72 620 200 684] — 숨겼으므로 쪽 바탕(흰색)이 어두운 종이 색이 된다
+  const Px box = user_box(72, 620, 200, 684, 1.0);
+  for (int y = box.y0; y < box.y1; ++y)
+    for (int x = box.x0; x < box.x1; ++x)
+      ASSERT_EQ(rgb_at(*darkened, x, y), (std::array<std::uint8_t, 3>{30, 30, 28})) << x << ","
+                                                                                   << y;
 }
 
 TEST(DarkPaperRender, RotatedRenderIsRefused) {

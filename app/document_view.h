@@ -281,9 +281,8 @@ class DocumentView : public QAbstractScrollArea {
     return hovered_annot_;
   }
   [[nodiscard]] bool two_page() const noexcept { return two_page_; }
-  // 어두운 종이 (UX 계획 2단계, 결정 2): 쪽 그림의 색을 뒤집어 보인다. 화면에서만 바뀌고 문서·
-  // 인쇄·내보내기는 그대로다. 선택·검색·주석 강조는 뒤집지 않는다
-  // 어두운 종이 (#479): 엔진이 글·바탕만 어둡게 그린다(그림은 원래 색). 켜고 끌 때 타일을 다시 요청
+  // 어두운 종이 (#479): 엔진이 글·바탕만 어둡게 그린다(그림은 원래 색). 화면 타일에서만 — 문서·
+  // 인쇄·내보내기는 그대로, 선택·검색·주석 강조도 그대로. 켜고 끌 때 타일을 다시 요청
   void set_dark_paper(bool on);
   [[nodiscard]] bool dark_paper() const noexcept { return dark_paper_; }
 
