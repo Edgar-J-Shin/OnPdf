@@ -90,6 +90,7 @@ onpdf_add_test(onpdf_unit_tests
   unit/compress_test.cpp
   unit/compress_plan_test.cpp
   unit/resample_test.cpp
+  unit/dark_paper_test.cpp
   unit/redaction_test.cpp
   unit/redaction_commands_test.cpp
   unit/outline_edit_test.cpp
