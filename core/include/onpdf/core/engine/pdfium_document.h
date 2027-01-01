@@ -268,6 +268,9 @@ class PdfiumDocument final : public EditableDocument {
   std::function<void(PdfiumDocument&)> redact_verify_hook_for_testing;
   [[nodiscard]] Result<void> restore_document_state(DocumentStateId id) override;
   void drop_document_state(DocumentStateId id) noexcept override;
+  [[nodiscard]] Result<DocumentStateId> capture_document_state() override;
+  void pin_document_state(DocumentStateId id) noexcept override { pinned_state_ = id; }
+  [[nodiscard]] Result<double> blank_right_of(int page_index, const Rect& box) const override;
   [[nodiscard]] int document_state_count() const noexcept {
     return static_cast<int>(states_.size());
   }  // 테스트용
@@ -680,6 +683,7 @@ class PdfiumDocument final : public EditableDocument {
   std::map<int, std::vector<Rect>> redacted_regions_;  // 현재 바이트의 리댁션 영역 (#207)
   std::deque<DocumentStateId> state_order_;
   std::size_t state_bytes_ = 0;
+  DocumentStateId pinned_state_ = 0;  // (#467)
   std::size_t state_byte_limit_ = static_cast<std::size_t>(256) << 20;
   DocumentStateId next_state_ = 1;
   std::set<int> spacing_pending_;  // 자간 재적용 후보 쪽 (#87)

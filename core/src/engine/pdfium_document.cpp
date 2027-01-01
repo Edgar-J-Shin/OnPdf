@@ -179,6 +179,7 @@ PdfiumDocument& PdfiumDocument::operator=(PdfiumDocument&& other) noexcept {
   states_ = std::move(other.states_);
   state_order_ = std::move(other.state_order_);
   state_bytes_ = other.state_bytes_;
+  pinned_state_ = std::exchange(other.pinned_state_, 0);
   state_byte_limit_ = other.state_byte_limit_;
   next_state_ = other.next_state_;
   dropped_marks_ = std::move(other.dropped_marks_);
@@ -9042,9 +9043,13 @@ DocumentStateId PdfiumDocument::store_state(std::vector<std::uint8_t> bytes) {
   state_bytes_ += bytes.size();
   states_.emplace(id, StoredState{std::move(bytes), redacted_regions_});
   state_order_.push_back(id);
-  while (state_bytes_ > state_byte_limit_ && state_order_.size() > 1) {  // 방금 넣은 것은 남긴다
-    const DocumentStateId oldest = state_order_.front();
-    state_order_.pop_front();
+  while (state_bytes_ > state_byte_limit_) {  // 방금 넣은 것과 잡아 둔 것(#467)은 남긴다
+    const auto victim =
+        std::find_if(state_order_.begin(), state_order_.end(),
+                     [&](DocumentStateId s) { return s != id && s != pinned_state_; });
+    if (victim == state_order_.end()) break;
+    const DocumentStateId oldest = *victim;
+    state_order_.erase(victim);
     if (auto it = states_.find(oldest); it != states_.end()) {
       state_bytes_ -= it->second.bytes.size();
       states_.erase(it);
@@ -9062,6 +9067,42 @@ Result<DocumentStateId> PdfiumDocument::capture_state() {
   if (auto unparked = unpark_detached(*parked); !unparked) return std::unexpected(unparked.error());
   if (!bytes) return std::unexpected(bytes.error());
   return store_state(std::move(*bytes));
+}
+
+Result<DocumentStateId> PdfiumDocument::capture_document_state() {
+  PdfiumLibrary::assert_current_thread();
+  return capture_state();
+}
+
+Result<double> PdfiumDocument::blank_right_of(int page_index, const Rect& box) const {
+  auto size = page_size(page_index);
+  if (!size) return std::unexpected(size.error());
+  RenderOptions options;
+  options.scale = 2.0f;
+  options.render_annotations = false;
+  auto bitmap = render_page(page_index, options);
+  if (!bitmap) return std::unexpected(bitmap.error());
+  const double sx = bitmap->width / size->width, sy = bitmap->height / size->height;
+  // 글자 가장자리 흐림을 건너뛰고 본다
+  const int x0 = std::max(0, static_cast<int>(std::ceil(box.right() * sx)) + 2);
+  const int y0 = std::max(0, static_cast<int>(std::floor(box.y * sy)));
+  const int y1 = std::min(bitmap->height, static_cast<int>(std::ceil(box.bottom() * sy)));
+  if (x0 >= bitmap->width || y0 >= y1) return 0.0;
+  const auto at = [&](int x, int y) {
+    return bitmap->pixels.data() +
+           static_cast<std::size_t>(y) * static_cast<std::size_t>(bitmap->stride) +
+           static_cast<std::size_t>(x) * 4;
+  };
+  const std::uint8_t* paper = at(x0, (y0 + y1) / 2);
+  for (int x = x0; x < bitmap->width; ++x) {
+    for (int y = y0; y < y1; ++y) {
+      const std::uint8_t* p = at(x, y);
+      for (int c = 0; c < 3; ++c)
+        if (std::abs(static_cast<int>(p[c]) - static_cast<int>(paper[c])) > 24)
+          return std::max(0.0, x / sx - box.right() - 1.0);
+    }
+  }
+  return std::max(0.0, size->width - box.right());
 }
 
 Result<void> PdfiumDocument::restore_document_state(DocumentStateId id) {

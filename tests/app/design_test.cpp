@@ -181,6 +181,9 @@ TEST(DesignPlatform, ShortcutsDifferWhereConventionsDo) {
   EXPECT_EQ(shortcut(Shortcut::kRotateLeft, Platform::kWindows),
             QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_R));
   EXPECT_EQ(shortcut(Shortcut::kRotateLeft, Platform::kMacOS), QKeySequence(Qt::CTRL | Qt::Key_L));
+  EXPECT_EQ(shortcut(Shortcut::kReplace, Platform::kWindows), QKeySequence(Qt::CTRL | Qt::Key_H));
+  EXPECT_EQ(shortcut(Shortcut::kReplace, Platform::kMacOS),
+            QKeySequence(Qt::ALT | Qt::CTRL | Qt::Key_F));  // ⌘H 는 시스템(숨기기) — #467
   EXPECT_EQ(shortcut(Shortcut::kAddBookmark, Platform::kWindows),
             QKeySequence(Qt::CTRL | Qt::Key_B));
   EXPECT_EQ(shortcut(Shortcut::kAddBookmark, Platform::kMacOS), QKeySequence(Qt::CTRL | Qt::Key_D));

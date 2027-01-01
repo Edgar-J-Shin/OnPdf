@@ -6,6 +6,7 @@
 #include "onpdf/core/engine/pdfium_document.h"
 #include "onpdf/core/engine/save.h"
 #include "onpdf/core/engine/structure.h"
+#include "onpdf/edit/replace_matches.h"
 
 #include "../manifest.h"
 #include "../test_support.h"
@@ -17,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <gtest/gtest.h>
+#include <map>
 #include <set>
 #include <string>
 #include <utility>
@@ -298,6 +300,63 @@ TEST_P(CorpusRoundtrip, OriginalTextMoves) {
   RecordProperty("moved", moved);
   RecordProperty("refused", refused);
   RecordProperty("reasons", reasons);
+}
+
+// 찾아 바꾸기 (#467): 첫 쪽에서 가장 흔한 낱말을 한 글자 긴 글로 모두 바꾼다 → 통계, 취소하면 글이
+// 그대로 돌아온다
+TEST_P(CorpusRoundtrip, ReplaceAllMatches) {
+  const CorpusEntry& e = GetParam();
+  const auto file = corpus_file(e);
+  if (!std::filesystem::is_regular_file(file) || e.expect == "invalid") GTEST_SKIP();
+  if (e.size > 1'000'000) GTEST_SKIP() << "글마다 문서를 다시 저장한다 — 큰 파일은 뺀다";
+  auto doc = PdfiumDocument::open(file, e.password);
+  ASSERT_TRUE(doc) << e.name;
+  auto lines = doc->text_lines(0);
+  if (!lines || lines->empty()) GTEST_SKIP();
+  std::map<std::string, int> words;
+  for (const auto& l : *lines) {
+    std::string word;
+    for (const char c : l.text + " ") {
+      if (std::isalpha(static_cast<unsigned char>(c)) != 0) {
+        word += c;
+      } else {
+        if (word.size() >= 2) ++words[word];
+        word.clear();
+      }
+    }
+  }
+  if (words.empty()) GTEST_SKIP();
+  const auto common = std::max_element(
+      words.begin(), words.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
+  auto found = doc->search_page(0, common->first, {.match_case = true, .whole_word = true});
+  ASSERT_TRUE(found);
+  if (found->rects.empty()) GTEST_SKIP();
+  if (found->rects.size() > 12) found->rects.resize(12);
+  auto face = edit::FontFace::load(onpdf::test::testdata("fonts") / "NotoSansKR-subset.ttf");
+  ASSERT_TRUE(face);
+  const edit::FaceProvider faces = [&](const std::string&, FontStyle, const std::string&) {
+    return edit::FaceChoice{*face, false};
+  };
+  edit::ReplaceRequest request{common->first,
+                               common->first + common->first.back(),
+                               {.match_case = true, .whole_word = true},
+                               {{0, found->rects}},
+                               {}};
+  auto plan = edit::plan_replacements(*doc, request, faces);
+  ASSERT_TRUE(plan) << e.name << ": " << plan.error().message;
+  edit::ReplaceMatchesCommand command(*plan, faces);
+  auto done = command.execute(*doc);
+  std::string reasons;
+  for (const auto& s : command.skipped())
+    reasons += std::to_string(static_cast<int>(s.reason)) + "x" + std::to_string(s.count) + "; ";
+  RecordProperty("replaced", command.replaced());
+  RecordProperty("reasons", reasons);
+  if (done) ASSERT_TRUE(command.undo(*doc)) << e.name;
+  command.discard(*doc);
+  auto back = doc->text_lines(0);
+  ASSERT_TRUE(back);
+  ASSERT_EQ(back->size(), lines->size()) << e.name;
+  for (std::size_t i = 0; i < back->size(); ++i) EXPECT_EQ((*back)[i].text, (*lines)[i].text);
 }
 
 // 목차 편집(#256): 편집 가능한 문서마다 첫 항목 이름 바꾸기 + 최상위 항목 추가 → 저장 → 다시

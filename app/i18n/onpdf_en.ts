@@ -294,6 +294,13 @@ Save a repaired copy? The original file is not changed.</numerusform>
             <numerusform>Export cancelled. %n files were already saved</numerusform>
         </translation>
     </message>
+    <message numerus="yes">
+        <source>Replaced %n place(s)</source>
+        <translation>
+            <numerusform>Replaced %n place</numerusform>
+            <numerusform>Replaced %n places</numerusform>
+        </translation>
+    </message>
 </context>
 <context>
     <name>onpdf::app::NewDocumentDialog</name>
@@ -435,6 +442,44 @@ Save a repaired copy? The original file is not changed.</numerusform>
         <translation>
             <numerusform>%n image extends beyond the marks and will be removed entirely</numerusform>
             <numerusform>%n images extend beyond the marks and will be removed entirely</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
+    <name>onpdf::app::ReplacePreviewDialog</name>
+    <message numerus="yes">
+        <source>%1: %n place(s)</source>
+        <translation>
+            <numerusform>%1: %n place</numerusform>
+            <numerusform>%1: %n places</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Replace &quot;%1&quot; with &quot;%2&quot; in %n place(s)</source>
+        <translation>
+            <numerusform>Replace &quot;%1&quot; with &quot;%2&quot; in %n place</numerusform>
+            <numerusform>Replace &quot;%1&quot; with &quot;%2&quot; in %n places</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n page(s)</source>
+        <translation>
+            <numerusform>%n page</numerusform>
+            <numerusform>%n pages</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n place(s) will use another font (%1) because the original font cannot draw: %2</source>
+        <translation>
+            <numerusform>%n place will use another font (%1) because the original font cannot draw: %2</numerusform>
+            <numerusform>%n places will use another font (%1) because the original font cannot draw: %2</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>(%n place(s))</source>
+        <translation>
+            <numerusform>(%n place)</numerusform>
+            <numerusform>(%n places)</numerusform>
         </translation>
     </message>
 </context>
