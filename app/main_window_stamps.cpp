@@ -321,7 +321,7 @@ bool MainWindow::place_stamp(int page, onpdf::Rect rect) {
       std::vector<std::pair<int, engine::AnnotationSpec>>{{page, std::move(spec)}}, text_font_);
   if (!edit_->run(command)) return false;
   // 찍은 뒤에는 선택 도구로 돌아가 새 도장을 고른다 (바로 옮기거나 돌릴 수 있게)
-  stamp_reselect_ = ReplyReselect{page, [command] {
+  tab_->stamp_reselect = ReplyReselect{page, [command] {
                                     return command->items().empty()
                                                ? std::string()
                                                : command->items().front().second.id;
@@ -349,7 +349,7 @@ bool MainWindow::set_selected_stamp(engine::StampUpdate update, const QString& m
                                                          selected->id, std::move(update), face);
   if (edit_->run(command)) {
     if (selected->id.starts_with('#'))
-      stamp_reselect_ = ReplyReselect{view_->selected_annotation_page(),
+      tab_->stamp_reselect = ReplyReselect{view_->selected_annotation_page(),
                                       [command] { return command->annotation_id(); }};
     show_transient(message);
   }

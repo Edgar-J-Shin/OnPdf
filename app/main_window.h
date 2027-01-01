@@ -132,7 +132,7 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] AnnotationCards* annotation_cards() const noexcept;  // 오른쪽 자리의 주석 탭 내용
   [[nodiscard]] RightPanel* right_panel() const noexcept { return right_panel_; }
   [[nodiscard]] AnnotationIndex* annotation_index() const noexcept { return annotation_index_; }
-  [[nodiscard]] std::optional<FontNotice> font_notice() const { return font_notice_; }
+  [[nodiscard]] std::optional<FontNotice> font_notice() const { return tab_->font_notice; }
   [[nodiscard]] UndoNotice* undo_notice() const noexcept { return undo_notice_; }
   [[nodiscard]] QAction* properties_action() const noexcept { return properties_action_; }
   // 쪽 정리 화면 (UX 계획 5단계)
@@ -187,7 +187,7 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] StartPage* start_page() const noexcept { return start_page_; }
   [[nodiscard]] QAction* print_action() const noexcept { return print_action_; }
   [[nodiscard]] PrintJob* print_job() const noexcept { return tab_->print_job.get(); }
-  [[nodiscard]] engine::TaskHandle outline_task() const { return outline_task_; }  // 테스트용
+  [[nodiscard]] engine::TaskHandle outline_task() const { return tab_->outline_task; }  // 테스트용
   [[nodiscard]] EditController* edit_controller() const noexcept { return edit_; }
   [[nodiscard]] QAction* save_action() const noexcept { return save_action_; }
   [[nodiscard]] QAction* revert_action() const noexcept { return revert_action_; }
@@ -270,7 +270,7 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] QAction* move_up_action() const noexcept { return move_up_action_; }
   [[nodiscard]] QAction* move_down_action() const noexcept { return move_down_action_; }
   [[nodiscard]] QAction* insert_pages_action() const noexcept { return insert_pages_action_; }
-  [[nodiscard]] bool saving() const noexcept { return saving_; }
+  [[nodiscard]] bool saving() const noexcept { return tab_->saving; }
   // 현재 쪽(썸네일에 선택이 있으면 선택 쪽들) 회전 (시계 방향 quarter_turns). 쪽 메뉴와 같은 경로
   void rotate_current_page(int quarter_turns);
   // ---- 쪽 구조 편집 (쪽 메뉴·썸네일과 같은 경로, 테스트용으로도 쓴다). 시작하면 true ----
@@ -284,7 +284,7 @@ class MainWindow : public QMainWindow {
   // 이미지 파일마다 새 쪽 하나를 at 자리에 (#349). 디코딩은 전용 스레드에서 하고 끝나면 Command
   // 하나로 넣는다 (전부 아니면 없음). 시작했으면 true
   bool insert_image_pages(const QStringList& paths, int at);
-  [[nodiscard]] bool image_import_active() const noexcept { return image_import_->active(); }
+  [[nodiscard]] bool image_import_active() const noexcept { return tab_->image_import->active(); }
   // ---- 새 PDF (#351) ----
   // 파일 > 새 PDF… / 시작 화면 [새 PDF]·이미지 드롭: 수정된 문서면 먼저 묻고 대화상자를 연다.
   // images 가 있으면 이미지 종류로 그 목록을 채운다
@@ -515,15 +515,7 @@ class MainWindow : public QMainWindow {
   void show_page_decorations_dialog(const onpdf::Result<engine::PageDecorationsInfo>& info);
   [[nodiscard]] QString decoration_font_family();
   QAction* page_decorations_action_ = nullptr;
-  std::shared_ptr<edit::ApplyPageDecorationsCommand> last_decoration_command_;
   QString decoration_font_family_;  // 미리보기용으로 등록한 번들 글꼴 (한 번)
-  // 이 문서(세대)에 꾸밈이 없다고 확인했다 (#264): 다음 대화상자는 쪽을 훑지 않는다. 편집하면
-  // 지운다
-  std::optional<int> decorations_absent_for_;
-  // 이 문서(세대)에서 고른 워터마크 이미지 (#268): 지문 → 원본. 다시 열어 이미지 설정만 바꿀 때
-  // 다시 고르지 않아도 된다. 원본 파일 경로는 남기지 않는다
-  int decoration_images_generation_ = -1;
-  std::map<std::string, std::shared_ptr<const edit::DecorationImageSource>> decoration_images_;
   void warn_if_numbers_stale();
   // ---- 목차 편집 (#256) ----
   void update_outline_editing();
@@ -541,9 +533,7 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] std::optional<engine::OutlineTarget> bookmark_target() const;
   QAction* add_bookmark_action_ = nullptr;
   // 바쁠 때 확정한 이름 (#264): 버리지 않고 편집이 끝나면 차례로 (폼 칸 대기열과 같다)
-  std::deque<std::pair<QString, QString>> pending_bookmark_renames_;
   void flush_bookmark_renames();
-  std::shared_ptr<edit::AddOutlineItemCommand> last_bookmark_add_;
   // ---- 편집·저장 ----
   void update_edit_actions();
   void update_title();
@@ -744,7 +734,6 @@ class MainWindow : public QMainWindow {
     QString probe;
     edit::TextRestyle restyle;
   };
-  std::optional<PendingParagraph> pending_paragraph_;
   QAction* select_paragraph_action_ = nullptr;
   // 서식 구간을 지킬 수 없는 섞인 줄(#239 구간 판정 실패)은 줄 전체가 첫 부분 서식이 된다 — 수정
   // 전에 묻는다 (#238). true = 진행
@@ -796,10 +785,7 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] std::vector<InlineTextEditor::Span> editor_spans(const TextEditTarget& target);
   [[nodiscard]] QString editor_font_family(const std::shared_ptr<const edit::FontFace>& face);
   void wait_for_edit(int timeout_ms);
-  std::optional<InlineEditSession> inline_edit_;
   int inline_edit_serial_ = 0;
-  bool committing_inline_ = false;
-  std::optional<InlineSettle> inline_settle_result_;
   void load_bundled_text_font();
   // 대체 글꼴 (#73): 카탈로그에서 base_font_name 과 같은 이름 → 한글이면 기본 Sans → 번들. 후보마다
   // 글자가 다 있는지 본다. 서명 문서는 CFF 후보를 제외한다(증분 저장은 후처리를 못 한다)
@@ -959,6 +945,8 @@ class MainWindow : public QMainWindow {
   // 아니다
   DocumentSession* session_ = nullptr;
   DocumentView* view_ = nullptr;
+  EditController* edit_ = nullptr;
+  AnnotationIndex* annotation_index_ = nullptr;  // 주석 트리·카드 공용 데이터 (#334)
   QSpinBox* page_spin_ = nullptr;
   QLabel* page_total_label_ = nullptr;
   QLabel* status_label_ = nullptr;
@@ -977,7 +965,6 @@ class MainWindow : public QMainWindow {
   RightPanel* right_panel_ = nullptr;  // 오른쪽 자리 (#334): 주석 카드 / 대상별 속성
   // 탭별 오른쪽 자리 기억 — WorkTab 값으로 바로 꺼내므로 탭마다 한 칸 (보기·페이지는 늘 거짓)
   bool right_visible_[4] = {false, true, true, false};
-  AnnotationIndex* annotation_index_ = nullptr;  // 주석 트리·카드 공용 데이터 (#334)
   QAction* properties_action_ = nullptr;
   QAction* page_organizer_action_ = nullptr;
   PageOrganizer* page_organizer_ = nullptr;  // 페이지 탭 화면 (#336)
@@ -995,13 +982,10 @@ class MainWindow : public QMainWindow {
     int page = 0;
     std::function<std::string()> parent_id;  // 실행 뒤의 부모 id (Command 가 안다)
   };
-  std::optional<ReplyReselect> reply_reselect_;
-  std::optional<ReplyReselect> freetext_reselect_;  // 새 텍스트 상자·NM 을 받은 상자 (#390)
   bool freetext_allowed_ = false;                   // annotation_edits_allowed_ ∧ 번들 글꼴
   engine::FreeTextStyle freetext_style_;            // 새 상자의 기본값 (설정 edit/freetext_*)
   QMenu* fill_menu_ = nullptr;                      // 채움 ▾ (없음·팔레트·다른 색…)
   // 선·화살표 (#391)
-  std::optional<ReplyReselect> line_reselect_;  // NM 을 받은 "#index" 선을 다시 고른다
   bool line_allowed_ = false;                   // annotation_edits_allowed_ ∧ reply_block 없음
   engine::LineEnding arrow_end_ = engine::LineEnding::kOpenArrow;  // 새 화살표의 끝 (설정)
   bool line_dashed_ = false;                                       // 새 선의 점선 (설정)
@@ -1019,7 +1003,6 @@ class MainWindow : public QMainWindow {
     QString image_path;  // 비어 있지 않으면 이미지 도장
   };
   PendingStamp pending_stamp_;
-  std::optional<ReplyReselect> stamp_reselect_;  // 새 도장·NM 을 받은 "#index" 도장을 고른다
   bool stamp_allowed_ = false;                   // annotation_edits_allowed_
   std::uint8_t stamp_alpha_ = 255;               // 새 도장의 불투명도 (설정 edit/stamp_opacity)
   bool stamp_with_author_ = true;                // 텍스트 도장 부제에 작성자·날짜 (설정)
@@ -1032,7 +1015,6 @@ class MainWindow : public QMainWindow {
   QMenu* stamp_rotate_menu_ = nullptr;          // 회전 ▸: ↺15° · ↻15° · ↺90° · ↻90° · 되돌리기
   QAction* stamp_rotate_actions_[5] = {};
   UndoNotice* undo_notice_ = nullptr;  // 지운 뒤 5초 "실행 취소" 안내 (UX 5단계)
-  std::weak_ptr<const edit::Command> undo_notice_command_;  // 안내가 되돌릴 Command
   SelectionToolbar* selection_toolbar_ = nullptr;           // 선택 옆 도구 막대 (UX 4단계)
   QAction* selection_color_action_ = nullptr;               // 그 막대의 색 ▾ (주석 메뉴의 색 목록)
   QAction* selection_size_action_ = nullptr;                // 그 막대의 글자 크기 ▾
@@ -1084,7 +1066,6 @@ class MainWindow : public QMainWindow {
   static bool default_render_child_system_fonts();
   bool screenshot_requires_render_process_ = false;  // --self-test: 자식이 그렸는지 확인 (코드 4)
   bool render_process_forced_ = false;               // 설정이 꺼져 있어도 자식 사용 (점검 모드)
-  std::chrono::milliseconds render_process_timeout_applied_{-1};  // 바뀌면 다음 문서부터 새 자식
   std::optional<std::chrono::milliseconds> render_timeout_override_;  // 테스트 (#396)
   QAction* print_action_ = nullptr;
   QAction* save_action_ = nullptr;
@@ -1113,8 +1094,6 @@ class MainWindow : public QMainWindow {
     QString path;
     bool jpeg = false;
   };
-  std::optional<PendingReplace> pending_replace_;
-  std::weak_ptr<edit::ReorderObjectCommand> pending_reorder_;
   FontPopup* font_popup_ = nullptr;
   QMenu* align_menu_ = nullptr;
   QAction* text_font_action_ = nullptr;
@@ -1125,26 +1104,11 @@ class MainWindow : public QMainWindow {
   QAction* image_front_action_ = nullptr;
   QAction* image_back_action_ = nullptr;
   QAction* export_image_action_ = nullptr;
-  QPointer<CompareDialog> compare_dialog_;
-  QString backed_up_path_;  // 이번에 연 뒤 이미 원본을 백업한 경로 (#315) — 한 번만 백업한다
   // 복구 파일 (#379)
-  recovery::Slot recovery_slot_;
-  QTimer* recovery_timer_ = nullptr;
   std::chrono::milliseconds recovery_delay_{3000};  // 편집에서 쓰기까지
-  std::chrono::milliseconds recovery_cost_{0};      // 지난 쓰기에 걸린 시간 — 무거우면 덜 쓴다
-  int recovery_ticket_ = 0;                         // 쓰기·지우기마다 증가. 늦게 끝난 쓰기를 버린다
-  bool recovery_redacted_ = false;  // 이 문서에 리댁션을 적용했다 — 다시 열 때까지 쓰지 않는다
   std::optional<recovery::Entry> opening_recovery_;  // 여는 중인 복구 파일
-  // 전후 비교의 쪽 대응 기준 (#344): 열 때 쪽 수(쪽 id 1..N = 그 순서), 이번 세션에 저장했으면
-  // 저장한 순간의 쪽 id 목록(그 안의 위치 = 디스크 파일의 쪽 번호)
-  int opened_page_count_ = 0;
-  std::optional<std::vector<std::uint64_t>> disk_ids_;
-  // 이번 세션 백업의 쪽 순서 (리뷰 W1): 백업할 때의 disk_ids_ — 없으면 연 순서. 다른 이름으로
-  // 저장한 파일에 다시 저장하면 백업은 그 파일이라 연 순서가 아니다
-  std::optional<std::vector<std::uint64_t>> backup_ids_;
   QAction* undo_action_ = nullptr;
   QAction* undo_history_action_ = nullptr;  // (#347)
-  QString jump_message_;  // 상태 표시줄의 점프 진행 문구 (#347) — 편집이 끝나면 지운다
   QAction* redo_action_ = nullptr;
   QAction* rotate_cw_action_ = nullptr;
   QAction* rotate_ccw_action_ = nullptr;
@@ -1206,14 +1170,6 @@ class MainWindow : public QMainWindow {
   bool font_scan_started_ = false;
   std::vector<std::pair<std::string, std::shared_ptr<const edit::FontFace>>>
       fallback_cache_;                              // "경로#면" → 글꼴, 최근 8개
-  std::weak_ptr<edit::Command> pending_line_edit_;  // 실행 중인 줄 수정 Command (#65)
-  // 글꼴 대체 알림 (#334): 줄 수정 뒤 새 상자가 선택되면 카드·상태 바 칩으로. 그 상자를 고르고
-  // 있는 동안만 보이고, [무시]한 상자(문서마다)는 다시 보이지 않는다
-  std::optional<FontNotice> pending_font_notice_;
-  std::optional<FontNotice> font_notice_;
-  std::set<std::string> font_notice_ignored_;
-  QString pending_original_family_;  // 실행 중인 줄·문단 수정의 원래 글꼴 이름
-  QString pending_line_notice_;      // 새 상자가 선택된 뒤 보여 줄 안내 (대체 글꼴)
   QString text_font_path_;
   QComboBox* text_size_combo_ = nullptr;
   double text_size_ = 24.0;
@@ -1224,11 +1180,6 @@ class MainWindow : public QMainWindow {
   // 리댁션 (#207)
   QAction* apply_redactions_action_ = nullptr;
   QAction* clear_redaction_marks_action_ = nullptr;
-  bool redaction_preview_pending_ = false;  // 워커 미리보기를 기다리는 중 (중복 요청 방지)
-  int redaction_preview_generation_ = -1;   // 미리보기를 요청한 시점의 표시 목록 세대
-  std::shared_ptr<edit::ApplyRedactionsCommand>
-      last_redaction_command_;  // 실행 중인 적용 — document_changed 에서 결과를 읽는다
-  std::vector<engine::RedactionMark> redaction_remaining_;  // 적용 뒤 남길(건너뛴) 표시
   engine::Color annotation_color_{255, 255, 0, 255};
   bool annotation_edits_allowed_ =
       false;  // idle && 권한. 도구 선택은 권한만 보고, 실제 편집 요청은 이것으로 막는다
@@ -1244,8 +1195,6 @@ class MainWindow : public QMainWindow {
     bool center = false;
     bool jpeg = false;
   };
-  std::optional<PendingImage> pending_image_;
-  std::shared_ptr<edit::AddImageCommand> last_image_command_;
   // 이미지 쪽 삽입 (#349): 디코딩 → Command. JPEG 을 PDFium 이 못 넣으면 JPEG 만 픽셀로 한 번 더
   struct PendingImagePages {
     QStringList paths;
@@ -1255,9 +1204,6 @@ class MainWindow : public QMainWindow {
     std::vector<bool> jpeg;  // 파일별: 원본 JPEG 바이트로 넣는다 (재시도 대상)
     std::optional<std::vector<engine::ImageSource>> images;  // 디코딩이 끝났으면
   };
-  ImageBatchImport* image_import_ = nullptr;
-  std::optional<PendingImagePages> pending_image_pages_;
-  std::shared_ptr<edit::InsertImagePagesCommand> last_image_pages_command_;
   void start_image_import(PendingImagePages pending, std::vector<bool> force_pixels);
   // 새 PDF (#351): 디코딩(이미지면) → 워커 create_document_safely → open. JPEG 을 PDFium 이 못
   // 넣으면 JPEG 만 픽셀로 한 번 더 (#349 와 같다)
@@ -1305,13 +1251,7 @@ class MainWindow : public QMainWindow {
     int page = 0;
     std::shared_ptr<edit::MoveAnnotationCommand> command;
   };
-  std::optional<AnnotationMoveReselect> annotation_move_reselect_;
-  std::optional<PendingNudge> pending_nudge_;
-  // 폼 Command 대기열 (#51): Tab 으로 연달아 입력하면 앞 편집이 끝나기 전에 다음 확정이 온다
-  std::deque<std::shared_ptr<edit::Command>> pending_form_commands_;
   bool form_edits_allowed_ = false;
-  bool form_in_flight_ = false;  // 대기열에서 보낸 폼 Command 가 워커에서 도는 중 (settle 은 이것만
-                                 // 기다린다)  // 권한(fill_forms)만. 바쁜 동안은 대기열에 쌓는다
   QAction* paste_action_ = nullptr;
   QAction* cut_action_ = nullptr;  // (#328)
   engine::Color text_color_{0, 0, 0,
@@ -1324,25 +1264,12 @@ class MainWindow : public QMainWindow {
   };
   // candidates 의 첫 암호로 삽입하고 나머지는 pending_insert_ 에 둔다
   bool insert_pages_with(const QString& path, int at, QStringList candidates);
-  std::optional<PendingInsert>
-      pending_insert_;             // 암호가 필요하면 물은 뒤 같은 삽입을 다시 시도한다
-  bool signature_warned_ = false;  // 서명 문서 구조 편집 경고는 문서마다 한 번
-  // 문서 보안 (#181): 저장에 적용할 출력 보안. 문서를 연 동안 이후 저장에도 유지, 새로 열면 지운다.
-  // 메모리 안 문서는 원래 암호화 그대로다(엔진이 저장 때 바꾼다)
-  std::optional<engine::DocumentSecurity> output_security_;
-  bool security_pending_ = false;  // 아직 저장하지 않은 보안 변경 (수정 표시)
-  EditController* edit_ = nullptr;
-  bool saving_ = false;
   bool allow_close_ = false;  // 저장 확인을 거쳐 닫기로 했다
-  QProgressDialog* print_progress_ = nullptr;
   struct PendingPrintUnlock {
     int page = 0;                          // 다시 연 뒤 되살릴 현재 쪽
     UnlockKind kind = UnlockKind::kPrint;  // 다시 연 뒤 이어 갈 동작
   };
-  std::optional<PendingPrintUnlock> print_unlock_;  // 권한 암호로 다시 여는 중 (#23)
   bool auto_print_after_unlock_ = true;
-  bool print_prefs_applied_ =
-      false;  // 문서마다 처음 인쇄할 때 문서 인쇄 기본값을 대화상자에 넣는다
   QTimer* outline_highlight_timer_ = nullptr;
   QTimer* status_timer_ = nullptr;
   // 워커 멈춤 감시 (#121)
@@ -1353,34 +1280,21 @@ class MainWindow : public QMainWindow {
   std::function<void(int code)> force_exit_;
   QPointer<QMessageBox> stall_box_;
   std::optional<std::chrono::steady_clock::time_point> warned_since_;  // 경고한 작업의 시작 시각
-  engine::TaskHandle outline_task_;  // 진행 중인 목차 로드 (문서 교체 시 취소)
-  engine::TaskHandle snapshot_task_;  // 진행 중인 스냅숏 렌더 (#395) — 새 요청이 앞 것을 취소
-  int snapshot_ticket_ = 0;           // 늦게 온 스냅숏 결과를 버린다
-  int outline_generation_ =
-      0;  // 목차 로드마다 증가 (문서 열기·구조 편집 뒤 재로드). 늦게 온 목차를 버린다
-  int edit_generation_ = 0;  // 문서가 바뀔 때마다 증가 (편집·취소) — 줄 id 를 쓰는 비동기 요청용
-  int document_generation_ = 0;  // 문서를 열 때마다 증가. 늦게 온 저장·위치 변환 결과를 버린다
   struct TextReplace {  // 실행 중인 바꾸기 (#467)
     std::shared_ptr<edit::ReplaceMatchesCommand> command;
     std::shared_ptr<std::atomic_bool> stop;
     bool all = false;
     QString substitute;  // 대체 글꼴 이름 (안내용)
   };
-  std::optional<TextReplace> text_replace_;
   struct ReplaceNext {  // 하나 바꾼 뒤 고를 다음 결과
     int page = 0;
     onpdf::Rect at;         // 바꾼 결과의 자리
     std::size_t inner = 0;  // 바꾼 글 안에 다시 나오는 수
   };
-  std::optional<ReplaceNext> replace_next_;
-  bool replace_planning_ = false;
-  int search_scroll_anchor_ =
-      0;  // 검색 시작 시 스크롤 위치. 사용자가 움직였으면 첫 결과로 끌고 가지 않는다
   QString screenshot_path_;
   // 선언 순서 중요: 탭의 print_job 이 printer_ 를 참조하므로 printer_ 가 tabs_ 보다 먼저 선언되어
   // 나중에 소멸한다
   std::unique_ptr<QPrinter> printer_;
-  QProgressDialog* page_image_progress_ = nullptr;
 
   // ---- 문서 탭 (#481) ----
   // 문서마다의 상태. 탭은 늘 하나 이상 있고, 문서가 없는 탭이 시작 화면을 보인다(세션에 문서 없음).
@@ -1400,6 +1314,102 @@ class MainWindow : public QMainWindow {
     std::unique_ptr<AnnotationIndex> annotation_index;  // 주석 트리·카드 공용 데이터 (#334)
     DocumentView* view = nullptr;                     // Qt 부모(중앙 열)가 소유
     std::unique_ptr<view::SearchSession> search;
+    int search_scroll_anchor = 0;  // 검색 시작 시 스크롤 위치. 사용자가 움직였으면 첫 결과로 끌고
+                                   // 가지 않는다
+    std::optional<TextReplace> text_replace;  // 실행 중인 바꾸기 (#467)
+    std::optional<ReplaceNext> replace_next;  // 하나 바꾼 뒤 고를 다음 결과
+    bool replace_planning = false;
+    // 세대 번호: 늦게 온 결과를 버린다. 문서를 열 때(document)·문서가 바뀔 때(edit — 줄 id 를 쓰는
+    // 비동기 요청용)·목차를 읽을 때(outline) 증가한다
+    int document_generation = 0;
+    int edit_generation = 0;
+    int outline_generation = 0;
+    engine::TaskHandle outline_task;   // 진행 중인 목차 로드 (문서 교체 시 취소)
+    engine::TaskHandle snapshot_task;  // 진행 중인 스냅숏 렌더 (#395) — 새 요청이 앞 것을 취소
+    int snapshot_ticket = 0;           // 늦게 온 스냅숏 결과를 버린다
+    // 문서 보안 (#181): 저장에 적용할 출력 보안. 문서를 연 동안 이후 저장에도 유지, 새로 열면
+    // 지운다. 메모리 안 문서는 원래 암호화 그대로다(엔진이 저장 때 바꾼다)
+    std::optional<engine::DocumentSecurity> output_security;
+    bool security_pending = false;  // 아직 저장하지 않은 보안 변경 (수정 표시)
+    bool saving = false;
+    bool signature_warned = false;  // 서명 문서 구조 편집 경고는 문서마다 한 번
+    // 전후 비교 (#344): 비모달 창, 이번에 연 뒤 원본을 백업한 경로(#315 — 한 번만), 쪽 대응 기준 —
+    // 열 때 쪽 수(쪽 id 1..N = 그 순서), 이번 세션에 저장했으면 저장한 순간의 쪽 id 목록, 백업할 때의
+    // disk_ids(없으면 연 순서 — 리뷰 W1)
+    QPointer<CompareDialog> compare_dialog;
+    QString backed_up_path;
+    int opened_page_count = 0;
+    std::optional<std::vector<std::uint64_t>> disk_ids;
+    std::optional<std::vector<std::uint64_t>> backup_ids;
+    // 복구 파일 (#379): 쓰기·지우기마다 ticket 증가(늦게 끝난 쓰기를 버린다), cost = 지난 쓰기에
+    // 걸린 시간(무거우면 덜 쓴다), redacted = 리댁션을 적용했다(다시 열 때까지 쓰지 않는다)
+    recovery::Slot recovery_slot;
+    QTimer* recovery_timer = nullptr;  // 창이 소유 (add_tab 이 만든다)
+    std::chrono::milliseconds recovery_cost{0};
+    int recovery_ticket = 0;
+    bool recovery_redacted = false;
+    // 인쇄 (#23): 진행 창, 권한 암호로 다시 여는 중, 문서마다 처음 인쇄할 때 문서 인쇄 기본값을
+    // 대화상자에 넣는다
+    QProgressDialog* print_progress = nullptr;
+    std::optional<PendingPrintUnlock> print_unlock;
+    bool print_prefs_applied = false;
+    QProgressDialog* page_image_progress = nullptr;  // 쪽을 이미지로 내보내기 진행 창 (#385)
+    // 리댁션 (#207): 워커 미리보기를 기다리는 중(중복 요청 방지), 요청한 시점의 표시 목록 세대,
+    // 실행 중인 적용(document_changed 에서 결과를 읽는다), 적용 뒤 남길(건너뛴) 표시
+    bool redaction_preview_pending = false;
+    int redaction_preview_generation = -1;
+    std::shared_ptr<edit::ApplyRedactionsCommand> last_redaction_command;
+    std::vector<engine::RedactionMark> redaction_remaining;
+    // 쪽 꾸밈 (#260·#264·#268): 실행 중인 적용, 이 문서(세대)에 꾸밈이 없다고 확인했다(다음
+    // 대화상자는 쪽을 훑지 않는다 — 편집하면 지운다), 이 문서(세대)에서 고른 워터마크 이미지 지문 →
+    // 원본(원본 파일 경로는 남기지 않는다)
+    std::shared_ptr<edit::ApplyPageDecorationsCommand> last_decoration_command;
+    std::optional<int> decorations_absent_for;
+    int decoration_images_generation = -1;
+    std::map<std::string, std::shared_ptr<const edit::DecorationImageSource>> decoration_images;
+    // 목차 편집 (#256·#264): 바쁠 때 확정한 이름(버리지 않고 편집이 끝나면 차례로), 마지막 추가
+    std::deque<std::pair<QString, QString>> pending_bookmark_renames;
+    std::shared_ptr<edit::AddOutlineItemCommand> last_bookmark_add;
+    // 문서 위 편집기 (#342)·겹침으로 거절된 문단 수정 (#248)
+    std::optional<InlineEditSession> inline_edit;
+    bool committing_inline = false;
+    std::optional<InlineSettle> inline_settle_result;
+    std::optional<PendingParagraph> pending_paragraph;
+    // 글꼴 대체 알림 (#334): 줄 수정 뒤 새 상자가 선택되면 카드·상태 바 칩으로. 그 상자를 고르고 있는
+    // 동안만 보이고, [무시]한 상자는 다시 보이지 않는다. 실행 중인 줄 수정 Command(#65)와 그 원래
+    // 글꼴 이름, 새 상자가 선택된 뒤 보여 줄 안내
+    std::weak_ptr<edit::Command> pending_line_edit;
+    std::optional<FontNotice> pending_font_notice;
+    std::optional<FontNotice> font_notice;
+    std::set<std::string> font_notice_ignored;
+    QString pending_original_family;
+    QString pending_line_notice;
+    // 편집 뒤 다시 고르기: "#index" 주석이 NM 을 받거나 새 항목이 생기면 state_changed 에서
+    // (#217·#389·#390·#391·#392), 지운 뒤 안내가 되돌릴 Command
+    std::optional<AnnotationMoveReselect> annotation_move_reselect;
+    std::optional<ReplyReselect> reply_reselect;
+    std::optional<ReplyReselect> freetext_reselect;
+    std::optional<ReplyReselect> line_reselect;
+    std::optional<ReplyReselect> stamp_reselect;
+    std::weak_ptr<const edit::Command> undo_notice_command;
+    // 바쁜 동안 모아 두는 요청: 화살표 연타(#217·#465), 폼 Command 대기열(#51 — in_flight 는 대기열에서
+    // 보낸 것이 워커에서 도는 중), 암호가 필요한 쪽 삽입(#204), JPEG 재시도(이미지 교체·추가),
+    // 순서 바꾸기(#331)
+    std::optional<PendingNudge> pending_nudge;
+    std::deque<std::shared_ptr<edit::Command>> pending_form_commands;
+    bool form_in_flight = false;
+    std::optional<PendingInsert> pending_insert;
+    std::optional<PendingReplace> pending_replace;
+    std::weak_ptr<edit::ReorderObjectCommand> pending_reorder;
+    std::optional<PendingImage> pending_image;
+    std::shared_ptr<edit::AddImageCommand> last_image_command;
+    // 이미지 쪽 삽입 (#349): 디코딩 → Command
+    ImageBatchImport* image_import = nullptr;  // 창이 소유 (add_tab 이 만든다)
+    std::optional<PendingImagePages> pending_image_pages;
+    std::shared_ptr<edit::InsertImagePagesCommand> last_image_pages_command;
+    QString jump_message;  // 상태 표시줄의 점프 진행 문구 (#347) — 편집이 끝나면 지운다
+    // 렌더 자식 (#137): 이 문서의 자식에 적용한 제한 시간 — 바뀌면 다음 문서부터 새 자식
+    std::chrono::milliseconds render_process_timeout_applied{-1};
     std::unique_ptr<PrintJob> print_job;
     std::unique_ptr<PageImageJob> page_image_job;  // (#385)
   };

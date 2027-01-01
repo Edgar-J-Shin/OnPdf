@@ -48,7 +48,7 @@ edit::FaceProvider MainWindow::replace_faces() const {
 }
 
 bool MainWindow::replace_ready() {
-  if (!session_->has_document() || !tab_->search || replace_planning_) return false;
+  if (!session_->has_document() || !tab_->search || tab_->replace_planning) return false;
   if (!session_->handle().info().permissions.modify_contents) {
     show_transient(tr("This document does not allow content changes"));
     return false;
@@ -104,13 +104,13 @@ void MainWindow::plan_replace(edit::ReplaceRequest request) {
   request.replacement =
       search_panel_->replacement().normalized(QString::NormalizationForm_C).toUtf8().toStdString();
   request.options = {tab_->search->options().match_case, tab_->search->options().whole_word};
-  replace_planning_ = true;
+  tab_->replace_planning = true;
   update_replace_state();
   auto plan = std::make_shared<onpdf::Result<edit::ReplacePlan>>();
   const auto faces = replace_faces();
   UiDispatcher* dispatcher = &dispatcher_;
   QPointer<MainWindow> self(this);
-  const int document = document_generation_;
+  const int document = tab_->document_generation;
   const auto last = edit_->undo_command();
   session_->handle().modify(
       // 문서는 바꾸지 않는다 (계획만)
@@ -121,9 +121,9 @@ void MainWindow::plan_replace(edit::ReplaceRequest request) {
       [dispatcher, self, plan, faces, request, document, last](onpdf::Result<engine::ChangeSet> r) {
         const bool ran = r.has_value();
         dispatcher->post_to(self, [plan, faces, request, document, last, ran](MainWindow* w) {
-          w->replace_planning_ = false;
+          w->tab_->replace_planning = false;
           w->update_replace_state();
-          if (!ran || document != w->document_generation_) return;
+          if (!ran || document != w->tab_->document_generation) return;
           // 그 사이 다른 편집이 있었으면 계획이 맞지 않는다
           if (w->edit_->busy() || w->edit_->undo_command() != last) return;
           if (!*plan) {
@@ -148,54 +148,54 @@ void MainWindow::run_replace(edit::ReplacePlan plan, edit::FaceProvider faces,
     return;
   }
   if (!text_edits_allowed_) return;
-  text_replace_ = TextReplace{};
-  text_replace_->all = all;
+  tab_->text_replace = TextReplace{};
+  tab_->text_replace->all = all;
   for (const auto& item : plan.items) {
     if (item.substituted.empty()) continue;
-    text_replace_->substitute = QString::fromStdString(item.substitute_family);
+    tab_->text_replace->substitute = QString::fromStdString(item.substitute_family);
   }
   if (!all) {
     const auto& page = request.pages.front();
     const edit::MatchOptions options = request.options;
-    replace_next_ = ReplaceNext{page.page, page.hits[*request.only].front(),
+    tab_->replace_next = ReplaceNext{page.page, page.hits[*request.only].front(),
                                 edit::find_matches(edit::decode_utf8(request.replacement),
                                                    edit::decode_utf8(request.query), options)
                                     .size()};
   }
   auto command = std::make_shared<edit::ReplaceMatchesCommand>(std::move(plan), std::move(faces));
-  text_replace_->command = command;
-  text_replace_->stop = std::make_shared<std::atomic_bool>(false);
-  command->set_stop_flag(text_replace_->stop);
+  tab_->text_replace->command = command;
+  tab_->text_replace->stop = std::make_shared<std::atomic_bool>(false);
+  command->set_stop_flag(tab_->text_replace->stop);
   UiDispatcher* dispatcher = &dispatcher_;
   QPointer<MainWindow> self(this);
   command->set_progress([dispatcher, self](int done, int total) {  // 워커
     if (total < 2) return;
     dispatcher->post_to(self, [done, total](MainWindow* w) {
-      if (!w->text_replace_) return;  // 끝났다
+      if (!w->tab_->text_replace) return;  // 끝났다
       w->statusBar()->showMessage(tr("Replacing… %1/%2").arg(done).arg(total));
       w->selection_status_shown_ = false;
     });
   });
   if (!edit_->run(command)) {
-    text_replace_.reset();
-    replace_next_.reset();
+    tab_->text_replace.reset();
+    tab_->replace_next.reset();
   }
   update_replace_state();
 }
 
 void MainWindow::stop_replace() {
-  if (text_replace_ && text_replace_->stop) text_replace_->stop->store(true);
+  if (tab_->text_replace && tab_->text_replace->stop) tab_->text_replace->stop->store(true);
 }
 
 // 성공·실패 공용. 끝난 바꾸기의 결과를 알린다
 bool MainWindow::announce_replace(bool failed) {
-  if (!text_replace_ || edit_->busy()) return false;
-  const TextReplace done = std::move(*text_replace_);
-  text_replace_.reset();
+  if (!tab_->text_replace || edit_->busy()) return false;
+  const TextReplace done = std::move(*tab_->text_replace);
+  tab_->text_replace.reset();
   update_replace_state();
   const QString left = ReplacePreviewDialog::skipped_summary(done.command->skipped());
   if (failed || edit_->undo_command() != done.command) {
-    replace_next_.reset();
+    tab_->replace_next.reset();
     show_transient(left.isEmpty() ? tr("The text could not be replaced")
                                   : tr("Not replaced: %1").arg(left));
     return true;
@@ -213,10 +213,10 @@ bool MainWindow::announce_replace(bool failed) {
 // 하나 바꾼 뒤 다시 찾은 결과에서 그다음 것을 고른다. 바꾼 글이 쪽 내용의 끝으로 가 검색 순서가
 // 달라지므로 자리(위 → 아래, 왼쪽 → 오른쪽)로 찾는다
 void MainWindow::select_after_replace() {
-  if (!replace_next_ || edit_->busy() || !tab_->search || !tab_->search->active() || tab_->search->searching())
+  if (!tab_->replace_next || edit_->busy() || !tab_->search || !tab_->search->active() || tab_->search->searching())
     return;
-  const ReplaceNext next = *replace_next_;
-  replace_next_.reset();
+  const ReplaceNext next = *tab_->replace_next;
+  tab_->replace_next.reset();
   if (tab_->search->total() == 0) return;
   if (const auto* rects = tab_->search->rects_on(next.page); rects != nullptr) {
     std::vector<std::tuple<double, double, std::size_t>> after;
@@ -241,11 +241,12 @@ void MainWindow::select_after_replace() {
 }
 
 void MainWindow::update_replace_state() {
-  const bool running = text_replace_ && text_replace_->all;
+  const bool running = tab_->text_replace && tab_->text_replace->all;
   const bool found = tab_->search && tab_->search->active() && tab_->search->total() > 0;
   search_panel_->set_replace_state(
-      found && text_edits_allowed_ && !replace_planning_,
-      found && text_edits_allowed_ && !replace_planning_ && !tab_->search->searching(), running);
+      found && text_edits_allowed_ && !tab_->replace_planning,
+      found && text_edits_allowed_ && !tab_->replace_planning && !tab_->search->searching(),
+      running);
 }
 
 }  // namespace onpdf::app

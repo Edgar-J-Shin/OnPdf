@@ -44,7 +44,7 @@ void MainWindow::on_export_page_images() {
   const engine::DocumentInfo info = session_->handle().info();
   const PageImageDialog::Context context{info.page_sizes, std::max(0, view_->current_page()),
                                          target_pages(), !view_->redaction_marks().empty()};
-  const int document = document_generation_;
+  const int document = tab_->document_generation;
   PageImageDialog dialog(context, settings_->page_image_options(), this);
   if (dialog.exec() != QDialog::Accepted) return;
   const std::vector<int> pages = dialog.pages();
@@ -82,7 +82,7 @@ void MainWindow::on_export_page_images() {
           page_image_name(source.completeBaseName(), page, info.page_count, options.format));
     ask_overwrite = true;
   }
-  if (document != document_generation_) return;  // 창이 떠 있는 사이 다른 문서를 열었다
+  if (document != tab_->document_generation) return;  // 창이 떠 있는 사이 다른 문서를 열었다
   if (ask_overwrite && !confirm_page_image_overwrite(paths)) return;
   export_page_images(pages, options, paths);
 }
@@ -127,17 +127,17 @@ bool MainWindow::export_page_images(const std::vector<int>& pages, const PageIma
   tab_->page_image_job =
       std::make_unique<PageImageJob>(session_->handle(), dispatcher_, std::move(items), options);
   PageImageJob* job = tab_->page_image_job.get();
-  delete page_image_progress_;
-  page_image_progress_ =
+  delete tab_->page_image_progress;
+  tab_->page_image_progress =
       new QProgressDialog(tr("Exporting pages…"), tr("Cancel"), 0, job->total(), this);
-  page_image_progress_->setObjectName(QStringLiteral("page_images_progress"));
-  page_image_progress_->setWindowTitle(tr("Export Pages as Images"));
-  page_image_progress_->setWindowModality(Qt::NonModal);  // 인쇄와 같은 이유 (print_with)
-  page_image_progress_->setMinimumDuration(300);
-  page_image_progress_->setAutoClose(false);
-  page_image_progress_->setAutoReset(false);
-  page_image_progress_->setValue(0);
-  QProgressDialog* progress = page_image_progress_;
+  tab_->page_image_progress->setObjectName(QStringLiteral("page_images_progress"));
+  tab_->page_image_progress->setWindowTitle(tr("Export Pages as Images"));
+  tab_->page_image_progress->setWindowModality(Qt::NonModal);  // 인쇄와 같은 이유 (print_with)
+  tab_->page_image_progress->setMinimumDuration(300);
+  tab_->page_image_progress->setAutoClose(false);
+  tab_->page_image_progress->setAutoReset(false);
+  tab_->page_image_progress->setValue(0);
+  QProgressDialog* progress = tab_->page_image_progress;
   connect(
       job, &PageImageJob::progress, progress,
       [progress](int done, int) { progress->setValue(done); }, Qt::QueuedConnection);
@@ -151,10 +151,10 @@ bool MainWindow::export_page_images(const std::vector<int>& pages, const PageIma
 }
 
 void MainWindow::close_page_image_progress() {
-  if (page_image_progress_ == nullptr) return;
-  page_image_progress_->hide();
-  page_image_progress_->deleteLater();
-  page_image_progress_ = nullptr;
+  if (tab_->page_image_progress == nullptr) return;
+  tab_->page_image_progress->hide();
+  tab_->page_image_progress->deleteLater();
+  tab_->page_image_progress = nullptr;
 }
 
 void MainWindow::discard_page_image_job() {

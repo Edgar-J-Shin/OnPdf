@@ -141,9 +141,9 @@ void MainWindow::begin_text_edit(TextEditTarget target) {
     end_inline_edit();
     show_transient(QString());
   });
-  inline_edit_ = InlineEditSession{
-      std::move(target), model,  editor, ++inline_edit_serial_, document_generation_,
-      edit_generation_,  refresh, {}, {}};
+  tab_->inline_edit = InlineEditSession{
+      std::move(target), model,  editor, ++inline_edit_serial_, tab_->document_generation,
+      tab_->edit_generation,  refresh, {}, {}};
   view_->open_inline_editor(editor);
   if (caret)
     editor->set_cursor_position(editor->position_at(*caret));
@@ -151,7 +151,7 @@ void MainWindow::begin_text_edit(TextEditTarget target) {
     editor->text_edit()->moveCursor(QTextCursor::End);
   if (model->mode() == InlineEditModel::Mode::kParagraph) {
     request_glyph_tables(model->initial_query());
-    if (inline_edit_->target.paragraph == nullptr) request_inline_paragraph();
+    if (tab_->inline_edit->target.paragraph == nullptr) request_inline_paragraph();
   }
   refresh_inline_edit();
   statusBar()->showMessage(
@@ -222,24 +222,25 @@ QString MainWindow::editor_font_family(const std::shared_ptr<const edit::FontFac
 // ---- 입력 중 ----
 
 void MainWindow::refresh_inline_edit() {
-  if (!inline_edit_ || !inline_edit_->editor) return;
-  InlineTextEditor* editor = inline_edit_->editor.data();
+  if (!tab_->inline_edit || !tab_->inline_edit->editor) return;
+  InlineTextEditor* editor = tab_->inline_edit->editor.data();
   const QString text = editor->text().normalized(QString::NormalizationForm_C);
-  const std::u32string missing = missing_chars(inline_edit_->target, text);
+  const std::u32string missing = missing_chars(tab_->inline_edit->target, text);
   editor->set_missing(missing);
-  if (inline_edit_->model->mode() == InlineEditModel::Mode::kParagraph) {
+  if (tab_->inline_edit->model->mode() == InlineEditModel::Mode::kParagraph) {
     // 구간 대체 글꼴은 글에 따라 바뀐다 (확정과 같은 고르기)
-    inline_edit_->model->set_run_faces(run_fonts_for(inline_edit_->target.runs, text).faces);
+    tab_->inline_edit->model->set_run_faces(
+        run_fonts_for(tab_->inline_edit->target.runs, text).faces);
     editor->relayout();
-    const auto unknown = inline_edit_->model->take_unknown();
+    const auto unknown = tab_->inline_edit->model->take_unknown();
     if (!unknown.empty()) request_glyph_tables(unknown);
   }
   update_font_substitution(text, missing);
 }
 
 void MainWindow::update_font_substitution(const QString& text, const std::u32string& missing) {
-  if (!inline_edit_ || !inline_edit_->editor) return;
-  InlineEditSession& edit = *inline_edit_;
+  if (!tab_->inline_edit || !tab_->inline_edit->editor) return;
+  InlineEditSession& edit = *tab_->inline_edit;
   const TextEditTarget& target = edit.target;
   // 원래 글꼴이 있는 것은 다른 프로그램의 줄·문단뿐이다 — OnPdf 상자·텍스트 상자는 늘 넣은 글꼴
   const bool original = target.kind == TextEditTarget::Kind::kLine ||
@@ -293,19 +294,19 @@ void MainWindow::update_font_substitution(const QString& text, const std::u32str
 }
 
 void MainWindow::request_glyph_tables(const std::map<int, std::u32string>& chars) {
-  if (!inline_edit_ || chars.empty() || !session_->has_document()) return;
-  const TextEditTarget& target = inline_edit_->target;
+  if (!tab_->inline_edit || chars.empty() || !session_->has_document()) return;
+  const TextEditTarget& target = tab_->inline_edit->target;
   std::vector<std::string> run_chars(target.runs.size());
   std::vector<std::u32string> asked(target.runs.size());
   for (const auto& [source, cs] : chars) {
     if (source < 0 || source >= static_cast<int>(target.runs.size())) continue;
     run_chars[static_cast<std::size_t>(source)] = edit::encode_utf8(cs);
     asked[static_cast<std::size_t>(source)] = cs;
-    inline_edit_->asked[source] += cs;  // 대체 글자 판정이 같은 글자를 다시 묻지 않게 (#477)
+    tab_->inline_edit->asked[source] += cs;  // 대체 글자 판정이 같은 글자를 다시 묻지 않게 (#477)
   }
   QPointer<MainWindow> self(this);
   UiDispatcher* dispatcher = &dispatcher_;
-  const int serial = inline_edit_->serial;
+  const int serial = tab_->inline_edit->serial;
   session_->handle().load_glyph_tables(
       target.page, target.id, std::move(run_chars), engine::Priority::kHigh,
       [self, dispatcher, serial,
@@ -313,10 +314,10 @@ void MainWindow::request_glyph_tables(const std::map<int, std::u32string>& chars
         if (!result) return;  // 줄을 못 찾음(문서가 바뀜): 임시 폭 그대로 — 확정은 실제 폭으로
         auto tables = std::make_shared<engine::DocumentHandle::GlyphTables>(std::move(*result));
         dispatcher->post_to(self, [serial, asked, tables](MainWindow* window) {
-          auto& edit = window->inline_edit_;
+          auto& edit = window->tab_->inline_edit;
           if (!edit || edit->serial != serial || !edit->editor ||
-              edit->document_generation != window->document_generation_ ||
-              edit->edit_generation != window->edit_generation_)
+              edit->document_generation != window->tab_->document_generation ||
+              edit->edit_generation != window->tab_->edit_generation)
             return;
           edit->model->merge_tables(*tables, asked);
           // 원래 글꼴의 포함 여부 (#477): 표의 nullopt = 원래 글꼴이 못 그린다
@@ -334,20 +335,20 @@ void MainWindow::request_glyph_tables(const std::map<int, std::u32string>& chars
 }
 
 void MainWindow::request_inline_paragraph() {
-  if (!inline_edit_ || !session_->has_document()) return;
+  if (!tab_->inline_edit || !session_->has_document()) return;
   QPointer<MainWindow> self(this);
   UiDispatcher* dispatcher = &dispatcher_;
-  const int serial = inline_edit_->serial;
+  const int serial = tab_->inline_edit->serial;
   session_->handle().load_text_paragraph(
-      inline_edit_->target.page, inline_edit_->target.id, engine::Priority::kHigh,
+      tab_->inline_edit->target.page, tab_->inline_edit->target.id, engine::Priority::kHigh,
       [self, dispatcher, serial](onpdf::Result<engine::TextParagraphInfo> result) {
         if (!result) return;  // 근사 배치 그대로
         auto info = std::make_shared<engine::TextParagraphInfo>(std::move(*result));
         dispatcher->post_to(self, [serial, info](MainWindow* window) {
-          auto& edit = window->inline_edit_;
+          auto& edit = window->tab_->inline_edit;
           if (!edit || edit->serial != serial || !edit->editor ||
-              edit->document_generation != window->document_generation_ ||
-              edit->edit_generation != window->edit_generation_)
+              edit->document_generation != window->tab_->document_generation ||
+              edit->edit_generation != window->tab_->edit_generation)
             return;
           const QString text = edit->editor->text().normalized(QString::NormalizationForm_C);
           // 모델은 편집기 배치와 공유한다: 같은 객체에 새 기하를 담는다 (폭 표는 다시 묻는다)
@@ -394,7 +395,7 @@ MainWindow::TextCommit MainWindow::commit_text_edit(const TextEditTarget& target
   using Status = TextCommit::Status;
   if (edit_->busy()) return {Status::kBusy, {}};
   // 확정 자신의 실행은 실행 전 훅(앞 편집기 확정)을 건너뛴다
-  const QScopedValueRollback<bool> guard(committing_inline_, true);
+  const QScopedValueRollback<bool> guard(tab_->committing_inline, true);
   QString text = raw.normalized(QString::NormalizationForm_C);
   // 바쁨·권한은 위에서 걸렀으므로 실행 함수가 거짓이면 사용자가 확인 창을 거절한 것이다
   const auto started = [](bool ok) {
@@ -492,7 +493,7 @@ MainWindow::TextCommit MainWindow::commit_text_edit(const TextEditTarget& target
           // 선택 도구로 돌아가 새 상자를 고른다 (핸들·속성을 바로 다룰 수 있게 — 줄 수정과 같다)
           tool_actions_[0]->setChecked(true);
           view_->set_tool(AnnotationTool::kSelect);
-          freetext_reselect_ = ReplyReselect{
+          tab_->freetext_reselect = ReplyReselect{
               target.page, [command] { return command->items().front().second.id; }};
         }
         return started(ok);
@@ -514,7 +515,7 @@ MainWindow::TextCommit MainWindow::commit_text_edit(const TextEditTarget& target
           std::make_shared<edit::SetFreeTextCommand>(target.page, target.id, std::move(update), face);
       const bool ok = edit_->run(command);
       if (ok && target.id.starts_with('#'))
-        freetext_reselect_ =
+        tab_->freetext_reselect =
             ReplyReselect{target.page, [command] { return command->annotation_id(); }};
       return started(ok);
     }
@@ -523,15 +524,15 @@ MainWindow::TextCommit MainWindow::commit_text_edit(const TextEditTarget& target
 }
 
 void MainWindow::apply_inline_commit() {
-  if (!inline_edit_ || !inline_edit_->editor) return;
-  const int serial = inline_edit_->serial;
-  const TextEditTarget target = inline_edit_->target;  // 확인 창 동안 세션이 바뀔 수 있다
-  const TextCommit result = commit_text_edit(target, inline_edit_->editor->text());
-  if (!inline_edit_ || inline_edit_->serial != serial || !inline_edit_->editor) {
-    inline_settle_result_ = InlineSettle::kNone;
+  if (!tab_->inline_edit || !tab_->inline_edit->editor) return;
+  const int serial = tab_->inline_edit->serial;
+  const TextEditTarget target = tab_->inline_edit->target;  // 확인 창 동안 세션이 바뀔 수 있다
+  const TextCommit result = commit_text_edit(target, tab_->inline_edit->editor->text());
+  if (!tab_->inline_edit || tab_->inline_edit->serial != serial || !tab_->inline_edit->editor) {
+    tab_->inline_settle_result = InlineSettle::kNone;
     return;
   }
-  InlineTextEditor* editor = inline_edit_->editor.data();
+  InlineTextEditor* editor = tab_->inline_edit->editor.data();
   switch (result.status) {
     case TextCommit::Status::kMissing:
       editor->reopen();
@@ -540,44 +541,44 @@ void MainWindow::apply_inline_commit() {
                                    .arg(QString::fromStdU32String(result.missing.substr(0, 10))),
                                6000);
       editor->focus_editor();
-      inline_settle_result_ = InlineSettle::kBlocked;
+      tab_->inline_settle_result = InlineSettle::kBlocked;
       return;
     case TextCommit::Status::kBusy:
       editor->reopen();
       show_transient(tr("Applying edits. Try again in a moment"));
       editor->focus_editor();
-      inline_settle_result_ = InlineSettle::kBlocked;
+      tab_->inline_settle_result = InlineSettle::kBlocked;
       return;
     case TextCommit::Status::kDeclined:  // 계속 고치거나 Esc 로 취소한다 (리뷰 W1)
       editor->reopen();
       editor->focus_editor();
-      inline_settle_result_ = InlineSettle::kBlocked;
+      tab_->inline_settle_result = InlineSettle::kBlocked;
       return;
     case TextCommit::Status::kStarted:
-      inline_settle_result_ = InlineSettle::kCommitted;
+      tab_->inline_settle_result = InlineSettle::kCommitted;
       end_inline_edit();
       return;
     case TextCommit::Status::kUnchanged:
-      inline_settle_result_ = InlineSettle::kNone;
+      tab_->inline_settle_result = InlineSettle::kNone;
       end_inline_edit();
       return;
   }
 }
 
 void MainWindow::end_inline_edit() {
-  inline_edit_.reset();
+  tab_->inline_edit.reset();
   view_->close_inline_editor();
 }
 
 MainWindow::InlineSettle MainWindow::settle_inline_edit() {
-  if (!inline_edit_) return InlineSettle::kNone;
-  if (!inline_edit_->editor) {
-    inline_edit_.reset();
+  if (!tab_->inline_edit) return InlineSettle::kNone;
+  if (!tab_->inline_edit->editor) {
+    tab_->inline_edit.reset();
     return InlineSettle::kNone;
   }
-  inline_settle_result_.reset();
-  inline_edit_->editor->request_commit();  // → apply_inline_commit
-  return std::exchange(inline_settle_result_, std::nullopt).value_or(InlineSettle::kNone);
+  tab_->inline_settle_result.reset();
+  tab_->inline_edit->editor->request_commit();  // → apply_inline_commit
+  return std::exchange(tab_->inline_settle_result, std::nullopt).value_or(InlineSettle::kNone);
 }
 
 void MainWindow::wait_for_edit(int timeout_ms) {

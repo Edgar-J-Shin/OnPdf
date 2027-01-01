@@ -430,9 +430,9 @@ bool MainWindow::reorder_selected_image(engine::ObjectOrder order) {
   const auto image = editable_image();
   if (!image || session_->handle().info().signature_count > 0) return false;
   auto command = std::make_shared<edit::ReorderObjectCommand>(image->first, image->second, order);
-  pending_reorder_ = command;
+  tab_->pending_reorder = command;
   if (edit_->run(command)) return true;
-  pending_reorder_.reset();
+  tab_->pending_reorder.reset();
   return false;
 }
 
@@ -440,11 +440,11 @@ bool MainWindow::replace_selected_image(QString path) {
   const auto image = editable_image();
   if (!image || session_->handle().info().signature_count > 0) return false;
   if (path.isEmpty()) {
-    const int document = document_generation_;
+    const int document = tab_->document_generation;
     path = QFileDialog::getOpenFileName(
         this, tr("Replace Image"),
         start_dir(DirKind::kImage, QFileInfo(session_->path()).absolutePath()), image_file_filter());
-    if (path.isEmpty() || document != document_generation_) return false;
+    if (path.isEmpty() || document != tab_->document_generation) return false;
     remember_dir(DirKind::kImage, path);
   }
   return run_replace_image(image->first, image->second, path, false);
@@ -464,27 +464,27 @@ bool MainWindow::run_replace_image(int page, const std::string& id, const QStrin
     return false;
   }
   const bool jpeg = std::holds_alternative<engine::JpegBytes>(imported->spec.source);
-  pending_replace_ = PendingReplace{page, id, path, jpeg};
+  tab_->pending_replace = PendingReplace{page, id, path, jpeg};
   if (edit_->run(
           std::make_shared<edit::ReplaceImageCommand>(page, id, std::move(imported->spec.source))))
     return true;
-  pending_replace_.reset();
+  tab_->pending_replace.reset();
   return false;
 }
 
 void MainWindow::announce_object_edit() {
-  pending_replace_.reset();
-  const auto reorder = pending_reorder_.lock();
+  tab_->pending_replace.reset();
+  const auto reorder = tab_->pending_reorder.lock();
   if (reorder == nullptr) return;
-  pending_reorder_.reset();
+  tab_->pending_reorder.reset();
   if (edit_->undo_command() == reorder && reorder->hidden())
     show_undo_notice(tr("The image is now completely hidden behind other content"), reorder);
 }
 
 bool MainWindow::object_edit_failed(onpdf::ErrorCode code, const QString& message) {
-  if (pending_replace_) {
-    const PendingReplace pending = std::move(*pending_replace_);
-    pending_replace_.reset();
+  if (tab_->pending_replace) {
+    const PendingReplace pending = std::move(*tab_->pending_replace);
+    tab_->pending_replace.reset();
     // PDFium 이 넣지 못한 JPEG(CMYK 등)은 디코딩해 픽셀로 다시 (이미지 추가와 같다)
     if (pending.jpeg && code == ErrorCode::kInvalidFormat &&
         run_replace_image(pending.page, pending.id, pending.path, true))
@@ -492,9 +492,9 @@ bool MainWindow::object_edit_failed(onpdf::ErrorCode code, const QString& messag
     show_transient(tr("The image could not be replaced"));
     return true;
   }
-  if (!pending_reorder_.expired()) {
-    const auto reorder = pending_reorder_.lock();
-    pending_reorder_.reset();
+  if (!tab_->pending_reorder.expired()) {
+    const auto reorder = tab_->pending_reorder.lock();
+    tab_->pending_reorder.reset();
     if (message == QLatin1String(engine::kOrderUnchanged)) {
       show_transient(reorder->order() == engine::ObjectOrder::kToBack
                          ? tr("The image is already at the back")
@@ -537,7 +537,7 @@ void MainWindow::export_selected_image(const QString& path) {
     return;
   QPointer<MainWindow> self(this);
   UiDispatcher* dispatcher = &dispatcher_;
-  const int document = document_generation_;
+  const int document = tab_->document_generation;
   session_->handle().extract_image(
       object->page, object->box, engine::Priority::kHigh,
       [self, dispatcher, document, path](onpdf::Result<engine::ImageSource> result) {  // 워커
@@ -547,7 +547,7 @@ void MainWindow::export_selected_image(const QString& path) {
         std::shared_ptr<const engine::ImageSource> image;
         if (result) image = std::make_shared<const engine::ImageSource>(std::move(*result));
         dispatcher->post_to(self, [document, path, image](MainWindow* window) {
-          if (document != window->document_generation_) return;
+          if (document != window->tab_->document_generation) return;
           if (image == nullptr) {
             window->show_transient(tr("This image cannot be saved as a file"));
           } else {
@@ -659,7 +659,7 @@ void MainWindow::update_history_gate() {
     reason = tr("No document is open");
   else if (edit_->busy())
     reason = tr("Wait until the current edit finishes");
-  else if (saving_)
+  else if (tab_->saving)
     reason = tr("Wait until saving finishes");
   else if (exporting_page_images())
     reason = tr("Wait until the export finishes");
@@ -670,7 +670,7 @@ void MainWindow::update_history_gate() {
 
 void MainWindow::jump_history(int position) {
   const bool printing = document_in_use();
-  if (position < 0 || saving_ || printing || !session_->has_document()) return;
+  if (position < 0 || tab_->saving || printing || !session_->has_document()) return;
   edit_->jump_to(static_cast<std::size_t>(position));
 }
 
@@ -776,10 +776,11 @@ void MainWindow::on_image_rect_edited(const onpdf::Rect& rect) {
 }
 
 void MainWindow::find_similar_font() {
-  if (!font_notice_ || selection_font_action_ == nullptr || !selection_font_action_->isEnabled())
+  if (!tab_->font_notice || selection_font_action_ == nullptr ||
+      !selection_font_action_->isEnabled())
     return;
   // 원래 글꼴 이름의 첫 낱말 ("Helvetica Neue" → "Helvetica")
-  QString query = font_notice_->original_family.section(QLatin1Char(' '), 0, 0);
+  QString query = tab_->font_notice->original_family.section(QLatin1Char(' '), 0, 0);
   font_popup_->set_query(query);
   QWidget* anchor =
       right_panel_->properties()->findChild<QWidget*>(QStringLiteral("font_notice_find"));
