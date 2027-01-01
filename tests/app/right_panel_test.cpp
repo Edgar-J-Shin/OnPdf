@@ -3,6 +3,8 @@
 
 #include "right_panel.h"
 
+#include "design/platform.h"
+
 #include "onpdf/core/engine/pdfium_worker.h"
 #include "onpdf/core/platform/path.h"
 #include "onpdf/edit/font_catalog.h"
@@ -124,6 +126,7 @@ TEST_F(RightPanelTest, EachTabHasItsOwnRightPanel) {
   open_copy("simple.pdf");
   RightPanel* right = window_.right_panel();
   QAction* toggle = window_.properties_action();
+  EXPECT_EQ(toggle->shortcut(), design::shortcut(design::Shortcut::kToggleProperties)) << "#475";
   window_.set_work_tab(WorkTab::kView);
   EXPECT_FALSE(right->isVisible());
   EXPECT_FALSE(toggle->isEnabled()) << "보기 탭에는 오른쪽 자리가 없다";

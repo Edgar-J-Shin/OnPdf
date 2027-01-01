@@ -1,5 +1,7 @@
 #include "design/shell_widgets.h"
 
+#include "design/platform.h"
+
 #include <QAction>
 #include <QEnterEvent>
 #include <QEvent>
@@ -338,9 +340,12 @@ void ShellButton::sync_action() {
   }
   if (!(glyph_ && text().isEmpty() && action_text_.isEmpty())) setText(label);
   setAccessibleName(label);
-  // 꺼져 있으면 왜 꺼졌는지도 (#331)
+  // 단축키가 있으면 이름 뒤에 (#475), 꺼져 있으면 왜 꺼졌는지도 (#331)
+  QString tip = label;
+  if (!action_->shortcut().isEmpty())
+    tip += QStringLiteral(" \u00b7 ") + shortcut_text(action_->shortcut());
   const QString reason = action_->isEnabled() ? QString() : action_->statusTip();
-  setToolTip(reason.isEmpty() ? label : label + QLatin1Char('\n') + reason);
+  setToolTip(reason.isEmpty() ? tip : tip + QLatin1Char('\n') + reason);
   setEnabled(action_->isEnabled());
   setCheckable(action_->isCheckable());
   setChecked(action_->isChecked());
