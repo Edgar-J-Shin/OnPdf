@@ -226,9 +226,80 @@ TEST_F(ImageToolTest, MoveResizeDeleteAndUndo) {
   EXPECT_NEAR(images(0)[0].bbox.w, 150, 1.5) << "같은 객체가 돌아온다";
 }
 
-// 문서에 원래 있던(마크 없는) 이미지는 선택만 된다 — 옮기면 PDFium 이 원본 스트림을 다시 써 내용이
-// 손상된다 (#57)
-TEST_F(ImageToolTest, ExistingImageIsSelectableButLocked) {
+// 문서에 원래 있던 이미지 (#463): 끌기·핸들·화살표·속성 패널·Delete 가 모두 되고 취소된다
+TEST_F(ImageToolTest, OriginalImageMovesResizesAndDeletes) {
+  open_copy("original-images.pdf");
+  ASSERT_TRUE(wait_images(0, 6));
+  const auto first = images(0)[0];
+  ASSERT_FALSE(first.marked);
+  const auto center = [](const onpdf::Rect& b) {
+    return onpdf::Point{b.x + b.w / 2, b.y + b.h / 2};
+  };
+  click(vp(0, center(first.bbox).x, center(first.bbox).y));
+  ASSERT_TRUE(view()->selected_object().has_value());
+  EXPECT_TRUE(view()->selected_object_original());
+  EXPECT_FALSE(view()->selected_object_locked());
+  EXPECT_TRUE(window_.delete_annotation_action()->isEnabled());
+  test::pump_events(300);
+  EXPECT_EQ(window_.selection_toolbar()->buttons().size(), 2) << "내보내기·삭제";
+  const auto at = [&](double x, double w) {
+    return spin_until([&] {
+      return wait_idle() && images(0).size() == 6 && std::abs(images(0)[0].bbox.x - x) < 1.5 &&
+             std::abs(images(0)[0].bbox.w - w) < 1.5 && view()->selected_object().has_value();
+    });
+  };
+  // 안쪽 끌기 = 이동. 마크는 붙지 않고 선택이 이어진다
+  settle_clicks();
+  drag(vp(0, first.bbox.x + 50, first.bbox.y + 40), vp(0, first.bbox.x + 80, first.bbox.y + 60));
+  ASSERT_TRUE(at(first.bbox.x + 30, first.bbox.w));
+  EXPECT_FALSE(images(0)[0].marked);
+  EXPECT_EQ(view()->selected_object()->box, first.id);
+  // 화살표 연타 = 한 단계
+  const int steps = window_.edit_controller()->history().position;
+  for (int k = 0; k < 3; ++k) {
+    QKeyEvent key(QEvent::KeyPress, Qt::Key_Right, Qt::NoModifier);
+    QApplication::sendEvent(view(), &key);
+  }
+  ASSERT_TRUE(at(first.bbox.x + 33, first.bbox.w));
+  EXPECT_EQ(window_.edit_controller()->history().position, steps + 1);
+  // 모서리 끌기 = 크기 (비율 유지)
+  const auto b = images(0)[0].bbox;
+  settle_clicks();
+  drag(vp(0, b.right(), b.bottom()), vp(0, b.right() + 60, b.bottom() + 5));
+  ASSERT_TRUE(at(b.x, b.w + 60));
+  EXPECT_NEAR(images(0)[0].bbox.h, b.h * 1.5, 1.5);
+  // Delete, 모두 취소
+  QKeyEvent del(QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier);
+  QApplication::sendEvent(view(), &del);
+  ASSERT_TRUE(wait_images(0, 5));
+  while (window_.edit_controller()->can_undo()) {
+    ASSERT_TRUE(window_.edit_controller()->undo());
+    ASSERT_TRUE(wait_idle());
+  }
+  ASSERT_TRUE(wait_images(0, 6));
+  EXPECT_NEAR(images(0)[0].bbox.x, first.bbox.x, 0.02);
+  EXPECT_NEAR(images(0)[0].bbox.w, first.bbox.w, 0.02);
+}
+
+// 함께 쓰는 클립 밖으로 끌면 문서는 그대로이고 이유를 알린다 (#463)
+TEST_F(ImageToolTest, OriginalImageInSharedClipExplainsRefusal) {
+  open_copy("original-images.pdf");
+  ASSERT_TRUE(wait_images(0, 6));
+  const auto image = images(0)[3];
+  click(vp(0, image.bbox.x + 50, image.bbox.y + 50));
+  ASSERT_TRUE(view()->selected_object().has_value());
+  settle_clicks();
+  drag(vp(0, image.bbox.x + 50, image.bbox.y + 50), vp(0, image.bbox.x + 50, image.bbox.y - 40));
+  ASSERT_TRUE(spin_until([&] {
+    return wait_idle() &&
+           window_.statusBar()->currentMessage().contains(QStringLiteral("다른 내용과"));
+  }));
+  EXPECT_FALSE(window_.edit_controller()->can_undo());
+  EXPECT_FALSE(window_.isWindowModified());
+}
+
+// 쪽 전체를 덮는 원본 이미지(스캔한 쪽)는 선택만 된다 — 실수로 쪽을 통째로 옮기지 않게 (#57·#463)
+TEST_F(ImageToolTest, PageSizedOriginalImageIsSelectableButLocked) {
   open_copy("scanned.pdf");
   ASSERT_TRUE(wait_images(0, 1));
   const auto foreign = images(0)[0];

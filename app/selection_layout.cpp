@@ -29,6 +29,8 @@ std::vector<SelectionEntry> selection_layout(SelectionTarget target) {
     case SelectionTarget::kStamp:  // (#392) — 색은 우리 텍스트 도장, 회전·불투명도는 우리 도장에만
                                    // (MainWindow 가 뺀다)
       return {{kColor, 0, 0}, {kOpacity, 0, 1}, {kRotate, 0, 2}, {kReply, 0, 3}, {kDelete, 1, 0}};
+    case SelectionTarget::kOriginalImage:
+      return {{kExportImage, 0, 1}, {kDelete, 1, 0}};
     case SelectionTarget::kLockedImage:
       return {{kExportImage, 0, 0}};  // 바꿀 수는 없어도 꺼낼 수는 있다
     case SelectionTarget::kNone:

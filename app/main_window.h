@@ -613,7 +613,8 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] QString stamp_change_block(const engine::AnnotationInfo& info) const;
   [[nodiscard]] bool stamp_delete_blocked(const engine::AnnotationInfo& info) const;
   [[nodiscard]] const engine::AnnotationInfo* annotation_info(int page, const std::string& id) const;
-  void explain_locked_object();  // 기존 이미지 편집을 막은 이유 (#57)
+  void explain_locked_object();  // 원본 이미지 편집을 막은 이유 (#57)
+  [[nodiscard]] QString locked_image_reason() const;
   void on_form_field_clicked(int page, const onpdf::engine::FormWidgetInfo& widget);
   void on_form_text_committed(int page, const onpdf::engine::FormWidgetInfo& widget,
                               const QString& text);

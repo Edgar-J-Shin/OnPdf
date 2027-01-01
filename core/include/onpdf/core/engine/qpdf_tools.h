@@ -14,6 +14,7 @@
 #include "onpdf/core/error.h"
 #include "onpdf/core/page_ranges.h"
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -369,6 +370,22 @@ struct ReorderReport {
   std::string refusal;
 };
 
+// 원본 이미지 하나의 자리 바꾸기 (#463): 그 이미지를 그리는 연산자의 좌표 변환만 고친다. 다른
+// 연산자의 바이트는 그대로다
+struct ImagePlacementEdit {
+  int ordinal = 0;      // 쪽 이미지 순번 (Do 이미지 + 인라인)
+  int image_count = 0;  // PDFium 이미지 객체 수 (검증)
+  std::array<double, 6> transform{1, 0, 0, 1, 0, 0};  // 쪽 사용자 좌표에서 옛 자리 → 새 자리
+  PlaceBox page_box{};  // 보이는 쪽 (left, bottom, right, top) — 이보다 넓은 클립은 무시한다
+  ExpectedPlaces expected;  // 고칠 순번의 PDFium 위치 (#393)
+};
+struct ImagePlacementReport {
+  std::vector<std::uint8_t> bytes;
+  // 비면 성공. "shared-content" | "dangling" | "count" | "object-map-mismatch" | "in-text-object" |
+  // "singular" | "clip"(함께 옮길 수 없는 클립이 새 자리를 자른다)
+  std::string refusal;
+};
+
 class QpdfTools {
  public:
   // inputs[0] 이 주 입력: 그 문서의 목차·메타데이터·폼을 보존하고 나머지 입력의 쪽을 순서대로
@@ -417,6 +434,11 @@ class QpdfTools {
   [[nodiscard]] static Result<CodeSwapReport> swap_codes(const std::vector<std::uint8_t>& in,
                                                          std::string_view password, int page_index,
                                                          const CodeSwapPlan& plan);
+  // 원본 이미지 옮기기·크기 (#463). 거절은 오류가 아니라 report.refusal
+  [[nodiscard]] static Result<ImagePlacementReport> place_image(const std::vector<std::uint8_t>& in,
+                                                                std::string_view password,
+                                                                int page_index,
+                                                                const ImagePlacementEdit& edit);
   // mark_id = 마크 "OnPdf" 의 id. 옮긴 자리의 좌표 변환이 원래 자리와 다르면(닫히지 않은 cm 이 남은
   // 콘텐츠 — Chrome 이 만든 PDF) 새 스트림 머리에 보정 cm 을 넣는다. 거절은 report.refusal
   [[nodiscard]] static Result<ReorderReport> reorder_content_stream(

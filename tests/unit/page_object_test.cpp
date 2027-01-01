@@ -154,6 +154,157 @@ TEST(PageObjects, AlphaPixelsShowContentBelowAndJpegStaysDct) {
   EXPECT_FALSE(doc->add_image_object(0, garbage));
 }
 
+TEST(PageObjects, OriginalImagesMoveResizeAndRemoveInPlace) {
+  RenderOptions o;
+  o.scale = 1.0f;
+  for (const auto& [page, index] : std::vector<std::pair<int, int>>{
+           {0, 0}, {0, 1}, {0, 2}, {0, 3}, {0, 4}, {0, 5}, {1, 0}, {1, 1}}) {
+    SCOPED_TRACE("page " + std::to_string(page) + " image " + std::to_string(index));
+    auto doc = PdfiumDocument::open(testdata("original-images.pdf"));
+    ASSERT_TRUE(doc);
+    auto images = doc->page_objects(page);
+    ASSERT_TRUE(images);
+    const PageObjectInfo image = images->at(static_cast<std::size_t>(index));
+    ASSERT_FALSE(image.marked);
+    ASSERT_TRUE(is_original_image_id(image.id));
+    auto first = doc->render_page(page, o);
+    ASSERT_TRUE(first);
+    const auto others_unchanged = [&](const std::vector<PageObjectInfo>& now) {
+      ASSERT_EQ(now.size(), images->size());
+      for (std::size_t k = 0; k < now.size(); ++k) {
+        if (static_cast<int>(k) == index) continue;
+        EXPECT_NEAR(now[k].bbox.x, (*images)[k].bbox.x, 0.01);
+        EXPECT_NEAR(now[k].bbox.y, (*images)[k].bbox.y, 0.01);
+        EXPECT_NEAR(now[k].bbox.w, (*images)[k].bbox.w, 0.01);
+      }
+    };
+    // 옮기기: 그림이 그대로 따라간다 (자기 클립도 함께). id 는 바뀌지 않고 마크도 붙지 않는다
+    const Rect moved{image.bbox.x + 6, image.bbox.y - 8, image.bbox.w, image.bbox.h};
+    auto before = doc->place_original_image(page, image.id, moved);
+    ASSERT_TRUE(before) << before.error().message;
+    auto now = doc->page_objects(page);
+    ASSERT_TRUE(now);
+    others_unchanged(*now);
+    const PageObjectInfo& after = now->at(static_cast<std::size_t>(index));
+    EXPECT_EQ(after.id, image.id);
+    EXPECT_FALSE(after.marked);
+    EXPECT_NEAR(after.bbox.x, moved.x, 0.02);
+    EXPECT_NEAR(after.bbox.y, moved.y, 0.02);
+    EXPECT_NEAR(after.bbox.w, moved.w, 0.02);
+    auto second = doc->render_page(page, o);
+    ASSERT_TRUE(second);
+    int differs = 0, total = 0;
+    for (int y = static_cast<int>(moved.y) + 2; y < static_cast<int>(moved.bottom()) - 2; ++y) {
+      for (int x = static_cast<int>(moved.x) + 2; x < static_cast<int>(moved.right()) - 2; ++x) {
+        const auto* a = second->pixels.data() + y * second->stride + x * 4;
+        const auto* b = first->pixels.data() + (y + 8) * first->stride + (x - 6) * 4;
+        ++total;
+        differs += std::abs(a[0] - b[0]) + std::abs(a[1] - b[1]) + std::abs(a[2] - b[2]) > 40;
+      }
+    }
+    EXPECT_LT(differs, total / 20) << "옮긴 그림은 같다 (클립 포함, 표본 경계만 다르다)";
+    // 이어서 크기 (중첩되지 않는다)
+    const Rect sized{moved.x + 3, moved.y + 4, moved.w * 0.5, moved.h * 0.75};
+    auto middle = doc->place_original_image(page, image.id, sized);
+    ASSERT_TRUE(middle) << middle.error().message;
+    now = doc->page_objects(page);
+    others_unchanged(*now);
+    EXPECT_NEAR(now->at(static_cast<std::size_t>(index)).bbox.w, sized.w, 0.02);
+    EXPECT_NEAR(now->at(static_cast<std::size_t>(index)).bbox.y, sized.y, 0.02);
+    // 저장하고 다시 열어도 같다
+    ScopedTempDir dir;
+    ASSERT_TRUE(save_document_safely(*doc, dir / "placed.pdf", {}));
+    auto reopened = PdfiumDocument::open(dir / "placed.pdf");
+    ASSERT_TRUE(reopened);
+    EXPECT_NEAR(reopened->page_objects(page)->at(static_cast<std::size_t>(index)).bbox.right(),
+                sized.right(), 0.02);
+    // 되돌리면 처음 그림
+    ASSERT_TRUE(doc->restore_document_state(*before));
+    auto restored = doc->render_page(page, o);
+    ASSERT_TRUE(restored);
+    EXPECT_EQ(restored->pixels, first->pixels);
+    // 지우기
+    auto removed = doc->remove_original_image(page, image.id);
+    ASSERT_TRUE(removed) << removed.error().message;
+    now = doc->page_objects(page);
+    ASSERT_EQ(now->size(), images->size() - 1);
+    ASSERT_TRUE(doc->restore_document_state(*removed));
+    EXPECT_EQ(doc->render_page(page, o)->pixels, first->pixels);
+  }
+}
+
+// 연타해도 콘텐츠가 쌓이지 않고, 나머지 연산자의 바이트는 그대로다
+TEST(PageObjects, RepeatedOriginalImageMovesKeepContentSize) {
+  const auto source = onpdf::test::read_bytes(testdata("original-images.pdf"));
+  auto original = QpdfTools::page_content(source, {}, 0);
+  ASSERT_TRUE(original);
+  for (const int index : {0, 1, 5}) {
+    auto doc = PdfiumDocument::open(testdata("original-images.pdf"));
+    ASSERT_TRUE(doc);
+    const PageObjectInfo image = doc->page_objects(0)->at(static_cast<std::size_t>(index));
+    Rect rect = image.bbox;
+    for (int k = 0; k < 20; ++k) {
+      rect.x += 1;
+      auto token = doc->place_original_image(0, image.id, rect);
+      ASSERT_TRUE(token) << token.error().message;
+      doc->drop_document_state(*token);
+    }
+    auto content = QpdfTools::page_content(*doc->save_to_memory(), {}, 0);
+    ASSERT_TRUE(content);
+    EXPECT_LT(content->size(), original->size() + 120) << index;
+    EXPECT_NE(content->find("0 0.6 0.9 0.1 k 200 420 100 60 re f"), std::string::npos);
+    EXPECT_NE(content->find("0.5 Tc 72 720 Td (Original images stay put) Tj"), std::string::npos);
+  }
+}
+
+TEST(PageObjects, OriginalImageRefusals) {
+  auto doc = PdfiumDocument::open(testdata("original-images.pdf"));
+  ASSERT_TRUE(doc);
+  const auto images = *doc->page_objects(0);
+  // 다른 내용과 함께 쓰는 클립 밖으로는 옮길 수 없다 — 잘린 채로 두지 않고 거절한다
+  Rect outside = images[3].bbox;
+  outside.y -= 200;
+  auto clipped = doc->place_original_image(0, images[3].id, outside);
+  ASSERT_FALSE(clipped);
+  EXPECT_EQ(clipped.error().code, ErrorCode::kUnsupported);
+  EXPECT_EQ(clipped.error().message, kImageClipped);
+  // 자기 클립은 함께 따라가므로 멀리도 간다
+  Rect far = images[1].bbox;
+  far.y += 300;
+  auto moved = doc->place_original_image(0, images[1].id, far);
+  ASSERT_TRUE(moved) << moved.error().message;
+  ASSERT_TRUE(doc->restore_document_state(*moved));
+  // 두 쪽이 함께 쓰는 콘텐츠: 다른 쪽까지 바뀐다
+  const auto shared = *doc->page_objects(2);
+  EXPECT_FALSE(doc->place_original_image(2, shared[0].id, {10, 10, 50, 40}));
+  EXPECT_FALSE(doc->remove_original_image(2, shared[0].id));
+  // 잘못된 대상
+  EXPECT_FALSE(doc->place_original_image(0, "#obj99", {10, 10, 50, 40}));
+  EXPECT_FALSE(doc->place_original_image(0, "onpdf-image-1", {10, 10, 50, 40}));
+  EXPECT_FALSE(doc->place_original_image(0, images[0].id, {10, 10, 0, 40}));
+  EXPECT_FALSE(doc->remove_original_image(0, "#obj0")) << "글 객체";
+  EXPECT_EQ(doc->page_objects(0)->size(), images.size());
+  // OnPdf 이미지를 넣고 떼어 둔 뒤에도 원본 이미지 편집이 된다 (분리 보관 객체가 살아남는다)
+  ImageSpec spec;
+  spec.source = alpha_pixels();
+  spec.rect = {400, 300, 64, 48};
+  auto added = doc->add_image_object(0, spec);
+  ASSERT_TRUE(added);
+  auto detached = doc->detach_objects(0, {*added});
+  ASSERT_TRUE(detached);
+  Rect near = images[0].bbox;
+  near.x += 5;
+  ASSERT_TRUE(doc->place_original_image(0, images[0].id, near));
+  EXPECT_EQ(doc->page_objects(0)->size(), images.size());
+  ASSERT_TRUE(doc->reattach_objects(*detached));
+  EXPECT_EQ(doc->page_objects(0)->size(), images.size() + 1);
+  EXPECT_NEAR(doc->page_objects(0)->front().bbox.x, near.x, 0.02);
+  // 서명된 문서
+  auto signed_doc = PdfiumDocument::open(testdata("signed-dummy.pdf"));
+  ASSERT_TRUE(signed_doc);
+  EXPECT_EQ(signed_doc->remove_original_image(0, "#obj0").error().code, ErrorCode::kUnsupported);
+}
+
 TEST(PageObjects, ExistingImagesListMarkAndKeepRendering) {
   auto doc = PdfiumDocument::open(testdata("scanned.pdf"));
   ASSERT_TRUE(doc);

@@ -12,12 +12,13 @@ enum class MenuTarget {
   kTextSelection,  // 글자 선택
   kTextBox,        // OnPdf 텍스트 상자
   kImage,          // OnPdf 가 넣은 이미지
-  kLockedImage,    // 원래 문서에 있던 이미지 (#57 — 바꿀 수 없다)
+  kOriginalImage,  // 원래 문서에 있던 이미지 (#463): 옮기기·크기·삭제
+  kLockedImage,    // 원래 문서의 이미지 가운데 바꿀 수 없는 것 (#57)
   kAnnotation,
   kPage,  // 빈 곳·선택 없는 글자
   kThumbnail,
 };
-inline constexpr int kMenuTargetCount = 7;
+inline constexpr int kMenuTargetCount = 8;
 
 enum class MenuItem {
   kSeparator,

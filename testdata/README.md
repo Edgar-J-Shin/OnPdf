@@ -79,6 +79,7 @@
 | `redact-marked.pdf` | ok |  | 1 | gen | Apache-2.0 | 리댁션(#207 리뷰) 대체 문자열: 인라인·이름 자원·구조 트리의 /ActualText·/Alt 가 지운 글과 함께 사라지는지 + Tm 90° 회전 가로 글의 글리프 분할 |
 | `redact-quote.pdf` | ok |  | 1 | gen | Apache-2.0 | 리댁션(#207) 글리프 분할: 50 Tz·Tw·Tc 줄(아래 줄 전부에 걸림), 커닝 TJ, '·" 연산자, 같은 BT 의 두 Tj(tail_adjust), CID 한글, Type3 |
 | `image-order.pdf` | ok |  | 2 | gen | Apache-2.0 | 이미지 순서(#331): 닫히지 않은 cm(Chrome 형태, 스트림 2개) 쪽 + 흰 배경을 칠하는 쪽 |
+| `original-images.pdf` | ok |  | 4 | gen | Apache-2.0 | 원본 이미지 옮기기·크기·삭제(#463): 자기 클립·함께 쓰는 클립·인라인·감싸지 않은 배율·회전 쪽(뒤집힘·30°)·공유 스트림 |
 <!-- manifest:end -->
 
 ## 출처·라이선스

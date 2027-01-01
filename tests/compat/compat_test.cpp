@@ -1150,6 +1150,32 @@ TEST_P(CompatTest, RearrangedImages) {
   expect_same_rendering(saved, "image-order");
 }
 
+// 원본 이미지 옮기기·크기·삭제 (#463)
+TEST_P(CompatTest, EditedOriginalImages) {
+  auto doc = PdfiumDocument::open(testdata("original-images.pdf"));
+  ASSERT_TRUE(doc);
+  for (const auto& [page, index] :
+       std::vector<std::pair<int, int>>{{0, 0}, {0, 1}, {0, 2}, {0, 3}, {0, 5}, {1, 0}, {1, 1}}) {
+    const auto image = doc->page_objects(page)->at(static_cast<std::size_t>(index));
+    edit::MoveObjectsCommand move(page, {image.id}, {12, -9});
+    auto moved = move.execute(*doc);
+    ASSERT_TRUE(moved) << moved.error().message;
+    const Rect b = doc->page_objects(page)->at(static_cast<std::size_t>(index)).bbox;
+    edit::ResizeObjectCommand resize(page, image.id, b, {b.x, b.y, b.w * 0.8, b.h * 0.9});
+    auto sized = resize.execute(*doc);
+    ASSERT_TRUE(sized) << sized.error().message;
+  }
+  edit::RemoveObjectsCommand remove(0, {doc->page_objects(0)->at(4).id});
+  ASSERT_TRUE(remove.execute(*doc));
+  const auto saved = out("original-images.pdf");
+  ASSERT_TRUE(save_document_safely(*doc, saved, {}));
+  auto checked = QpdfTools::check(saved);
+  ASSERT_TRUE(checked) << checked.error().message;
+  EXPECT_TRUE(checked->warnings.empty());
+  expect_no_new_syntax_problems(testdata("original-images.pdf"), saved);
+  expect_same_rendering(saved, "original-images");
+}
+
 // 새 글꼴·가운데·오른쪽 정렬 상자 (#331)
 TEST_P(CompatTest, RestyledTextBoxes) {
   auto doc = PdfiumDocument::open(testdata("simple.pdf"));

@@ -153,12 +153,20 @@ class DocumentView : public QAbstractScrollArea {
     return std::nullopt;
   }
   [[nodiscard]] std::optional<SelectedObject> selected_object() const { return selected_text_; }
-  // 문서에 원래 있던(마크 없는) 이미지는 선택만 된다 — 이동·크기·삭제는 그 스트림 전체를 PDFium 이
-  // 다시 써 Type3·자간·선 폭·CMYK 등을 잃으므로 막는다 (#57, qpdf 수술로 바꿀 때까지)
-  [[nodiscard]] bool selected_object_locked() const {
+  // 문서에 원래 있던(마크 없는) 이미지: 옮기기·크기·삭제만 된다 (#463, 제자리 수술)
+  [[nodiscard]] bool selected_object_original() const {
     return selected_text_ && selected_text_->kind == engine::ObjectKind::kImage &&
            !selected_text_->marked;
   }
+  // 그 가운데 선택만 되는 것: 콘텐츠를 다시 쓸 수 없는 문서(서명)이거나 쪽을 거의 다 덮는 이미지
+  // (스캔한 쪽 — 실수로 끌면 쪽이 통째로 움직인다)
+  [[nodiscard]] bool selected_object_locked() const {
+    return selected_object_original() &&
+           (!original_images_editable_ || covers_page(*selected_text_));
+  }
+  // 서명된 문서면 false
+  void set_original_images_editable(bool editable);
+  [[nodiscard]] bool original_images_editable() const noexcept { return original_images_editable_; }
   // 편집(추가) 뒤 새 목록이 오면 이 객체를 고른다 (이미지 추가 직후 선택)
   void select_after_refresh(int page, const std::string& key);
   void clear_text_box_selection();
@@ -381,7 +389,8 @@ class DocumentView : public QAbstractScrollArea {
                             double width);  // 텍스트 상자 폭 핸들
   void object_nudge_requested(int page, const std::vector<std::string>& ids,
                               onpdf::Point delta);  // 화살표 키 (쪽 포인트)
-  void locked_object_edit_attempted();  // 기존 이미지를 옮기거나 지우려 했다 (#57) — 수신자가 안내
+  void
+  locked_object_edit_attempted();  // 잠긴 원본 이미지를 옮기거나 지우려 했다 (#57) — 수신자가 안내
   // ---- 기존 텍스트 줄 (#65) ----
   void text_line_selected(bool has, int page, const onpdf::engine::TextLineInfo& info);
   // 문단 수정 (#248): line.paragraph 가 그 문단
@@ -610,6 +619,8 @@ class DocumentView : public QAbstractScrollArea {
   std::optional<SelectedTextBox> selected_text_;
   bool text_editable_ = false;
   bool nudge_enabled_ = false;
+  bool original_images_editable_ = true;  // (#463)
+  [[nodiscard]] bool covers_page(const SelectedObject& object) const;
   int reselect_text_page_ = -1;
   std::string reselect_text_box_;
   bool reselect_announce_ =

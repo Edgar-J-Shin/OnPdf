@@ -1663,10 +1663,6 @@ Please use other characters.</source>
         <translation>원본 글꼴에 없는 글자가 있어 %1 로 넣었습니다</translation>
     </message>
     <message>
-        <source>Images that were already in the document cannot be moved, resized or deleted — the page content could be damaged</source>
-        <translation>문서에 원래 있던 이미지는 옮기거나 크기를 바꾸거나 지울 수 없습니다 — 쪽 내용이 손상될 수 있습니다</translation>
-    </message>
-    <message>
         <source>A document needs a password: %1</source>
         <translation>암호가 필요한 문서가 있습니다: %1</translation>
     </message>
@@ -3844,6 +3840,22 @@ The current file was not changed.</source>
         <source>Rotated the stamp</source>
         <translation>도장을 돌렸습니다</translation>
     </message>
+    <message>
+        <source>This image shares a frame with other content, so it can only be placed inside it</source>
+        <translation>이 이미지는 다른 내용과 같은 틀 안에 있어 그 틀 안에만 놓을 수 있습니다</translation>
+    </message>
+    <message>
+        <source>This image cannot be changed without affecting other content</source>
+        <translation>이 이미지는 다른 내용에 영향을 주지 않고는 바꿀 수 없습니다</translation>
+    </message>
+    <message>
+        <source>This image covers the whole page, so it cannot be moved, resized or deleted</source>
+        <translation>쪽 전체를 덮는 이미지라 옮기거나 크기를 바꾸거나 지울 수 없습니다</translation>
+    </message>
+    <message>
+        <source>Images that were already in a signed document cannot be changed</source>
+        <translation>서명된 문서에 원래 있던 이미지는 바꿀 수 없습니다</translation>
+    </message>
 </context>
 <context>
     <name>onpdf::app::NewDocumentDialog</name>
@@ -4482,10 +4494,6 @@ The current file was not changed.</source>
     <message>
         <source>Keep aspect ratio</source>
         <translation>비율 유지</translation>
-    </message>
-    <message>
-        <source>This image was in the original document, so it can&apos;t be moved or resized.</source>
-        <translation>원래 문서에 있던 이미지라 옮기거나 크기를 바꿀 수 없습니다.</translation>
     </message>
     <message>
         <source>Position</source>
