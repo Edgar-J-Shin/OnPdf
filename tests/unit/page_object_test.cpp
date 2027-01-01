@@ -269,9 +269,9 @@ TEST(PageObjects, OriginalImageRefusals) {
   EXPECT_EQ(clipped.error().code, ErrorCode::kUnsupported);
   EXPECT_EQ(clipped.error().message, kImageClipped);
   // 자기 클립은 함께 따라가므로 멀리도 간다
-  Rect far = images[1].bbox;
-  far.y += 300;
-  auto moved = doc->place_original_image(0, images[1].id, far);
+  Rect away = images[1].bbox;
+  away.y += 300;
+  auto moved = doc->place_original_image(0, images[1].id, away);
   ASSERT_TRUE(moved) << moved.error().message;
   ASSERT_TRUE(doc->restore_document_state(*moved));
   // 두 쪽이 함께 쓰는 콘텐츠: 다른 쪽까지 바뀐다
@@ -292,13 +292,13 @@ TEST(PageObjects, OriginalImageRefusals) {
   ASSERT_TRUE(added);
   auto detached = doc->detach_objects(0, {*added});
   ASSERT_TRUE(detached);
-  Rect near = images[0].bbox;
-  near.x += 5;
-  ASSERT_TRUE(doc->place_original_image(0, images[0].id, near));
+  Rect nudged = images[0].bbox;
+  nudged.x += 5;
+  ASSERT_TRUE(doc->place_original_image(0, images[0].id, nudged));
   EXPECT_EQ(doc->page_objects(0)->size(), images.size());
   ASSERT_TRUE(doc->reattach_objects(*detached));
   EXPECT_EQ(doc->page_objects(0)->size(), images.size() + 1);
-  EXPECT_NEAR(doc->page_objects(0)->front().bbox.x, near.x, 0.02);
+  EXPECT_NEAR(doc->page_objects(0)->front().bbox.x, nudged.x, 0.02);
   // 서명된 문서
   auto signed_doc = PdfiumDocument::open(testdata("signed-dummy.pdf"));
   ASSERT_TRUE(signed_doc);
