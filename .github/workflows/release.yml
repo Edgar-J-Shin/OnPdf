@@ -28,6 +28,7 @@ on:
       - 'scripts/changelog_section.py'
       - 'app/CMakeLists.txt'
       - 'app/Info.plist.in'
+      - 'app/onpdf.rc.in'
       - 'app/main.cpp'
       - 'cmake/**'
       - 'CMakePresets.json'
@@ -239,6 +240,18 @@ jobs:
           }
           if ($missing.Count -gt 0) { $missing | ForEach-Object { Write-Output "::error::missing DLL: $_" }; exit 1 }
           Write-Output "DLL dependencies OK ($($present.Count) DLLs)"
+      - name: Check the exe version resource
+        shell: pwsh
+        run: |
+          # 탐색기 속성 > 자세히에 보이는 버전 정보 (#461): 태그 버전과 같아야 한다
+          # (태그가 아닌 빌드의 VERSION 은 "x.y.z-dev.<커밋>" — 리소스는 x.y.z 만 담으므로 그 부분과 비교)
+          $expected = $env:VERSION -replace '-.*$', ''
+          $info = (Get-Item "$env:STAGE/onpdf_app.exe").VersionInfo
+          Write-Output "ProductVersion=$($info.ProductVersion) FileVersion=$($info.FileVersion) FileDescription=$($info.FileDescription) CompanyName=$($info.CompanyName)"
+          if ($info.ProductVersion -ne $expected) { Write-Output "::error::onpdf_app.exe ProductVersion is '$($info.ProductVersion)', expected $expected"; exit 1 }
+          if ($info.FileVersion -ne $expected) { Write-Output "::error::onpdf_app.exe FileVersion is '$($info.FileVersion)', expected $expected"; exit 1 }
+          if ("$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart)" -ne $expected) { Write-Output "::error::onpdf_app.exe numeric file version does not match $expected"; exit 1 }
+          if ($info.ProductName -ne "OnPdf" -or $info.CompanyName -ne "OnPdf project") { Write-Output "::error::onpdf_app.exe product or company name is wrong"; exit 1 }
       - name: Self-test the packaged app
         shell: pwsh
         run: |
