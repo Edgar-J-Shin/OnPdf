@@ -933,7 +933,8 @@ void MainWindow::build_menus() {
   dark_paper_action_->setObjectName(QStringLiteral("dark_paper"));
   dark_paper_action_->setCheckable(true);
   dark_paper_action_->setStatusTip(
-      tr("Show pages with inverted colors on screen only (printing and saving are unchanged)"));
+      tr("Show text and backgrounds dark on screen; pictures keep their colors (printing and "
+         "saving are unchanged)"));
   set_hint(dark_paper_action_, dark_paper_action_->statusTip());
   reading_mode_action_ =
       view->addAction(tr("R&eading Mode"), design::shortcut(design::Shortcut::kReadingMode), this,
