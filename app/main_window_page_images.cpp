@@ -143,8 +143,10 @@ bool MainWindow::export_page_images(const std::vector<int>& pages, const PageIma
       [progress](int done, int) { progress->setValue(done); }, Qt::QueuedConnection);
   connect(progress, &QProgressDialog::canceled, job, [job] { job->cancel(); });
   // 다음 이벤트 턴에: 결과 창을 닫기 전에 다른 문서를 열면 작업 객체가 사라진다
-  connect(job, &PageImageJob::finished, this, &MainWindow::on_page_images_finished,
-          Qt::QueuedConnection);
+  const TabId id = tab_->id;  // 다른 탭을 보는 동안 끝날 수 있다 (#483)
+  connect(
+      job, &PageImageJob::finished, this, [this, id] { on_page_images_finished(id); },
+      Qt::QueuedConnection);
   job->start();
   update_edit_actions();
   return true;
@@ -163,13 +165,17 @@ void MainWindow::discard_page_image_job() {
   close_page_image_progress();
 }
 
-bool MainWindow::confirm_cancel_page_images_for(const QString& path) {
-  QMessageBox box(QMessageBox::Question, tr("Export Pages as Images"),
-                  tr("Pages are being exported as images. Cancel the export and open %1?")
-                      .arg(QFileInfo(path).fileName()),
-                  QMessageBox::NoButton, this);
+bool MainWindow::confirm_cancel_page_images_for(const QString& path, bool closing) {
+  const QString name = QFileInfo(path).fileName();
+  QMessageBox box(
+      QMessageBox::Question, tr("Export Pages as Images"),
+      closing ? tr("Pages of %1 are being exported as images. Cancel the export and close it?")
+                    .arg(name)
+              : tr("Pages are being exported as images. Cancel the export and open %1?").arg(name),
+      QMessageBox::NoButton, this);
   box.setObjectName(QStringLiteral("page_images_busy_question"));
-  QPushButton* go = box.addButton(tr("Cancel Export and Open"), QMessageBox::AcceptRole);
+  const QString verb = closing ? tr("Cancel Export and Close") : tr("Cancel Export and Open");
+  QPushButton* go = box.addButton(verb, QMessageBox::AcceptRole);
   box.setDefaultButton(box.addButton(tr("Keep Exporting"), QMessageBox::RejectRole));
   box.exec();
   if (box.clickedButton() != go) return false;
@@ -177,14 +183,26 @@ bool MainWindow::confirm_cancel_page_images_for(const QString& path) {
   return true;
 }
 
-void MainWindow::on_page_images_finished() {
-  if (!tab_->page_image_job || tab_->page_image_job->active()) return;  // 그새 버렸거나 다시 시작했다
-  close_page_image_progress();
-  update_edit_actions();
-  const PageImageJob::Report report = tab_->page_image_job->report();
-  const int total = tab_->page_image_job->total();
+void MainWindow::on_page_images_finished(TabId id) {
+  Tab* found = find_tab(id);
+  if (found == nullptr) return;  // 닫은 탭 (작업도 함께 사라졌다)
+  Tab& tab = *found;
+  if (!tab.page_image_job || tab.page_image_job->active()) return;  // 그새 버렸거나 다시 시작했다
+  if (tab.page_image_progress != nullptr) {
+    tab.page_image_progress->hide();
+    tab.page_image_progress->deleteLater();
+    tab.page_image_progress = nullptr;
+  }
+  if (&tab == tab_) update_edit_actions();
+  const PageImageJob::Report report = tab.page_image_job->report();
+  const int total = tab.page_image_job->total();
+  tab.page_image_job.reset();
+  // 결과는 그 탭을 볼 때 알린다
+  run_for_tab(tab, [this, report, total] { show_page_images_report(report, total); });
+}
+
+void MainWindow::show_page_images_report(const PageImageJob::Report& report, int total) {
   const auto written = static_cast<int>(report.written.size());
-  tab_->page_image_job.reset();
   if (report.cancelled) {
     show_transient(written == 0
                        ? tr("Export cancelled")

@@ -259,16 +259,19 @@ TEST_F(SidePanelTest, SearchResultsShowHangulContextAndSurviveDocumentChange) {
   EXPECT_TRUE(row.text.contains(QStringLiteral("한글"))) << qPrintable(row.text);
   EXPECT_GT(row.text.size(), 2);  // 문맥이 붙는다
 
-  // 검색 탭을 본 채 다른 문서를 열면 같은 검색어로 다시 찾고 목록이 바뀐다 (옛 세션을 보지 않는다)
+  // 검색 탭을 본 채 다른 문서를 열면 새 탭이라 목록이 비고 (옛 세션을 보지 않는다), 돌아가면
+  // 그 탭의 결과가 다시 보인다 (#483)
   w.open_file(QString::fromStdString(onpdf::path_to_utf8(testdata("simple.pdf"))));
   ASSERT_TRUE(spin_until([&] {
-    return w.windowTitle().contains(QStringLiteral("simple")) && w.search_session() != nullptr &&
-           w.search_session()->active() && !w.search_session()->searching();
+    return w.windowTitle().contains(QStringLiteral("simple")) && w.search_session() != nullptr;
   }));
   EXPECT_EQ(w.sidebar()->currentWidget(), w.search_panel());
-  EXPECT_EQ(w.search_session()->total(), 0u);
+  EXPECT_FALSE(w.search_session()->active());
   EXPECT_EQ(w.search_panel()->result_count(), 0);
-  EXPECT_EQ(w.search_panel()->status_text(), QStringLiteral("결과 없음"));
+  w.findChild<QAction*>(QStringLiteral("prev_tab"))->trigger();
+  ASSERT_TRUE(w.windowTitle().contains(QStringLiteral("korean-embedded")));
+  EXPECT_EQ(w.search_panel()->result_count(), 1);
+  EXPECT_TRUE(w.search_panel()->result_row(0).text.contains(QStringLiteral("한글")));
 }
 
 }  // namespace

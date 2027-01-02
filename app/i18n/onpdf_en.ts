@@ -53,6 +53,16 @@
     </message>
 </context>
 <context>
+    <name>onpdf::app::DocumentTabBar</name>
+    <message numerus="yes">
+        <source>%n more tab(s)</source>
+        <translation>
+            <numerusform>%n more tab</numerusform>
+            <numerusform>%n more tabs</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
     <name>onpdf::app::MainWindow</name>
     <message numerus="yes">
         <source>%n line(s)</source>

@@ -14,6 +14,7 @@
 #include "settings.h"
 #include "start_page.h"
 #include "ui_dispatcher.h"
+#include <QAction>
 #include <QApplication>
 #include <QFile>
 #include <QFileInfo>
@@ -160,8 +161,11 @@ TEST_F(FileAccessWindowTest, RecentEntryFollowsAMovedFileAndHoldsAccess) {
   EXPECT_FALSE(recent.contains(path));
   EXPECT_TRUE(Settings().has_bookmark(moved));
 
-  // 다른 문서를 열면 이전 문서의 권한을 놓는다
+  // 다른 문서는 새 탭이라 권한을 그대로 쥐고, 탭을 닫으면 놓는다 (#483)
   ASSERT_TRUE(open_and_wait(w, copy("korean-embedded.pdf")));
+  EXPECT_EQ(fake().live_leases, 1);
+  w.findChild<QAction*>(QStringLiteral("prev_tab"))->trigger();
+  w.close_tab_action()->trigger();
   EXPECT_TRUE(spin_until([&] { return fake().live_leases == 0; }));
 }
 

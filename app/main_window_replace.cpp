@@ -112,6 +112,7 @@ void MainWindow::plan_replace(edit::ReplaceRequest request) {
   UiDispatcher* dispatcher = &dispatcher_;
   QPointer<MainWindow> self(this);
   const std::uint64_t document = tab_->document_generation;
+  const TabId id = tab_->id;
   const auto last = edit_->undo_command();
   session_->handle().modify(
       // 문서는 바꾸지 않는다 (계획만)
@@ -119,10 +120,15 @@ void MainWindow::plan_replace(edit::ReplaceRequest request) {
         *plan = edit::plan_replacements(doc, request, faces);
         return engine::ChangeSet{};
       },
-      [dispatcher, self, plan, faces, request, document, last](onpdf::Result<engine::ChangeSet> r) {
+      [dispatcher, self, plan, faces, request, document, id,
+       last](onpdf::Result<engine::ChangeSet> r) {
         const bool ran = r.has_value();
-        dispatcher->post_to(self, [plan, faces, request, document, last, ran](MainWindow* w) {
-          w->tab_->replace_planning = false;
+        dispatcher->post_to(self, [plan, faces, request, document, id, last, ran](MainWindow* w) {
+          Tab* tab = w->find_tab(id);
+          if (tab == nullptr) return;  // 닫은 탭 (#483)
+          tab->replace_planning = false;
+          // 다른 탭을 보고 있으면 버린다 — 바꾸기는 보이는 검색 결과에만 한다
+          if (tab != w->tab_) return;
           w->update_replace_state();
           if (!ran || document != w->tab_->document_generation) return;
           // 그 사이 다른 편집이 있었으면 계획이 맞지 않는다

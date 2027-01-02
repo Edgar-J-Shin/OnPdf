@@ -77,8 +77,9 @@ enum class Glyph {
   kArrow,           // 화살표 (#391): 대각선 + 열린 머리
   kStamp,           // 도장 (#392): 둥근 사각 테두리 + 가운데 짧은 띠
   kSnapshot,        // 영역을 그림으로 복사 (#395): 안쪽 귀퉁이 넷 + 점선 사각형
+  kClose,           // 닫기 (문서 탭 #483): × 두 획
 };
-inline constexpr int kGlyphCount = static_cast<int>(Glyph::kSnapshot) + 1;
+inline constexpr int kGlyphCount = static_cast<int>(Glyph::kClose) + 1;
 
 // rect 가운데 정사각형에 color 로 그린다 (스페시먼·테스트는 테마를 골라 직접 부른다)
 void paint_glyph(QPainter& painter, const QRectF& rect, Glyph glyph, const QColor& color);

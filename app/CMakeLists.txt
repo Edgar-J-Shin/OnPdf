@@ -69,6 +69,8 @@ add_library(onpdf_app_lib STATIC
   design/components.h design/components.cpp
   design/shell_widgets.h design/shell_widgets.cpp
   top_bar.h top_bar.cpp
+  document_tab_bar.h document_tab_bar.cpp
+  window_tabbing.h
   side_panel.h side_panel.cpp
   status_strip.h status_strip.cpp
   crash_handler.h crash_handler.cpp
@@ -97,8 +99,9 @@ if(WIN32)
 elseif(APPLE)
   # Finder 에서 보기 (#360): 샌드박스에서도 되는 NSWorkspace — 외부 명령(open -R) 대신
   enable_language(OBJCXX)
-  target_sources(onpdf_app_lib PRIVATE reveal_apple.mm)
-  set_source_files_properties(reveal_apple.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  target_sources(onpdf_app_lib PRIVATE reveal_apple.mm window_tabbing_apple.mm)
+  set_source_files_properties(reveal_apple.mm window_tabbing_apple.mm
+                              PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
   target_link_libraries(onpdf_app_lib PRIVATE "-framework AppKit")
 endif()
 target_link_libraries(onpdf_app_lib PUBLIC onpdf::core onpdf::edit Qt6::Core Qt6::Gui Qt6::Widgets Qt6::PrintSupport)

@@ -284,6 +284,10 @@ void paint_glyph(QPainter& painter, const QRectF& rect, Glyph glyph, const QColo
       painter.drawPath(polygon_path({{20, 15}, {20, 20}, {15, 20}}, false));
       painter.drawPath(polygon_path({{9, 20}, {4, 20}, {4, 15}}, false));
       break;
+    case Glyph::kClose:  // × 두 획 (문서 탭 닫기 #483)
+      painter.drawLine(QPointF(7, 7), QPointF(17, 17));
+      painter.drawLine(QPointF(17, 7), QPointF(7, 17));
+      break;
     case Glyph::kMore:  // 가로 점 세 개
       painter.setBrush(color);
       for (const double x : {5.5, 12.0, 18.5}) painter.drawEllipse(QPointF(x, 12), 0.9, 0.9);

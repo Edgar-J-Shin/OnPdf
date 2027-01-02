@@ -193,19 +193,27 @@ void OutlinePanel::select_after_reload(const QString& id, bool edit) {
   pending_select_ = std::pair{id, edit};
 }
 
+OutlineViewState OutlinePanel::view_state() const {
+  OutlineViewState state;
+  if (!outline_ || rows_.empty()) return state;
+  for (QStandardItem* row : rows_)
+    if (row != nullptr && tree_->isExpanded(row->index()))
+      state.expanded.insert(row->data(kIdRole).toString());
+  state.selected = selected_ids();
+  state.scroll = tree_->verticalScrollBar()->value();
+  state.valid = true;
+  return state;
+}
+
 void OutlinePanel::set_outline(std::shared_ptr<const view::Outline> outline, bool keep_view_state) {
   // 같은 문서의 편집 뒤: 펼침·선택·스크롤을 id 로 기억해 둔다
-  QSet<QString> expanded;
-  QStringList selected;
-  int scroll = 0;
-  const bool keep = keep_view_state && outline_ && !rows_.empty();
-  if (keep) {
-    for (QStandardItem* row : rows_)
-      if (row != nullptr && tree_->isExpanded(row->index()))
-        expanded.insert(row->data(kIdRole).toString());
-    selected = selected_ids();
-    scroll = tree_->verticalScrollBar()->value();
-  }
+  set_outline(std::move(outline), keep_view_state ? view_state() : OutlineViewState{});
+}
+
+void OutlinePanel::set_outline(std::shared_ptr<const view::Outline> outline,
+                               const OutlineViewState& restore) {
+  const bool keep = restore.valid;
+  const QSet<QString>& expanded = restore.expanded;
   outline_ = std::move(outline);
   highlighted_ = -1;
   rows_.clear();
@@ -255,8 +263,8 @@ void OutlinePanel::set_outline(std::shared_ptr<const view::Outline> outline, boo
   }
   stack_->setCurrentWidget(tree_);
   if (keep) {
-    select_items(selected);
-    tree_->verticalScrollBar()->setValue(scroll);
+    select_items(restore.selected);
+    tree_->verticalScrollBar()->setValue(restore.scroll);
   }
   if (pending_select_) {
     const auto [id, edit] = *pending_select_;

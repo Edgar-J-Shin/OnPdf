@@ -493,6 +493,50 @@ TEST(DesignShell, WorkTabShortcutsAvoidFitShortcuts) {
   }
 }
 
+// 문서 탭 단축키 (#483): 주 키 + 보조 키, 편집기가 넘길 키 판정
+TEST(DesignShell, DocumentTabShortcuts) {
+  using enum Platform;
+  EXPECT_EQ(shortcuts(Shortcut::kCloseTab, kWindows),
+            (QList<QKeySequence>{QKeySequence(Qt::CTRL | Qt::Key_W),
+                                 QKeySequence(Qt::CTRL | Qt::Key_F4)}));
+  EXPECT_EQ(shortcuts(Shortcut::kCloseTab, kMacOS),
+            QList<QKeySequence>{QKeySequence(Qt::CTRL | Qt::Key_W)});
+  EXPECT_EQ(shortcut(Shortcut::kNextTab, kWindows), QKeySequence(Qt::CTRL | Qt::Key_Tab));
+  EXPECT_EQ(shortcut(Shortcut::kNextTab, kMacOS), QKeySequence(Qt::META | Qt::Key_Tab));
+  EXPECT_TRUE(shortcuts(Shortcut::kNextTab, kWindows)
+                  .contains(QKeySequence(Qt::CTRL | Qt::Key_PageDown)));
+  EXPECT_TRUE(shortcuts(Shortcut::kNextTab, kMacOS)
+                  .contains(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_BracketRight)));
+  EXPECT_TRUE(shortcuts(Shortcut::kPrevTab, kWindows)
+                  .contains(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Backtab)));
+  EXPECT_TRUE(shortcuts(Shortcut::kPrevTab, kWindows)
+                  .contains(QKeySequence(Qt::CTRL | Qt::Key_PageUp)));
+  EXPECT_TRUE(shortcuts(Shortcut::kPrevTab, kMacOS)
+                  .contains(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_BracketLeft)));
+  // ⌘⇧] 는 배열에 따라 `}` 로 온다
+  EXPECT_TRUE(is_tab_navigation_key(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_BraceRight),
+                                    kMacOS));
+  EXPECT_TRUE(is_tab_navigation_key(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_BraceLeft),
+                                    kMacOS));
+  // 한 키가 두 동작에 걸리지 않는다 (표의 다른 단축키 포함)
+  for (Platform p : {kWindows, kMacOS}) {
+    QList<QKeySequence> seen;
+    for (Shortcut which : {Shortcut::kCloseTab, Shortcut::kNextTab, Shortcut::kPrevTab}) {
+      for (const QKeySequence& keys : shortcuts(which, p)) {
+        EXPECT_FALSE(seen.contains(keys)) << keys.toString().toStdString();
+        seen.append(keys);
+      }
+    }
+    for (int i = 0; i <= static_cast<int>(Shortcut::kToggleProperties); ++i)
+      EXPECT_FALSE(seen.contains(shortcut(static_cast<Shortcut>(i), p))) << i;
+    EXPECT_TRUE(is_tab_navigation_key(shortcut(Shortcut::kNextTab, p), p));
+    EXPECT_TRUE(is_tab_navigation_key(shortcut(Shortcut::kCloseTab, p), p));
+    EXPECT_FALSE(is_tab_navigation_key(QKeySequence(Qt::Key_Tab), p));
+    EXPECT_FALSE(is_tab_navigation_key(QKeySequence(Qt::CTRL | Qt::Key_Z), p));
+    EXPECT_FALSE(is_tab_navigation_key(QKeySequence(), p));
+  }
+}
+
 TEST(DesignShell, FontScalesFromBase) {
   QFont base;
   base.setPointSizeF(13.0);

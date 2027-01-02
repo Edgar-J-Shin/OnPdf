@@ -261,22 +261,31 @@ TEST_F(EditTest, DiscardOnCloseLeavesFileUntouched) {
   EXPECT_EQ(read_bytes(copy), before);
 }
 
+// 다른 파일은 새 탭에 열려 묻지 않고, 수정된 탭을 닫을 때 묻는다 (#483)
 TEST_F(EditTest, OpeningAnotherDocumentAsksToSave) {
   ASSERT_TRUE(open("simple.pdf"));
   ASSERT_TRUE(rotate(1));
+  ASSERT_TRUE(open("bookmarks.pdf"));  // 묻는다면 모달이 열기를 막아 시간 초과
+  EXPECT_FALSE(window_.isWindowModified());
+  EXPECT_FALSE(window_.undo_action()->isEnabled());  // 새 탭: 자기 스택
+  window_.findChild<QAction*>(QStringLiteral("prev_tab"))->trigger();
+  ASSERT_TRUE(window_.windowTitle().contains(QStringLiteral("simple.pdf")));
+  EXPECT_TRUE(window_.isWindowModified());
+
   bool asked = false;
   answer_message_box("save_changes_question", QMessageBox::RejectRole, &asked);  // 취소
-  window_.open_file(QString::fromStdString(onpdf::path_to_utf8(testdata("bookmarks.pdf"))));
+  window_.close_tab_action()->trigger();
   EXPECT_TRUE(asked);
   EXPECT_TRUE(window_.windowTitle().contains(QStringLiteral("simple.pdf")));
   EXPECT_TRUE(window_.isWindowModified());
 
   asked = false;
   answer_message_box("save_changes_question", QMessageBox::DestructiveRole, &asked);  // 저장 안 함
-  ASSERT_TRUE(open("bookmarks.pdf"));
+  window_.close_tab_action()->trigger();
   EXPECT_TRUE(asked);
+  ASSERT_TRUE(
+      spin_until([&] { return window_.windowTitle().contains(QStringLiteral("bookmarks.pdf")); }));
   EXPECT_FALSE(window_.isWindowModified());
-  EXPECT_FALSE(window_.undo_action()->isEnabled());  // 새 문서: 스택 비움
 }
 
 TEST_F(EditTest, ReadOnlyDocumentDisablesEditing) {

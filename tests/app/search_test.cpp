@@ -7,6 +7,7 @@
 #include "main_window.h"
 #include "search_panel.h"
 #include "ui_dispatcher.h"
+#include <QAction>
 #include <QApplication>
 #include <QEventLoop>
 #include <QKeyEvent>
@@ -179,28 +180,25 @@ TEST_F(SearchFlowTest, LargeDocumentSearchStaysResponsive) {
   EXPECT_EQ(s().pages_done(), 1000);
 }
 
-TEST_F(SearchFlowTest, ReplacingDocumentRestartsSearch) {
+// 검색은 탭마다다 (#483): 다른 파일은 새 탭에 열려 검색어가 비고, 앞 탭으로 돌아가면 그 탭의
+// 검색어와 결과가 그대로다
+TEST_F(SearchFlowTest, EachTabKeepsItsOwnSearch) {
   ASSERT_TRUE(open("simple.pdf"));
   ASSERT_TRUE(search(QStringLiteral("page")));
-  // 검색 바가 열린 채 다른 문서를 열면 같은 검색어로 다시 찾는다.
-  // 세션 포인터 비교는 쓸 수 없다(해제 후 같은 주소에 새 세션이 할당될 수 있음) → 새 문서에만 있는
-  // 결과 위치로 판정: simple.pdf 1쪽 "page" 는 쪽 위쪽(y≈50pt), annotations.pdf 1쪽 "go to page 2"
-  // 는 y≈410pt
+  ASSERT_EQ(s().total(), 2u);
   window_.open_file(QString::fromStdString(onpdf::path_to_utf8(testdata("annotations.pdf"))));
-  auto first_hit_y = [&]() -> double {
-    const auto* sess = window_.search_session();
-    if (sess == nullptr || !sess->active() || sess->searching()) return -1;
-    const auto* rects = sess->rects_on(0);
-    if (rects == nullptr || rects->empty() || rects->front().empty()) return -1;
-    return rects->front().front().y;
-  };
   ASSERT_TRUE(spin_until([&] {
-    return window_.windowTitle().contains(QStringLiteral("annotations")) && first_hit_y() > 300;
-  })) << "first hit y="
-      << first_hit_y();
-  EXPECT_EQ(s().query(), "page");
-  ASSERT_GE(s().total(), 2u);
-  ASSERT_NE(s().hits_on(1), nullptr);
+    return window_.windowTitle().contains(QStringLiteral("annotations")) &&
+           window_.search_session() != nullptr;
+  }));
+  EXPECT_TRUE(window_.search_panel()->query().isEmpty());
+  EXPECT_FALSE(s().active());
+
+  window_.findChild<QAction*>(QStringLiteral("prev_tab"))->trigger();
+  ASSERT_TRUE(window_.windowTitle().contains(QStringLiteral("simple.pdf")));
+  EXPECT_EQ(window_.search_panel()->query(), QStringLiteral("page"));
+  EXPECT_TRUE(s().active());
+  EXPECT_EQ(s().total(), 2u);
 }
 
 TEST_F(SearchFlowTest, ReopenAfterEscapeSearchesAgain) {

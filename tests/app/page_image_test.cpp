@@ -205,7 +205,8 @@ TEST_F(PageImageTest, CancelStopsAndKeepsFinishedFiles) {
   EXPECT_TRUE(window_.export_pages_action()->isEnabled());
 }
 
-// 내보내는 중 다른 문서를 열면 묻고, 취소를 고르면 새 문서가 열린다
+// 내보내는 중 다른 문서는 새 탭에 열리고 (묻지 않는다), 내보내는 탭을 닫을 때 묻는다 (#483):
+// 계속하기면 닫지 않고, 취소를 고르면 내보내기를 멈추고 닫는다
 TEST_F(PageImageTest, OpeningAnotherDocumentAsksFirst) {
   ASSERT_TRUE(open("large-1000.pdf"));
   std::vector<int> pages;
@@ -215,19 +216,26 @@ TEST_F(PageImageTest, OpeningAnotherDocumentAsksFirst) {
     paths << out(("p" + std::to_string(i) + ".png").c_str());
   }
   ASSERT_TRUE(window_.export_page_images(pages, {PageImageFormat::kPng, 72}, paths));
+  const PageImageJob* job = window_.page_image_job();
+  ASSERT_NE(job, nullptr);
+  ASSERT_TRUE(open("simple.pdf"));  // 묻는다면 모달이 열기를 막아 시간 초과
+  EXPECT_EQ(window_.page_image_job(), nullptr);  // 새 탭은 내보내지 않는다
+  EXPECT_TRUE(job->active());
+  window_.findChild<QAction*>(QStringLiteral("prev_tab"))->trigger();
+  ASSERT_EQ(window_.page_image_job(), job);
+
   bool kept = false;
   answer_message_box("page_images_busy_question", QMessageBox::RejectRole, &kept);
-  window_.open_file(q(testdata("simple.pdf")));
+  window_.close_tab_action()->trigger();
   EXPECT_TRUE(kept);
   ASSERT_NE(window_.page_image_job(), nullptr);
   EXPECT_TRUE(window_.page_image_job()->active());
   bool cancelled = false;
   answer_message_box("page_images_busy_question", QMessageBox::AcceptRole, &cancelled);
-  window_.open_file(q(testdata("simple.pdf")));
+  window_.close_tab_action()->trigger();
   EXPECT_TRUE(cancelled);
   EXPECT_TRUE(
       spin_until([&] { return window_.windowTitle().contains(QStringLiteral("simple.pdf")); }));
-  ASSERT_TRUE(wait_done());
   EXPECT_FALSE(QFileInfo::exists(paths.back()));
 }
 

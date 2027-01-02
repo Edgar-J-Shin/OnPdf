@@ -218,8 +218,8 @@ TEST_F(DocumentSecurityTest, ProtectSaveAndReopenAsksForPassword) {
   EXPECT_EQ(window_.session().password(), QStringLiteral("owner-pw"))
       << "세션 암호는 디스크 파일의 새 권한 암호";
 
-  // 다른 문서를 연 뒤 다시 열면 열기 암호를 묻는다
-  ASSERT_TRUE(open_path(testdata("bookmarks.pdf")));
+  // 탭을 닫고 다시 열면 열기 암호를 묻는다
+  window_.close_tab_action()->trigger();  // 같은 파일은 그 탭으로 가므로 먼저 닫는다 (#483)
   bool asked = false;
   answer_input_dialog("password_prompt", QStringLiteral("열기암호"), &asked);
   ASSERT_TRUE(open_path(path));
@@ -248,7 +248,7 @@ TEST_F(DocumentSecurityTest, RemovePasswordFromOwnerOpenedDocument) {
   ASSERT_TRUE(window_.isWindowModified());
   window_.save_action()->trigger();
   ASSERT_TRUE(spin_until([&] { return !window_.saving() && !window_.isWindowModified(); }));
-  ASSERT_TRUE(open_path(testdata("simple.pdf")));
+  window_.close_tab_action()->trigger();  // 같은 파일은 그 탭으로 가므로 먼저 닫는다 (#483)
   ASSERT_TRUE(open_path(path)) << "암호 없이 열린다";
   EXPECT_FALSE(info().security.encrypted);
 }
@@ -265,7 +265,7 @@ TEST_F(DocumentSecurityTest, SeparateOwnerPasswordIsRequired) {
   window_.security_action()->trigger();
   window_.save_action()->trigger();
   ASSERT_TRUE(spin_until([&] { return !window_.saving() && !window_.isWindowModified(); }));
-  ASSERT_TRUE(open_path(testdata("bookmarks.pdf")));
+  window_.close_tab_action()->trigger();  // 같은 파일은 그 탭으로 가므로 먼저 닫는다 (#483)
   answer_input_dialog("password_prompt", QStringLiteral("u-pw"));
   ASSERT_TRUE(open_path(path));
   EXPECT_TRUE(info().permissions.modify_contents);

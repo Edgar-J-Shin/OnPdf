@@ -1,6 +1,7 @@
 #include "top_bar.h"
 
 #include "design/platform.h"
+#include "document_tab_bar.h"
 #include <QEvent>
 #include <QFontMetrics>
 #include <QPainter>
@@ -62,46 +63,6 @@ class TopBar::Logo : public QWidget {
   bool compact_ = false;
 };
 
-// 파일 이름: 좁으면 가운데 말줄임 (확장자가 남는다). 툴팁 = 전체 경로
-class TopBar::Title : public QWidget {
- public:
-  explicit Title(QWidget* parent) : QWidget(parent) {
-    setObjectName(QStringLiteral("document_title"));
-    setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-  }
-  void set_text(const QString& text) {
-    text_ = text;
-    setAccessibleName(text);
-    updateGeometry();
-    update();
-  }
-  [[nodiscard]] const QString& text() const noexcept { return text_; }
-  [[nodiscard]] QSize sizeHint() const override {
-    const QFontMetrics fm(text_font());
-    return {fm.horizontalAdvance(text_), fm.height()};
-  }
-  [[nodiscard]] QSize minimumSizeHint() const override {
-    return {0, QFontMetrics(text_font()).height()};  // 좁으면 말줄임되다 사라진다
-  }
-
- protected:
-  void paintEvent(QPaintEvent*) override {
-    if (text_.isEmpty()) return;
-    QPainter p(this);
-    const QFont f = text_font();
-    p.setFont(f);
-    p.setPen(design::to_qcolor(design::current().shell.text));
-    p.drawText(rect(), Qt::AlignVCenter | Qt::AlignLeft,
-               QFontMetrics(f).elidedText(text_, Qt::ElideMiddle, width()));
-  }
-
- private:
-  [[nodiscard]] QFont text_font() const {
-    return design::shell_font(design::current().shell_type.tab, font());
-  }
-  QString text_;
-};
-
 TopBar::TopBar(QWidget* parent) : QWidget(parent) {
   setObjectName(QStringLiteral("top_bar"));
   setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -109,7 +70,8 @@ TopBar::TopBar(QWidget* parent) : QWidget(parent) {
   // 자식은 레이아웃 없이 arrange() 가 직접 놓는다 — 가운데 탭 + 양쪽 묶음을 중첩 레이아웃으로 짜면
   // 실제 최소 폭이 선언한 최소 폭보다 커져, 좁은 창에서 검색 칸이 최소 폭 아래로 눌렸다 (#324)
   logo_ = new Logo(this);
-  title_ = new Title(this);
+  // 문서 탭 (#483): 파일 이름 자리. 문서마다 탭 하나 — MainWindow 가 목록을 준다
+  document_tabs_ = new DocumentTabBar(this);
 
   tabs_ = new design::TabStrip(design::TabStrip::Style::kSegment, this);
   tabs_->setObjectName(QStringLiteral("work_tabs"));
@@ -148,15 +110,14 @@ TopBar::TopBar(QWidget* parent) : QWidget(parent) {
 
 void TopBar::set_document(const QString& file_name, const QString& full_path) {
   has_document_ = true;
-  title_->set_text(file_name);
-  title_->setToolTip(full_path);
+  // 탭 하나 (상단 바만 쓸 때). 창은 바로 뒤에 document_tabs()->set_tabs 로 열린 문서 전부를 준다
+  if (document_tabs_->count() == 0) document_tabs_->set_tabs({{file_name, full_path, false}}, 0);
   update_visibility();
 }
 
 void TopBar::clear_document() {
   has_document_ = false;
-  title_->set_text(QString());
-  title_->setToolTip(QString());
+  document_tabs_->set_tabs({}, -1);
   chip_->set(QString(), design::StatusChip::Tone::kNeutral);
   update_visibility();
 }
@@ -200,11 +161,11 @@ void TopBar::set_search_keys(const QString& keys) {
 }
 
 QString TopBar::document_title() const {
-  return title_->text();
+  return document_tabs_->current_title();
 }
 
 QSize TopBar::sizeHint() const {
-  return {required_width(0) + title_->sizeHint().width() +
+  return {required_width(0) + document_tabs_->sizeHint().width() +
               (search_->sizeHint().width() - search_->minimumSizeHint().width()),
           design::current().shell_metrics.top_bar_height};
 }
@@ -229,12 +190,15 @@ int TopBar::right_width(int level, int search_width) const {
 // level 0 = 전부, 1 = 저장 상태는 점만, 2 = 로고도 사각형만. 파일 이름·검색 글은 그 전에 줄어든다
 int TopBar::required_width(int level) const {
   const design::ShellMetrics& m = design::current().shell_metrics;
-  int w = 2 * m.top_bar_padding + logo_->width_for(level >= 2) + m.top_bar_gap;  // + 파일 이름(0)
-  if (has_document_) w += tabs_->sizeHint().width() + m.top_bar_gap;
+  int w = 2 * m.top_bar_padding + logo_->width_for(level >= 2) + m.top_bar_gap;
+  // 문서 탭은 가장 줄어든 모습("⋯ N" + [+]) — 탭은 폭에 맞춰 줄고 넘친다
+  if (has_document_)
+    w += document_tabs_->minimumSizeHint().width() + m.top_bar_gap + tabs_->sizeHint().width() +
+         m.top_bar_gap;
   return w + right_width(level, search_->minimumSizeHint().width());
 }
 
-// 폭에 맞춰 저장 상태·로고를 접고 자식을 놓는다: 로고·파일 이름 | 탭(창 가운데, 밀리면 옆으로) |
+// 폭에 맞춰 저장 상태·로고를 접고 자식을 놓는다: 로고·문서 탭 | 탭(창 가운데, 밀리면 옆으로) |
 // 오른쪽 묶음
 void TopBar::arrange() {
   if (arranging_) return;
@@ -263,10 +227,11 @@ void TopBar::arrange() {
     const int hi = content_right - right_width(level, search_min) - gap - tabs_w;
     const int tabs_x = std::max(lo, std::min((width() - tabs_w) / 2, hi));
     place(tabs_, tabs_x, tabs_w);
-    place(title_, content_left, std::min(title_->sizeHint().width(), tabs_x - gap - content_left));
+    const int room = std::max(0, tabs_x - gap - content_left);
+    place(document_tabs_, content_left, std::min(document_tabs_->sizeHint().width(), room));
     right_space = content_right - (tabs_x + tabs_w + gap);
   } else {
-    place(title_, content_left, 0);
+    place(document_tabs_, content_left, 0);
   }
   const int search_w = std::clamp(right_space - right_width(level, 0), search_min,
                                   std::max(search_min, search_->sizeHint().width()));
@@ -312,7 +277,7 @@ bool TopBar::event(QEvent* event) {
 
 void TopBar::update_visibility() {
   tabs_->setVisible(has_document_);
-  title_->setVisible(has_document_);
+  document_tabs_->setVisible(has_document_);
   chip_->setVisible(has_document_ && !chip_->text().isEmpty());
   save_->setVisible(has_document_);
   menu_->setVisible(compact_menu_);

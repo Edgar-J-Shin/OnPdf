@@ -21,6 +21,7 @@
 #include "main_window.h"
 #include "settings.h"
 #include "ui_dispatcher.h"
+#include "window_tabbing.h"
 #include <QApplication>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
@@ -44,6 +45,7 @@ int main(int argc, char** argv) {
     return onpdf::engine::run_render_child(argc, argv);
   }
   QApplication app(argc, argv);
+  onpdf::app::disable_automatic_window_tabbing();  // 문서 탭은 창 안에 (#483)
   QApplication::setApplicationName(QStringLiteral("OnPdf"));
   QApplication::setApplicationVersion(QStringLiteral(ONPDF_VERSION));
   // 설정 저장소(QSettings, #129)의 위치를 정한다 — 언어 결정보다 먼저

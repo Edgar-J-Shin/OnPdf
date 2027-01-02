@@ -62,7 +62,13 @@ void AnnotationIndex::reset_pages() {
 }
 
 void AnnotationIndex::add_viewer(QWidget* viewer) {
+  for (const QPointer<QWidget>& v : viewers_)
+    if (v == viewer) return;
   viewers_.append(QPointer<QWidget>(viewer));
+}
+
+void AnnotationIndex::remove_viewer(QWidget* viewer) {
+  viewers_.removeIf([viewer](const QPointer<QWidget>& v) { return v == nullptr || v == viewer; });
 }
 
 int AnnotationIndex::count() const noexcept {
