@@ -4,6 +4,8 @@
 #include "design/shell_widgets.h"
 #include "design/theme.h"
 
+#include <QApplication>
+#include <QContextMenuEvent>
 #include <QEnterEvent>
 #include <QFontMetrics>
 #include <QMenu>
@@ -119,18 +121,57 @@ class DocumentTabButton final : public design::ShellButtonBase {
     sync_slot();
   }
   void nextCheckState() override {}  // 지금 탭은 막대가 정한다
+  void mousePressEvent(QMouseEvent* event) override {
+    if (event->button() == Qt::LeftButton) {
+      press_pos_ = event->position().toPoint();
+      press_armed_ = true;
+    }
+    design::ShellButtonBase::mousePressEvent(event);
+  }
+  // 끌기 (#486): 문턱을 넘으면 누름을 풀어(클릭이 나가지 않는다) 막대에 넘긴다
+  void mouseMoveEvent(QMouseEvent* event) override {
+    DocumentTabBar* b = bar();
+    if (b != nullptr && b->dragging()) {
+      b->drag_to(mapToParent(event->position().toPoint()).x());
+      event->accept();
+      return;
+    }
+    const QPoint pos = event->position().toPoint();
+    if (b != nullptr && press_armed_ && (event->buttons() & Qt::LeftButton) &&
+        (pos - press_pos_).manhattanLength() >= QApplication::startDragDistance() &&
+        b->can_drag()) {
+      setDown(false);
+      b->begin_drag(index_, press_pos_.x());
+      b->drag_to(mapToParent(pos).x());
+      event->accept();
+      return;
+    }
+    design::ShellButtonBase::mouseMoveEvent(event);
+  }
   void mouseReleaseEvent(QMouseEvent* event) override {
+    if (event->button() == Qt::LeftButton) press_armed_ = false;
+    DocumentTabBar* b = bar();
+    if (event->button() == Qt::LeftButton && b != nullptr && b->dragging()) {
+      b->end_drag();
+      event->accept();
+      return;
+    }
     if (event->button() == Qt::MiddleButton) {
-      if (auto* bar = qobject_cast<DocumentTabBar*>(parentWidget())) {
-        emit bar->close_requested(index_);
-      }
+      if (b != nullptr) emit b->close_requested(index_);
       event->accept();
       return;
     }
     design::ShellButtonBase::mouseReleaseEvent(event);
   }
+  void contextMenuEvent(QContextMenuEvent* event) override {
+    if (DocumentTabBar* b = bar()) emit b->context_menu_requested(index_, event->globalPos());
+    event->accept();
+  }
 
  private:
+  [[nodiscard]] DocumentTabBar* bar() const {
+    return qobject_cast<DocumentTabBar*>(parentWidget());
+  }
   [[nodiscard]] QRectF slot_rect() const {
     return {static_cast<double>(width() - kPadX / 2 - kSlot), (height() - kSlot) / 2.0,
             static_cast<double>(kSlot), static_cast<double>(kSlot)};
@@ -145,6 +186,8 @@ class DocumentTabButton final : public design::ShellButtonBase {
   int index_ = 0;
   DocumentTabItem item_;
   design::ShellButton* close_ = nullptr;
+  QPoint press_pos_;
+  bool press_armed_ = false;  // 왼쪽 단추를 이 탭에서 눌렀다 (끌기 후보)
 };
 
 DocumentTabBar::DocumentTabBar(QWidget* parent) : QWidget(parent) {
@@ -170,6 +213,7 @@ DocumentTabBar::DocumentTabBar(QWidget* parent) : QWidget(parent) {
 }
 
 void DocumentTabBar::set_tabs(const QList<DocumentTabItem>& items, int current) {
+  drag_index_ = -1;  // 끄는 중에 목록이 바뀌었다 (다른 탭이 열림) — 끌기를 버린다
   items_ = items;
   current_ = (current >= 0 && current < items_.size()) ? current : -1;
   while (buttons_.size() > items_.size()) buttons_.takeLast()->deleteLater();
@@ -264,10 +308,18 @@ void DocumentTabBar::arrange() {
   const int y = (height() - tab_h) / 2;
   int x = pad;
   std::sort(visible.begin(), visible.end());
+  visible_ = visible;
+  if (drag_index_ >= 0 && !visible_.contains(drag_index_)) drag_index_ = -1;  // 메뉴로 밀려났다
   for (int i = 0; i < n; ++i) buttons_[i]->setVisible(visible.contains(i));
-  for (int i : visible) {
+  // 끄는 동안은 나머지 탭이 놓을 자리를 비켜 주고, 끄는 탭은 마우스를 따라간다
+  for (int i : drag_index_ >= 0 ? drag_order() : visible) {
     const int w = uniform > 0 ? uniform : natural_width(i);
-    buttons_[i]->setGeometry(x, y, w, tab_h);
+    if (i == drag_index_) {
+      buttons_[i]->setGeometry(drag_x_, y, w, tab_h);
+      buttons_[i]->raise();
+    } else {
+      buttons_[i]->setGeometry(x, y, w, tab_h);
+    }
     x += w + gap;
   }
   if (!hidden_.isEmpty()) {
@@ -285,6 +337,58 @@ void DocumentTabBar::arrange() {
   add_->setGeometry(std::min(x, std::max(0, width() - a.width())), (height() - a.height()) / 2,
                     a.width(), a.height());
   arranging_ = false;
+}
+
+QList<int> DocumentTabBar::drag_order() const {
+  QList<int> order = visible_;
+  order.removeOne(drag_index_);
+  order.insert(std::clamp(drop_slot_, 0, static_cast<int>(order.size())), drag_index_);
+  return order;
+}
+
+void DocumentTabBar::begin_drag(int index, int grab_x) {
+  if (!visible_.contains(index)) return;
+  drag_index_ = index;
+  drag_grab_x_ = grab_x;
+  drag_x_ = buttons_[index]->x();
+  drop_slot_ = static_cast<int>(visible_.indexOf(index));
+}
+
+void DocumentTabBar::drag_to(int bar_x) {
+  if (drag_index_ < 0) return;
+  const design::ShellMetrics& m = design::current().shell_metrics;
+  const int w = buttons_[drag_index_]->width();
+  // 끌기 전 배치(visible_ 순서)의 칸 가운데로 센다 — 비켜 준 자리로 세면 놓을 자리가 흔들린다
+  QList<int> centers;
+  int x = m.segment_track_padding;
+  for (int i : visible_) {
+    const int bw = buttons_[i]->width();
+    centers.append(x + bw / 2);
+    x += bw + m.segment_gap;
+  }
+  const int left = m.segment_track_padding;
+  const int right = x - m.segment_gap;  // 마지막 칸의 오른쪽 끝
+  // 그리기는 막대 안으로 자르되, 놓을 자리는 마우스 자리로 센다 (잘린 자리로는 끝 탭을 못 넘는다)
+  drag_x_ = std::clamp(bar_x - drag_grab_x_, left, std::max(left, right - w));
+  const int center = bar_x - drag_grab_x_ + w / 2;
+  int slot = 0;
+  for (int k = 0; k < visible_.size(); ++k) {
+    if (visible_[k] != drag_index_ && centers[k] < center) ++slot;
+  }
+  drop_slot_ = slot;
+  arrange();
+}
+
+void DocumentTabBar::end_drag() {
+  if (drag_index_ < 0) return;
+  const int from = drag_index_;
+  const QList<int> order = drag_order();
+  const int p = static_cast<int>(order.indexOf(from));
+  // 놓은 자리에 원래 있던 탭: from < to 면 그 뒤, 아니면 그 앞이 같은 결과다
+  const int to = p >= 0 && p < visible_.size() ? visible_[p] : from;
+  drag_index_ = -1;
+  arrange();
+  if (to != from) emit move_requested(from, to);
 }
 
 void DocumentTabBar::show_more_menu() {

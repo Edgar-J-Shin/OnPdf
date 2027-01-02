@@ -18,6 +18,7 @@
 #include "ui_dispatcher.h"
 #include <QAction>
 #include <QApplication>
+#include <QContextMenuEvent>
 #include <QFile>
 #include <QKeyEvent>
 #include <QMenu>
@@ -578,6 +579,75 @@ TEST(DocumentTabBarLayout, ShrinksThenOverflowsKeepingTheCurrentTabVisible) {
   test::pump_events(10);  // 지운 버튼은 deleteLater
   EXPECT_EQ(bar.findChild<QAbstractButton*>(QStringLiteral("document_tab_3")), nullptr);
   EXPECT_EQ(bar.overflow_count(), 0);
+}
+
+// 끌어 순서 바꾸기 (#486): 문턱을 넘긴 끌기는 클릭이 아니고, 놓은 자리로 move_requested(from, to)
+namespace {
+// 막대 좌표 from_x → to_x 로 끈다. 버튼이 마우스를 따라 움직이므로 단계마다 지금 자리로 바꾼다
+void drag_tab(QWidget* tab, int from_x, int to_x) {
+  const int y = tab->height() / 2;
+  const auto send = [tab, y](QEvent::Type type, int bar_x, Qt::MouseButton button,
+                             Qt::MouseButtons buttons) {
+    const QPointF local(bar_x - tab->x(), y);
+    QMouseEvent ev(type, local, tab->mapToGlobal(local), button, buttons, Qt::NoModifier);
+    QApplication::sendEvent(tab, &ev);
+  };
+  send(QEvent::MouseButtonPress, from_x, Qt::LeftButton, Qt::LeftButton);
+  const int step = to_x > from_x ? 10 : -10;
+  for (int x = from_x + step; step > 0 ? x < to_x : x > to_x; x += step)
+    send(QEvent::MouseMove, x, Qt::NoButton, Qt::LeftButton);
+  send(QEvent::MouseMove, to_x, Qt::NoButton, Qt::LeftButton);
+  send(QEvent::MouseButtonRelease, to_x, Qt::LeftButton, Qt::NoButton);
+}
+}  // namespace
+
+TEST(DocumentTabBarLayout, DragReordersAndRightClickAsksForAMenu) {
+  DocumentTabBar bar;
+  QList<DocumentTabItem> items;
+  for (int i = 0; i < 3; ++i)
+    items.append({QStringLiteral("doc-%1.pdf").arg(i), QStringLiteral("/tmp/doc%1.pdf").arg(i)});
+  bar.set_tabs(items, 0);
+  bar.resize(bar.sizeHint());
+  bar.show();
+  QList<int> chosen;
+  QList<std::pair<int, int>> moves;
+  QList<int> menus;
+  QObject::connect(&bar, &DocumentTabBar::current_requested, [&](int i) { chosen.append(i); });
+  QObject::connect(&bar, &DocumentTabBar::move_requested,
+                   [&](int from, int to) { moves.append({from, to}); });
+  QObject::connect(&bar, &DocumentTabBar::context_menu_requested,
+                   [&](int i, const QPoint&) { menus.append(i); });
+  auto* tab0 = bar.findChild<QWidget*>(QStringLiteral("document_tab_0"));
+  auto* tab2 = bar.findChild<QWidget*>(QStringLiteral("document_tab_2"));
+  ASSERT_NE(tab0, nullptr);
+  ASSERT_NE(tab2, nullptr);
+  // 0 을 2 의 가운데 너머로 = 맨 뒤
+  const int start0 = tab0->geometry().center().x();
+  drag_tab(tab0, start0, tab2->geometry().center().x() + 10);
+  EXPECT_EQ(moves, (QList<std::pair<int, int>>{{0, 2}}));
+  EXPECT_TRUE(chosen.isEmpty()) << "끌기는 고르기가 아니다";
+  EXPECT_FALSE(bar.dragging());
+  // 2 를 맨 앞으로
+  moves.clear();
+  drag_tab(tab2, tab2->geometry().center().x(), tab0->x() + 2);
+  EXPECT_EQ(moves, (QList<std::pair<int, int>>{{2, 0}}));
+  // 문턱 안의 흔들림은 클릭
+  moves.clear();
+  drag_tab(tab0, start0, start0 + 1);
+  EXPECT_TRUE(moves.isEmpty());
+  EXPECT_EQ(chosen, QList<int>{0});
+  // 제자리에 놓으면 아무것도 아니다
+  drag_tab(tab0, start0, start0 + 30);
+  EXPECT_TRUE(moves.isEmpty());
+  // 오른쪽 클릭
+  QContextMenuEvent menu(QContextMenuEvent::Mouse, QPoint(5, 5), tab2->mapToGlobal(QPoint(5, 5)));
+  QApplication::sendEvent(tab2, &menu);
+  EXPECT_EQ(menus, QList<int>{2});
+  // 탭이 하나면 끌지 않는다
+  bar.set_tabs({items[0]}, 0);
+  drag_tab(tab0, start0, start0 + 80);
+  EXPECT_FALSE(bar.dragging());
+  EXPECT_TRUE(moves.isEmpty());
 }
 
 }  // namespace
