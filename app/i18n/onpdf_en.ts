@@ -249,6 +249,13 @@ Save a repaired copy? The original file is not changed.</numerusform>
         </translation>
     </message>
     <message numerus="yes">
+        <source>%n tab(s) are busy and were not closed</source>
+        <translation>
+            <numerusform>%n tab is busy and was not closed</numerusform>
+            <numerusform>%n tabs are busy and were not closed</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
         <source>%n document(s) have unsaved changes.</source>
         <translation>
             <numerusform>%n document has unsaved changes.</numerusform>

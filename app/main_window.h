@@ -454,6 +454,14 @@ class MainWindow : public QMainWindow {
   void set_render_process_limit_for_testing(int limit) { render_process_limit_ = limit; }
   void set_tab_limit_for_testing(int limit) { tab_limit_ = limit; }
   [[nodiscard]] int live_render_processes() const;  // 렌더 자식을 쥔 탭 수
+  // 닫은 탭 다시 열기 (#486): 이번 실행에서 최근 닫은 것 kMaxClosedTabs 개
+  static constexpr int kMaxClosedTabs = 10;
+  [[nodiscard]] QAction* reopen_closed_tab_action() const noexcept {
+    return reopen_closed_tab_action_;
+  }
+  [[nodiscard]] int closed_tab_count() const noexcept {
+    return static_cast<int>(closed_tabs_.size());
+  }
   [[nodiscard]] QMenu* recent_menu() const noexcept { return recent_menu_; }
 
  protected:
@@ -579,11 +587,14 @@ class MainWindow : public QMainWindow {
   // 수정된 문서면 [저장][저장 안 함][취소] 를 묻는다. 계속해도 되면 then 을 (저장 성공 뒤에) 부른다
   void maybe_save(std::function<void()> then);
   // 열기 요청 (#483): 경로·암호·샌드박스 접근 권한(#360 — FileAccessService 의 권한)·복구 파일
+  using ReadingPosition = std::optional<std::pair<int, onpdf::Point>>;  // 쪽 + 쪽 포인트
   struct OpenRequest {
     QString path;
     QString password;
     std::shared_ptr<void> access;
     std::optional<recovery::Entry> recovery;
+    bool new_tab = false;      // 설정과 무관하게 새 탭 (#486 — 여러 파일·닫은 탭 다시 열기)
+    ReadingPosition position{};  // 열면 이 자리로 (닫은 탭 다시 열기)
   };
   // 같은 파일이면 그 탭으로, 지금 탭이 비었으면 그 탭에서, 아니면 숨은 새 탭에서 연다 (묻지 않는다).
   // 대기열이 돌고 있으면 그 뒤에 붙인다 (#484)
@@ -1361,6 +1372,11 @@ class MainWindow : public QMainWindow {
     std::shared_ptr<void> pending_access;
     std::optional<recovery::Entry> opening_recovery;
     QString opening_path;  // 여는 중인 파일 (같은 파일을 두 번 열지 않는다). 끝나면 비운다
+    // 바꿔 열기 (#486 — 설정 "새 탭으로 열기" 끔): 옛 문서의 표식 열쇠·읽던 자리. 열기가 성공하면
+    // 옛 표식 칸·복구를 지우고 닫은 탭 목록에 넣는다, 실패하면 비우기만 한다
+    QString replacing_path;
+    ReadingPosition replacing_position;
+    ReadingPosition opening_position;  // 열면 갈 자리 (OpenRequest::position)
     TabId id = 0;
     DocumentSession session;                          // 부모 없음 — 탭이 소유한다
     std::unique_ptr<EditController> edit;             // 실행 취소 스택
@@ -1508,8 +1524,23 @@ class MainWindow : public QMainWindow {
   void adopt_opening_tab();   // 숨은 탭의 열기가 성공했다: 지금 탭 오른쪽에 넣는다
   void discard_opening_tab();
   // 탭을 닫는다: 수정됐으면 묻고(저장 가능), 마지막 탭이면 문서만 닫고 시작 화면
+  struct CloseOptions {
+    bool ask_save = true;        // 거짓 = 모두 저장 안 함으로 이미 정했다 (#486)
+    std::function<void()> then;  // 닫고 나서 (여러 탭 닫기의 다음 것). 취소·거절이면 부르지 않는다
+  };
   void close_tab(Tab& tab);
+  void close_tab(Tab& tab, CloseOptions options);
   void finish_close_tab(TabId id);
+  // 여러 탭 닫기 (#486 — 탭 메뉴): 수정된 탭이 둘 이상이면 unsaved_documents 로 먼저 한 번
+  void close_tabs(std::vector<TabId> ids);
+  void close_next_tab(std::vector<TabId> ids, bool ask_save);
+  void move_tab(int from, int to);  // 막대 순서 (#486): from < to 면 to 뒤에, 아니면 앞에
+  void show_tab_menu(int index, const QPoint& global_pos);  // document_tab_menu (#486)
+  // 설정 "새 탭으로 열기" 끔 (#486): 저장을 물은 뒤 지금 탭에서 바꿔 연다
+  void replace_current(OpenRequest request);
+  void reopen_closed_tab();
+  void remember_closed(const QString& path, ReadingPosition position);
+  void update_reopen_closed_action();
   // 수정된 탭을 차례로 보이며 묻는다. 모두 계속이면 then (창 닫기)
   void maybe_save_all(std::vector<TabId> ids, std::function<void()> then);
   // 종료 때 수정된 탭이 둘 이상이면 먼저 (#484, unsaved_documents): 하나씩 확인 / 모두 저장 안 함 /
@@ -1520,6 +1551,7 @@ class MainWindow : public QMainWindow {
   void retire_tab(std::unique_ptr<Tab> tab);
   [[nodiscard]] std::unique_ptr<Tab> take_tab(Tab& tab);  // tabs_ 에서 꺼낸다
   QAction* close_tab_action_ = nullptr;
+  QAction* reopen_closed_tab_action_ = nullptr;  // (#486)
   QAction* next_tab_action_ = nullptr;
   QAction* prev_tab_action_ = nullptr;
   QStackedWidget* document_stack_ = nullptr;  // 탭마다의 뷰 (objectName document_stack)
@@ -1533,6 +1565,12 @@ class MainWindow : public QMainWindow {
   std::deque<OpenRequest> open_queue_;              // 차례로 열 것 (#484)
   bool queue_active_ = false;                       // 대기열이 돌고 있다 (마지막 것이 끝날 때까지)
   std::vector<std::unique_ptr<Tab>> retired_tabs_;  // 닫은 탭 — 다음 턴에 지운다
+  // 닫은 탭 다시 열기 (#486): 이번 실행에만, 앞 = 가장 최근. 암호·편집은 기억하지 않는다
+  struct ClosedTab {
+    QString path;
+    ReadingPosition position;
+  };
+  std::deque<ClosedTab> closed_tabs_;
   std::vector<std::unique_ptr<Tab>> tabs_;  // 마지막 데이터 멤버 — 다른 멤버보다 먼저 사라진다
   Tab* tab_ = nullptr;                      // 지금 탭 (늘 유효)
 };
