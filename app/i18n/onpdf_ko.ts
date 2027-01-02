@@ -5416,6 +5416,10 @@ The current file was not changed.</source>
         <translation>시작 때 사이드바:</translation>
     </message>
     <message>
+        <source>Open files in new tabs</source>
+        <translation>파일을 새 탭으로 열기</translation>
+    </message>
+    <message>
         <source>General</source>
         <translation>일반</translation>
     </message>

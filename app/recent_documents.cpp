@@ -4,6 +4,7 @@
 #include "design/theme.h"
 #include "design/tokens.h"
 #include "i18n.h"
+#include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileInfo>
@@ -134,6 +135,17 @@ QString recent_meta_text(const RecentEntry& entry, const QDateTime& now) {
   if (!time.isEmpty()) parts << time;
   if (entry.pages >= 0) parts << RecentModel::tr("%n page(s)", nullptr, entry.pages);
   return parts.join(QStringLiteral(" · "));
+}
+
+QString reveal_in_file_manager_text() {
+  // 번역 문맥은 처음 이 문구를 쓴 시작 화면 그대로
+#if defined(Q_OS_MACOS)
+  return QCoreApplication::translate("onpdf::app::StartPage", "Show in Finder");
+#elif defined(Q_OS_WIN)
+  return QCoreApplication::translate("onpdf::app::StartPage", "Show in Explorer");
+#else
+  return QCoreApplication::translate("onpdf::app::StartPage", "Show in Folder");
+#endif
 }
 
 bool reveal_in_file_manager(const QString& path) {

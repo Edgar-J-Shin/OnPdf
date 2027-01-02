@@ -24,6 +24,7 @@ constexpr const char* kKeyStartZoom = "general/start_zoom";
 constexpr const char* kKeyLastZoomKind = "general/last_zoom_mode";
 constexpr const char* kKeyLastZoom = "general/last_zoom";
 constexpr const char* kKeySidebarStart = "general/sidebar";
+constexpr const char* kKeyOpenInNewTab = "general/open_in_new_tab";
 constexpr const char* kKeyBorderWidth = "edit/border_width";
 constexpr const char* kKeyOpacity = "edit/opacity";
 constexpr const char* kKeyAnnotationColor = "edit/annotation_color";
@@ -609,6 +610,14 @@ bool Settings::redaction_remove_images() const {
 
 void Settings::set_redaction_remove_images(bool on) {
   write(kKeyRedactionRemoveImages, on);
+}
+
+bool Settings::open_in_new_tab() const {
+  return read_bool(kKeyOpenInNewTab, true);
+}
+
+void Settings::set_open_in_new_tab(bool on) {
+  write(kKeyOpenInNewTab, on);
 }
 
 bool Settings::crash_notice() const {

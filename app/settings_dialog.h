@@ -49,6 +49,7 @@ class SettingsDialog : public QDialog {
   QCheckBox* repair_notice_ = nullptr;  // 손상 문서 복구 저장 안내 (#281)
   QSpinBox* stall_seconds_ = nullptr;
   QCheckBox* crash_notice_ = nullptr;
+  QCheckBox* open_in_new_tab_ = nullptr;  // (#486)
   QCheckBox* render_process_ = nullptr;
   QSpinBox* render_timeout_ = nullptr;
 };
