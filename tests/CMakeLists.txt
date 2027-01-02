@@ -192,6 +192,7 @@ if(ONPDF_BUILD_APP)
     app/print_preview_test.cpp
     app/edit_test.cpp
     app/document_tabs_test.cpp
+    app/tab_lifetime_test.cpp
     app/annotation_test.cpp
     app/merge_split_test.cpp
     app/compare_test.cpp

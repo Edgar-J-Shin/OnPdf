@@ -949,7 +949,7 @@ class MainWindow : public QMainWindow {
   static constexpr double kMaxTextSize = 500.0;
   void set_action(const QString& action);  // 세션 표식 last_action + 핸들러 버퍼 (#131)
   void ensure_render_process(Tab& tab);    // 열기 직전: 설정대로 자식 준비/해제 (#137)
-  void on_render_process_restarted(int page, const QString& reason);
+  void on_render_process_restarted(Tab& tab, int page, const QString& reason);
   void on_render_process_unavailable(const QString& reason);
   [[nodiscard]] QString start_dir(DirKind kind, const QString& preferred = {}) const;
   void remember_dir(DirKind kind, const QString& file_or_dir);
@@ -1082,6 +1082,7 @@ class MainWindow : public QMainWindow {
   bool settings_write_warned_ = false;  // "설정을 저장할 수 없습니다" 는 한 번만
   AppearanceChoice applied_appearance_ = AppearanceChoice::kSystem;  // 처음엔 Qt 기본(시스템)
   QString last_action_;                                              // (#131)
+  QString last_action_path_;  // last_action_ 을 적은 표식 칸 (#484 — 탭마다)
   std::filesystem::path render_child_exe_;  // 비어 있으면 applicationFilePath (#137)
   bool render_child_system_fonts_ = default_render_child_system_fonts();  // 테스트는 false
   static bool default_render_child_system_fonts();
@@ -1458,6 +1459,10 @@ class MainWindow : public QMainWindow {
   // 지금 탭이면 바로, 아니면 그 탭을 볼 때 (뷰·공유 패널을 건드리는 일)
   void run_for_tab(Tab& tab, std::function<void()> fn);
   [[nodiscard]] Tab* find_tab(TabId id) const;  // 여는 중인 탭 포함, 닫혔으면 nullptr
+  // 워커가 붙잡고 있는 작업의 문서를 연 탭 (#484). 문서 작업이 아니거나 못 찾으면 지금 탭
+  [[nodiscard]] Tab* stalled_tab() const;
+  // 여는 일이 끝났다(실패·취소): 그 탭이 같은 파일을 보던 중이면 표식을 보기로, 아니면 지운다
+  void end_opening_marker(const Tab& tab, const QString& path);
   // 모달 대화상자가 떠 있으면 닫힌 뒤에 fn (리뷰 C1): 대화상자의 답은 물은 탭에 가야 하므로 그
   // 사이 탭을 바꾸지 않는다
   void after_modal(std::function<void()> fn);

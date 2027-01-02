@@ -616,7 +616,32 @@ void MainWindow::adopt_opening_tab() {
 }
 
 void MainWindow::discard_opening_tab() {
-  if (opening_tab_) retire_tab(std::move(opening_tab_));
+  if (!opening_tab_) return;
+  if (!opening_tab_->opening_path.isEmpty())  // 여는 중에 버렸다 — 그 파일의 표식 칸 (#484)
+    settings_->remove_session_marker(opening_tab_->opening_path);
+  retire_tab(std::move(opening_tab_));
+}
+
+MainWindow::Tab* MainWindow::stalled_tab() const {
+  const auto running = worker_.running_task();
+  if (running && running->document != 0) {
+    auto matches = [&](const Tab& t) {
+      return t.session.has_document() && t.session.handle().id() == running->document;
+    };
+    for (const auto& t : tabs_)
+      if (matches(*t)) return t.get();
+    if (opening_tab_ && matches(*opening_tab_)) return opening_tab_.get();
+  }
+  return tab_;
+}
+
+void MainWindow::end_opening_marker(const Tab& tab, const QString& path) {
+  const QString key = marker_path(path);
+  if (tab.session.has_document() && same_file(tab.session.path(), path)) {
+    settings_->set_session_stage(key, QStringLiteral("viewing"));  // 다시 열기 실패 — 보던 문서
+  } else {
+    settings_->remove_session_marker(key);
+  }
 }
 
 void MainWindow::retire_tab(std::unique_ptr<Tab> tab) {
@@ -678,9 +703,9 @@ void MainWindow::finish_close_tab(TabId id) {
   Tab* tab = find_tab(id);
   if (tab == nullptr || tab->saving) return;
   const QString path = tab->session.path();
-  if (const SessionMarker marker = settings_->session_marker();
-      marker.valid() && same_file(marker.path, path))
-    settings_->clear_session_marker();  // (#131) 그 문서를 보던 표식
+  // (#131) 그 문서를 보던 표식 칸만 — 다른 탭의 표식은 남는다 (#484)
+  if (!path.isEmpty()) settings_->remove_session_marker(marker_path(path));
+  if (!tab->opening_path.isEmpty()) settings_->remove_session_marker(tab->opening_path);
   if (tab == tab_) {
     // 이웃(오른쪽, 없으면 왼쪽)으로. 마지막 탭이면 빈 탭(시작 화면)으로 바꾼다
     Tab* next = nullptr;
@@ -1036,7 +1061,9 @@ void MainWindow::connect_tab(Tab& tab) {
             on_open_failed(*tp, path, message);
           });
   connect(&tab.session, &DocumentSession::render_process_restarted, this,
-          &MainWindow::on_render_process_restarted);  // (#137)
+          [this, tp](int page, const QString& reason) {
+            on_render_process_restarted(*tp, page, reason);  // (#137) 안 보는 탭은 파일 이름
+          });
   connect(&tab.session, &DocumentSession::render_process_unavailable, this,
           &MainWindow::on_render_process_unavailable);
   connect(tab.view, &DocumentView::current_page_changed, this,
@@ -1612,10 +1639,11 @@ void MainWindow::continue_open(Tab& tab, OpenRequest request) {
   marker.since = QDateTime::currentDateTime();
   marker.last_action = QStringLiteral("open");
   marker.version = app_version();
-  settings_->set_session_marker(marker);
+  settings_->set_session_marker(marker);  // 탭마다 한 칸 (#484)
   // 권한이 있는 지금 북마크를 만든다 — 여는 중에 죽어도 다음 실행이 다시 열 수 있게 (#360)
   file_access_->remember(marker.path);
   last_action_ = marker.last_action;
+  last_action_path_ = marker.path;
   crash::set_last_action("open");
   ensure_render_process(tab);  // (#137)
   tab.backed_up_path.clear();  // 새로 연 파일은 다음 덮어쓰기 저장 때 다시 백업한다 (#315)
@@ -1655,7 +1683,7 @@ void MainWindow::on_opened(const QString& path, int page_count) {
   }
   if (page_count <= 0) {
     tab_->print_unlock.reset();
-    settings_->clear_session_marker();  // (#131)
+    settings_->remove_session_marker(marker_path(path));  // (#131) 그 칸만 (#484)
     if (!screenshot_path_.isEmpty()) {
       fail_screenshot(QStringLiteral("no pages"));
       return;
@@ -8297,7 +8325,7 @@ void MainWindow::on_password_required(Tab& tab, const QString& path) {
   if (asked == nullptr) return;
   if (!ok) {
     show_transient(tr("Cancel Opening"));
-    settings_->clear_session_marker();  // (#131)
+    end_opening_marker(*asked, path);  // (#131) 그 칸만 (#484)
     asked->opening_path.clear();
     asked->pending_access.reset();
     asked->opening_recovery.reset();
@@ -8308,7 +8336,7 @@ void MainWindow::on_password_required(Tab& tab, const QString& path) {
 }
 
 void MainWindow::on_open_failed(Tab& tab, const QString& path, const QString& message) {
-  settings_->clear_session_marker();  // (#131)
+  end_opening_marker(tab, path);  // (#131) 그 칸만 (#484)
   tab.pending_access.reset();         // (#360)
   tab.opening_recovery.reset();       // (#379) 파일은 남긴다 — 다음 시작 때 다시 묻는다
   tab.opening_path.clear();
@@ -8817,9 +8845,12 @@ void MainWindow::open_preferences() {
 // ---------------------------------------------------------------- 충돌 보고 (#131)
 
 void MainWindow::set_action(const QString& action) {
-  if (action == last_action_) return;
+  // 지금 탭 문서의 칸 (#484). 핸들러 버퍼는 하나라 지금 탭의 동작
+  const QString path = session_->has_document() ? marker_path(session_->path()) : QString();
+  if (action == last_action_ && path == last_action_path_) return;
   last_action_ = action;
-  settings_->set_session_last_action(marker_path(session_->path()), action);
+  last_action_path_ = path;
+  if (!path.isEmpty()) settings_->set_session_last_action(path, action);
   crash::set_last_action(action.toUtf8().constData());
 }
 
@@ -9082,10 +9113,17 @@ void MainWindow::ensure_render_process(Tab& tab) {
   tab.render_process_timeout_applied = timeout;
 }
 
-void MainWindow::on_render_process_restarted(int page, const QString& reason) {
+void MainWindow::on_render_process_restarted(Tab& tab, int page, const QString& reason) {
   const QString why = reason == QLatin1String("timeout")   ? tr("it took too long")
                       : reason == QLatin1String("crashed") ? tr("it crashed")
                                                            : reason;
+  if (&tab != tab_) {  // 안 보는 탭: 쪽 번호 대신 파일 이름 (리뷰 I2)
+    const QString name = QFileInfo(tab.session.has_document() ? tab.session.path()
+                                                              : tab.opening_path)
+                             .fileName();
+    show_transient(tr("The render process for '%1' was restarted because %2").arg(name, why));
+    return;
+  }
   show_transient(
       page >= 0 ? tr("The render process was restarted because %1 (page %2)").arg(why).arg(page + 1)
                 : tr("The render process was restarted because %1").arg(why));
@@ -9133,8 +9171,11 @@ void MainWindow::show_stall_warning() {
   const auto seconds = static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(
                                             std::chrono::steady_clock::now() - running->since)
                                             .count());
-  const QString file =
-      session_->has_document() ? QFileInfo(session_->path()).fileName() : QString();
+  // 멈춘 작업의 문서를 연 탭 (#484) — 지금 탭이 아닐 수 있다
+  const Tab* const stalled = stalled_tab();
+  const QString stalled_path =
+      stalled->session.has_document() ? stalled->session.path() : stalled->opening_path;
+  const QString file = QFileInfo(stalled_path).fileName();
   const QString where =
       running->page >= 0 ? tr("page %1 of '%2'").arg(running->page + 1).arg(file) : file;
   auto* box = new QMessageBox(
@@ -9149,13 +9190,15 @@ void MainWindow::show_stall_warning() {
   box->setAttribute(Qt::WA_DeleteOnClose);
   QPushButton* quit = box->addButton(tr("Force quit"), QMessageBox::DestructiveRole);
   box->addButton(tr("Keep waiting"), QMessageBox::RejectRole);
-  connect(box, &QMessageBox::buttonClicked, this, [this, quit](QAbstractButton* clicked) {
+  const QString key = marker_path(stalled_path);
+  connect(box, &QMessageBox::buttonClicked, this, [this, quit, key](QAbstractButton* clicked) {
     if (clicked != quit) return;
-    // 다음 실행이 "강제 종료" 로 안내하게 표식을 남긴다 (#131). 핸들러는 _Exit 를 거치지 않는다
+    // 다음 실행이 "강제 종료" 로 안내하게 그 문서의 칸에 남긴다 (#131·#484). 핸들러는 _Exit 를
+    // 거치지 않는다
     if (const auto running = worker_.running_task(); running && running->page >= 0)
-      settings_->set_session_last_action(marker_path(session_->path()),
+      settings_->set_session_last_action(key,
                                          QStringLiteral("render p.%1").arg(running->page + 1));
-    settings_->set_session_stage(marker_path(session_->path()), QStringLiteral("forced-quit"));
+    settings_->set_session_stage(key, QStringLiteral("forced-quit"));
     force_exit_(3);  // 워커가 join 되지 않으므로 소멸자 없이 끝낸다
   });
   stall_box_ = box;

@@ -3222,6 +3222,10 @@ If you know its permissions (owner) password, you can unlock printing.</source>
         <translation>비정상 종료되어</translation>
     </message>
     <message>
+        <source>The render process for &apos;%1&apos; was restarted because %2</source>
+        <translation>&apos;%1&apos;의 렌더 프로세스가 %2 다시 시작되었습니다</translation>
+    </message>
+    <message>
         <source>The render process was restarted because %1 (page %2)</source>
         <translation>렌더 프로세스가 %1 다시 시작되었습니다 (%2쪽)</translation>
     </message>
