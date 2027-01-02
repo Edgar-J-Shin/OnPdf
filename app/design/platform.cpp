@@ -86,7 +86,8 @@ QKeySequence shortcut(Shortcut which, Platform platform) {
 
 QList<QKeySequence> shortcuts(Shortcut which, Platform platform) {
   // macOS 의 Control 키는 Qt::META(MetaModifier), ⌘ 는 ControlModifier 다. Shift+Tab 은
-  // Key_Backtab 으로 온다 — 플랫폼마다 Tab 으로 적힌 것도 있어 둘 다 둔다
+  // Key_Backtab 으로 온다 — 플랫폼마다 Tab 으로 적힌 것도 있어 둘 다 둔다. ⌘⇧] 도 배열에 따라
+  // Shift 가 든 글자 `}`(Key_BraceRight)로 와서 둘 다 둔다
   const bool mac = platform == Platform::kMacOS;
   const Qt::KeyboardModifiers control = mac ? Qt::MetaModifier : Qt::ControlModifier;
   const Qt::KeyboardModifiers command = Qt::ControlModifier;  // Windows 는 Ctrl
@@ -99,12 +100,16 @@ QList<QKeySequence> shortcuts(Shortcut which, Platform platform) {
       if (mac) return {keys(command, Qt::Key_W)};
       return {keys(command, Qt::Key_W), keys(command, Qt::Key_F4)};
     case Shortcut::kNextTab:
-      if (mac) return {keys(control, Qt::Key_Tab), keys(command | shift, Qt::Key_BracketRight)};
+      if (mac) {
+        return {keys(control, Qt::Key_Tab), keys(command | shift, Qt::Key_BracketRight),
+                keys(command | shift, Qt::Key_BraceRight)};
+      }
       return {keys(control, Qt::Key_Tab), keys(command, Qt::Key_PageDown)};
     case Shortcut::kPrevTab:
       if (mac) {
         return {keys(control | shift, Qt::Key_Backtab), keys(control | shift, Qt::Key_Tab),
-                keys(command | shift, Qt::Key_BracketLeft)};
+                keys(command | shift, Qt::Key_BracketLeft),
+                keys(command | shift, Qt::Key_BraceLeft)};
       }
       return {keys(control | shift, Qt::Key_Backtab), keys(control | shift, Qt::Key_Tab),
               keys(command, Qt::Key_PageUp)};

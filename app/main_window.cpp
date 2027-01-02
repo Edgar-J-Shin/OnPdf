@@ -530,7 +530,17 @@ void MainWindow::sync_view_settings(Tab& tab, AnnotationTool tool) {
 MainWindow::Tab* MainWindow::find_tab(TabId id) const {
   for (const auto& tab : tabs_)
     if (tab->id == id) return tab.get();
+  if (opening_tab_ && opening_tab_->id == id) return opening_tab_.get();
   return nullptr;
+}
+
+void MainWindow::after_modal(std::function<void()> fn) {
+  if (QApplication::activeModalWidget() == nullptr) {
+    fn();
+    return;
+  }
+  QTimer::singleShot(100, this,
+                     [this, fn = std::move(fn)]() mutable { after_modal(std::move(fn)); });
 }
 
 int MainWindow::tab_index(const Tab& tab) const {
@@ -987,19 +997,39 @@ void MainWindow::connect_tab(Tab& tab) {
   });
 
   // 열기 (#483): 숨은 새 탭이면 막대에 넣고, 그 탭을 보이고 나서 처리한다 (사용자가 부탁한 열기다)
+  // 다른 탭으로 바꿔야 하면 떠 있는 모달 대화상자(저장 질문 등)가 닫힌 뒤에 한다 (리뷰 C1) — 그
+  // 사이 다른 파일을 열면 여는 탭은 버려지고 find_tab 이 nullptr
   connect(&tab.session, &DocumentSession::opened, this, [this, tp](const QString& path, int pages) {
-    Tab* empty = nullptr;  // 새 탭 옆에 남을 빈 탭 (보던 문서를 그사이 닫았다)
-    if (tp == opening_tab_.get()) {
-      if (!tab_->session.has_document() && tab_->opening_path.isEmpty()) empty = tab_;
-      adopt_opening_tab();
+    const auto finish = [this, id = tp->id, path, pages] {
+      Tab* t = find_tab(id);
+      if (t == nullptr) return;
+      Tab* empty = nullptr;  // 새 탭 옆에 남을 빈 탭 (보던 문서를 그사이 닫았다)
+      if (t == opening_tab_.get()) {
+        if (!tab_->session.has_document() && tab_->opening_path.isEmpty()) empty = tab_;
+        adopt_opening_tab();
+      }
+      if (t != tab_) activate_tab(*t, true);
+      if (empty != nullptr && empty != tab_) retire_tab(take_tab(*empty));
+      on_opened(path, pages);
+    };
+    if (tp == tab_) {
+      finish();
+    } else {
+      after_modal(finish);
     }
-    if (tp != tab_) activate_tab(*tp, true);
-    if (empty != nullptr && empty != tab_) retire_tab(take_tab(*empty));
-    on_opened(path, pages);
   });
   connect(&tab.session, &DocumentSession::password_required, this, [this, tp](const QString& path) {
-    if (tp != tab_ && tp != opening_tab_.get()) activate_tab(*tp, true);
-    on_password_required(*tp, path);
+    const auto ask = [this, id = tp->id, path] {
+      Tab* t = find_tab(id);
+      if (t == nullptr) return;
+      if (t != tab_ && t != opening_tab_.get()) activate_tab(*t, true);
+      on_password_required(*t, path);
+    };
+    if (tp == tab_) {
+      ask();
+    } else {
+      after_modal(ask);
+    }
   });
   connect(&tab.session, &DocumentSession::open_failed, this,
           [this, tp](const QString& path, const QString& message) {
@@ -7198,11 +7228,21 @@ bool MainWindow::revert_to_original() {
 void MainWindow::maybe_save(std::function<void()> then) {
   // 입력 중인 칸·글도 "저장하지 않은 변경" 에 들어간다 (#51). 글꼴에 없는 글자로 막히면 멈춘다
   if (!settle_form_edits()) return;
+  // 묻는 탭 (리뷰 C1): 대화상자가 떠 있는 동안 탭이 바뀌어도 답은 이 탭에. 닫혔으면 그만둔다
+  const TabId asked = tab_->id;
+  const auto back_to_asked = [this, asked] {
+    Tab* tab = find_tab(asked);
+    if (tab == nullptr) return false;
+    if (tab != tab_) activate_tab(*tab, true);
+    return tab == tab_;
+  };
   if (session_->has_document() && !view_->redaction_marks().empty()) {  // (#207)
-    if (!confirm_discard_redaction_marks()) return;
-    // 뒤의 저장 질문을 취소하면 표시도 남아야 한다 → 실제로 이어 갈 때 지운다
-    then = [this, then = std::move(then)] {
-      view_->clear_redaction_marks();
+    if (!confirm_discard_redaction_marks() || !back_to_asked()) return;
+    // 뒤의 저장 질문을 취소하면 표시도 남아야 한다 → 실제로 이어 갈 때 지운다 (저장이 끝난 뒤일
+    // 수 있어 탭으로 찾는다)
+    then = [this, asked, then = std::move(then)] {
+      if (Tab* tab = find_tab(asked); tab != nullptr && tab->view != nullptr)
+        tab->view->clear_redaction_marks();
       then();
     };
   }
@@ -7222,6 +7262,7 @@ void MainWindow::maybe_save(std::function<void()> then) {
   box.setEscapeButton(cancel);
   box.exec();
   if (box.clickedButton() == cancel || box.clickedButton() == nullptr) return;
+  if (!back_to_asked()) return;
   if (box.clickedButton() == save) {
     start_save(session_->path(), std::move(then));
     return;
@@ -8248,18 +8289,22 @@ void MainWindow::on_password_required(Tab& tab, const QString& path) {
   dialog.setWindowTitle(tr("Password Required"));
   dialog.setLabelText(tr("Enter the password for %1:").arg(QFileInfo(path).fileName()));
   dialog.setTextEchoMode(QLineEdit::Password);
+  const TabId id = tab.id;
   const bool ok = dialog.exec() == QDialog::Accepted;
   const QString password = dialog.textValue();
+  // 묻는 동안 다른 파일을 열면(macOS 파일 열기 이벤트) 여는 탭이 지워졌다 (리뷰 C2)
+  Tab* const asked = find_tab(id);
+  if (asked == nullptr) return;
   if (!ok) {
     show_transient(tr("Cancel Opening"));
     settings_->clear_session_marker();  // (#131)
-    tab.opening_path.clear();
-    tab.pending_access.reset();
-    tab.opening_recovery.reset();
-    if (&tab == opening_tab_.get()) discard_opening_tab();  // 보던 탭은 그대로 (#483)
+    asked->opening_path.clear();
+    asked->pending_access.reset();
+    asked->opening_recovery.reset();
+    if (asked == opening_tab_.get()) discard_opening_tab();  // 보던 탭은 그대로 (#483)
     return;
   }
-  tab.session.open(path, password);
+  asked->session.open(path, password);
 }
 
 void MainWindow::on_open_failed(Tab& tab, const QString& path, const QString& message) {

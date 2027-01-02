@@ -513,6 +513,11 @@ TEST(DesignShell, DocumentTabShortcuts) {
                   .contains(QKeySequence(Qt::CTRL | Qt::Key_PageUp)));
   EXPECT_TRUE(shortcuts(Shortcut::kPrevTab, kMacOS)
                   .contains(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_BracketLeft)));
+  // ⌘⇧] 는 배열에 따라 `}` 로 온다
+  EXPECT_TRUE(is_tab_navigation_key(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_BraceRight),
+                                    kMacOS));
+  EXPECT_TRUE(is_tab_navigation_key(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_BraceLeft),
+                                    kMacOS));
   // 한 키가 두 동작에 걸리지 않는다 (표의 다른 단축키 포함)
   for (Platform p : {kWindows, kMacOS}) {
     QList<QKeySequence> seen;

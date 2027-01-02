@@ -25,6 +25,7 @@
 #include <QDialog>
 #include <QDropEvent>
 #include <QFileOpenEvent>
+#include <QInputDialog>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
@@ -483,6 +484,55 @@ TEST_F(DocumentTabsTest, AnnotationIndexFollowsTab) {
   EXPECT_EQ(window_.annotation_index(), first);
   action("next_tab")->trigger();
   EXPECT_EQ(window_.annotation_index(), second);
+}
+
+// 19. 저장 질문이 떠 있는 동안 새 탭의 열기가 끝나도 답은 물은 탭에 간다 (리뷰 C1): [저장] 이
+// 물은 a 를 저장하고 닫는다 — 그 사이 b 로 바뀌면 b 를 저장하고 a 의 편집을 잃었다
+TEST_F(DocumentTabsTest, OpenFinishingDuringSaveQuestionAnswersAskedTab) {
+  const auto a = copy("simple.pdf", "a.pdf");
+  const auto b = copy("bookmarks.pdf", "b.pdf");
+  const auto a_before = read_bytes(a);
+  const auto b_before = read_bytes(b);
+  ASSERT_TRUE(open_path(a));
+  ASSERT_TRUE(rotate());
+  bool asked = false;
+  when_dialog("save_changes_question", [&](QWidget* w) {
+    asked = true;
+    pump_events(500);  // 그 사이 b 의 열기 결과가 온다
+    click_role(w, QMessageBox::AcceptRole);
+  });
+  window_.open_file(q(b));                // 숨은 새 탭에서 비동기로
+  window_.close_tab_action()->trigger();  // 열기가 끝나기 전에 묻는다
+  EXPECT_TRUE(asked);
+  ASSERT_TRUE(spin_until([&] { return shows(b) && !window_.saving() && tabs()->count() == 1; }));
+  EXPECT_NE(read_bytes(a), a_before) << "물은 탭 a 를 저장했다";
+  EXPECT_EQ(read_bytes(b), b_before);
+  EXPECT_FALSE(window_.isWindowModified());
+}
+
+// 20. 새 탭의 암호 창이 떠 있을 때 다른 파일을 열면 그 탭은 버려지고(끊긴 참조 없이) 새 파일이
+// 열린다 (리뷰 C2 — macOS 파일 열기 이벤트)
+TEST_F(DocumentTabsTest, OpeningAnotherFileDuringPasswordPrompt) {
+  ASSERT_TRUE(open_path(testdata("simple.pdf")));
+  bool asked = false;
+  when_dialog("password_prompt", [&](QWidget* w) {
+    asked = true;
+    FileOpenFilter filter(window_);  // 필터가 window_.open_file 을 부른다
+    qApp->installEventFilter(&filter);
+    QFileOpenEvent event(q(testdata("bookmarks.pdf")));
+    QApplication::sendEvent(qApp, &event);
+    qApp->removeEventFilter(&filter);
+    pump_events(100);  // 버린 탭을 지우는 턴이 지나간다
+    // [확인]: 옛 코드는 지운 탭의 세션으로 다시 열었다 (ASan 없이도 터지기 쉬운 쪽)
+    auto* dialog = static_cast<QInputDialog*>(w);
+    dialog->setTextValue(QStringLiteral("wrong"));
+    dialog->accept();
+  });
+  window_.open_file(q(testdata("encrypted-aes256.pdf")));
+  ASSERT_TRUE(spin_until([&] { return asked; }));
+  ASSERT_TRUE(spin_until([&] { return shows(testdata("bookmarks.pdf")); }));
+  EXPECT_EQ(tabs()->count(), 2);
+  EXPECT_EQ(tabs()->current_title(), QStringLiteral("bookmarks.pdf"));
 }
 
 }  // namespace

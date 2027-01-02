@@ -1457,7 +1457,10 @@ class MainWindow : public QMainWindow {
   void on_edit_state_changed();  // 지금 탭의 편집 상태가 바뀌었다 (안 보는 탭은 볼 때 한 번)
   // 지금 탭이면 바로, 아니면 그 탭을 볼 때 (뷰·공유 패널을 건드리는 일)
   void run_for_tab(Tab& tab, std::function<void()> fn);
-  [[nodiscard]] Tab* find_tab(TabId id) const;  // 닫혔으면 nullptr
+  [[nodiscard]] Tab* find_tab(TabId id) const;  // 여는 중인 탭 포함, 닫혔으면 nullptr
+  // 모달 대화상자가 떠 있으면 닫힌 뒤에 fn (리뷰 C1): 대화상자의 답은 물은 탭에 가야 하므로 그
+  // 사이 탭을 바꾸지 않는다
+  void after_modal(std::function<void()> fn);
   [[nodiscard]] std::optional<std::vector<int>> compare_origin(
       const Tab& tab, const std::vector<std::uint64_t>& current_ids, bool before_is_backup) const;
   [[nodiscard]] int tab_index(const Tab& tab) const;  // 막대의 자리 (문서 있는 탭만), 없으면 -1
