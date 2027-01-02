@@ -650,5 +650,52 @@ TEST(DocumentTabBarLayout, DragReordersAndRightClickAsksForAMenu) {
   EXPECT_TRUE(moves.isEmpty());
 }
 
+// 리뷰 W1·W2: 끄는 중 목록이 바뀌면 그 누름으로는 다시 끌지 않고, 놓기를 못 받은 끌기는 다음
+// 누름이 버린다
+TEST(DocumentTabBarLayout, DragIsDroppedWhenTabsChangeOrTheReleaseIsLost) {
+  DocumentTabBar bar;
+  QList<DocumentTabItem> items;
+  for (int i = 0; i < 3; ++i)
+    items.append({QStringLiteral("doc-%1.pdf").arg(i), QStringLiteral("/tmp/doc%1.pdf").arg(i)});
+  bar.set_tabs(items, 0);
+  bar.resize(bar.sizeHint());
+  bar.show();
+  QList<std::pair<int, int>> moves;
+  QObject::connect(&bar, &DocumentTabBar::move_requested,
+                   [&](int from, int to) { moves.append({from, to}); });
+  auto* tab0 = bar.findChild<QWidget*>(QStringLiteral("document_tab_0"));
+  auto* tab1 = bar.findChild<QWidget*>(QStringLiteral("document_tab_1"));
+  ASSERT_NE(tab0, nullptr);
+  ASSERT_NE(tab1, nullptr);
+  const int y = tab0->height() / 2;
+  const auto send = [y](QWidget* tab, QEvent::Type type, int bar_x, Qt::MouseButton button,
+                        Qt::MouseButtons buttons) {
+    const QPointF local(bar_x - tab->x(), y);
+    QMouseEvent ev(type, local, tab->mapToGlobal(local), button, buttons, Qt::NoModifier);
+    QApplication::sendEvent(tab, &ev);
+  };
+  const int start0 = tab0->geometry().center().x();
+  const int far = bar.width() - 4;
+  // W1: 끄는 중에 탭 목록이 바뀐다 → 끌기가 끝나고, 같은 누름으로 더 움직여도 다시 끌지 않는다
+  send(tab0, QEvent::MouseButtonPress, start0, Qt::LeftButton, Qt::LeftButton);
+  send(tab0, QEvent::MouseMove, start0 + 30, Qt::NoButton, Qt::LeftButton);
+  ASSERT_TRUE(bar.dragging());
+  bar.set_tabs(items, 1);
+  EXPECT_FALSE(bar.dragging());
+  send(tab0, QEvent::MouseMove, far, Qt::NoButton, Qt::LeftButton);
+  EXPECT_FALSE(bar.dragging());
+  send(tab0, QEvent::MouseButtonRelease, far, Qt::LeftButton, Qt::NoButton);
+  EXPECT_TRUE(moves.isEmpty());
+  // W2: 놓기가 오지 않았다 (끄는 중 모달) → 다른 탭을 누르면 옛 끌기를 버린다
+  send(tab0, QEvent::MouseButtonPress, start0, Qt::LeftButton, Qt::LeftButton);
+  send(tab0, QEvent::MouseMove, start0 + 30, Qt::NoButton, Qt::LeftButton);
+  ASSERT_TRUE(bar.dragging());
+  const int start1 = tab1->geometry().center().x();
+  send(tab1, QEvent::MouseButtonPress, start1, Qt::LeftButton, Qt::LeftButton);
+  EXPECT_FALSE(bar.dragging());
+  send(tab1, QEvent::MouseButtonRelease, start1, Qt::LeftButton, Qt::NoButton);
+  EXPECT_TRUE(moves.isEmpty()) << "옛 끌기로 탭을 옮기지 않는다";
+}
+
 }  // namespace
 }  // namespace onpdf::app

@@ -586,5 +586,22 @@ TEST_F(InlineEditorTest, EditorBackgroundIsTheColourBehindTheLine) {
   plain->cancel();
 }
 
+// 리뷰 C2 (#486): 편집기를 연 채 탭을 닫으면 먼저 확정하고 저장을 묻는다 — 확정 전에는 수정이
+// 아니라서 묻지 않고 닫으면 입력이 사라진다
+TEST_F(InlineEditorTest, ClosingTheTabCommitsTheEditorAndAsksToSave) {
+  open_copy("text-lines-basic.pdf");
+  InlineTextEditor* editor = open_editor_on(QStringLiteral("The quick brown fox"));
+  ASSERT_NE(editor, nullptr);
+  editor->set_text(QStringLiteral("Hello edited inline"));
+  ASSERT_FALSE(window_.isWindowModified());
+  bool asked = false;
+  answer_message_box("save_changes_question", QMessageBox::RejectRole, &asked);
+  window_.close_tab_action()->trigger();
+  ASSERT_TRUE(spin_until([&] { return asked; }));
+  EXPECT_TRUE(window_.isWindowModified()) << "편집기를 확정했다";
+  EXPECT_TRUE(view()->has_document()) << "취소하면 닫지 않는다";
+  ASSERT_TRUE(wait_text_contains(0, QStringLiteral("Hello edited inline")));
+}
+
 }  // namespace
 }  // namespace onpdf::app

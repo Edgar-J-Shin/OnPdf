@@ -357,5 +357,26 @@ TEST_F(TabExtrasTest, ReopenAtTabLimitKeepsTheEntry) {
   EXPECT_EQ(tabs()->count(), 1);
 }
 
+// 11. 리뷰 C1: 수정은 없어도 리댁션 표시가 남은 안 보는 탭은 닫기 전에 묻는다 (#207)
+TEST_F(TabExtrasTest, CloseOthersAsksAboutPendingRedactionMarks) {
+  const auto a = copy("simple.pdf", "a.pdf");
+  ASSERT_TRUE(open_path(a));
+  w().document_view()->add_redaction_marks({{0, {100, 100, 80, 40}}});
+  ASSERT_EQ(w().document_view()->redaction_marks().size(), 1u);
+  ASSERT_FALSE(w().isWindowModified());
+  ASSERT_TRUE(open_path(copy("simple.pdf", "b.pdf")));  // a 는 안 보는 탭
+  bool asked = false;
+  onpdf::test::answer_message_box("redaction_pending", QMessageBox::RejectRole, &asked);
+  QAction* others = tab_menu_action(1, "tab_menu_close_others");
+  ASSERT_NE(others, nullptr);
+  others->trigger();
+  ASSERT_TRUE(spin_until([&] { return asked; }));
+  onpdf::test::pump_events(50);
+  EXPECT_EQ(tabs()->count(), 2) << "취소하면 닫지 않는다";
+  EXPECT_TRUE(shows(a)) << "묻는 탭이 보인다";
+  EXPECT_EQ(w().document_view()->redaction_marks().size(), 1u);
+  close_tab_menu();
+}
+
 }  // namespace
 }  // namespace onpdf::app

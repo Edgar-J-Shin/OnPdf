@@ -28,6 +28,7 @@ constexpr double kDot = 6.0;   // 수정 점 지름
 // 탭 하나. 지금 탭 = checked (작업 탭과 같은 결정표). 가운데 단추 = 닫기
 class DocumentTabButton final : public design::ShellButtonBase {
  public:
+  void disarm() noexcept { press_armed_ = false; }  // 이 누름으로는 더 끌지 않는다
   DocumentTabButton(int index, QWidget* parent) : design::ShellButtonBase(parent), index_(index) {
     setCheckable(true);
     setFocusPolicy(Qt::NoFocus);  // 키보드는 단축키(Ctrl+Tab·Ctrl/⌘+W)로
@@ -123,6 +124,8 @@ class DocumentTabButton final : public design::ShellButtonBase {
   void nextCheckState() override {}  // 지금 탭은 막대가 정한다
   void mousePressEvent(QMouseEvent* event) override {
     if (event->button() == Qt::LeftButton) {
+      // 놓기를 못 받은 끌기(끄는 동안 모달이 떴다)가 남아 있으면 버린다 (리뷰 W2)
+      if (DocumentTabBar* b = bar(); b != nullptr && b->dragging()) b->cancel_drag();
       press_pos_ = event->position().toPoint();
       press_armed_ = true;
     }
@@ -213,7 +216,10 @@ DocumentTabBar::DocumentTabBar(QWidget* parent) : QWidget(parent) {
 }
 
 void DocumentTabBar::set_tabs(const QList<DocumentTabItem>& items, int current) {
-  drag_index_ = -1;  // 끄는 중에 목록이 바뀌었다 (다른 탭이 열림) — 끌기를 버린다
+  // 끄는 중에 목록이 바뀌었다 (다른 탭이 열림) — 끌기를 버린다. 버튼은 자리 순서로 다시 쓰이므로
+  // 누른 채 움직여도 다시 시작하지 않는다 (손 밑 버튼이 다른 탭일 수 있다, 리뷰 W1)
+  drag_index_ = -1;
+  for (DocumentTabButton* button : buttons_) button->disarm();
   items_ = items;
   current_ = (current >= 0 && current < items_.size()) ? current : -1;
   while (buttons_.size() > items_.size()) buttons_.takeLast()->deleteLater();
@@ -376,6 +382,12 @@ void DocumentTabBar::drag_to(int bar_x) {
     if (visible_[k] != drag_index_ && centers[k] < center) ++slot;
   }
   drop_slot_ = slot;
+  arrange();
+}
+
+void DocumentTabBar::cancel_drag() {
+  if (drag_index_ < 0) return;
+  drag_index_ = -1;
   arrange();
 }
 

@@ -714,7 +714,10 @@ void MainWindow::close_tab(Tab& tab, CloseOptions options) {
   };
   const bool busy_job = (tab.print_job && tab.print_job->active()) ||
                         (tab.page_image_job && tab.page_image_job->active());
-  const bool ask = options.ask_save && tab_modified(tab);
+  // 지금 탭은 늘 maybe_save 로 — 입력 중인 글·폼 칸을 확정해야 수정인지 안다. 안 보는 탭은 떠날
+  // 때 확정했다. 리댁션 표시는 수정이 아니어도 묻는다 (#207, 리뷰 C1·C2)
+  const bool marks = tab.view != nullptr && !tab.view->redaction_marks().empty();
+  const bool ask = options.ask_save && (&tab == tab_ || marks || tab_modified(tab));
   if (!ask && !busy_job) {  // 물을 것이 없다: 안 보는 탭이면 건너가지 않고 닫는다 (#486)
     finish();
     return;

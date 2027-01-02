@@ -67,6 +67,7 @@ class DocumentTabBar : public QWidget {
   void begin_drag(int index, int grab_x);
   void drag_to(int bar_x);
   void end_drag();
+  void cancel_drag();  // 옮기지 않고 끝낸다
   // 끄는 동안의 보이는 순서: 끄는 탭을 drop_slot_ 자리로 옮긴 visible_
   [[nodiscard]] QList<int> drag_order() const;
 
