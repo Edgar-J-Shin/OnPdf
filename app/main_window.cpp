@@ -1607,7 +1607,7 @@ void MainWindow::continue_open(Tab& tab, OpenRequest request) {
   tab.print_unlock.reset();
   // 세션 표식 (#131): 여는 중에 죽으면 다음 실행이 어떤 파일이었는지 안다
   SessionMarker marker;
-  marker.path = QFileInfo(path).absoluteFilePath();
+  marker.path = marker_path(path);
   marker.stage = QStringLiteral("opening");
   marker.since = QDateTime::currentDateTime();
   marker.last_action = QStringLiteral("open");
@@ -1693,7 +1693,7 @@ void MainWindow::on_opened(const QString& path, int page_count) {
   if (tab_->pending_access) tab_->document_access = std::move(tab_->pending_access);
   settings_->add_recent(path);
   remember_dir(DirKind::kOpen, path);
-  settings_->set_session_stage(QStringLiteral("viewing"));  // (#131)
+  settings_->set_session_stage(marker_path(path), QStringLiteral("viewing"));  // (#131)
   set_action(QStringLiteral("view"));
   discard_print_job();
   discard_page_image_job();
@@ -8819,7 +8819,7 @@ void MainWindow::open_preferences() {
 void MainWindow::set_action(const QString& action) {
   if (action == last_action_) return;
   last_action_ = action;
-  settings_->set_session_last_action(action);
+  settings_->set_session_last_action(marker_path(session_->path()), action);
   crash::set_last_action(action.toUtf8().constData());
 }
 
@@ -9153,8 +9153,9 @@ void MainWindow::show_stall_warning() {
     if (clicked != quit) return;
     // 다음 실행이 "강제 종료" 로 안내하게 표식을 남긴다 (#131). 핸들러는 _Exit 를 거치지 않는다
     if (const auto running = worker_.running_task(); running && running->page >= 0)
-      settings_->set_session_last_action(QStringLiteral("render p.%1").arg(running->page + 1));
-    settings_->set_session_stage(QStringLiteral("forced-quit"));
+      settings_->set_session_last_action(marker_path(session_->path()),
+                                         QStringLiteral("render p.%1").arg(running->page + 1));
+    settings_->set_session_stage(marker_path(session_->path()), QStringLiteral("forced-quit"));
     force_exit_(3);  // 워커가 join 되지 않으므로 소멸자 없이 끝낸다
   });
   stall_box_ = box;

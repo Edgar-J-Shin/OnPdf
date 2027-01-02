@@ -49,6 +49,9 @@ constexpr const char* kKeyStallSeconds = "advanced/stall_seconds";
 constexpr const char* kKeyCrashNotice = "advanced/crash_notice";
 constexpr const char* kKeyRenderProcess = "advanced/render_process";
 constexpr const char* kKeyRenderTimeout = "advanced/render_timeout_seconds";
+// 세션 표식 목록 (#484): 칸마다 path·stage·since·last_action·version. 옛 단일 키(0.23 이하)는
+// 생성자에서 한 칸으로 옮긴다
+constexpr const char* kKeySessionDocuments = "session/documents";
 constexpr const char* kKeySessionPath = "session/path";
 constexpr const char* kKeySessionStage = "session/stage";
 constexpr const char* kKeySessionSince = "session/since";
@@ -165,6 +168,23 @@ Settings::Settings(QObject* parent) : QObject(parent) {
     for (const char* key : {"shell/right_annotate", "shell/right_edit"})
       if (!store_->contains(QLatin1String(key))) store_->setValue(QLatin1String(key), on);
     store_->remove(QLatin1String(kKeyPropertiesPanel));
+  }
+  // 세션 표식 하나 → 목록 (#484): 0.23 이 남긴 표식도 다음 실행이 안내한다. 반쪽(path 만)이어도
+  // 옮긴다 — valid() 가 아닌 칸은 안내가 지운다
+  if (store_->contains(QLatin1String(kKeySessionPath)) ||
+      store_->contains(QLatin1String(kKeySessionStage))) {
+    SessionMarker m;
+    m.path = read_string(kKeySessionPath, QString());
+    m.stage = read_string(kKeySessionStage, QString());
+    m.since = QDateTime::fromString(read_string(kKeySessionSince, QString()), Qt::ISODate);
+    m.last_action = read_string(kKeySessionAction, QString());
+    m.version = read_string(kKeySessionVersion, QString());
+    for (const char* key : {kKeySessionPath, kKeySessionStage, kKeySessionSince,
+                            kKeySessionAction, kKeySessionVersion})
+      store_->remove(QLatin1String(key));
+    QList<SessionMarker> list = read_markers();
+    list.append(m);
+    write_markers(list);
   }
 }
 
@@ -601,35 +621,104 @@ void Settings::set_crash_notice(bool on) {
 
 // ---------------------------------------------------------------- 세션 표식 (#131)
 
+QList<SessionMarker> Settings::read_markers() const {
+  QList<SessionMarker> list;
+  const int n = store_->beginReadArray(QLatin1String(kKeySessionDocuments));
+  for (int i = 0; i < n; ++i) {
+    store_->setArrayIndex(i);
+    SessionMarker m;
+    m.path = store_->value(QStringLiteral("path")).toString();
+    m.stage = store_->value(QStringLiteral("stage")).toString();
+    m.since = QDateTime::fromString(store_->value(QStringLiteral("since")).toString(), Qt::ISODate);
+    m.last_action = store_->value(QStringLiteral("last_action")).toString();
+    m.version = store_->value(QStringLiteral("version")).toString();
+    list.append(m);
+  }
+  store_->endArray();
+  return list;
+}
+
+void Settings::write_markers(const QList<SessionMarker>& list) {
+  store_->remove(QLatin1String(kKeySessionDocuments));
+  if (list.isEmpty()) return;
+  store_->beginWriteArray(QLatin1String(kKeySessionDocuments), int(list.size()));
+  for (int i = 0; i < int(list.size()); ++i) {
+    const SessionMarker& m = list[i];
+    store_->setArrayIndex(i);
+    store_->setValue(QStringLiteral("path"), m.path);
+    store_->setValue(QStringLiteral("stage"), m.stage);
+    store_->setValue(
+        QStringLiteral("since"),
+        (m.since.isValid() ? m.since : QDateTime::currentDateTime()).toString(Qt::ISODate));
+    store_->setValue(QStringLiteral("last_action"), m.last_action);
+    store_->setValue(QStringLiteral("version"), m.version);
+  }
+  store_->endArray();
+}
+
+QList<SessionMarker> Settings::session_markers() const {
+  return read_markers();
+}
+
 SessionMarker Settings::session_marker() const {
-  SessionMarker m;
-  m.path = read_string(kKeySessionPath, QString());
-  m.stage = read_string(kKeySessionStage, QString());
-  m.since = QDateTime::fromString(read_string(kKeySessionSince, QString()), Qt::ISODate);
-  m.last_action = read_string(kKeySessionAction, QString());
-  m.version = read_string(kKeySessionVersion, QString());
-  return m;
+  const QList<SessionMarker> list = read_markers();
+  return list.isEmpty() ? SessionMarker{} : list.back();
 }
 
 void Settings::set_session_marker(const SessionMarker& marker) {
-  store_->setValue(QLatin1String(kKeySessionPath), marker.path);
-  store_->setValue(QLatin1String(kKeySessionStage), marker.stage);
-  store_->setValue(
-      QLatin1String(kKeySessionSince),
-      (marker.since.isValid() ? marker.since : QDateTime::currentDateTime()).toString(Qt::ISODate));
-  store_->setValue(QLatin1String(kKeySessionAction), marker.last_action);
-  store_->setValue(QLatin1String(kKeySessionVersion), marker.version);
+  QList<SessionMarker> list = read_markers();
+  SessionMarker m = marker;
+  if (!m.since.isValid()) m.since = QDateTime::currentDateTime();
+  const auto it = std::find_if(list.begin(), list.end(),
+                               [&](const SessionMarker& x) { return x.path == m.path; });
+  if (it != list.end()) {
+    *it = m;
+  } else {
+    list.append(m);
+  }
+  write_markers(list);
   store_->sync();  // 크래시 직전까지 남아야 한다
 }
 
-void Settings::set_session_stage(const QString& stage) {
-  store_->setValue(QLatin1String(kKeySessionStage), stage);
-  store_->sync();
+void Settings::set_session_stage(const QString& path, const QString& stage) {
+  QList<SessionMarker> list = read_markers();
+  for (SessionMarker& m : list) {
+    if (m.path != path) continue;
+    if (m.stage == stage) return;
+    m.stage = stage;
+    write_markers(list);
+    store_->sync();
+    return;
+  }
 }
 
-void Settings::set_session_last_action(const QString& action) {
-  if (store_->value(QLatin1String(kKeySessionAction)).toString() == action) return;
-  store_->setValue(QLatin1String(kKeySessionAction), action);
+void Settings::set_session_last_action(const QString& path, const QString& action) {
+  // 쪽 이동마다 온다 — 그 칸의 키 하나만, sync 없이
+  const int n = store_->beginReadArray(QLatin1String(kKeySessionDocuments));
+  int index = -1;
+  for (int i = 0; i < n && index < 0; ++i) {
+    store_->setArrayIndex(i);
+    if (store_->value(QStringLiteral("path")).toString() == path) index = i;
+  }
+  const bool same = index >= 0 && [&] {
+    store_->setArrayIndex(index);
+    return store_->value(QStringLiteral("last_action")).toString() == action;
+  }();
+  store_->endArray();
+  if (index < 0 || same) return;
+  store_->setValue(
+      QStringLiteral("%1/%2/last_action").arg(QLatin1String(kKeySessionDocuments)).arg(index + 1),
+      action);
+}
+
+void Settings::remove_session_marker(const QString& path) {
+  QList<SessionMarker> list = read_markers();
+  const qsizetype before = list.size();
+  list.removeIf([&](const SessionMarker& m) { return m.path == path; });
+  if (list.size() == before) return;
+  write_markers(list);
+  prune_bookmarks();
+  store_->sync();
 }
 
 void Settings::clear_session_marker() {
@@ -840,8 +929,14 @@ void Settings::rename_document(const QString& from, const QString& to) {
     map.insert(b, map.take(a));
     write(key, map);
   }
-  if (store_->value(QLatin1String(kKeySessionPath)).toString() == a)
-    store_->setValue(QLatin1String(kKeySessionPath), b);
+  QList<SessionMarker> markers = read_markers();
+  bool moved = false;
+  for (SessionMarker& m : markers) {
+    if (m.path != a) continue;
+    m.path = b;
+    moved = true;
+  }
+  if (moved) write_markers(markers);
 }
 
 void Settings::prune_bookmarks() {
@@ -849,10 +944,11 @@ void Settings::prune_bookmarks() {
   if (map.isEmpty()) return;
   const QStringList recent = store_->value(QLatin1String(kKeyRecent)).toStringList();
   const QStringList pinned = store_->value(QLatin1String(kKeyPinned)).toStringList();
-  const QString session = store_->value(QLatin1String(kKeySessionPath)).toString();
+  QStringList session;  // 표식의 파일은 충돌 안내가 다시 연다 (#484 — 탭마다)
+  for (const SessionMarker& m : read_markers()) session.append(m.path);
   bool changed = false;
   for (auto it = map.begin(); it != map.end();) {
-    if (recent.contains(it.key()) || pinned.contains(it.key()) || it.key() == session) {
+    if (recent.contains(it.key()) || pinned.contains(it.key()) || session.contains(it.key())) {
       ++it;
     } else {
       it = map.erase(it);

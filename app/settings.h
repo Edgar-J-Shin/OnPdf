@@ -159,11 +159,14 @@ class Settings : public QObject {
   void set_render_timeout_seconds(int seconds);
 
   // ---- 세션 표식 (#131): 상태라 changed 를 내지 않고 reset_preferences 도 건드리지 않는다 ----
-  [[nodiscard]] SessionMarker session_marker() const;  // 없으면 valid() == false
-  void set_session_marker(const SessionMarker& marker);
-  void set_session_stage(const QString& stage);
-  void set_session_last_action(const QString& action);
-  void clear_session_marker();
+  // 탭마다 한 칸 (#484, session/documents). path 는 marker_path() 로 적은 절대 경로
+  [[nodiscard]] QList<SessionMarker> session_markers() const;  // 연 순서
+  [[nodiscard]] SessionMarker session_marker() const;  // 가장 최근 칸, 없으면 valid() == false
+  void set_session_marker(const SessionMarker& marker);  // 같은 path 칸을 바꾸거나 뒤에 붙인다
+  void set_session_stage(const QString& path, const QString& stage);
+  void set_session_last_action(const QString& path, const QString& action);  // sync 없음
+  void remove_session_marker(const QString& path);
+  void clear_session_marker();  // 전부
 
   // ---- 창 상태 ----
   [[nodiscard]] QByteArray window_geometry() const;
@@ -248,6 +251,8 @@ class Settings : public QObject {
   void forget_recent_meta(const QString& path);  // 메타·썸네일 (#338)
   [[nodiscard]] bool available(const QString& path) const;  // 있거나 북마크가 있다 (#360)
   void prune_bookmarks();
+  [[nodiscard]] QList<SessionMarker> read_markers() const;
+  void write_markers(const QList<SessionMarker>& list);
   [[nodiscard]] QString read_string(const char* key, const QString& fallback) const;
   [[nodiscard]] int read_int(const char* key, int fallback) const;
   [[nodiscard]] double read_double(const char* key, double fallback) const;
