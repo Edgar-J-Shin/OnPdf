@@ -250,13 +250,14 @@ void DocumentTabBar::arrange() {
     const QString sample = QStringLiteral("⋯ %1").arg(n);
     more_->setText(sample);
     const int room = std::max(0, tabs_room - more_->sizeHint().width() - gap);
-    const int k = std::clamp((room + gap) / (kMinTabWidth + gap), 0, n);
+    // 지금 탭 하나는 자리가 모자라도 남긴다 (최소 폭보다 좁아진다)
+    const int k = std::clamp((room + gap) / (kMinTabWidth + gap), 1, n);
     for (int i = 0; i < k; ++i) visible.append(i);
-    if (k > 0 && current_ >= k) visible.back() = current_;
+    if (current_ >= k) visible.back() = current_;
     for (int i = 0; i < n; ++i) {
       if (!visible.contains(i)) hidden_.append(i);
     }
-    if (k > 0) uniform = std::min(kMaxTabWidth, (room - (k - 1) * gap) / k);
+    uniform = std::clamp((room - (k - 1) * gap) / k, 1, kMaxTabWidth);
   }
 
   const int tab_h = n > 0 ? buttons_.front()->sizeHint().height() : 0;
