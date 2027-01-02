@@ -603,4 +603,63 @@ const RenderProcess::Options& RenderProcess::options() const noexcept {
   return impl_->options;
 }
 
+// ========================================================== RenderProcessReaper
+
+struct RenderProcessReaper::Impl {
+  mutable std::mutex mutex;
+  std::condition_variable cv;
+  std::deque<std::shared_ptr<RenderProcess>> queue;
+  std::size_t busy = 0;  // 스레드가 꺼내 지우는 중인 수
+  bool stopping = false;
+  std::thread thread;
+
+  void run() {
+    std::unique_lock lock(mutex);
+    for (;;) {
+      cv.wait(lock, [this] { return stopping || !queue.empty(); });
+      if (queue.empty()) return;  // stopping ∧ 빈 큐
+      std::shared_ptr<RenderProcess> process = std::move(queue.front());
+      queue.pop_front();
+      ++busy;
+      lock.unlock();
+      // 다른 스레드의 사본(렌더 호출·워커 작업)이 끝나기를 기다린다. 사본은 문서 핸들에서만
+      // 나오고 핸들은 이미 놓았으므로 수가 늘지 않는다. 상한을 넘기면 그냥 놓는다
+      using namespace std::chrono_literals;
+      const auto deadline = std::chrono::steady_clock::now() + 10s;
+      while (process.use_count() > 1 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(20ms);
+      process.reset();  // 여기서 자식을 멈춘다 (요청 취소·kill·join)
+      lock.lock();
+      --busy;
+    }
+  }
+};
+
+RenderProcessReaper::RenderProcessReaper() : impl_(std::make_unique<Impl>()) {
+  impl_->thread = std::thread([impl = impl_.get()] { impl->run(); });
+}
+
+RenderProcessReaper::~RenderProcessReaper() {
+  {
+    std::lock_guard lock(impl_->mutex);
+    impl_->stopping = true;
+  }
+  impl_->cv.notify_all();
+  if (impl_->thread.joinable()) impl_->thread.join();
+}
+
+void RenderProcessReaper::release(std::shared_ptr<RenderProcess> process) {
+  if (!process) return;
+  {
+    std::lock_guard lock(impl_->mutex);
+    impl_->queue.push_back(std::move(process));
+  }
+  impl_->cv.notify_one();
+}
+
+std::size_t RenderProcessReaper::pending() const {
+  std::lock_guard lock(impl_->mutex);
+  return impl_->queue.size() + impl_->busy;
+}
+
 }  // namespace onpdf::engine

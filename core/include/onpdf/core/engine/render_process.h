@@ -18,6 +18,7 @@
 #include "onpdf/core/geometry.h"
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -80,6 +81,26 @@ class RenderProcess {
 
  private:
   std::shared_ptr<RenderProcessImpl> impl_;
+};
+
+// 렌더 자식 프로세스를 메인·워커 스레드 밖에서 지운다 (#485). RenderProcess 의 소멸은 자식에서 도는
+// 요청이 있으면 수 초 막힌다(시간 초과 처리 → kill → 대기). release 는 바로 돌아오고, 전용 스레드가
+// 다른 사본이 모두 놓일 때까지(use_count() == 1, 20 ms 간격·10 s 상한) 기다린 뒤 지운다 — 그래서
+// 마지막 참조가 워커 스레드에서 사라져 워커가 막히는 일이 없다. 넘기기 전에 set_on_event(nullptr)
+// 로 콜백을 끊어 두면 지울 때의 재시작 이벤트가 나가지 않는다.
+class RenderProcessReaper {
+ public:
+  RenderProcessReaper();
+  ~RenderProcessReaper();  // 남은 것을 다 지우고 스레드를 기다린다
+  RenderProcessReaper(const RenderProcessReaper&) = delete;
+  RenderProcessReaper& operator=(const RenderProcessReaper&) = delete;
+
+  void release(std::shared_ptr<RenderProcess> process);
+  [[nodiscard]] std::size_t pending() const;  // 아직 지우지 않은 수 (테스트용)
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
 };
 
 }  // namespace onpdf::engine
