@@ -8,6 +8,9 @@
 #include <atomic>
 #include <cassert>
 #include <exception>
+#include <mutex>
+#include <optional>
+#include <system_error>
 #include <utility>
 
 namespace onpdf::engine {
@@ -17,9 +20,37 @@ struct DocumentHandle::State {
   DocumentId id = 0;
   DocumentInfo info;
   std::atomic<bool> closed{false};
-  // 렌더 자식 프로세스 (#137)
+  // 렌더 자식 프로세스 (#137). 메인(렌더 호출·붙이기·떼기)과 워커(재동기화·다시 붙이기)가 함께
+  // 보므로 render_mutex 아래서만 읽고 쓴다 (#485). 다른 곳은 render_process() 사본을 쓴다
+  mutable std::mutex render_mutex;
   std::shared_ptr<RenderProcess> render;
+  std::uint64_t render_epoch = 0;  // 붙이고 뗄 때마다 +1 — 늦은 재동기화가 다른 자식에 가지 않게
+  std::filesystem::path render_path;  // attach 때의 파일·암호 (다시 붙일 때 경로로 열기)
+  std::string render_password;
   std::atomic<bool> render_fallback{false};
+  // 연 뒤 메모리 문서가 디스크 파일과 달라졌다(내용 편집·보안 저장) — 다시 붙일 때 바이트로 (#485)
+  std::atomic<bool> bytes_dirty{false};
+
+  std::shared_ptr<RenderProcess> render_process(std::uint64_t* epoch = nullptr) const {
+    std::lock_guard lock(render_mutex);
+    if (epoch) *epoch = render_epoch;
+    return render;
+  }
+  // 붙인 자식이 그대로일 때만 (그 사이 떼거나 다시 붙였으면 nullptr)
+  std::shared_ptr<RenderProcess> render_process_at(std::uint64_t epoch) const {
+    std::lock_guard lock(render_mutex);
+    return render_epoch == epoch ? render : nullptr;
+  }
+  // 자식으로 그릴 수 있나. 자식을 쓸 수 없게 됐으면 워커 렌더로 고정한다
+  bool usable(const std::shared_ptr<RenderProcess>& process) noexcept {
+    if (!process || closed.load(std::memory_order_relaxed)) return false;
+    if (render_fallback.load()) return false;
+    if (process->unavailable()) {
+      render_fallback.store(true);
+      return false;
+    }
+    return true;
+  }
 
   // 워커에 해제를 맡긴다.
   //  - 워커가 멈췄으면 post 가 cancelled=true 로 inline 호출하고, 워커 쪽 documents 는 이미
@@ -27,7 +58,7 @@ struct DocumentHandle::State {
   //  - 워커가 소멸했으면 lock 이 실패하므로 아무것도 하지 않는다.
   void request_close() noexcept {
     if (closed.exchange(true)) return;
-    if (render) render->close();  // 자식의 문서도 닫는다 (큐에 넣기만)
+    if (auto process = render_process()) process->close();  // 자식의 문서도 닫는다 (큐에만)
     std::shared_ptr<PdfiumWorkerImpl> w = worker.lock();
     if (!w) return;
     const DocumentId doc_id = id;
@@ -242,8 +273,8 @@ TaskHandle DocumentHandle::render_page(int page_index, const RenderOptions& opti
                                        std::function<void(Result<Bitmap>)> on_done) const {
   RenderOptions opts = options;
   opts.hide_replies = true;  // 앱은 Acrobat 처럼 답글을 쪽에 그리지 않는다 (#417)
-  if (uses_render_process())
-    return state_->render->render_page(page_index, opts, priority, std::move(on_done));
+  if (auto process = state_ ? state_->render_process() : nullptr; state_ && state_->usable(process))
+    return process->render_page(page_index, opts, priority, std::move(on_done));
   return DocumentHandleAccess::post_document_task<Bitmap>(
       *this, priority, TaskKind::kRender, page_index,
       [page_index, opts](PdfiumDocument& doc) { return doc.render_page(page_index, opts); },
@@ -263,8 +294,8 @@ TaskHandle DocumentHandle::render_region(int page_index, const RenderOptions& op
                                          std::function<void(Result<Bitmap>)> on_done) const {
   RenderOptions opts = options;
   opts.hide_replies = true;  // 앱은 Acrobat 처럼 답글을 쪽에 그리지 않는다 (#417)
-  if (uses_render_process())
-    return state_->render->render_region(page_index, opts, region_px, priority, std::move(on_done));
+  if (auto process = state_ ? state_->render_process() : nullptr; state_ && state_->usable(process))
+    return process->render_region(page_index, opts, region_px, priority, std::move(on_done));
   return DocumentHandleAccess::post_document_task<Bitmap>(
       *this, priority, TaskKind::kRender, page_index,
       [page_index, opts, region_px](PdfiumDocument& doc) {
@@ -562,22 +593,23 @@ TaskHandle DocumentHandle::save(std::filesystem::path target, SaveOptions option
                                 std::function<void(Result<SaveResult>)> on_done) const {
   if (info().signature_count > 0) options.incremental = true;  // 서명 보존
   std::weak_ptr<State> weak = state_;
-  const bool render_child = options.security.has_value() && uses_render_process();
   return DocumentHandleAccess::post_document_task<SaveResult>(
       *this, Priority::kNormal, TaskKind::kSave, -1,
-      [target = std::move(target), options = std::move(options), weak,
-       render_child](PdfiumDocument& doc) {
+      [target = std::move(target), options = std::move(options), weak](PdfiumDocument& doc) {
         auto saved = save_document_safely(doc, target, options);
         // 보안을 바꿔 저장했다 (#181): 디스크 파일은 이제 새 암호다. 렌더 자식이 아직 경로 기반이면
         // 재시작 때 디스크를 원래 암호로 열다 실패하므로 지금 바이트(원래 암호화, 같은 내용)를
-        // 넘긴다
-        if (saved && saved->security_changed && render_child) {
-          if (auto state = weak.lock(); state && state->render) {
-            const std::uint64_t generation = state->render->begin_resync();
-            auto bytes = doc.render_snapshot();              // 그리기용 — 저장 전처리 없음 (#221)
-            if (!bytes) state->render_fallback.store(true);  // 워커 렌더로
-            state->render->replace(generation,
-                                   bytes ? std::move(*bytes) : std::vector<std::uint8_t>{});
+        // 넘긴다. 떼어 둔 자식을 다시 붙일 때도 경로로 열지 않는다 (#485)
+        if (saved && saved->security_changed) {
+          if (auto state = weak.lock()) {
+            state->bytes_dirty.store(true);
+            if (auto process = state->render_process(); state->usable(process)) {
+              const std::uint64_t generation = process->begin_resync();
+              auto bytes = doc.render_snapshot();  // 그리기용 — 저장 전처리 없음 (#221)
+              if (!bytes) state->render_fallback.store(true);  // 워커 렌더로
+              process->replace(generation,
+                               bytes ? std::move(*bytes) : std::vector<std::uint8_t>{});
+            }
           }
         }
         return saved;
@@ -607,28 +639,36 @@ void DocumentHandle::apply_change(const ChangeSet& change) {
       }
     }
   }
-  // 렌더 자식 재동기화 (#137): 세대를 먼저 올려 이후 타일 요청을 보류시키고, 워커가 현재 바이트를
-  // 만들면 자식에 넘긴다. 바이트를 못 만들면 워커 렌더로 돌아간다
-  if (!uses_render_process()) return;
   // 목차만 바뀐 편집(#256)은 메모리 문서의 바이트를 바꾸지 않는다 — 자식에 다시 보낼 것이 없다
   if (change.outline_changed && !change.structural && change.pages.empty() &&
       change.new_sizes.empty())
     return;
-  const std::uint64_t generation = state_->render->begin_resync();
+  // 자식을 떼어 둔 동안의 편집도 다시 붙일 때 바이트로 열게 한다 (#485)
+  state_->bytes_dirty.store(true);
+  // 렌더 자식 재동기화 (#137): 세대를 먼저 올려 이후 타일 요청을 보류시키고, 워커가 현재 바이트를
+  // 만들면 자식에 넘긴다. 바이트를 못 만들면 워커 렌더로 돌아간다
+  std::uint64_t epoch = 0;
+  const auto process = state_->render_process(&epoch);
+  if (!state_->usable(process)) return;
+  const std::uint64_t generation = process->begin_resync();
   std::weak_ptr<State> weak = state_;
   DocumentHandleAccess::post_document_task<std::vector<std::uint8_t>>(
       *this, Priority::kHigh, TaskKind::kQuery, -1,
       // 그리기용 직렬화: 저장 전처리(모든 쪽을 여는 AP 확인)를 하지 않는다 (#221)
       [](PdfiumDocument& doc) { return doc.render_snapshot(); },
       std::function<void(Result<std::vector<std::uint8_t>>)>(
-          [weak, generation](Result<std::vector<std::uint8_t>> bytes) {
+          [weak, generation, epoch](Result<std::vector<std::uint8_t>> bytes) {
             auto state = weak.lock();
-            if (!state || !state->render) return;
+            if (!state) return;
+            // 그 사이 뗀 자식이면 건드리지 않는다 (지우는 중이다). 다시 붙인 자식은 그때의 바이트로
+            // 열었다
+            const auto current = state->render_process_at(epoch);
+            if (!current) return;
             if (bytes) {
-              state->render->replace(generation, std::move(*bytes));
+              current->replace(generation, std::move(*bytes));
             } else {
               state->render_fallback.store(true);
-              state->render->replace(generation, {});  // 보류를 풀기만 (이후 요청은 워커로)
+              current->replace(generation, {});  // 보류를 풀기만 (이후 요청은 워커로)
             }
           }));
 }
@@ -636,19 +676,81 @@ void DocumentHandle::apply_change(const ChangeSet& change) {
 void DocumentHandle::attach_render_process(std::shared_ptr<RenderProcess> process,
                                            std::filesystem::path path, std::string password) {
   if (!state_ || !process) return;
-  state_->render = std::move(process);
-  state_->render_fallback.store(state_->render->unavailable());
-  state_->render->open(std::move(path), std::move(password));
+  {
+    std::lock_guard lock(state_->render_mutex);
+    state_->render = process;
+    ++state_->render_epoch;
+    state_->render_path = path;
+    state_->render_password = password;
+  }
+  state_->bytes_dirty.store(false);
+  state_->render_fallback.store(process->unavailable());
+  process->open(std::move(path), std::move(password));
 }
 
 bool DocumentHandle::uses_render_process() const noexcept {
-  if (!state_ || !state_->render || state_->closed.load(std::memory_order_relaxed)) return false;
-  if (state_->render_fallback.load()) return false;
-  if (state_->render->unavailable()) {
-    state_->render_fallback.store(true);
-    return false;
+  return state_ && state_->usable(state_->render_process());
+}
+
+std::shared_ptr<RenderProcess> DocumentHandle::detach_render_process() {
+  if (!state_) return nullptr;
+  std::lock_guard lock(state_->render_mutex);
+  ++state_->render_epoch;
+  return std::exchange(state_->render, nullptr);
+}
+
+void DocumentHandle::reattach_render_process(std::shared_ptr<RenderProcess> process) {
+  if (!state_ || !process || state_->closed.load(std::memory_order_relaxed)) return;
+  std::uint64_t epoch = 0;
+  {
+    std::lock_guard lock(state_->render_mutex);
+    if (state_->render) return;  // 이미 붙어 있다
+    epoch = ++state_->render_epoch;
   }
-  return true;
+  std::weak_ptr<State> weak = state_;
+  DocumentHandleAccess::post_document_task<bool>(
+      *this, Priority::kHigh, TaskKind::kQuery, -1,
+      // 바이트를 고르고 붙이는 일을 한 워커 작업에서 한다: 이 작업 전에 워커에서 끝난 편집은
+      // 바이트에 들고, 뒤의 편집은 apply_change 가 붙은 자식을 보고 재동기화한다
+      [weak, process, epoch](PdfiumDocument& doc) -> Result<bool> {
+        auto state = weak.lock();
+        if (!state) return false;
+        std::filesystem::path path;
+        std::string password;
+        {
+          std::lock_guard lock(state->render_mutex);
+          if (state->render_epoch != epoch) return false;  // 그 사이 뗐다
+          path = state->render_path;
+          password = state->render_password;
+        }
+        std::error_code ec;
+        bool by_path =
+            !state->bytes_dirty.load() && !path.empty() && std::filesystem::exists(path, ec);
+        std::optional<std::vector<std::uint8_t>> bytes;
+        for (;;) {
+          if (!by_path && !bytes) {
+            auto snapshot = doc.render_snapshot();  // 그리기용 — 저장 전처리 없음 (#221)
+            if (!snapshot) return false;            // 워커 렌더 그대로
+            bytes = std::move(*snapshot);
+          }
+          std::lock_guard lock(state->render_mutex);
+          if (state->render_epoch != epoch || state->render) return false;
+          // 워커에서 끝난 편집의 apply_change 가 그 사이 메인에서 돌았으면(붙이기 전이라 재동기화를
+          // 건너뛰었다) 파일은 옛 내용이다 — 바이트로 다시. 붙인 뒤의 apply_change 는 재동기화한다
+          if (by_path && state->bytes_dirty.load()) {
+            by_path = false;
+            continue;
+          }
+          if (bytes)
+            process->open_from_memory(std::move(*bytes), doc.password());
+          else
+            process->open(std::move(path), std::move(password));
+          state->render = process;
+          state->render_fallback.store(process->unavailable());
+          return true;
+        }
+      },
+      std::function<void(Result<bool>)>([](Result<bool>) {}));
 }
 
 void DocumentHandle::close() noexcept {

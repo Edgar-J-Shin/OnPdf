@@ -6,6 +6,7 @@
 #include "onpdf/core/view/tile.h"
 
 #include <cstddef>
+#include <functional>
 #include <list>
 #include <memory>
 #include <unordered_map>
@@ -39,6 +40,9 @@ class TileCache {
   void clear();
   // 그 쪽의 모든 배율 타일을 지운다 (편집으로 쪽 내용·크기가 바뀌었을 때)
   void remove_page(int page);
+  // keep 이 false 인 타일을 지운다 (남은 것의 LRU 순서·적중 통계는 그대로, evictions 로 세지 않음).
+  // 안 보는 탭이 쪽 미리보기만 남길 때 (#485)
+  void retain_if(const std::function<bool(const TileKey&)>& keep);
   void set_max_bytes(std::size_t max_bytes);
   [[nodiscard]] std::size_t max_bytes() const noexcept { return max_bytes_; }
   [[nodiscard]] Stats stats() const noexcept { return stats_; }

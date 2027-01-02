@@ -448,6 +448,12 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] std::shared_ptr<engine::RenderProcess> render_process() const {
     return session_->render_process();
   }
+  // 안 보는 탭의 자원 (#485): 렌더 자식을 살려 두는 탭 수(기본 4)·한 창의 문서 탭 상한(기본 20)
+  static constexpr int kLiveRenderProcesses = 4;
+  static constexpr int kMaxDocumentTabs = 20;
+  void set_render_process_limit_for_testing(int limit) { render_process_limit_ = limit; }
+  void set_tab_limit_for_testing(int limit) { tab_limit_ = limit; }
+  [[nodiscard]] int live_render_processes() const;  // 렌더 자식을 쥔 탭 수
   [[nodiscard]] QMenu* recent_menu() const noexcept { return recent_menu_; }
 
  protected:
@@ -963,6 +969,18 @@ class MainWindow : public QMainWindow {
   static constexpr double kMaxTextSize = 500.0;
   void set_action(const QString& action);  // 세션 표식 last_action + 핸들러 버퍼 (#131)
   void ensure_render_process(Tab& tab);    // 열기 직전: 설정대로 자식 준비/해제 (#137)
+  // 설정대로 자식을 쓸 때의 제한 시간 (끄면 nullopt) · 새 자식 (#485 — 열기와 다시 붙이기가 같이)
+  [[nodiscard]] std::optional<std::chrono::milliseconds> render_process_timeout() const;
+  [[nodiscard]] std::shared_ptr<engine::RenderProcess> make_render_process(
+      std::chrono::milliseconds timeout) const;
+  // 탭을 켤 때: 문서가 있는데 자식을 떼어 두었으면 다시 붙인다 (설정이 꺼졌으면 워커 렌더)
+  void ensure_tab_render_process(Tab& tab);
+  // 가장 오래 안 본 탭부터 자식을 떼 render_process_limit_ 개만 남긴다 (인쇄·내보내기 중인 탭 제외)
+  void keep_recent_render_processes();
+  [[nodiscard]] static bool tab_in_use(const Tab& tab) noexcept;  // 인쇄·쪽 이미지 내보내기 중
+  [[nodiscard]] int document_tab_count() const;                    // 문서가 있는 탭 수
+  void show_tab_limit_notice(int refused);  // tab_limit_notice — 열지 않은 파일 수
+  void release_render_processes(Tab& tab);  // 그 탭의 자식을 떼어 리퍼로 (#485)
   void on_render_process_restarted(Tab& tab, int page, const QString& reason);
   void on_render_process_unavailable(const QString& reason);
   [[nodiscard]] QString start_dir(DirKind kind, const QString& preferred = {}) const;
@@ -1452,6 +1470,7 @@ class MainWindow : public QMainWindow {
     QString jump_message;  // 상태 표시줄의 점프 진행 문구 (#347) — 편집이 끝나면 지운다
     // 렌더 자식 (#137): 이 문서의 자식에 적용한 제한 시간 — 바뀌면 다음 문서부터 새 자식
     std::chrono::milliseconds render_process_timeout_applied{-1};
+    std::uint64_t last_active = 0;  // 마지막으로 본 순번 — 렌더 자식 LRU (#485)
     std::unique_ptr<PrintJob> print_job;
     std::unique_ptr<PageImageJob> page_image_job;  // (#385)
   };
@@ -1505,6 +1524,11 @@ class MainWindow : public QMainWindow {
   QAction* prev_tab_action_ = nullptr;
   QStackedWidget* document_stack_ = nullptr;  // 탭마다의 뷰 (objectName document_stack)
   TabId next_tab_id_ = 1;
+  std::uint64_t activation_counter_ = 0;           // Tab::last_active (#485)
+  int render_process_limit_ = kLiveRenderProcesses;
+  int tab_limit_ = kMaxDocumentTabs;
+  // 뗀 렌더 자식을 지우는 스레드 (#485) — 탭보다 먼저 선언해 탭보다 나중에 사라진다
+  engine::RenderProcessReaper render_reaper_;
   std::unique_ptr<Tab> opening_tab_;                // 새 탭의 열기가 끝날 때까지 (막대 밖)
   std::deque<OpenRequest> open_queue_;              // 차례로 열 것 (#484)
   bool queue_active_ = false;                       // 대기열이 돌고 있다 (마지막 것이 끝날 때까지)

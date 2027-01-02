@@ -5,6 +5,7 @@
 
 #include "password_prep.h"
 #include "qt_image.h"
+#include <algorithm>
 #include <chrono>
 #include <memory>
 #include <string>
@@ -82,16 +83,23 @@ void DocumentSession::try_open(const QString& file, const QString& path,
                     s->try_open(file, path, candidates, index + 1);
                     break;
                   }
+                  s->resume_render_process();
                   emit s->password_required(path);
                   break;
                 case onpdf::ErrorCode::kCancelled:
                   break;
                 default:
+                  s->resume_render_process();
                   emit s->open_failed(path, error_text(r.error()));
                   break;
               }
             });
       });
+}
+
+void DocumentSession::resume_render_process() {
+  // 이미 붙어 있으면(자식을 바꾸지 않은 다시 열기) 핸들이 그대로 둔다
+  if (handle_.valid() && render_process_) handle_.reattach_render_process(render_process_);
 }
 
 void DocumentSession::render_page(int page_index, float scale, qreal device_pixel_ratio) {
@@ -137,6 +145,23 @@ void DocumentSession::close() {
   handle_ = engine::DocumentHandle{};
   path_.clear();
   password_.clear();
+}
+
+std::vector<std::shared_ptr<engine::RenderProcess>> DocumentSession::release_render_process() {
+  std::vector<std::shared_ptr<engine::RenderProcess>> released;
+  for (auto process : {std::exchange(render_process_, nullptr),
+                       handle_.valid() ? handle_.detach_render_process() : nullptr}) {
+    if (!process || std::ranges::find(released, process) != released.end()) continue;
+    // 콜백을 먼저 끊어 지울 때(도는 요청 kill)의 재시작 이벤트가 안내로 나가지 않게 한다
+    process->set_on_event(nullptr);
+    released.push_back(std::move(process));
+  }
+  return released;
+}
+
+void DocumentSession::reattach_render_process(std::shared_ptr<engine::RenderProcess> process) {
+  set_render_process(process);
+  if (process && handle_.valid()) handle_.reattach_render_process(std::move(process));
 }
 
 void DocumentSession::set_render_process(std::shared_ptr<engine::RenderProcess> process) {

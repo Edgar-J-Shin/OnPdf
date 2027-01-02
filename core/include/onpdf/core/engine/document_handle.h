@@ -214,6 +214,16 @@ class DocumentHandle {
   void attach_render_process(std::shared_ptr<RenderProcess> process, std::filesystem::path path,
                              std::string password);
   [[nodiscard]] bool uses_render_process() const noexcept;
+  // 렌더 자식을 뗀다 (#485 — 오래 안 본 탭): 이후 렌더는 워커로 간다. 뗀 프로세스를 돌려준다
+  // (없으면 nullptr). 메인 스레드. 지우는 곳은 받은 쪽이 정한다(RenderProcessReaper — 소멸은 막힐
+  // 수 있다). 같은 문서의 모든 핸들 사본에 보인다
+  std::shared_ptr<RenderProcess> detach_render_process();
+  // 새 자식을 붙인다 (#485 — 탭으로 돌아왔다). 워커 작업 하나에서: 연 뒤 편집이 없고 attach 때의
+  // 파일이 남아 있으면 그 경로로, 아니면 지금 바이트(render_snapshot, 원래 암호화 — 문서 암호로)로
+  // 자식에 열게 한 뒤 붙인다. 그 전까지의 렌더는 워커로 간다. 바이트를 못 만들면 붙이지 않는다.
+  // 그 사이 detach 가 불리면 붙이지 않는다. process 의 참조는 부르는 쪽이 계속 쥔다(워커에서 마지막
+  // 참조가 사라지지 않게)
+  void reattach_render_process(std::shared_ptr<RenderProcess> process);
 
   // 워커에 문서 해제를 맡긴다. 이후 render_page 는 kInvalidState.
   void close() noexcept;

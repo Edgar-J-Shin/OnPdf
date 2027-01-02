@@ -3266,6 +3266,24 @@ If you know its permissions (owner) password, you can unlock printing.</source>
         <translation>%1 — %2</translation>
     </message>
     <message>
+        <source>Too Many Tabs</source>
+        <translation>탭이 너무 많습니다</translation>
+    </message>
+    <message>
+        <source>A window can hold up to %1 documents.</source>
+        <translation>한 창에는 문서를 %1개까지 열 수 있습니다.</translation>
+    </message>
+    <message>
+        <source>Close a tab, then open the file again.</source>
+        <translation>탭을 하나 닫은 뒤 파일을 다시 여세요.</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s) were not opened.</source>
+        <translation>
+            <numerusform>파일 %n개를 열지 않았습니다.</numerusform>
+        </translation>
+    </message>
+    <message>
         <source>it took too long</source>
         <translation>너무 오래 걸려</translation>
     </message>

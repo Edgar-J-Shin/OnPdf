@@ -78,6 +78,19 @@ void TileCache::remove_page(int page) {
   stats_.count = map_.size();
 }
 
+void TileCache::retain_if(const std::function<bool(const TileKey&)>& keep) {
+  for (auto it = map_.begin(); it != map_.end();) {
+    if (!keep(it->first)) {
+      stats_.bytes -= it->second.bytes;
+      lru_.erase(it->second.lru);
+      it = map_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  stats_.count = map_.size();
+}
+
 void TileCache::set_max_bytes(std::size_t max_bytes) {
   max_bytes_ = std::max(max_bytes, kMinCacheBytes);
   evict_to(max_bytes_);

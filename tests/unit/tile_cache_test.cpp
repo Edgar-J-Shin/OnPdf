@@ -37,6 +37,28 @@ TEST(TileCache, MinimumBudgetIsFourTiles) {
   EXPECT_TRUE(cache.contains({0, 64, 0, 0}));
 }
 
+// 안 보는 탭은 쪽 미리보기만 남긴다 (#485): 맞는 것만 남고 바이트·개수·LRU 순서가 맞는다
+TEST(TileCache, RetainIfKeepsMatchingTiles) {
+  TileCache cache(kFourTiles);
+  for (int page = 0; page < 3; ++page) {
+    cache.put({page, 8, 0, 0}, bitmap_of(100));      // 미리보기
+    cache.put({page, 128, 1, 0}, bitmap_of(1000));  // 큰 배율 타일
+  }
+  cache.retain_if([](const TileKey& k) { return k.scale_q == 8; });
+  EXPECT_EQ(cache.stats().count, 3u);
+  EXPECT_EQ(cache.stats().bytes, 300u);
+  EXPECT_EQ(cache.stats().evictions, 0u);
+  for (int page = 0; page < 3; ++page) {
+    EXPECT_TRUE(cache.contains({page, 8, 0, 0}));
+    EXPECT_FALSE(cache.contains({page, 128, 1, 0}));
+  }
+  // 남은 것의 LRU 순서는 그대로: 상한을 채우면 가장 먼저 넣은 0쪽 미리보기부터 밀려난다
+  cache.put({9, 128, 0, 0}, bitmap_of(kFourTiles - 250));
+  EXPECT_FALSE(cache.contains({0, 8, 0, 0}));
+  EXPECT_TRUE(cache.contains({1, 8, 0, 0}));
+  EXPECT_TRUE(cache.contains({2, 8, 0, 0}));
+}
+
 TEST(TileCache, EvictsLeastRecentlyUsed) {
   TileCache cache(kFourTiles);
   const TileKey a{0, 64, 0, 0}, b{0, 64, 1, 0}, c{0, 64, 2, 0}, d{0, 64, 3, 0}, e{0, 64, 4, 0};
