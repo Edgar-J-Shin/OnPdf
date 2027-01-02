@@ -306,6 +306,11 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   connect(top_bar_->document_tabs(), &DocumentTabBar::close_requested, this, [this](int index) {
     if (Tab* tab = listed_tab(index)) close_tab(*tab);
   });
+  // 끌어 순서 바꾸기·탭 메뉴 (#486)
+  connect(top_bar_->document_tabs(), &DocumentTabBar::move_requested, this,
+          &MainWindow::move_tab);
+  connect(top_bar_->document_tabs(), &DocumentTabBar::context_menu_requested, this,
+          &MainWindow::show_tab_menu);
 
   outline_highlight_timer_ = new QTimer(this);
   outline_highlight_timer_->setObjectName(QStringLiteral("outline_highlight_timer"));
@@ -687,6 +692,10 @@ void MainWindow::retire_tab(std::unique_ptr<Tab> tab) {
 }
 
 void MainWindow::close_tab(Tab& tab) {
+  close_tab(tab, CloseOptions{});
+}
+
+void MainWindow::close_tab(Tab& tab, CloseOptions options) {
   if (tab.saving) {
     show_transient(tr("Wait for saving to finish before closing this tab"));
     return;
@@ -695,20 +704,192 @@ void MainWindow::close_tab(Tab& tab) {
     show_transient(tr("Wait for the edit to finish before closing this tab"));
     return;
   }
+  const TabId id = tab.id;
+  // 저장이 끝났을 때 다른 대화상자가 떠 있으면 닫힌 뒤에 이웃 탭으로 (리뷰 I5)
+  auto finish = [this, id, then = std::move(options.then)]() mutable {
+    after_modal([this, id, then = std::move(then)] {
+      finish_close_tab(id);
+      if (then) then();
+    });
+  };
+  const bool busy_job = (tab.print_job && tab.print_job->active()) ||
+                        (tab.page_image_job && tab.page_image_job->active());
+  // 지금 탭은 늘 maybe_save 로 — 입력 중인 글·폼 칸을 확정해야 수정인지 안다. 안 보는 탭은 떠날
+  // 때 확정했다. 리댁션 표시는 수정이 아니어도 묻는다 (#207, 리뷰 C1·C2)
+  const bool marks = tab.view != nullptr && !tab.view->redaction_marks().empty();
+  const bool ask = options.ask_save && (&tab == tab_ || marks || tab_modified(tab));
+  if (!ask && !busy_job) {  // 물을 것이 없다: 안 보는 탭이면 건너가지 않고 닫는다 (#486)
+    finish();
+    return;
+  }
   activate_tab(tab);  // 묻는 것은 보이는 탭에 대해서다
   if (tab_ != &tab) return;
   const QString path = session_->path();
   if (tab.print_job && tab.print_job->active() && !confirm_cancel_print_for(path, true)) return;
   if (exporting_page_images() && !confirm_cancel_page_images_for(path, true)) return;
-  const TabId id = tab.id;
-  // 저장이 끝났을 때 다른 대화상자가 떠 있으면 닫힌 뒤에 이웃 탭으로 (리뷰 I5)
-  maybe_save([this, id] { after_modal([this, id] { finish_close_tab(id); }); });
+  if (!ask) {
+    finish();
+    return;
+  }
+  maybe_save(std::move(finish));
+}
+
+void MainWindow::close_tabs(std::vector<TabId> ids) {
+  // 저장·편집 중인 탭은 닫지 않는다 (close_tab 이 거절하면 뒤의 것까지 멈추므로 미리 뺀다)
+  const auto busy = [this](TabId id) {
+    const Tab* t = find_tab(id);
+    return t == nullptr || t->saving || t->edit->busy();
+  };
+  const auto skipped = std::count_if(ids.begin(), ids.end(), [&](TabId id) {
+    return find_tab(id) != nullptr && busy(id);
+  });
+  std::erase_if(ids, busy);
+  if (skipped > 0) {
+    show_transient(tr("%n tab(s) are busy and were not closed", nullptr, int(skipped)));
+  }
+  std::vector<TabId> modified;
+  for (TabId id : ids)
+    if (tab_modified(*find_tab(id))) modified.push_back(id);
+  bool ask_save = true;
+  if (modified.size() > 1) {  // 종료 때처럼 먼저 한 번에 (#484)
+    switch (ask_unsaved_documents(modified)) {
+      case UnsavedChoice::kCancel:
+        return;
+      case UnsavedChoice::kDiscardAll:
+        ask_save = false;
+        break;
+      case UnsavedChoice::kReview:
+        break;
+    }
+  }
+  close_next_tab(std::move(ids), ask_save);
+}
+
+void MainWindow::close_next_tab(std::vector<TabId> ids, bool ask_save) {
+  std::erase_if(ids, [this](TabId id) { return find_tab(id) == nullptr; });
+  if (ids.empty()) return;
+  Tab* tab = find_tab(ids.front());
+  ids.erase(ids.begin());
+  close_tab(*tab, CloseOptions{ask_save, [this, ids = std::move(ids), ask_save]() mutable {
+                                 close_next_tab(std::move(ids), ask_save);
+                               }});
+}
+
+void MainWindow::move_tab(int from, int to) {
+  Tab* moving = listed_tab(from);
+  Tab* anchor = listed_tab(to);
+  if (moving == nullptr || anchor == nullptr || moving == anchor) return;
+  std::unique_ptr<Tab> taken = take_tab(*moving);
+  auto at = std::find_if(tabs_.begin(), tabs_.end(),
+                         [anchor](const auto& t) { return t.get() == anchor; });
+  if (from < to && at != tabs_.end()) ++at;  // 오른쪽으로 옮기면 그 탭 뒤, 왼쪽이면 앞
+  tabs_.insert(at, std::move(taken));
+  update_tab_bar();
+}
+
+void MainWindow::show_tab_menu(int index, const QPoint& global_pos) {
+  Tab* tab = listed_tab(index);
+  if (tab == nullptr) return;
+  const TabId id = tab->id;
+  const QString path = tab->session.path();
+  int count = 0;
+  for (const auto& t : tabs_) count += t->session.has_document() ? 1 : 0;
+  auto* menu = new QMenu(this);
+  menu->setObjectName(QStringLiteral("document_tab_menu"));
+  menu->setAttribute(Qt::WA_DeleteOnClose);
+  const auto add = [menu](const QString& text, const char* name, bool enabled, auto fn) {
+    QAction* action = menu->addAction(text);
+    action->setObjectName(QString::fromLatin1(name));
+    action->setEnabled(enabled);
+    QObject::connect(action, &QAction::triggered, menu, fn);
+    return action;
+  };
+  add(tr("Close Tab"), "tab_menu_close", true, [this, id] {
+    if (Tab* t = find_tab(id)) close_tab(*t);
+  });
+  add(tr("Close Other Tabs"), "tab_menu_close_others", count > 1, [this, id] {
+    Tab* t = find_tab(id);
+    if (t == nullptr) return;
+    activate_tab(*t);  // 누른 탭이 남는다
+    if (tab_ != t) return;
+    std::vector<TabId> others;
+    for (const auto& other : tabs_)
+      if (other.get() != t && other->session.has_document()) others.push_back(other->id);
+    close_tabs(std::move(others));
+  });
+  add(tr("Close Tabs to the Right"), "tab_menu_close_right", index + 1 < count, [this, id] {
+    Tab* t = find_tab(id);
+    if (t == nullptr) return;
+    const int at = tab_index(*t);
+    std::vector<TabId> right;
+    for (Tab* r = listed_tab(at + 1); r != nullptr; r = listed_tab(at + 1 + int(right.size())))
+      right.push_back(r->id);
+    // 지금 탭이 닫힐 탭 가운데 있으면 누른 탭으로 먼저 간다
+    if (std::find(right.begin(), right.end(), tab_->id) != right.end()) {
+      activate_tab(*t);
+      if (tab_ != t) return;
+    }
+    close_tabs(std::move(right));
+  });
+  menu->addSeparator();
+  add(tr("Reopen Closed Tab"), "tab_menu_reopen_closed", !closed_tabs_.empty(),
+      [this] { reopen_closed_tab(); });
+  menu->addSeparator();
+  add(reveal_in_file_manager_text(), "tab_menu_reveal", QFileInfo::exists(path), [this, path] {
+    if (!reveal_in_file_manager(path)) show_transient(tr("Could not show the file"));
+  });
+  add(tr("Copy Path"), "tab_menu_copy_path", true, [this, path] {
+    QGuiApplication::clipboard()->setText(QDir::toNativeSeparators(path));
+    show_transient(tr("Copied the file path"));
+  });
+  menu->popup(global_pos);
+}
+
+void MainWindow::remember_closed(const QString& path, ReadingPosition position) {
+  if (path.isEmpty()) return;
+  std::erase_if(closed_tabs_, [&path](const ClosedTab& c) { return same_file(c.path, path); });
+  closed_tabs_.push_front({path, position});
+  while (closed_tabs_.size() > static_cast<std::size_t>(kMaxClosedTabs)) closed_tabs_.pop_back();
+  update_reopen_closed_action();
+}
+
+void MainWindow::update_reopen_closed_action() {
+  if (reopen_closed_tab_action_ != nullptr)
+    reopen_closed_tab_action_->setEnabled(!closed_tabs_.empty());
+}
+
+void MainWindow::reopen_closed_tab() {
+  while (!closed_tabs_.empty()) {
+    const ClosedTab next = closed_tabs_.front();
+    if (!QFileInfo::exists(next.path)) {  // 지우거나 옮긴 파일은 건너뛴다
+      closed_tabs_.pop_front();
+      continue;
+    }
+    // 새 탭을 만들 수 없으면 꺼내지 않는다 (탭을 하나 닫고 다시)
+    if (find_tab(next.path) == nullptr && session_->has_document() &&
+        document_tab_count() >= tab_limit_) {
+      show_tab_limit_notice(1);
+      update_reopen_closed_action();
+      return;
+    }
+    closed_tabs_.pop_front();
+    update_reopen_closed_action();
+    OpenRequest request{next.path, {}, nullptr, std::nullopt};
+    request.new_tab = true;
+    request.position = next.position;
+    open_request(std::move(request));
+    return;
+  }
+  update_reopen_closed_action();
+  show_transient(tr("The closed files no longer exist"));
 }
 
 void MainWindow::finish_close_tab(TabId id) {
   Tab* tab = find_tab(id);
   if (tab == nullptr || tab->saving) return;
   const QString path = tab->session.path();
+  if (tab->session.has_document())  // 닫은 탭 다시 열기 (#486)
+    remember_closed(path, tab->view != nullptr ? tab->view->reading_position() : std::nullopt);
   // (#131) 그 문서를 보던 표식 칸만 — 다른 탭의 표식은 남는다 (#484)
   if (!path.isEmpty()) settings_->remove_session_marker(marker_path(path));
   if (!tab->opening_path.isEmpty()) settings_->remove_session_marker(tab->opening_path);
@@ -1225,6 +1406,14 @@ void MainWindow::build_menus() {
   close_tab_action_->setStatusTip(tr("Close the current document"));
   set_hint(close_tab_action_, close_tab_action_->statusTip());
   close_tab_action_->setEnabled(false);
+  // 닫은 탭 다시 열기 (#486)
+  reopen_closed_tab_action_ =
+      file->addAction(tr("Reopen Closed Tab"), this, &MainWindow::reopen_closed_tab);
+  reopen_closed_tab_action_->setShortcut(design::shortcut(design::Shortcut::kReopenClosedTab));
+  name_action(reopen_closed_tab_action_, "reopen_closed_tab");
+  reopen_closed_tab_action_->setStatusTip(tr("Open the most recently closed document again"));
+  set_hint(reopen_closed_tab_action_, reopen_closed_tab_action_->statusTip());
+  reopen_closed_tab_action_->setEnabled(false);
   save_action_ = file->addAction(tr("&Save"), QKeySequence::Save, this, &MainWindow::on_save);
   save_as_action_ =
       file->addAction(tr("Save &As..."), QKeySequence::SaveAs, this, &MainWindow::on_save_as);
@@ -1655,7 +1844,10 @@ void MainWindow::open_request(OpenRequest request) {
 }
 
 void MainWindow::open_many(std::vector<OpenRequest> requests) {
-  for (OpenRequest& request : requests) open_queue_.push_back(std::move(request));
+  for (OpenRequest& request : requests) {
+    request.new_tab = true;  // 바꿔 열면 앞의 것(복구본 등)을 버린다 (#486)
+    open_queue_.push_back(std::move(request));
+  }
   if (open_queue_.empty()) return;
   queue_active_ = true;
   open_next_queued();
@@ -1709,6 +1901,11 @@ void MainWindow::start_open(OpenRequest request) {
     continue_open(*tab_, std::move(request));
     return;
   }
+  // 설정 "새 탭으로 열기" 끔 (#486): 지금 탭의 문서를 바꾼다 — 새 탭이 아니라 상한과 무관
+  if (!request.new_tab && !settings_->open_in_new_tab() && session_->has_document()) {
+    replace_current(std::move(request));
+    return;
+  }
   // 탭 상한 (#485): 새 탭을 만들지 않는다. 남은 대기열도 같은 까닭으로 열지 못하니 비우고 한 번만
   // 알린다 — 여는 일이 없으므로 대기열도 끝난다
   if (document_tab_count() >= tab_limit_) {
@@ -1720,6 +1917,18 @@ void MainWindow::start_open(OpenRequest request) {
   }
   opening_tab_ = make_tab();
   continue_open(*opening_tab_, std::move(request));
+}
+
+void MainWindow::replace_current(OpenRequest request) {
+  const TabId id = tab_->id;
+  // 리댁션 표시 → 저장 → (continue_open 의) 인쇄·쪽 이미지 확인: 탭 전 한 창 한 문서의 순서
+  maybe_save([this, id, request = std::move(request)]() mutable {
+    Tab* t = find_tab(id);
+    if (t == nullptr || t != tab_ || !t->session.has_document()) return;
+    t->replacing_path = marker_path(t->session.path());
+    t->replacing_position = t->view->reading_position();
+    continue_open(*t, std::move(request));
+  });
 }
 
 void MainWindow::continue_open(Tab& tab, OpenRequest request) {
@@ -1754,6 +1963,7 @@ void MainWindow::continue_open(Tab& tab, OpenRequest request) {
   tab.disk_ids.reset();
   tab.backup_ids.reset();
   tab.opening_path = marker.path;
+  tab.opening_position = std::move(request.position);
   tab.pending_access = std::move(request.access);
   tab.opening_recovery = std::move(request.recovery);
   if (tab.opening_recovery) {
@@ -1776,6 +1986,15 @@ void MainWindow::on_opened(const QString& path, int page_count) {
   const std::optional<recovery::Entry> recovered =
       std::exchange(tab_->opening_recovery, std::nullopt);
   tab_->opening_path.clear();
+  const QString replaced = std::exchange(tab_->replacing_path, QString());  // (#486)
+  const ReadingPosition replaced_position = std::exchange(tab_->replacing_position, std::nullopt);
+  const ReadingPosition go_to = std::exchange(tab_->opening_position, std::nullopt);
+  // 바꿔 열었다 (#486): 옛 문서는 닫힌 것 — 그 표식 칸·복구를 지우고 다시 열 수 있게 남긴다
+  if (!replaced.isEmpty() && !same_file(replaced, path)) {
+    settings_->remove_session_marker(replaced);
+    if (!recovered) discard_recovery(*tab_);
+    remember_closed(replaced, replaced_position);
+  }
   edit_->set_document(page_count > 0 ? session_->handle() : engine::DocumentHandle{});
   update_title();
   statusBar()->clearMessage();  // "여는 중" 임시 메시지가 문서 정보를 가리지 않게
@@ -1819,6 +2038,7 @@ void MainWindow::on_opened(const QString& path, int page_count) {
   const double last_zoom = settings_->last_zoom();
   view_->set_document(session_->handle(), dispatcher_);
   apply_start_zoom(start_zoom, last_kind, last_zoom);
+  if (go_to && go_to->first < page_count) view_->scroll_to_page_point(go_to->first, go_to->second);
   view_->setFocus();
   // (#360) 새 권한이 있으면 바꾼다. 없으면(같은 파일을 다시 열었다) 쥐고 있던 권한 그대로
   if (tab_->pending_access) tab_->document_access = std::move(tab_->pending_access);
@@ -8445,6 +8665,9 @@ void MainWindow::on_password_required(Tab& tab, const QString& path) {
     show_transient(tr("Cancel Opening"));
     end_opening_marker(*asked, path);  // (#131) 그 칸만 (#484)
     asked->opening_path.clear();
+    asked->replacing_path.clear();  // (#486) 옛 문서가 그대로다
+    asked->replacing_position.reset();
+    asked->opening_position.reset();
     asked->pending_access.reset();
     asked->opening_recovery.reset();
     if (asked == opening_tab_.get()) discard_opening_tab();  // 보던 탭은 그대로 (#483)
@@ -8456,6 +8679,9 @@ void MainWindow::on_password_required(Tab& tab, const QString& path) {
 
 void MainWindow::on_open_failed(Tab& tab, const QString& path, const QString& message) {
   end_opening_marker(tab, path);  // (#131) 그 칸만 (#484)
+  tab.replacing_path.clear();     // (#486) 옛 문서가 그대로다
+  tab.replacing_position.reset();
+  tab.opening_position.reset();
   tab.pending_access.reset();         // (#360)
   tab.opening_recovery.reset();       // (#379) 파일은 남긴다 — 다음 시작 때 다시 묻는다
   tab.opening_path.clear();

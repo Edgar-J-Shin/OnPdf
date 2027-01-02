@@ -60,6 +60,7 @@ enum class Shortcut {
   kCloseTab,  // Win: Ctrl+W, Ctrl+F4                  mac: ⌘W
   kNextTab,   // Win: Ctrl+Tab, Ctrl+PgDn              mac: ⌃Tab, ⌘⇧]
   kPrevTab,   // Win: Ctrl+Shift+Tab, Ctrl+PgUp        mac: ⌃⇧Tab, ⌘⇧[
+  kReopenClosedTab,  // 공통 Ctrl/⌘+Shift+T — #486
 };
 
 [[nodiscard]] QKeySequence shortcut(Shortcut which, Platform platform = host_platform());

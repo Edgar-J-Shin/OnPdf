@@ -2066,6 +2066,40 @@ No files were created.</source>
         <translation>편집이 끝난 뒤 이 탭을 닫을 수 있습니다</translation>
     </message>
     <message numerus="yes">
+        <source>%n tab(s) are busy and were not closed</source>
+        <translation>
+            <numerusform>저장·편집 중인 탭 %n개는 닫지 않았습니다</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Close Tab</source>
+        <translation>탭 닫기</translation>
+    </message>
+    <message>
+        <source>Close Other Tabs</source>
+        <translation>다른 탭 닫기</translation>
+    </message>
+    <message>
+        <source>Close Tabs to the Right</source>
+        <translation>오른쪽 탭 닫기</translation>
+    </message>
+    <message>
+        <source>Reopen Closed Tab</source>
+        <translation>닫은 탭 다시 열기</translation>
+    </message>
+    <message>
+        <source>Copy Path</source>
+        <translation>경로 복사</translation>
+    </message>
+    <message>
+        <source>Copied the file path</source>
+        <translation>파일 경로를 복사했습니다</translation>
+    </message>
+    <message>
+        <source>The closed files no longer exist</source>
+        <translation>닫은 파일을 찾을 수 없습니다</translation>
+    </message>
+    <message numerus="yes">
         <source>%n document(s) have unsaved changes.</source>
         <translation>
             <numerusform>저장하지 않은 문서가 %n개 있습니다.</numerusform>
@@ -2126,6 +2160,10 @@ No files were created.</source>
     <message>
         <source>Close the current document</source>
         <translation>지금 문서를 닫습니다</translation>
+    </message>
+    <message>
+        <source>Open the most recently closed document again</source>
+        <translation>가장 최근에 닫은 문서를 다시 엽니다</translation>
     </message>
     <message>
         <source>Reduce File Si&amp;ze...</source>
@@ -5414,6 +5452,10 @@ The current file was not changed.</source>
     <message>
         <source>Sidebar at startup:</source>
         <translation>시작 때 사이드바:</translation>
+    </message>
+    <message>
+        <source>Open files in new tabs</source>
+        <translation>파일을 새 탭으로 열기</translation>
     </message>
     <message>
         <source>General</source>

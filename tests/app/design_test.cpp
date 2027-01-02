@@ -537,6 +537,19 @@ TEST(DesignShell, DocumentTabShortcuts) {
   }
 }
 
+// 닫은 탭 다시 열기 (#486): 공통 Ctrl/⌘+Shift+T, 표의 다른 키와 겹치지 않고 편집기가 넘긴다
+TEST(DesignShell, ReopenClosedTabShortcut) {
+  for (Platform p : {Platform::kWindows, Platform::kMacOS}) {
+    const QKeySequence keys = shortcut(Shortcut::kReopenClosedTab, p);
+    EXPECT_EQ(keys, QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T));
+    for (int i = 0; i < static_cast<int>(Shortcut::kReopenClosedTab); ++i) {
+      for (const QKeySequence& other : shortcuts(static_cast<Shortcut>(i), p))
+        EXPECT_NE(other, keys) << i;
+    }
+    EXPECT_TRUE(is_tab_navigation_key(keys, p));
+  }
+}
+
 TEST(DesignShell, FontScalesFromBase) {
   QFont base;
   base.setPointSizeF(13.0);

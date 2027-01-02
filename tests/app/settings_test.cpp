@@ -18,6 +18,7 @@
 #include "ui_dispatcher.h"
 #include <QAction>
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QEventLoop>
@@ -147,9 +148,12 @@ TEST_F(SettingsTest, RoundTripAndClamp) {
     s.set_start_zoom(StartZoom::kFitPage);
     s.set_sidebar_start(SidebarStart::kHidden);
     s.set_language(LanguageChoice::kEnglish);
+    EXPECT_TRUE(s.open_in_new_tab());  // 기본 켬 (#486)
+    s.set_open_in_new_tab(false);
     s.sync();
   }
   Settings s;
+  EXPECT_FALSE(s.open_in_new_tab());
   EXPECT_EQ(s.border_width(), 4.0);
   EXPECT_EQ(s.opacity_percent(), 50);
   EXPECT_EQ(s.opacity_alpha(), 128);
@@ -172,6 +176,7 @@ TEST_F(SettingsTest, RoundTripAndClamp) {
   s.reset_preferences();
   EXPECT_EQ(s.border_width(), Settings::kDefaultBorderWidth);
   EXPECT_EQ(s.language(), LanguageChoice::kSystem);
+  EXPECT_TRUE(s.open_in_new_tab());
 
   // 손상된 파일: 기본값으로 동작하고 죽지 않는다
   const QString saved = Settings::default_path();
@@ -409,13 +414,23 @@ TEST_F(SettingsTest, DialogApplyCancelDefaultsAndLanguageNotice) {
   w.open_preferences();
   EXPECT_EQ(w.shape_alpha(), 255);
   EXPECT_EQ(Settings().opacity_percent(), 100);
-  // 기본값으로 → 확인: 두께 2
+  // 새 탭으로 열기 끔 → 확인 (#486)
+  when_dialog("settings_dialog", [](QWidget* d) {
+    auto* new_tab = child<QCheckBox>(d, "settings_open_in_new_tab");
+    EXPECT_TRUE(new_tab->isChecked());
+    new_tab->setChecked(false);
+    click_button(d, QDialogButtonBox::Ok);
+  });
+  w.open_preferences();
+  EXPECT_FALSE(Settings().open_in_new_tab());
+  // 기본값으로 → 확인: 두께 2, 새 탭 켬
   when_dialog("settings_dialog", [](QWidget* d) {
     click_button(d, QDialogButtonBox::RestoreDefaults);
     click_button(d, QDialogButtonBox::Ok);
   });
   w.open_preferences();
   EXPECT_EQ(w.shape_border_width(), 2.0);
+  EXPECT_TRUE(Settings().open_in_new_tab());
   // 작성자·언어 → 확인: 재시작 안내, 실행 중 언어는 그대로
   when_dialog("settings_dialog", [](QWidget* d) {
     child<QLineEdit>(d, "settings_author")->setText(QStringLiteral("Tester"));

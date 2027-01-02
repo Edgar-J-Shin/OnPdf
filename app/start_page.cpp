@@ -253,14 +253,7 @@ void StartPage::populate_menu(QMenu& menu, const QString& path) {
   for (const RecentDocument& doc : model_->documents()) {
     if (doc.entry.path == path) pinned = doc.entry.pinned;
   }
-#if defined(Q_OS_MACOS)
-  const QString reveal_text = tr("Show in Finder");
-#elif defined(Q_OS_WIN)
-  const QString reveal_text = tr("Show in Explorer");
-#else
-  const QString reveal_text = tr("Show in Folder");
-#endif
-  QAction* reveal = menu.addAction(reveal_text);
+  QAction* reveal = menu.addAction(reveal_in_file_manager_text());
   reveal->setObjectName(QStringLiteral("start_reveal"));
   connect(reveal, &QAction::triggered, this, [this, path] { emit reveal_requested(path); });
   QAction* pin = menu.addAction(pinned ? tr("Unpin") : tr("Pin"));

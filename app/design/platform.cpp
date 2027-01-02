@@ -80,6 +80,8 @@ QKeySequence shortcut(Shortcut which, Platform platform) {
     case Shortcut::kNextTab:
     case Shortcut::kPrevTab:
       return shortcuts(which, platform).value(0);
+    case Shortcut::kReopenClosedTab:  // macOS 에서 CTRL = ⌘
+      return QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T);
   }
   return {};
 }
@@ -120,7 +122,8 @@ QList<QKeySequence> shortcuts(Shortcut which, Platform platform) {
 
 bool is_tab_navigation_key(const QKeySequence& keys, Platform platform) {
   if (keys.isEmpty()) return false;
-  for (Shortcut which : {Shortcut::kCloseTab, Shortcut::kNextTab, Shortcut::kPrevTab}) {
+  for (Shortcut which : {Shortcut::kCloseTab, Shortcut::kNextTab, Shortcut::kPrevTab,
+                         Shortcut::kReopenClosedTab}) {
     for (const QKeySequence& candidate : shortcuts(which, platform)) {
       if (candidate.matches(keys) == QKeySequence::ExactMatch) return true;
     }

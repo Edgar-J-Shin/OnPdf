@@ -59,6 +59,9 @@ SettingsDialog::SettingsDialog(Settings& settings, QWidget* parent)
   sidebar_->addItem(tr("Hide"), static_cast<int>(SidebarStart::kHidden));
   sidebar_->addItem(tr("Remember"), static_cast<int>(SidebarStart::kLast));
   general_form->addRow(tr("Sidebar at startup:"), sidebar_);
+  open_in_new_tab_ = new QCheckBox(tr("Open files in new tabs"), general);
+  open_in_new_tab_->setObjectName(QStringLiteral("settings_open_in_new_tab"));
+  general_form->addRow(QString(), open_in_new_tab_);
   tabs->addTab(general, tr("General"));
 
   // ---- 편집 ----
@@ -186,6 +189,7 @@ void SettingsDialog::load() {
   select_data(appearance_, static_cast<int>(settings_.appearance()));
   select_data(start_zoom_, static_cast<int>(settings_.start_zoom()));
   select_data(sidebar_, static_cast<int>(settings_.sidebar_start()));
+  open_in_new_tab_->setChecked(settings_.open_in_new_tab());
   select_data(border_width_, settings_.border_width());
   select_data(opacity_, settings_.opacity_percent());
   fill_color_combo(annotation_color_, settings_.annotation_color(), false);
@@ -206,6 +210,7 @@ void SettingsDialog::load_defaults() {
   select_data(appearance_, static_cast<int>(AppearanceChoice::kSystem));
   select_data(start_zoom_, static_cast<int>(StartZoom::kActualSize));
   select_data(sidebar_, static_cast<int>(SidebarStart::kLast));
+  open_in_new_tab_->setChecked(true);
   select_data(border_width_, Settings::kDefaultBorderWidth);
   select_data(opacity_, Settings::kDefaultOpacityPercent);
   fill_color_combo(annotation_color_, Settings::kDefaultAnnotationColor, false);
@@ -227,6 +232,7 @@ void SettingsDialog::apply() {
   settings_.set_appearance(static_cast<AppearanceChoice>(appearance_->currentData().toInt()));
   settings_.set_start_zoom(static_cast<StartZoom>(start_zoom_->currentData().toInt()));
   settings_.set_sidebar_start(static_cast<SidebarStart>(sidebar_->currentData().toInt()));
+  settings_.set_open_in_new_tab(open_in_new_tab_->isChecked());
   settings_.set_border_width(border_width_->currentData().toDouble());
   settings_.set_opacity_percent(opacity_->currentData().toInt());
   settings_.set_annotation_color(combo_color(annotation_color_, Settings::kDefaultAnnotationColor));

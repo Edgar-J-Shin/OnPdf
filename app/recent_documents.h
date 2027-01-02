@@ -74,5 +74,7 @@ class RecentDelegate : public QStyledItemDelegate {
 
 // 파일 관리자에서 그 파일을 보인다 (macOS Finder 선택·Windows 탐색기 선택, 그 밖은 폴더 열기)
 bool reveal_in_file_manager(const QString& path);
+// 그 동작의 메뉴 글 — "Finder에서 보기"·"탐색기에서 보기"·"폴더에서 보기" (시작 화면·탭 메뉴, #486)
+[[nodiscard]] QString reveal_in_file_manager_text();
 
 }  // namespace onpdf::app

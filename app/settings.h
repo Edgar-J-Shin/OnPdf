@@ -75,6 +75,9 @@ class Settings : public QObject {
   [[nodiscard]] double last_zoom() const;  // 0.25~8
   void set_last_zoom(ZoomKind kind, double zoom);
   [[nodiscard]] SidebarStart sidebar_start() const;
+  // 파일을 새 탭으로 연다 (#486, 기본 켬). 끄면 지금 탭의 문서를 바꿔 연다
+  [[nodiscard]] bool open_in_new_tab() const;
+  void set_open_in_new_tab(bool on);
   void set_sidebar_start(SidebarStart start);
   // 보기 설정 (UX 계획 2단계): 두 쪽 보기·어두운 종이. 마지막 상태, 기본은 둘 다 꺼짐
   // 작업 탭 (#323): "view"·"annotate"·"edit"·"pages" (모르는 값은 "view"). 옛 작업 공간 키
