@@ -139,6 +139,19 @@ void DocumentSession::close() {
   password_.clear();
 }
 
+std::shared_ptr<engine::RenderProcess> DocumentSession::release_render_process() {
+  if (!render_process_) return nullptr;
+  // 콜백을 먼저 끊어 지울 때(도는 요청 kill)의 재시작 이벤트가 안내로 나가지 않게 한다
+  render_process_->set_on_event(nullptr);
+  if (handle_.valid()) (void)handle_.detach_render_process();
+  return std::exchange(render_process_, nullptr);
+}
+
+void DocumentSession::reattach_render_process(std::shared_ptr<engine::RenderProcess> process) {
+  set_render_process(process);
+  if (process && handle_.valid()) handle_.reattach_render_process(std::move(process));
+}
+
 void DocumentSession::set_render_process(std::shared_ptr<engine::RenderProcess> process) {
   render_process_ = std::move(process);
   if (!render_process_) return;

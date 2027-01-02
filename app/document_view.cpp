@@ -179,16 +179,7 @@ void DocumentView::invalidate_pages(const std::vector<int>& pages, bool sizes_ch
   // 요청한다. 주석·상자·줄·폼 칸도 편집하지 않은 쪽까지 전부 — 옛 세대 결과는 요청 표시를 지우지
   // 않고 버려지므로, 남겨 두면 그 쪽은 멀어질 때까지 다시 요청되지 않는다 (#432)
   ++doc_generation_;
-  for (auto& [page, task] : text_requested_) task.cancel();
-  text_requested_.clear();
-  for (auto& [page, task] : annot_requested_) task.cancel();
-  annot_requested_.clear();
-  for (auto& [page, task] : text_box_requested_) task.cancel();
-  text_box_requested_.clear();
-  for (auto& [page, task] : line_requested_) task.cancel();
-  line_requested_.clear();
-  for (auto& [page, task] : form_requested_) task.cancel();
-  form_requested_.clear();
+  cancel_page_requests();
   bool selection_hit = false;
   for (int page : pages) {
     // 새 타일이 올 때까지 옛 그림을 대체 그림으로 남긴다 (#219). 크기가 바뀐 쪽(회전)은 모양이
@@ -248,8 +239,7 @@ void DocumentView::invalidate_pages(const std::vector<int>& pages, bool sizes_ch
   pending_focus_.reset();
   nav_anchor_.reset();
   // 이전 스케줄러를 버리면 대기 요청은 취소되고, 이미 렌더 중인 결과는 weak_ptr 로 무시된다
-  scheduler_ = std::make_unique<view::TileScheduler>(*source_, cache_);
-  scheduler_->set_on_tile([this](const view::TileKey& key) { on_tile_ready(key); });
+  reset_scheduler();
   if (sizes_changed) {
     // 보던 쪽과 그 안의 위치(비율)를 기억해 새 레이아웃에서 복원한다
     const int page = std::max(0, current_page());
@@ -425,9 +415,51 @@ void DocumentView::reset_tiles() {
   // 스케줄러의 weak_ptr 가 죽어 버려진다 (#219)
   cache_.clear();
   stale_tiles_.clear();
+  reset_scheduler();
+}
+
+void DocumentView::reset_scheduler() {
+  if (!source_) return;
   scheduler_ = std::make_unique<view::TileScheduler>(*source_, cache_);
   scheduler_->set_on_tile([this](const view::TileKey& key) { on_tile_ready(key); });
   scheduler_->set_layout(layout_.get());
+}
+
+void DocumentView::cancel_page_requests() {
+  for (auto& [page, task] : text_requested_) task.cancel();
+  text_requested_.clear();
+  for (auto& [page, task] : annot_requested_) task.cancel();
+  annot_requested_.clear();
+  for (auto& [page, task] : text_box_requested_) task.cancel();
+  text_box_requested_.clear();
+  for (auto& [page, task] : line_requested_) task.cancel();
+  line_requested_.clear();
+  for (auto& [page, task] : form_requested_) task.cancel();
+  form_requested_.clear();
+}
+
+bool DocumentView::is_preview_key(const view::TileKey& key) const {
+  if (!layout_ || key.page < 0 || key.page >= layout_->page_count()) return false;
+  if (key.tx != 0 || key.ty != 0) return false;
+  return key.scale_q ==
+         view::preview_scale_q_for(layout_->page_size_pt(key.page),
+                                   view::SchedulerOptions{}.preview_scale_q);
+}
+
+void DocumentView::set_active(bool active) {
+  if (active_ == active) return;
+  active_ = active;
+  if (active) {
+    schedule_update();  // 보이는 곳을 다시 요청한다 (미리보기는 남아 바로 보인다)
+    return;
+  }
+  // 안 보는 탭: 메모리는 쪽 미리보기만. 스케줄러를 바꿔야 워커·자식에서 이미 끝난 타일도 버려진다
+  // (cancel_all 만 하면 늦은 결과가 캐시에 들어간다)
+  if (scheduler_) reset_scheduler();
+  cache_.retain_if([this](const view::TileKey& key) { return is_preview_key(key); });
+  stale_tiles_.clear();
+  cancel_page_requests();  // 글·주석 캐시는 이미 주변 쪽만 — 돌아오면 바로 쓴다
+  autoscroll_timer_.stop();
 }
 
 std::optional<engine::DarkPaper> DocumentView::dark_paper_colors() const {
@@ -640,7 +672,7 @@ void DocumentView::update_scrollbars() {
 }
 
 void DocumentView::schedule_update() {
-  if (!scheduler_) return;
+  if (!scheduler_ || !active_) return;  // 안 보는 탭은 요청하지 않는다 (#485)
   if (!stale_tiles_.empty() && layout_) {  // 화면 밖으로 나간 쪽의 편집 전 그림은 버린다 (#219)
     const std::vector<int> visible = layout_->pages_in(viewport_doc());
     std::erase_if(stale_tiles_, [&](const auto& entry) {

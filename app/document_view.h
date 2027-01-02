@@ -317,6 +317,13 @@ class DocumentView : public QAbstractScrollArea {
   // go_to_page·scroll_to_page_point 직후에는 그 대상 지점이 된다 (목차 현재 항목 판정용)
   [[nodiscard]] std::optional<std::pair<int, onpdf::Point>> reading_position() const;
 
+  // 안 보는 탭 (#485): 끄면 타일 요청을 버리고(스케줄러 교체 — 늦은 타일도 버려진다) 쪽 미리보기
+  // 타일만 남기며, 켤 때까지 타일·글·주석을 요청하지 않는다. 켜면 보이는 곳을 다시 요청한다
+  void set_active(bool active);
+  [[nodiscard]] bool is_active() const noexcept { return active_; }
+  // 쪽 미리보기 타일인가 (꺼질 때 남기는 것 — 스케줄러가 쓰는 키와 같은 규칙)
+  [[nodiscard]] bool is_preview_key(const view::TileKey& key) const;
+
   [[nodiscard]] view::TileCache::Stats cache_stats() const { return cache_.stats(); }
   // 타일 캐시 상한 (#129 설정 "고급"). 줄이면 바로 밀어낸다
   void set_cache_limit(std::size_t bytes) { cache_.set_max_bytes(bytes); }
@@ -443,6 +450,8 @@ class DocumentView : public QAbstractScrollArea {
       const;        // 문서가 뷰보다 좁을 때 가운데 정렬 오프셋
   void relayout();  // 배율 계산 → 스크롤바 → 스케줄러
   void reset_tiles();  // 타일 캐시·편집 전 타일을 버리고 스케줄러를 새로 만든다
+  void reset_scheduler();       // 캐시는 두고 스케줄러만 새로 (걸린 요청·늦은 타일을 버린다)
+  void cancel_page_requests();  // 글·주석·상자·줄·폼 요청을 취소한다 (캐시는 그대로)
   [[nodiscard]] std::optional<engine::DarkPaper> dark_paper_colors() const;  // 꺼졌으면 nullopt
   void apply_scale_q(int scale_q);
   void update_scrollbars();
@@ -524,6 +533,7 @@ class DocumentView : public QAbstractScrollArea {
   std::optional<std::pair<int, onpdf::Point>> pending_anchor_;
   std::optional<std::pair<int, onpdf::Point>> pending_focus_;
   bool first_view_pending_ = false;
+  bool active_ = true;  // 안 보는 탭이면 거짓 (#485)
   QString placeholder_;
   QTimer resize_timer_;
   std::map<int, QString> refused_;  // 렌더 거부 쪽 → 사유 (#121)

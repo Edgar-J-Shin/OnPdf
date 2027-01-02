@@ -501,6 +501,7 @@ std::unique_ptr<MainWindow::Tab> MainWindow::make_tab() {
   // 안 보는 탭의 뷰는 신호를 내지 않는다 (#483): 창의 처리기는 지금 뷰(별칭)를 기준으로 한다.
   // 뷰 안의 연결(타이머·편집기·스크롤바)은 뷰가 받는 쪽이라 막히지 않는다
   tab->view->blockSignals(true);
+  tab->view->set_active(false);  // 보일 때 켠다 (#485)
   document_stack_->addWidget(tab->view);
   tab->view->clear_document(empty_view_text());
   install_view_filters(*tab->view);
@@ -656,6 +657,8 @@ void MainWindow::retire_tab(std::unique_ptr<Tab> tab) {
   tab->outline_task.cancel();  // 닫은 탭의 목차 순회가 워커를 점유하지 않게
   tab->print_job.reset();
   tab->page_image_job.reset();
+  // 렌더 자식은 메인에서 지우지 않는다 — 도는 요청이 있으면 수 초 막힌다 (#485)
+  render_reaper_.release(tab->session.release_render_process());
   for (QProgressDialog** progress : {&tab->print_progress, &tab->page_image_progress}) {
     if (*progress == nullptr) continue;
     (*progress)->hide();
@@ -788,11 +791,13 @@ void MainWindow::activate_tab(Tab& tab, bool force) {
   old.search_query = search_panel_->query();
   const AnnotationTool tool = view_->tool();
   old.view->blockSignals(true);
+  old.view->set_active(false);  // 미리보기 타일만 남기고 요청을 멈춘다 (#485)
   // 2. 별칭·보이는 뷰
   activate(tab);
   sync_view_settings(tab, tool);
   view_->blockSignals(false);
   document_stack_->setCurrentWidget(view_);
+  view_->set_active(true);
   // 3. 떠 있는 막대를 새 뷰 위로. 선택 막대·되돌리기 안내는 옛 탭의 것이라 숨긴다
   for (QWidget* overlay : std::initializer_list<QWidget*>{view_bar_, tool_strip_,
                                                           selection_toolbar_, undo_notice_}) {
@@ -852,11 +857,15 @@ void MainWindow::activate_tab(Tab& tab, bool force) {
       on_edit_state_changed();
     }
   }
+  // 렌더 자식: 돌아온 탭은 다시 붙이고, 오래 안 본 탭의 것은 뗀다 (#485)
+  ensure_tab_render_process(*tab_);
+  keep_recent_render_processes();
   update_tab_bar();
   view_->setFocus();
 }
 
 void MainWindow::activate(Tab& tab) {
+  tab.last_active = ++activation_counter_;
   tab_ = &tab;
   session_ = &tab.session;
   view_ = tab.view;
@@ -1698,6 +1707,15 @@ void MainWindow::start_open(OpenRequest request) {
   // 저장을 묻지 않는다
   if (!session_->has_document() && !document_in_use()) {
     continue_open(*tab_, std::move(request));
+    return;
+  }
+  // 탭 상한 (#485): 새 탭을 만들지 않는다. 남은 대기열도 같은 까닭으로 열지 못하니 비우고 한 번만
+  // 알린다 — 여는 일이 없으므로 대기열도 끝난다
+  if (document_tab_count() >= tab_limit_) {
+    const int refused = 1 + static_cast<int>(open_queue_.size());
+    open_queue_.clear();
+    queue_active_ = false;
+    show_tab_limit_notice(refused);
     return;
   }
   opening_tab_ = make_tab();
@@ -9326,17 +9344,14 @@ bool MainWindow::default_render_child_system_fonts() {
   return default_render_child_fonts_flag();
 }
 
-void MainWindow::ensure_render_process(Tab& tab) {
-  if (!settings_->render_process() && !render_process_forced_) {
-    tab.session.set_render_process(nullptr);  // 워커 렌더 (다음 문서부터)
-    tab.render_process_timeout_applied = std::chrono::milliseconds{-1};
-    return;
-  }
-  const std::chrono::milliseconds timeout =
-      render_timeout_override_.value_or(std::chrono::seconds(settings_->render_timeout_seconds()));
-  const auto existing = tab.session.render_process();
-  if (existing && !existing->unavailable() && tab.render_process_timeout_applied == timeout)
-    return;
+std::optional<std::chrono::milliseconds> MainWindow::render_process_timeout() const {
+  if (!settings_->render_process() && !render_process_forced_) return std::nullopt;
+  if (render_timeout_override_) return *render_timeout_override_;
+  return std::chrono::seconds(settings_->render_timeout_seconds());
+}
+
+std::shared_ptr<engine::RenderProcess> MainWindow::make_render_process(
+    std::chrono::milliseconds timeout) const {
   engine::RenderProcess::Options options;
   options.exe =
       render_child_exe_.empty()
@@ -9345,8 +9360,76 @@ void MainWindow::ensure_render_process(Tab& tab) {
   options.use_system_fonts = render_child_system_fonts_;
   options.timeout = timeout;
   options.report_dir = onpdf::path_from_utf8(report_dir().absolutePath().toUtf8().toStdString());
-  tab.session.set_render_process(std::make_shared<engine::RenderProcess>(std::move(options)));
-  tab.render_process_timeout_applied = timeout;
+  return std::make_shared<engine::RenderProcess>(std::move(options));
+}
+
+void MainWindow::ensure_render_process(Tab& tab) {
+  const std::optional<std::chrono::milliseconds> timeout = render_process_timeout();
+  if (!timeout) {
+    // 워커 렌더 (다음 문서부터). 쥐고 있던 자식은 메인에서 지우지 않는다 (#485)
+    render_reaper_.release(tab.session.release_render_process());
+    tab.render_process_timeout_applied = std::chrono::milliseconds{-1};
+    return;
+  }
+  const auto existing = tab.session.render_process();
+  if (existing && !existing->unavailable() && tab.render_process_timeout_applied == *timeout)
+    return;
+  render_reaper_.release(tab.session.release_render_process());
+  tab.session.set_render_process(make_render_process(*timeout));
+  tab.render_process_timeout_applied = *timeout;
+}
+
+void MainWindow::ensure_tab_render_process(Tab& tab) {
+  if (!tab.session.has_document() || tab.session.render_process()) return;
+  const std::optional<std::chrono::milliseconds> timeout = render_process_timeout();
+  if (!timeout) return;  // 설정이 꺼졌다: 워커 렌더 그대로
+  tab.session.reattach_render_process(make_render_process(*timeout));
+  tab.render_process_timeout_applied = *timeout;
+}
+
+bool MainWindow::tab_in_use(const Tab& tab) noexcept {
+  return (tab.print_job && tab.print_job->active()) ||
+         (tab.page_image_job && tab.page_image_job->active());
+}
+
+void MainWindow::keep_recent_render_processes() {
+  for (;;) {
+    Tab* oldest = nullptr;
+    int live = 0;
+    for (const auto& t : tabs_) {
+      if (!t->session.render_process()) continue;
+      ++live;
+      // 렌더를 많이 하는 작업 중인 탭은 떼지 않는다 — 자식 격리가 중요하다 (한도를 잠깐 넘는다)
+      if (t.get() == tab_ || tab_in_use(*t)) continue;
+      if (oldest == nullptr || t->last_active < oldest->last_active) oldest = t.get();
+    }
+    if (live <= render_process_limit_ || oldest == nullptr) return;
+    render_reaper_.release(oldest->session.release_render_process());
+    oldest->render_process_timeout_applied = std::chrono::milliseconds{-1};
+  }
+}
+
+int MainWindow::live_render_processes() const {
+  return static_cast<int>(std::ranges::count_if(
+      tabs_, [](const auto& t) { return t->session.render_process() != nullptr; }));
+}
+
+int MainWindow::document_tab_count() const {
+  return static_cast<int>(
+      std::ranges::count_if(tabs_, [](const auto& t) { return t->session.has_document(); }));
+}
+
+void MainWindow::show_tab_limit_notice(int refused) {
+  auto* box = new QMessageBox(QMessageBox::Information, tr("Too Many Tabs"),
+                              tr("A window can hold up to %1 documents.").arg(tab_limit_),
+                              QMessageBox::Ok, this);
+  box->setObjectName(QStringLiteral("tab_limit_notice"));
+  box->setAttribute(Qt::WA_DeleteOnClose);
+  QString detail = tr("Close a tab, then open the file again.");
+  if (refused > 1)
+    detail += QLatin1Char('\n') + tr("%n file(s) were not opened.", nullptr, refused);
+  box->setInformativeText(detail);
+  box->open();  // 비모달 — 대기열·드롭 처리 중에 중첩 이벤트 루프를 만들지 않는다
 }
 
 void MainWindow::on_render_process_restarted(Tab& tab, int page, const QString& reason) {
