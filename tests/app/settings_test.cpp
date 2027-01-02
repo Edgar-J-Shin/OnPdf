@@ -495,5 +495,99 @@ TEST_F(SettingsTest, AdvancedOptions) {
   EXPECT_EQ(w.stall_threshold(), 120s);
 }
 
+// 세션 표식 목록 (#484): 탭마다 한 칸, 경로별 단계·마지막 동작, 지우기는 그 칸만
+TEST_F(SettingsTest, SessionMarkersAreAList) {
+  Settings s;
+  const QString a = marker_path(QDir::temp().filePath(QStringLiteral("a.pdf")));
+  const QString b = marker_path(QDir::temp().filePath(QStringLiteral("b 한글.pdf")));
+  auto marker = [](const QString& path) {
+    SessionMarker m;
+    m.path = path;
+    m.stage = QStringLiteral("opening");
+    m.last_action = QStringLiteral("open");
+    m.version = QStringLiteral("9.9.9");
+    return m;
+  };
+  s.set_session_marker(marker(a));
+  s.set_session_marker(marker(b));
+  s.set_session_marker(marker(a));  // 같은 경로는 그 칸을 바꾼다
+  ASSERT_EQ(s.session_markers().size(), 2);
+  EXPECT_EQ(s.session_markers()[0].path, a);
+  EXPECT_EQ(s.session_marker().path, b);  // 가장 최근 칸
+  s.set_session_stage(a, QStringLiteral("viewing"));
+  s.set_session_last_action(b, QStringLiteral("render p.3"));
+  s.set_session_last_action(QStringLiteral("/nowhere.pdf"), QStringLiteral("save"));  // 무시
+  {
+    const QList<SessionMarker> list = Settings().session_markers();  // 다른 객체로 다시 읽기
+    ASSERT_EQ(list.size(), 2);
+    EXPECT_EQ(list[0].stage, QStringLiteral("viewing"));
+    EXPECT_EQ(list[0].last_action, QStringLiteral("open"));
+    EXPECT_EQ(list[1].stage, QStringLiteral("opening"));
+    EXPECT_EQ(list[1].last_action, QStringLiteral("render p.3"));
+    EXPECT_TRUE(list[1].valid());
+    EXPECT_EQ(list[1].version, QStringLiteral("9.9.9"));
+  }
+  s.remove_session_marker(a);
+  ASSERT_EQ(s.session_markers().size(), 1);
+  EXPECT_EQ(s.session_markers()[0].path, b);
+  s.set_session_marker(marker(a));
+  s.clear_session_marker();
+  EXPECT_TRUE(s.session_markers().isEmpty());
+  EXPECT_FALSE(s.session_marker().valid());
+}
+
+// 0.23 이하가 남긴 단일 키는 새 Settings 가 한 칸으로 옮기고 지운다 — 그 충돌도 안내된다
+TEST_F(SettingsTest, OldSessionKeysMoveIntoTheList) {
+  const QString path = marker_path(QDir::temp().filePath(QStringLiteral("old.pdf")));
+  {
+    QSettings raw(Settings::default_path(), QSettings::IniFormat);
+    raw.setValue(QStringLiteral("session/path"), path);
+    raw.setValue(QStringLiteral("session/stage"), QStringLiteral("viewing"));
+    raw.setValue(QStringLiteral("session/since"), QStringLiteral("2026-12-30T10:00:00"));
+    raw.setValue(QStringLiteral("session/last_action"), QStringLiteral("render p.2"));
+    raw.setValue(QStringLiteral("session/version"), QStringLiteral("0.23.2"));
+    raw.sync();
+  }
+  const QList<SessionMarker> list = Settings().session_markers();
+  ASSERT_EQ(list.size(), 1);
+  EXPECT_EQ(list[0].path, path);
+  EXPECT_EQ(list[0].stage, QStringLiteral("viewing"));
+  EXPECT_EQ(list[0].last_action, QStringLiteral("render p.2"));
+  EXPECT_EQ(list[0].version, QStringLiteral("0.23.2"));
+  EXPECT_EQ(list[0].since,
+            QDateTime::fromString(QStringLiteral("2026-12-30T10:00:00"), Qt::ISODate));
+  QSettings raw(Settings::default_path(), QSettings::IniFormat);
+  for (const char* key : {"session/path", "session/stage", "session/since", "session/last_action",
+                          "session/version"})
+    EXPECT_FALSE(raw.contains(QLatin1String(key))) << key;
+  EXPECT_EQ(Settings().session_markers().size(), 1);  // 두 번 옮기지 않는다
+}
+
+// 북마크 정리 (#360) 는 표식 목록의 모든 파일을 남긴다 — 충돌 안내가 다시 연다
+TEST_F(SettingsTest, PruneKeepsMarkerPaths) {
+  Settings s;
+  const QString a = marker_path(QDir::temp().filePath(QStringLiteral("keep-a.pdf")));
+  const QString b = marker_path(QDir::temp().filePath(QStringLiteral("keep-b.pdf")));
+  const QString c = marker_path(QDir::temp().filePath(QStringLiteral("drop-c.pdf")));
+  for (const QString& path : {a, b, c}) s.set_bookmark(path, QByteArrayLiteral("bm"));
+  for (const QString& path : {a, b}) {
+    SessionMarker m;
+    m.path = path;
+    m.stage = QStringLiteral("viewing");
+    s.set_session_marker(m);
+  }
+  s.remove_session_marker(QStringLiteral("/not-there.pdf"));  // 칸이 없으면 아무 일 없음
+  SessionMarker m;
+  m.path = c;
+  m.stage = QStringLiteral("viewing");
+  s.set_session_marker(m);
+  s.remove_session_marker(c);  // 지우면서 정리한다
+  EXPECT_TRUE(s.has_bookmark(a));
+  EXPECT_TRUE(s.has_bookmark(b));
+  EXPECT_FALSE(s.has_bookmark(c));
+  s.clear_session_marker();
+  EXPECT_FALSE(s.has_bookmark(a));
+}
+
 }  // namespace
 }  // namespace onpdf::app

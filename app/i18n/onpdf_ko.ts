@@ -2065,6 +2065,24 @@ No files were created.</source>
         <source>Wait for the edit to finish before closing this tab</source>
         <translation>편집이 끝난 뒤 이 탭을 닫을 수 있습니다</translation>
     </message>
+    <message numerus="yes">
+        <source>%n document(s) have unsaved changes.</source>
+        <translation>
+            <numerusform>저장하지 않은 문서가 %n개 있습니다.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>If you don&apos;t review them, the changes will be lost.</source>
+        <translation>확인하지 않으면 변경 내용을 잃습니다.</translation>
+    </message>
+    <message>
+        <source>Review Changes...</source>
+        <translation>하나씩 확인...</translation>
+    </message>
+    <message>
+        <source>Discard All</source>
+        <translation>모두 저장 안 함</translation>
+    </message>
     <message>
         <source>Applied the text you were editing. Try again</source>
         <translation>편집 중이던 글을 적용했습니다. 다시 시도하세요</translation>
@@ -3158,6 +3176,10 @@ If you know its permissions (owner) password, you can unlock printing.</source>
         <translation>지난번 OnPdf 가 정상 종료되지 않았습니다 (%1)</translation>
     </message>
     <message>
+        <source>Last time, OnPdf quit unexpectedly while these documents were open:</source>
+        <translation>지난번 OnPdf 가 다음 문서를 연 채 예기치 않게 종료되었습니다:</translation>
+    </message>
+    <message>
         <source>Last time, OnPdf quit unexpectedly while %1 &apos;%2&apos; (%3).</source>
         <translation>지난번 OnPdf 가 &apos;%2&apos; 파일을 %1 예기치 않게 종료되었습니다 (%3).</translation>
     </message>
@@ -3168,6 +3190,10 @@ If you know its permissions (owner) password, you can unlock printing.</source>
     <message>
         <source>That was version %1.</source>
         <translation>그때 버전은 %1 이었습니다.</translation>
+    </message>
+    <message>
+        <source>Last action in &apos;%1&apos;: %2</source>
+        <translation>&apos;%1&apos;의 마지막 동작: %2</translation>
     </message>
     <message>
         <source>Last action: %1</source>
@@ -3186,6 +3212,10 @@ If you know its permissions (owner) password, you can unlock printing.</source>
         <translation>OnPdf 가 정상 종료되지 않았습니다</translation>
     </message>
     <message>
+        <source>One of the files may contain content PDFium cannot handle. You can open them again or leave them closed. The report folder holds what you can attach to a bug report.</source>
+        <translation>이 가운데 PDFium 이 처리하지 못하는 내용이 든 파일이 있을 수 있습니다. 다시 열거나 닫아 둘 수 있습니다. 보고 폴더에는 버그 보고에 첨부할 수 있는 기록이 있습니다.</translation>
+    </message>
+    <message>
         <source>The file may contain content PDFium cannot handle. You can open it again or leave it closed. The report folder holds what you can attach to a bug report.</source>
         <translation>그 파일에 PDFium 이 처리하지 못하는 내용이 있을 수 있습니다. 다시 열거나 열지 않은 채 둘 수 있습니다. 보고 폴더에 버그 보고에 첨부할 파일이 있습니다.</translation>
     </message>
@@ -3198,7 +3228,15 @@ If you know its permissions (owner) password, you can unlock printing.</source>
         <translation>다시 열기</translation>
     </message>
     <message>
+        <source>Open Them Again</source>
+        <translation>모두 다시 열기</translation>
+    </message>
+    <message>
         <source>Leave It Closed</source>
+        <translation>열지 않기</translation>
+    </message>
+    <message>
+        <source>Leave Them Closed</source>
         <translation>열지 않기</translation>
     </message>
     <message>
@@ -3213,6 +3251,20 @@ If you know its permissions (owner) password, you can unlock printing.</source>
         <source>Cannot open the browser; the issue link was copied to the clipboard</source>
         <translation>브라우저를 열 수 없어 이슈 링크를 클립보드에 복사했습니다</translation>
     </message>
+    <message numerus="yes">
+        <source>OnPdf closed before changes to %n document(s) were saved.</source>
+        <translation>
+            <numerusform>OnPdf 가 문서 %n개의 변경 내용을 저장하기 전에 종료되었습니다.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Choose the ones to restore. The files themselves do not change until you save.</source>
+        <translation>복구할 문서를 고르세요. 저장하기 전에는 파일이 바뀌지 않습니다.</translation>
+    </message>
+    <message>
+        <source>%1 — %2</source>
+        <translation>%1 — %2</translation>
+    </message>
     <message>
         <source>it took too long</source>
         <translation>너무 오래 걸려</translation>
@@ -3220,6 +3272,10 @@ If you know its permissions (owner) password, you can unlock printing.</source>
     <message>
         <source>it crashed</source>
         <translation>비정상 종료되어</translation>
+    </message>
+    <message>
+        <source>The render process for &apos;%1&apos; was restarted because %2</source>
+        <translation>&apos;%1&apos;의 렌더 프로세스가 %2 다시 시작되었습니다</translation>
     </message>
     <message>
         <source>The render process was restarted because %1 (page %2)</source>

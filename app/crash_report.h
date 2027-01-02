@@ -23,6 +23,9 @@ struct SessionMarker {
   [[nodiscard]] bool valid() const;
 };
 
+// 표식 목록의 칸 열쇠 (#484): 절대 경로. 표식을 적고 지우는 곳이 모두 이것으로 맞춘다
+[[nodiscard]] QString marker_path(const QString& path);
+
 // 핸들러가 남긴 crash-<epoch>.txt
 struct CrashRecord {
   QDateTime time;

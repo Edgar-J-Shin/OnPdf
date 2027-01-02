@@ -191,6 +191,13 @@
         </translation>
     </message>
     <message numerus="yes">
+        <source>OnPdf closed before changes to %n document(s) were saved.</source>
+        <translation>
+            <numerusform>OnPdf closed before changes to %n document were saved.</numerusform>
+            <numerusform>OnPdf closed before changes to %n documents were saved.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
         <source>Rendering %1 has not finished for %n second(s). The document may contain hostile content.
 If you force quit, unsaved changes are lost.</source>
         <translation>
@@ -232,6 +239,13 @@ Save a repaired copy? The original file is not changed.</numerusform>
         <translation>
             <numerusform>%n unsaved change</numerusform>
             <numerusform>%n unsaved changes</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n document(s) have unsaved changes.</source>
+        <translation>
+            <numerusform>%n document has unsaved changes.</numerusform>
+            <numerusform>%n documents have unsaved changes.</numerusform>
         </translation>
     </message>
     <message numerus="yes">

@@ -424,9 +424,11 @@ class MainWindow : public QMainWindow {
   // 충돌 보고 (#131): 지난 실행의 세션 표식이 남아 있으면 안내 창(crash_notice). main 이 show()
   // 전에 부른다. 돌려주는 값 = cli_file 을 열어도 되는가(안내에서 "열지 않기" 를 고른 같은 파일이면
   // false)
-  // 저장하지 않은 편집이 남아 있으면 그것을 먼저 묻는다 (recovery_question, #379) — 되살리면 충돌
-  // 안내는 띄우지 않고 false
+  // 저장하지 않은 편집이 남아 있으면 그것을 먼저 묻는다 (recovery_question·둘 이상이면
+  // recovery_list, #379·#484) — 되살리면 충돌 안내는 띄우지 않고, cli_file 이 되살린 것이면 false.
+  // 표식이 둘 이상이면 같은 crash_notice 상자에 목록 (#484)
   bool maybe_show_crash_notice(const QString& cli_file);
+  void open_files(const QStringList& paths);  // 차례로 연다 (여는 대기열, #484)
   void set_recovery_delay(std::chrono::milliseconds delay) { recovery_delay_ = delay; }  // 테스트
   void open_report_folder();
   // 렌더 자식 프로세스 (#137). 다음 문서를 열 때 설정에 따라 만들거나 뗀다. 테스트·점검용 훅
@@ -577,8 +579,16 @@ class MainWindow : public QMainWindow {
     std::shared_ptr<void> access;
     std::optional<recovery::Entry> recovery;
   };
-  // 같은 파일이면 그 탭으로, 지금 탭이 비었으면 그 탭에서, 아니면 숨은 새 탭에서 연다 (묻지 않는다)
+  // 같은 파일이면 그 탭으로, 지금 탭이 비었으면 그 탭에서, 아니면 숨은 새 탭에서 연다 (묻지 않는다).
+  // 대기열이 돌고 있으면 그 뒤에 붙인다 (#484)
   void open_request(OpenRequest request);
+  void start_open(OpenRequest request);
+  // 여는 대기열 (#484): 충돌 안내 [모두 다시 열기]·복구 여러 개는 하나씩 연다 — 한꺼번에 열면 마지막
+  // 요청이 앞의 것을 버린다. 도는 동안의 다른 열기도 뒤에 붙는다
+  void open_many(std::vector<OpenRequest> requests);
+  void open_next_queued();
+  void schedule_next_open();  // 여는 일이 끝난 곳마다: 대기열이 돌면 다음 턴에 다음 것
+  [[nodiscard]] bool any_opening() const;
   // 그 탭에서 연다 (다시 열기·되돌리기도). recovery 가 있으면 그 복구 파일의 내용을 path 의
   // 문서로 연다 (#379)
   void continue_open(Tab& tab, OpenRequest request);
@@ -590,7 +600,10 @@ class MainWindow : public QMainWindow {
   void write_recovery(Tab& tab);
   void update_recovery(Tab& tab);  // 저장된 상태로 돌아왔거나 쓰면 안 되게 바뀌었으면 지운다
   void discard_recovery(Tab& tab);
-  bool offer_recovery();  // 지난 실행이 남긴 편집을 되살릴지 묻는다. 되살리면 true
+  // 지난 실행이 남긴 편집을 되살릴지 묻는다. 되살리려고 여는 원본 경로들 (#484 — 둘 이상이면 목록)
+  QStringList offer_recovery();
+  [[nodiscard]] QString recovery_note(const recovery::Entry& entry) const;
+  void restore_recoveries(const std::vector<recovery::Entry>& entries);
   [[nodiscard]] QString command_label(std::string_view id) const;
   void on_edit_failed(onpdf::ErrorCode code, const QString& message);
   void build_annotation_ui();
@@ -940,6 +953,7 @@ class MainWindow : public QMainWindow {
   void record_recent(Tab& tab, const QString& path, bool locked);
   // 최근 문서·고정·충돌 다시 열기 (#360): 북마크로 접근을 얻어 연다. 못 열면 안내
   void open_remembered(const QString& path);
+  [[nodiscard]] std::optional<OpenRequest> remembered_request(const QString& path);
   void open_dropped_path(
       const QString& path);  // 다음 이벤트 턴에 연다 (#27)        // 파일 > 최근 파일 (aboutToShow)
   void sync_text_size_combo();       // text_size_ 를 콤보에 비춘다
@@ -949,7 +963,7 @@ class MainWindow : public QMainWindow {
   static constexpr double kMaxTextSize = 500.0;
   void set_action(const QString& action);  // 세션 표식 last_action + 핸들러 버퍼 (#131)
   void ensure_render_process(Tab& tab);    // 열기 직전: 설정대로 자식 준비/해제 (#137)
-  void on_render_process_restarted(int page, const QString& reason);
+  void on_render_process_restarted(Tab& tab, int page, const QString& reason);
   void on_render_process_unavailable(const QString& reason);
   [[nodiscard]] QString start_dir(DirKind kind, const QString& preferred = {}) const;
   void remember_dir(DirKind kind, const QString& file_or_dir);
@@ -1082,6 +1096,7 @@ class MainWindow : public QMainWindow {
   bool settings_write_warned_ = false;  // "설정을 저장할 수 없습니다" 는 한 번만
   AppearanceChoice applied_appearance_ = AppearanceChoice::kSystem;  // 처음엔 Qt 기본(시스템)
   QString last_action_;                                              // (#131)
+  QString last_action_path_;  // last_action_ 을 적은 표식 칸 (#484 — 탭마다)
   std::filesystem::path render_child_exe_;  // 비어 있으면 applicationFilePath (#137)
   bool render_child_system_fonts_ = default_render_child_system_fonts();  // 테스트는 false
   static bool default_render_child_system_fonts();
@@ -1458,6 +1473,10 @@ class MainWindow : public QMainWindow {
   // 지금 탭이면 바로, 아니면 그 탭을 볼 때 (뷰·공유 패널을 건드리는 일)
   void run_for_tab(Tab& tab, std::function<void()> fn);
   [[nodiscard]] Tab* find_tab(TabId id) const;  // 여는 중인 탭 포함, 닫혔으면 nullptr
+  // 워커가 붙잡고 있는 작업의 문서를 연 탭 (#484). 문서 작업이 아니거나 못 찾으면 지금 탭
+  [[nodiscard]] Tab* stalled_tab() const;
+  // 여는 일이 끝났다(실패·취소): 그 탭이 같은 파일을 보던 중이면 표식을 보기로, 아니면 지운다
+  void end_opening_marker(const Tab& tab, const QString& path);
   // 모달 대화상자가 떠 있으면 닫힌 뒤에 fn (리뷰 C1): 대화상자의 답은 물은 탭에 가야 하므로 그
   // 사이 탭을 바꾸지 않는다
   void after_modal(std::function<void()> fn);
@@ -1474,6 +1493,10 @@ class MainWindow : public QMainWindow {
   void finish_close_tab(TabId id);
   // 수정된 탭을 차례로 보이며 묻는다. 모두 계속이면 then (창 닫기)
   void maybe_save_all(std::vector<TabId> ids, std::function<void()> then);
+  // 종료 때 수정된 탭이 둘 이상이면 먼저 (#484, unsaved_documents): 하나씩 확인 / 모두 저장 안 함 /
+  // 취소
+  enum class UnsavedChoice { kReview, kDiscardAll, kCancel };
+  [[nodiscard]] UnsavedChoice ask_unsaved_documents(const std::vector<TabId>& ids);
   // 뷰·QObject 를 떼고 다음 턴에 지운다 (그 탭의 신호 안에서 불릴 수 있다)
   void retire_tab(std::unique_ptr<Tab> tab);
   [[nodiscard]] std::unique_ptr<Tab> take_tab(Tab& tab);  // tabs_ 에서 꺼낸다
@@ -1483,6 +1506,8 @@ class MainWindow : public QMainWindow {
   QStackedWidget* document_stack_ = nullptr;  // 탭마다의 뷰 (objectName document_stack)
   TabId next_tab_id_ = 1;
   std::unique_ptr<Tab> opening_tab_;                // 새 탭의 열기가 끝날 때까지 (막대 밖)
+  std::deque<OpenRequest> open_queue_;              // 차례로 열 것 (#484)
+  bool queue_active_ = false;                       // 대기열이 돌고 있다 (마지막 것이 끝날 때까지)
   std::vector<std::unique_ptr<Tab>> retired_tabs_;  // 닫은 탭 — 다음 턴에 지운다
   std::vector<std::unique_ptr<Tab>> tabs_;  // 마지막 데이터 멤버 — 다른 멤버보다 먼저 사라진다
   Tab* tab_ = nullptr;                      // 지금 탭 (늘 유효)

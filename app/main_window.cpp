@@ -82,6 +82,7 @@
 #include <QDate>
 #include <QDateTime>
 #include <QDesktopServices>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -92,6 +93,7 @@
 #include <QInputDialog>
 #include <QKeySequence>
 #include <QLabel>
+#include <QListWidget>
 #include <QLineEdit>
 #include <QListView>
 #include <QLocale>
@@ -616,7 +618,32 @@ void MainWindow::adopt_opening_tab() {
 }
 
 void MainWindow::discard_opening_tab() {
-  if (opening_tab_) retire_tab(std::move(opening_tab_));
+  if (!opening_tab_) return;
+  if (!opening_tab_->opening_path.isEmpty())  // 여는 중에 버렸다 — 그 파일의 표식 칸 (#484)
+    settings_->remove_session_marker(opening_tab_->opening_path);
+  retire_tab(std::move(opening_tab_));
+}
+
+MainWindow::Tab* MainWindow::stalled_tab() const {
+  const auto running = worker_.running_task();
+  if (running && running->document != 0) {
+    auto matches = [&](const Tab& t) {
+      return t.session.has_document() && t.session.handle().id() == running->document;
+    };
+    for (const auto& t : tabs_)
+      if (matches(*t)) return t.get();
+    if (opening_tab_ && matches(*opening_tab_)) return opening_tab_.get();
+  }
+  return tab_;
+}
+
+void MainWindow::end_opening_marker(const Tab& tab, const QString& path) {
+  const QString key = marker_path(path);
+  if (tab.session.has_document() && same_file(tab.session.path(), path)) {
+    settings_->set_session_stage(key, QStringLiteral("viewing"));  // 다시 열기 실패 — 보던 문서
+  } else {
+    settings_->remove_session_marker(key);
+  }
 }
 
 void MainWindow::retire_tab(std::unique_ptr<Tab> tab) {
@@ -671,16 +698,17 @@ void MainWindow::close_tab(Tab& tab) {
   if (tab.print_job && tab.print_job->active() && !confirm_cancel_print_for(path, true)) return;
   if (exporting_page_images() && !confirm_cancel_page_images_for(path, true)) return;
   const TabId id = tab.id;
-  maybe_save([this, id] { finish_close_tab(id); });
+  // 저장이 끝났을 때 다른 대화상자가 떠 있으면 닫힌 뒤에 이웃 탭으로 (리뷰 I5)
+  maybe_save([this, id] { after_modal([this, id] { finish_close_tab(id); }); });
 }
 
 void MainWindow::finish_close_tab(TabId id) {
   Tab* tab = find_tab(id);
   if (tab == nullptr || tab->saving) return;
   const QString path = tab->session.path();
-  if (const SessionMarker marker = settings_->session_marker();
-      marker.valid() && same_file(marker.path, path))
-    settings_->clear_session_marker();  // (#131) 그 문서를 보던 표식
+  // (#131) 그 문서를 보던 표식 칸만 — 다른 탭의 표식은 남는다 (#484)
+  if (!path.isEmpty()) settings_->remove_session_marker(marker_path(path));
+  if (!tab->opening_path.isEmpty()) settings_->remove_session_marker(tab->opening_path);
   if (tab == tab_) {
     // 이웃(오른쪽, 없으면 왼쪽)으로. 마지막 탭이면 빈 탭(시작 화면)으로 바꾼다
     Tab* next = nullptr;
@@ -696,6 +724,31 @@ void MainWindow::finish_close_tab(TabId id) {
   retire_tab(take_tab(*tab));
   update_title();
   update_tab_bar();
+}
+
+MainWindow::UnsavedChoice MainWindow::ask_unsaved_documents(const std::vector<TabId>& ids) {
+  QStringList names;
+  for (TabId id : ids) {
+    if (const Tab* tab = find_tab(id)) names.append(QFileInfo(tab->session.path()).fileName());
+  }
+  QMessageBox box(QMessageBox::Warning, tr("Unsaved Changes"),
+                  tr("%n document(s) have unsaved changes.", nullptr, int(names.size())),
+                  QMessageBox::NoButton, this);
+  box.setObjectName(QStringLiteral("unsaved_documents"));
+  box.setInformativeText(tr("If you don't review them, the changes will be lost.") +
+                         QLatin1String("\n\n") + names.join(QLatin1Char('\n')));
+  QPushButton* review = box.addButton(tr("Review Changes..."), QMessageBox::AcceptRole);
+  review->setObjectName(QStringLiteral("unsaved_review"));
+  QPushButton* discard = box.addButton(tr("Discard All"), QMessageBox::DestructiveRole);
+  discard->setObjectName(QStringLiteral("unsaved_discard_all"));
+  QPushButton* cancel = box.addButton(QMessageBox::Cancel);
+  cancel->setObjectName(QStringLiteral("unsaved_cancel"));
+  box.setDefaultButton(review);
+  box.setEscapeButton(cancel);
+  box.exec();
+  if (box.clickedButton() == review) return UnsavedChoice::kReview;
+  if (box.clickedButton() == discard) return UnsavedChoice::kDiscardAll;
+  return UnsavedChoice::kCancel;
 }
 
 void MainWindow::maybe_save_all(std::vector<TabId> ids, std::function<void()> then) {
@@ -1002,7 +1055,10 @@ void MainWindow::connect_tab(Tab& tab) {
   connect(&tab.session, &DocumentSession::opened, this, [this, tp](const QString& path, int pages) {
     const auto finish = [this, id = tp->id, path, pages] {
       Tab* t = find_tab(id);
-      if (t == nullptr) return;
+      if (t == nullptr) {
+        schedule_next_open();
+        return;
+      }
       Tab* empty = nullptr;  // 새 탭 옆에 남을 빈 탭 (보던 문서를 그사이 닫았다)
       if (t == opening_tab_.get()) {
         if (!tab_->session.has_document() && tab_->opening_path.isEmpty()) empty = tab_;
@@ -1011,6 +1067,7 @@ void MainWindow::connect_tab(Tab& tab) {
       if (t != tab_) activate_tab(*t, true);
       if (empty != nullptr && empty != tab_) retire_tab(take_tab(*empty));
       on_opened(path, pages);
+      schedule_next_open();  // (#484)
     };
     if (tp == tab_) {
       finish();
@@ -1021,7 +1078,10 @@ void MainWindow::connect_tab(Tab& tab) {
   connect(&tab.session, &DocumentSession::password_required, this, [this, tp](const QString& path) {
     const auto ask = [this, id = tp->id, path] {
       Tab* t = find_tab(id);
-      if (t == nullptr) return;
+      if (t == nullptr) {
+        schedule_next_open();
+        return;
+      }
       if (t != tab_ && t != opening_tab_.get()) activate_tab(*t, true);
       on_password_required(*t, path);
     };
@@ -1036,7 +1096,9 @@ void MainWindow::connect_tab(Tab& tab) {
             on_open_failed(*tp, path, message);
           });
   connect(&tab.session, &DocumentSession::render_process_restarted, this,
-          &MainWindow::on_render_process_restarted);  // (#137)
+          [this, tp](int page, const QString& reason) {
+            on_render_process_restarted(*tp, page, reason);  // (#137) 안 보는 탭은 파일 이름
+          });
   connect(&tab.session, &DocumentSession::render_process_unavailable, this,
           &MainWindow::on_render_process_unavailable);
   connect(tab.view, &DocumentView::current_page_changed, this,
@@ -1568,7 +1630,57 @@ void MainWindow::open_file(const QString& path, const QString& password) {
   open_request({path, password, nullptr, std::nullopt});
 }
 
+void MainWindow::open_files(const QStringList& paths) {
+  std::vector<OpenRequest> requests;
+  for (const QString& path : paths) requests.push_back({path, {}, nullptr, std::nullopt});
+  open_many(std::move(requests));
+}
+
 void MainWindow::open_request(OpenRequest request) {
+  if (queue_active_) {  // 대기열 뒤에 — 앞의 열기를 버리지 않는다 (#484)
+    open_queue_.push_back(std::move(request));
+    schedule_next_open();
+    return;
+  }
+  start_open(std::move(request));
+}
+
+void MainWindow::open_many(std::vector<OpenRequest> requests) {
+  for (OpenRequest& request : requests) open_queue_.push_back(std::move(request));
+  if (open_queue_.empty()) return;
+  queue_active_ = true;
+  open_next_queued();
+}
+
+void MainWindow::open_next_queued() {
+  if (!queue_active_ || any_opening()) return;  // 여는 일이 끝나면 다시 온다
+  if (open_queue_.empty()) {
+    queue_active_ = false;
+    return;
+  }
+  if (worker_stalled()) {  // 멈춘 워커로는 아무것도 못 연다 — 남은 것을 버린다
+    open_queue_.clear();
+    queue_active_ = false;
+    show_stall_warning();
+    return;
+  }
+  OpenRequest next = std::move(open_queue_.front());
+  open_queue_.pop_front();
+  start_open(std::move(next));
+  if (!any_opening()) schedule_next_open();  // 같은 파일이라 그 탭으로 갔다 등 — 바로 다음 것
+}
+
+void MainWindow::schedule_next_open() {
+  if (queue_active_) QTimer::singleShot(0, this, [this] { open_next_queued(); });
+}
+
+bool MainWindow::any_opening() const {
+  if (opening_tab_) return true;
+  return std::any_of(tabs_.begin(), tabs_.end(),
+                     [](const auto& t) { return !t->opening_path.isEmpty(); });
+}
+
+void MainWindow::start_open(OpenRequest request) {
   if (worker_stalled()) {  // 워커가 멈춰 있으면 저장도 열기도 못 한다 (#121)
     show_stall_warning();
     return;
@@ -1607,15 +1719,16 @@ void MainWindow::continue_open(Tab& tab, OpenRequest request) {
   tab.print_unlock.reset();
   // 세션 표식 (#131): 여는 중에 죽으면 다음 실행이 어떤 파일이었는지 안다
   SessionMarker marker;
-  marker.path = QFileInfo(path).absoluteFilePath();
+  marker.path = marker_path(path);
   marker.stage = QStringLiteral("opening");
   marker.since = QDateTime::currentDateTime();
   marker.last_action = QStringLiteral("open");
   marker.version = app_version();
-  settings_->set_session_marker(marker);
+  settings_->set_session_marker(marker);  // 탭마다 한 칸 (#484)
   // 권한이 있는 지금 북마크를 만든다 — 여는 중에 죽어도 다음 실행이 다시 열 수 있게 (#360)
   file_access_->remember(marker.path);
   last_action_ = marker.last_action;
+  last_action_path_ = marker.path;
   crash::set_last_action("open");
   ensure_render_process(tab);  // (#137)
   tab.backed_up_path.clear();  // 새로 연 파일은 다음 덮어쓰기 저장 때 다시 백업한다 (#315)
@@ -1655,7 +1768,7 @@ void MainWindow::on_opened(const QString& path, int page_count) {
   }
   if (page_count <= 0) {
     tab_->print_unlock.reset();
-    settings_->clear_session_marker();  // (#131)
+    settings_->remove_session_marker(marker_path(path));  // (#131) 그 칸만 (#484)
     if (!screenshot_path_.isEmpty()) {
       fail_screenshot(QStringLiteral("no pages"));
       return;
@@ -1693,7 +1806,7 @@ void MainWindow::on_opened(const QString& path, int page_count) {
   if (tab_->pending_access) tab_->document_access = std::move(tab_->pending_access);
   settings_->add_recent(path);
   remember_dir(DirKind::kOpen, path);
-  settings_->set_session_stage(QStringLiteral("viewing"));  // (#131)
+  settings_->set_session_stage(marker_path(path), QStringLiteral("viewing"));  // (#131)
   set_action(QStringLiteral("view"));
   discard_print_job();
   discard_page_image_job();
@@ -7314,6 +7427,18 @@ void MainWindow::closeEvent(QCloseEvent* event) {
   // 지금 탭을 먼저 묻는다
   std::stable_partition(modified.begin(), modified.end(),
                         [this](TabId id) { return id == tab_->id; });
+  if (modified.size() > 1) {  // 여럿이면 먼저 한 번에 (#484)
+    switch (ask_unsaved_documents(modified)) {
+      case UnsavedChoice::kCancel:
+        return;
+      case UnsavedChoice::kDiscardAll:  // 리댁션 표시는 세션 상태라 그냥 닫는다
+        allow_close_ = true;
+        QTimer::singleShot(0, this, &QWidget::close);  // 수락 경로가 복구 파일을 지운다
+        return;
+      case UnsavedChoice::kReview:
+        break;
+    }
+  }
   maybe_save_all(std::move(modified), [this] {
     allow_close_ = true;
     QTimer::singleShot(0, this, &QWidget::close);
@@ -8294,21 +8419,25 @@ void MainWindow::on_password_required(Tab& tab, const QString& path) {
   const QString password = dialog.textValue();
   // 묻는 동안 다른 파일을 열면(macOS 파일 열기 이벤트) 여는 탭이 지워졌다 (리뷰 C2)
   Tab* const asked = find_tab(id);
-  if (asked == nullptr) return;
+  if (asked == nullptr) {
+    schedule_next_open();  // 여는 일이 끝났다 — 대기열이 돌면 다음 것 (#484)
+    return;
+  }
   if (!ok) {
     show_transient(tr("Cancel Opening"));
-    settings_->clear_session_marker();  // (#131)
+    end_opening_marker(*asked, path);  // (#131) 그 칸만 (#484)
     asked->opening_path.clear();
     asked->pending_access.reset();
     asked->opening_recovery.reset();
     if (asked == opening_tab_.get()) discard_opening_tab();  // 보던 탭은 그대로 (#483)
+    schedule_next_open();
     return;
   }
   asked->session.open(path, password);
 }
 
 void MainWindow::on_open_failed(Tab& tab, const QString& path, const QString& message) {
-  settings_->clear_session_marker();  // (#131)
+  end_opening_marker(tab, path);  // (#131) 그 칸만 (#484)
   tab.pending_access.reset();         // (#360)
   tab.opening_recovery.reset();       // (#379) 파일은 남긴다 — 다음 시작 때 다시 묻는다
   tab.opening_path.clear();
@@ -8321,6 +8450,7 @@ void MainWindow::on_open_failed(Tab& tab, const QString& path, const QString& me
   show_transient(tr("Could not open: %1").arg(QFileInfo(path).fileName()));
   QMessageBox::warning(this, tr("This file cannot be opened"),
                        tr("%1\n\n%2").arg(QFileInfo(path).fileName(), message));
+  schedule_next_open();  // (#484)
 }
 
 void MainWindow::on_first_view_rendered() {
@@ -8817,9 +8947,12 @@ void MainWindow::open_preferences() {
 // ---------------------------------------------------------------- 충돌 보고 (#131)
 
 void MainWindow::set_action(const QString& action) {
-  if (action == last_action_) return;
+  // 지금 탭 문서의 칸 (#484). 핸들러 버퍼는 하나라 지금 탭의 동작
+  const QString path = session_->has_document() ? marker_path(session_->path()) : QString();
+  if (action == last_action_ && path == last_action_path_) return;
   last_action_ = action;
-  settings_->set_session_last_action(action);
+  last_action_path_ = path;
+  if (!path.isEmpty()) settings_->set_session_last_action(path, action);
   crash::set_last_action(action.toUtf8().constData());
 }
 
@@ -8835,41 +8968,80 @@ void MainWindow::open_report_folder() {
 }
 
 bool MainWindow::maybe_show_crash_notice(const QString& cli_file) {
-  const SessionMarker marker = settings_->session_marker();
-  if (offer_recovery()) {  // 안내를 꺼 두었어도 묻는다 — 잃은 편집은 그것과 다른 일이다 (#379)
+  const QList<SessionMarker> all = settings_->session_markers();
+  const QString cli = marker_path(cli_file);
+  // 안내를 꺼 두었어도 묻는다 — 잃은 편집은 그것과 다른 일이다 (#379)
+  if (const QStringList restored = offer_recovery(); !restored.isEmpty()) {
     settings_->clear_session_marker();
-    return false;
+    // 되살린 파일은 이미 연다. 다른 명령줄 파일은 다른 탭에 (#484)
+    return !cli.isEmpty() && std::none_of(restored.begin(), restored.end(), [&](const QString& p) {
+      return marker_path(p) == cli;
+    });
   }
-  if (!marker.valid()) {
-    if (!marker.stage.isEmpty() || !marker.path.isEmpty()) settings_->clear_session_marker();
+  QList<SessionMarker> markers;  // 탭마다 한 칸 (#484), 연 순서
+  for (const SessionMarker& m : all)
+    if (m.valid()) markers.append(m);
+  if (markers.isEmpty()) {
+    if (!all.isEmpty()) settings_->clear_session_marker();  // 반쪽 표식
     return true;
   }
   settings_->clear_session_marker();  // 안내는 한 번만
-  const QString file_name = QFileInfo(marker.path).fileName();
-  const bool same_as_cli =
-      !cli_file.isEmpty() && QFileInfo(cli_file).absoluteFilePath() == marker.path;
+  const bool many = markers.size() > 1;
+  const SessionMarker& latest = markers.back();  // 이슈 본문·기록 찾기의 기준
+  QDateTime earliest = markers.front().since;
+  for (const SessionMarker& m : markers) earliest = std::min(earliest, m.since);
+  const auto name_of = [](const SessionMarker& m) { return QFileInfo(m.path).fileName(); };
+  const bool cli_listed =
+      !cli.isEmpty() && std::any_of(markers.begin(), markers.end(),
+                                    [&](const SessionMarker& m) { return m.path == cli; });
   if (!settings_->crash_notice()) {
-    show_transient(tr("OnPdf did not exit normally last time (%1)").arg(file_name));
+    QStringList names;
+    for (const SessionMarker& m : markers) names.append(name_of(m));
+    show_transient(
+        tr("OnPdf did not exit normally last time (%1)").arg(names.join(QStringLiteral(", "))));
     return true;
   }
-  const std::optional<CrashRecord> record = latest_record_since(report_dir(), marker.since);
-  const QString when = QLocale().toString(marker.since, QLocale::ShortFormat);
-  QString text = tr("Last time, OnPdf quit unexpectedly while %1 '%2' (%3).")
-                     .arg(stage_text(marker.stage), file_name, when);
+  const std::optional<CrashRecord> record = latest_record_since(report_dir(), earliest);
+  const auto when_of = [](const SessionMarker& m) {
+    return QLocale().toString(m.since, QLocale::ShortFormat);
+  };
+  QString text;
+  if (many) {
+    text = tr("Last time, OnPdf quit unexpectedly while these documents were open:");
+    for (const SessionMarker& m : markers)
+      text += QLatin1Char('\n') + QStringLiteral("• %1 — %2 (%3)")
+                                      .arg(name_of(m), stage_text(m.stage), when_of(m));
+  } else {
+    text = tr("Last time, OnPdf quit unexpectedly while %1 '%2' (%3).")
+               .arg(stage_text(latest.stage), name_of(latest), when_of(latest));
+  }
   if (record) text += QLatin1Char('\n') + tr("Signal: %1").arg(record->signal_text);
-  if (!marker.version.isEmpty() && marker.version != app_version())
-    text += QLatin1Char('\n') + tr("That was version %1.").arg(marker.version);
+  if (!latest.version.isEmpty() && latest.version != app_version())
+    text += QLatin1Char('\n') + tr("That was version %1.").arg(latest.version);
 
-  QString details =
-      tr("Last action: %1")
-          .arg(record && !record->last_action.isEmpty() ? record->last_action : marker.last_action);
+  QString details;
+  if (many) {
+    for (const SessionMarker& m : markers) {
+      if (!details.isEmpty()) details += QLatin1Char('\n');
+      details += tr("Last action in '%1': %2").arg(name_of(m), m.last_action);
+    }
+    if (record && !record->last_action.isEmpty())
+      details += QLatin1Char('\n') + tr("Last action: %1").arg(record->last_action);
+  } else {
+    details = tr("Last action: %1")
+                  .arg(record && !record->last_action.isEmpty() ? record->last_action
+                                                                : latest.last_action);
+  }
   details += QLatin1Char('\n') + tr("Report folder: %1").arg(report_dir().absolutePath());
   details += QLatin1Char('\n') +
              tr("OnPdf %1 · PDFium %2 · Qt %3")
                  .arg(app_version(), pdfium_version(), QString::fromLatin1(qVersion()));
 
-  const bool can_reopen = !marker.path.isEmpty() &&
-                          (QFileInfo::exists(marker.path) || settings_->has_bookmark(marker.path));
+  QStringList reopenable;  // 있거나 북마크가 있는 파일
+  for (const SessionMarker& m : markers) {
+    if (!m.path.isEmpty() && (QFileInfo::exists(m.path) || settings_->has_bookmark(m.path)))
+      reopenable.append(m.path);
+  }
   bool open_again = false;
   bool dont_show = false;
   for (;;) {  // ActionRole 버튼은 상자를 닫으므로 폴더·URL 을 연 뒤 다시 띄운다
@@ -8877,17 +9049,24 @@ bool MainWindow::maybe_show_crash_notice(const QString& cli_file) {
                     QMessageBox::NoButton, this);
     box.setObjectName(QStringLiteral("crash_notice"));
     box.setInformativeText(
-        tr("The file may contain content PDFium cannot handle. You can open it again or leave "
-           "it closed. The report folder holds what you can attach to a bug report."));
+        many ? tr("One of the files may contain content PDFium cannot handle. You can open them "
+                  "again or leave them closed. The report folder holds what you can attach to a "
+                  "bug report.")
+             : tr("The file may contain content PDFium cannot handle. You can open it again or "
+                  "leave it closed. The report folder holds what you can attach to a bug report."));
     box.setDetailedText(details);
     auto* check = new QCheckBox(tr("Do not show this again"), &box);
     check->setObjectName(QStringLiteral("crash_notice_dont_show"));
     check->setChecked(dont_show);
     box.setCheckBox(check);
     QPushButton* reopen =
-        can_reopen ? box.addButton(tr("Open It Again"), QMessageBox::AcceptRole) : nullptr;
+        reopenable.isEmpty()
+            ? nullptr
+            : box.addButton(many ? tr("Open Them Again") : tr("Open It Again"),
+                            QMessageBox::AcceptRole);
     if (reopen != nullptr) reopen->setObjectName(QStringLiteral("crash_notice_open"));
-    QPushButton* leave = box.addButton(tr("Leave It Closed"), QMessageBox::RejectRole);
+    QPushButton* leave = box.addButton(many ? tr("Leave Them Closed") : tr("Leave It Closed"),
+                                       QMessageBox::RejectRole);
     leave->setObjectName(QStringLiteral("crash_notice_leave"));
     QPushButton* folder = box.addButton(tr("Open Report Folder"), QMessageBox::ActionRole);
     folder->setObjectName(QStringLiteral("crash_notice_folder"));
@@ -8903,7 +9082,7 @@ bool MainWindow::maybe_show_crash_notice(const QString& cli_file) {
       continue;
     }
     if (clicked == issue) {
-      const QUrl url = issue_url(marker, record);
+      const QUrl url = issue_url(latest, record);  // 파일 이름은 넣지 않는다
       if (!QDesktopServices::openUrl(url)) {
         QApplication::clipboard()->setText(url.toString());
         show_transient(tr("Cannot open the browser; the issue link was copied to the clipboard"));
@@ -8915,10 +9094,17 @@ bool MainWindow::maybe_show_crash_notice(const QString& cli_file) {
   }
   if (dont_show) settings_->set_crash_notice(false);
   if (open_again) {
-    const QString path = marker.path;
-    QTimer::singleShot(0, this, [this, path] { open_remembered(path); });
+    QTimer::singleShot(0, this, [this, reopenable] {
+      std::vector<OpenRequest> requests;  // 차례로 (대기열) — 못 여는 것은 안내 뒤 건너뛴다
+      for (const QString& path : reopenable) {
+        if (std::optional<OpenRequest> request = remembered_request(path))
+          requests.push_back(std::move(*request));
+      }
+      open_many(std::move(requests));
+    });
   }
-  return !same_as_cli;  // 같은 파일: "다시 열기" 면 이미 예약했고, "열지 않기" 면 열지 않는다
+  // 목록의 파일: "다시 열기" 면 이미 예약했고, "열지 않기" 면 열지 않는다
+  return !cli_listed;
 }
 
 // ---------------------------------------------------------------- 저장하지 않은 편집 복구 (#379)
@@ -9000,16 +9186,7 @@ void MainWindow::write_recovery(Tab& tab) {
       });
 }
 
-bool MainWindow::offer_recovery() {
-  const std::vector<recovery::Entry> entries = recovery::pending();
-  if (entries.empty()) return false;
-  const recovery::Entry& entry = entries.front();  // 나머지는 다음 시작 때
-  const QString name = QFileInfo(entry.original).fileName();
-  QMessageBox box(
-      QMessageBox::Question, tr("Restore Unsaved Changes"),
-      tr("OnPdf closed before your changes to '%1' were saved. Restore them?").arg(name),
-      QMessageBox::NoButton, this);
-  box.setObjectName(QStringLiteral("recovery_question"));
+QString MainWindow::recovery_note(const recovery::Entry& entry) const {
   QString note = tr("Changes up to %1 were kept. The file itself does not change until you save.")
                      .arg(QLocale().toString(entry.saved_at.toLocalTime(), QLocale::ShortFormat));
   if (!QFileInfo::exists(entry.original)) {
@@ -9018,28 +9195,118 @@ bool MainWindow::offer_recovery() {
     note += QLatin1String("\n\n") +
             tr("The original file has changed since then. Saving will replace that newer version.");
   }
-  box.setInformativeText(note);
-  QPushButton* restore = box.addButton(tr("Restore"), QMessageBox::AcceptRole);
-  restore->setObjectName(QStringLiteral("recovery_restore"));
-  QPushButton* discard = box.addButton(tr("Discard Changes"), QMessageBox::DestructiveRole);
-  discard->setObjectName(QStringLiteral("recovery_discard"));
-  QPushButton* later = box.addButton(tr("Not Now"), QMessageBox::RejectRole);
-  later->setObjectName(QStringLiteral("recovery_later"));
-  box.setDefaultButton(restore);
-  box.setEscapeButton(later);
-  box.exec();
-  if (box.clickedButton() == discard) recovery::remove(entry);
-  if (box.clickedButton() != restore) return false;
-  QTimer::singleShot(0, this, [this, entry] {
-    // 샌드박스에서 원래 자리에 저장할 권한 (#360). 없으면 저장할 때 다른 이름을 안내한다
-    OpenRequest request{entry.original, {}, nullptr, entry};
-    if (auto reopened = file_access_->reopen(request.path)) {
-      request.access = std::move(reopened->lease);
-      request.path = reopened->path;
+  return note;
+}
+
+void MainWindow::restore_recoveries(const std::vector<recovery::Entry>& entries) {
+  QTimer::singleShot(0, this, [this, entries] {
+    std::vector<OpenRequest> requests;  // 항목마다 탭 하나, 차례로 (#484)
+    for (const recovery::Entry& entry : entries) {
+      // 샌드박스에서 원래 자리에 저장할 권한 (#360). 없으면 저장할 때 다른 이름을 안내한다
+      OpenRequest request{entry.original, {}, nullptr, entry};
+      if (auto reopened = file_access_->reopen(request.path)) {
+        request.access = std::move(reopened->lease);
+        request.path = reopened->path;
+      }
+      requests.push_back(std::move(request));
     }
-    open_request(std::move(request));
+    open_many(std::move(requests));
   });
-  return true;
+}
+
+QStringList MainWindow::offer_recovery() {
+  const std::vector<recovery::Entry> entries = recovery::pending();
+  if (entries.empty()) return {};
+  if (entries.size() == 1) {
+    const recovery::Entry& entry = entries.front();
+    const QString name = QFileInfo(entry.original).fileName();
+    QMessageBox box(
+        QMessageBox::Question, tr("Restore Unsaved Changes"),
+        tr("OnPdf closed before your changes to '%1' were saved. Restore them?").arg(name),
+        QMessageBox::NoButton, this);
+    box.setObjectName(QStringLiteral("recovery_question"));
+    box.setInformativeText(recovery_note(entry));
+    QPushButton* restore = box.addButton(tr("Restore"), QMessageBox::AcceptRole);
+    restore->setObjectName(QStringLiteral("recovery_restore"));
+    QPushButton* discard = box.addButton(tr("Discard Changes"), QMessageBox::DestructiveRole);
+    discard->setObjectName(QStringLiteral("recovery_discard"));
+    QPushButton* later = box.addButton(tr("Not Now"), QMessageBox::RejectRole);
+    later->setObjectName(QStringLiteral("recovery_later"));
+    box.setDefaultButton(restore);
+    box.setEscapeButton(later);
+    box.exec();
+    if (box.clickedButton() == discard) recovery::remove(entry);
+    if (box.clickedButton() != restore) return {};
+    restore_recoveries(entries);
+    return {entry.original};
+  }
+  // 둘 이상 (#484): 체크 목록 — 고른 것만 되살리거나 버린다. 고르지 않은 것은 다음 시작 때
+  QDialog dialog(this);
+  dialog.setObjectName(QStringLiteral("recovery_list"));
+  dialog.setWindowTitle(tr("Restore Unsaved Changes"));
+  auto* layout = new QVBoxLayout(&dialog);
+  auto* label = new QLabel(
+      tr("OnPdf closed before changes to %n document(s) were saved.", nullptr,
+         int(entries.size())) +
+          QLatin1Char('\n') +
+          tr("Choose the ones to restore. The files themselves do not change until you save."),
+      &dialog);
+  label->setWordWrap(true);
+  layout->addWidget(label);
+  auto* list = new QListWidget(&dialog);
+  list->setObjectName(QStringLiteral("recovery_items"));
+  for (const recovery::Entry& entry : entries) {
+    auto* item = new QListWidgetItem(
+        tr("%1 — %2")
+            .arg(QFileInfo(entry.original).fileName(),
+                 QLocale().toString(entry.saved_at.toLocalTime(), QLocale::ShortFormat)),
+        list);
+    item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+    item->setCheckState(Qt::Checked);
+    item->setToolTip(entry.original + QLatin1String("\n\n") + recovery_note(entry));
+  }
+  layout->addWidget(list);
+  auto* buttons = new QDialogButtonBox(&dialog);
+  QPushButton* restore = buttons->addButton(tr("Restore"), QDialogButtonBox::AcceptRole);
+  restore->setObjectName(QStringLiteral("recovery_restore"));
+  QPushButton* discard =
+      buttons->addButton(tr("Discard Changes"), QDialogButtonBox::DestructiveRole);
+  discard->setObjectName(QStringLiteral("recovery_discard"));
+  QPushButton* later = buttons->addButton(tr("Not Now"), QDialogButtonBox::RejectRole);
+  later->setObjectName(QStringLiteral("recovery_later"));
+  restore->setDefault(true);
+  layout->addWidget(buttons);
+  const auto checked = [list, &entries] {
+    std::vector<recovery::Entry> out;
+    for (int i = 0; i < list->count(); ++i)
+      if (list->item(i)->checkState() == Qt::Checked) out.push_back(entries[std::size_t(i)]);
+    return out;
+  };
+  connect(list, &QListWidget::itemChanged, &dialog, [&] {
+    const bool any = !checked().empty();
+    restore->setEnabled(any);
+    discard->setEnabled(any);
+  });
+  QAbstractButton* clicked = nullptr;
+  connect(buttons, &QDialogButtonBox::clicked, &dialog, [&](QAbstractButton* button) {
+    clicked = button;
+    if (button == later) {
+      dialog.reject();
+    } else {
+      dialog.accept();
+    }
+  });
+  dialog.exec();  // Esc = 나중에
+  const std::vector<recovery::Entry> chosen = checked();
+  if (clicked == discard) {
+    for (const recovery::Entry& entry : chosen) recovery::remove(entry);
+    return {};
+  }
+  if (clicked != restore || chosen.empty()) return {};
+  restore_recoveries(chosen);
+  QStringList originals;
+  for (const recovery::Entry& entry : chosen) originals.append(entry.original);
+  return originals;
 }
 
 // ---------------------------------------------------------------- 렌더 자식 프로세스 (#137)
@@ -9082,10 +9349,17 @@ void MainWindow::ensure_render_process(Tab& tab) {
   tab.render_process_timeout_applied = timeout;
 }
 
-void MainWindow::on_render_process_restarted(int page, const QString& reason) {
+void MainWindow::on_render_process_restarted(Tab& tab, int page, const QString& reason) {
   const QString why = reason == QLatin1String("timeout")   ? tr("it took too long")
                       : reason == QLatin1String("crashed") ? tr("it crashed")
                                                            : reason;
+  if (&tab != tab_) {  // 안 보는 탭: 쪽 번호 대신 파일 이름 (리뷰 I2)
+    const QString name = QFileInfo(tab.session.has_document() ? tab.session.path()
+                                                              : tab.opening_path)
+                             .fileName();
+    show_transient(tr("The render process for '%1' was restarted because %2").arg(name, why));
+    return;
+  }
   show_transient(
       page >= 0 ? tr("The render process was restarted because %1 (page %2)").arg(why).arg(page + 1)
                 : tr("The render process was restarted because %1").arg(why));
@@ -9133,8 +9407,11 @@ void MainWindow::show_stall_warning() {
   const auto seconds = static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(
                                             std::chrono::steady_clock::now() - running->since)
                                             .count());
-  const QString file =
-      session_->has_document() ? QFileInfo(session_->path()).fileName() : QString();
+  // 멈춘 작업의 문서를 연 탭 (#484) — 지금 탭이 아닐 수 있다
+  const Tab* const stalled = stalled_tab();
+  const QString stalled_path =
+      stalled->session.has_document() ? stalled->session.path() : stalled->opening_path;
+  const QString file = QFileInfo(stalled_path).fileName();
   const QString where =
       running->page >= 0 ? tr("page %1 of '%2'").arg(running->page + 1).arg(file) : file;
   auto* box = new QMessageBox(
@@ -9149,12 +9426,15 @@ void MainWindow::show_stall_warning() {
   box->setAttribute(Qt::WA_DeleteOnClose);
   QPushButton* quit = box->addButton(tr("Force quit"), QMessageBox::DestructiveRole);
   box->addButton(tr("Keep waiting"), QMessageBox::RejectRole);
-  connect(box, &QMessageBox::buttonClicked, this, [this, quit](QAbstractButton* clicked) {
+  const QString key = marker_path(stalled_path);
+  connect(box, &QMessageBox::buttonClicked, this, [this, quit, key](QAbstractButton* clicked) {
     if (clicked != quit) return;
-    // 다음 실행이 "강제 종료" 로 안내하게 표식을 남긴다 (#131). 핸들러는 _Exit 를 거치지 않는다
+    // 다음 실행이 "강제 종료" 로 안내하게 그 문서의 칸에 남긴다 (#131·#484). 핸들러는 _Exit 를
+    // 거치지 않는다
     if (const auto running = worker_.running_task(); running && running->page >= 0)
-      settings_->set_session_last_action(QStringLiteral("render p.%1").arg(running->page + 1));
-    settings_->set_session_stage(QStringLiteral("forced-quit"));
+      settings_->set_session_last_action(key,
+                                         QStringLiteral("render p.%1").arg(running->page + 1));
+    settings_->set_session_stage(key, QStringLiteral("forced-quit"));
     force_exit_(3);  // 워커가 join 되지 않으므로 소멸자 없이 끝낸다
   });
   stall_box_ = box;
@@ -9300,12 +9580,16 @@ void MainWindow::refresh_start_page() {
 }
 
 void MainWindow::open_remembered(const QString& path) {
+  if (std::optional<OpenRequest> request = remembered_request(path))
+    open_request(std::move(*request));
+}
+
+std::optional<MainWindow::OpenRequest> MainWindow::remembered_request(const QString& path) {
   BookmarkProvider::Failure failure = BookmarkProvider::Failure::kMissing;
   auto reopened = file_access_->reopen(path, &failure);
   if (reopened) {
     rebuild_recent_menu();  // 옮긴 파일이면 경로가 바뀌었다
-    open_request({reopened->path, {}, std::move(reopened->lease), std::nullopt});
-    return;
+    return OpenRequest{reopened->path, {}, std::move(reopened->lease), std::nullopt};
   }
   QMessageBox box(
       QMessageBox::Information, tr("Cannot Open the File"),
@@ -9325,6 +9609,7 @@ void MainWindow::open_remembered(const QString& path) {
     settings_->remove_recent(path);
     rebuild_recent_menu();
   }
+  return std::nullopt;
 }
 
 void MainWindow::record_recent(Tab& tab, const QString& path, bool locked) {

@@ -28,6 +28,10 @@ QString& override_dir() {
 
 }  // namespace
 
+QString marker_path(const QString& path) {
+  return path.isEmpty() ? QString() : QFileInfo(path).absoluteFilePath();
+}
+
 bool SessionMarker::valid() const {
   return !stage.isEmpty() && since.isValid() &&
          (stage == QLatin1String("opening") || stage == QLatin1String("viewing") ||
