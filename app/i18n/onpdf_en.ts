@@ -242,6 +242,13 @@ Save a repaired copy? The original file is not changed.</numerusform>
         </translation>
     </message>
     <message numerus="yes">
+        <source>%n document(s) have unsaved changes.</source>
+        <translation>
+            <numerusform>%n document has unsaved changes.</numerusform>
+            <numerusform>%n documents have unsaved changes.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
         <source>%n step(s) undone</source>
         <translation>
             <numerusform>%n step undone</numerusform>

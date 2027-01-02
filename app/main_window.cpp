@@ -698,7 +698,8 @@ void MainWindow::close_tab(Tab& tab) {
   if (tab.print_job && tab.print_job->active() && !confirm_cancel_print_for(path, true)) return;
   if (exporting_page_images() && !confirm_cancel_page_images_for(path, true)) return;
   const TabId id = tab.id;
-  maybe_save([this, id] { finish_close_tab(id); });
+  // 저장이 끝났을 때 다른 대화상자가 떠 있으면 닫힌 뒤에 이웃 탭으로 (리뷰 I5)
+  maybe_save([this, id] { after_modal([this, id] { finish_close_tab(id); }); });
 }
 
 void MainWindow::finish_close_tab(TabId id) {
@@ -723,6 +724,31 @@ void MainWindow::finish_close_tab(TabId id) {
   retire_tab(take_tab(*tab));
   update_title();
   update_tab_bar();
+}
+
+MainWindow::UnsavedChoice MainWindow::ask_unsaved_documents(const std::vector<TabId>& ids) {
+  QStringList names;
+  for (TabId id : ids) {
+    if (const Tab* tab = find_tab(id)) names.append(QFileInfo(tab->session.path()).fileName());
+  }
+  QMessageBox box(QMessageBox::Warning, tr("Unsaved Changes"),
+                  tr("%n document(s) have unsaved changes.", nullptr, int(names.size())),
+                  QMessageBox::NoButton, this);
+  box.setObjectName(QStringLiteral("unsaved_documents"));
+  box.setInformativeText(tr("If you don't review them, the changes will be lost.") +
+                         QLatin1String("\n\n") + names.join(QLatin1Char('\n')));
+  QPushButton* review = box.addButton(tr("Review Changes..."), QMessageBox::AcceptRole);
+  review->setObjectName(QStringLiteral("unsaved_review"));
+  QPushButton* discard = box.addButton(tr("Discard All"), QMessageBox::DestructiveRole);
+  discard->setObjectName(QStringLiteral("unsaved_discard_all"));
+  QPushButton* cancel = box.addButton(QMessageBox::Cancel);
+  cancel->setObjectName(QStringLiteral("unsaved_cancel"));
+  box.setDefaultButton(review);
+  box.setEscapeButton(cancel);
+  box.exec();
+  if (box.clickedButton() == review) return UnsavedChoice::kReview;
+  if (box.clickedButton() == discard) return UnsavedChoice::kDiscardAll;
+  return UnsavedChoice::kCancel;
 }
 
 void MainWindow::maybe_save_all(std::vector<TabId> ids, std::function<void()> then) {
@@ -7401,6 +7427,18 @@ void MainWindow::closeEvent(QCloseEvent* event) {
   // 지금 탭을 먼저 묻는다
   std::stable_partition(modified.begin(), modified.end(),
                         [this](TabId id) { return id == tab_->id; });
+  if (modified.size() > 1) {  // 여럿이면 먼저 한 번에 (#484)
+    switch (ask_unsaved_documents(modified)) {
+      case UnsavedChoice::kCancel:
+        return;
+      case UnsavedChoice::kDiscardAll:  // 리댁션 표시는 세션 상태라 그냥 닫는다
+        allow_close_ = true;
+        QTimer::singleShot(0, this, &QWidget::close);  // 수락 경로가 복구 파일을 지운다
+        return;
+      case UnsavedChoice::kReview:
+        break;
+    }
+  }
   maybe_save_all(std::move(modified), [this] {
     allow_close_ = true;
     QTimer::singleShot(0, this, &QWidget::close);

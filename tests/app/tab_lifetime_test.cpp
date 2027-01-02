@@ -1,5 +1,5 @@
-// 문서 탭 3단계 (#484): 탭마다 세션 표식·멈춘 작업의 탭 이름·여는 대기열·충돌 안내 목록·복구 목록.
-// (다음 커밋: 종료 질문)
+// 문서 탭 3단계 (#484): 종료 질문(수정된 탭 여럿)·탭마다 세션 표식·멈춘 작업의 탭 이름·여는
+// 대기열·충돌 안내 목록·복구 목록. 원래 경로로 저장할 수 있는 테스트는 임시 폴더 사본을 연다.
 
 #include "onpdf/core/engine/document_handle.h"
 #include "onpdf/core/engine/pdfium_worker.h"
@@ -127,6 +127,15 @@ class TabLifetimeTest : public ::testing::Test {
     return spin_until([&] { return shows(path); });
   }
   bool idle() const { return !window_->edit_controller()->busy() && !window_->saving(); }
+  // 수정한 두 탭 (a 다음 b — b 가 지금 탭)
+  bool open_two_modified(const std::filesystem::path& a, const std::filesystem::path& b) {
+    for (const auto& path : {a, b}) {
+      if (!open_path(path)) return false;
+      window_->rotate_current_page(1);
+      if (!spin_until([&] { return idle() && window_->isWindowModified(); })) return false;
+    }
+    return true;
+  }
   // 막대의 탭 이름 (왼쪽부터)
   QStringList tab_titles() {
     while (tabs()->current() > 0) action("prev_tab")->trigger();
@@ -151,6 +160,84 @@ class TabLifetimeTest : public ::testing::Test {
   engine::PdfiumWorker worker_;
   std::unique_ptr<MainWindow> window_;
 };
+
+void click_named(QWidget* box, const char* name) {
+  box->findChild<QAbstractButton*>(QString::fromLatin1(name))->click();
+}
+
+// 1. 수정된 탭이 둘이면 먼저 한 번에 묻고, [하나씩 확인] 이면 지금 탭부터 저장 질문
+TEST_F(TabLifetimeTest, QuitWithTwoModifiedTabsReviewsEach) {
+  const auto a = copy("simple.pdf", "a.pdf");
+  const auto b = copy("simple.pdf", "b.pdf");
+  ASSERT_TRUE(open_two_modified(a, b));
+  QString listed;
+  when_dialog("unsaved_documents", [&](QWidget* box) {
+    listed = qobject_cast<QMessageBox*>(box)->text() + QLatin1Char('\n') +
+             qobject_cast<QMessageBox*>(box)->informativeText();
+    click_named(box, "unsaved_review");
+  });
+  QStringList asked;
+  when_dialog("save_changes_question", [&](QWidget* first) {
+    asked << tabs()->current_title();
+    click_role(first, QMessageBox::DestructiveRole);  // 저장 안 함
+    when_dialog("save_changes_question", [&](QWidget* second) {
+      asked << tabs()->current_title();
+      click_role(second, QMessageBox::DestructiveRole);
+    });
+  });
+  w().close();
+  ASSERT_TRUE(spin_until([&] { return !w().isVisible(); }));
+  EXPECT_EQ(asked, (QStringList{QStringLiteral("b.pdf"), QStringLiteral("a.pdf")}));
+  EXPECT_TRUE(listed.contains(QStringLiteral("a.pdf")) && listed.contains(QStringLiteral("b.pdf")))
+      << listed.toStdString();
+  EXPECT_TRUE(listed.contains(QStringLiteral("2"))) << "개수";
+}
+
+// 2. [모두 저장 안 함]: 더 묻지 않고 닫는다. 파일은 그대로, 복구 파일도 지운다
+TEST_F(TabLifetimeTest, QuitDiscardAllKeepsFiles) {
+  const auto a = copy("simple.pdf", "a.pdf");
+  const auto b = copy("mixed-sizes.pdf", "b.pdf");
+  const auto a_bytes = onpdf::test::read_bytes(a);
+  const auto b_bytes = onpdf::test::read_bytes(b);
+  ASSERT_TRUE(open_two_modified(a, b));
+  ASSERT_TRUE(spin_until([] { return written_recoveries() == 2; }));
+  when_dialog("unsaved_documents", [](QWidget* box) { click_named(box, "unsaved_discard_all"); });
+  bool asked = false;
+  QTimer watch;  // 이 테스트 안에서만 — when_dialog 는 뜨지 않으면 다음 테스트까지 남는다
+  QObject::connect(&watch, &QTimer::timeout, [&] {
+    if (QWidget* box = find_dialog("save_changes_question")) {
+      asked = true;
+      click_role(box, QMessageBox::RejectRole);
+    }
+  });
+  watch.start(10);
+  w().close();
+  ASSERT_TRUE(spin_until([&] { return !w().isVisible(); }));
+  EXPECT_FALSE(asked);
+  EXPECT_EQ(onpdf::test::read_bytes(a), a_bytes);
+  EXPECT_EQ(onpdf::test::read_bytes(b), b_bytes);
+  EXPECT_EQ(written_recoveries(), 0);
+  EXPECT_TRUE(Settings().session_markers().isEmpty());
+}
+
+// 3. [취소]: 창·탭·수정 표시 그대로
+TEST_F(TabLifetimeTest, QuitCancelKeepsWindow) {
+  const auto a = copy("simple.pdf", "a.pdf");
+  const auto b = copy("simple.pdf", "b.pdf");
+  ASSERT_TRUE(open_two_modified(a, b));
+  bool shown = false;
+  when_dialog("unsaved_documents", [&](QWidget* box) {
+    shown = true;
+    click_named(box, "unsaved_cancel");
+  });
+  w().close();
+  ASSERT_TRUE(spin_until([&] { return shown; }));
+  onpdf::test::pump_events(100);
+  EXPECT_TRUE(w().isVisible());
+  EXPECT_EQ(tabs()->count(), 2);
+  EXPECT_TRUE(w().isWindowModified());
+  EXPECT_EQ(find_dialog("save_changes_question"), nullptr);
+}
 
 // 4. 탭마다 표식 한 칸: 닫은 탭·열지 못한 파일의 칸만 지우고, 정상 종료는 전부 지운다
 TEST_F(TabLifetimeTest, EachTabHasItsMarker) {

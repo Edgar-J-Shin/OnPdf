@@ -1493,6 +1493,10 @@ class MainWindow : public QMainWindow {
   void finish_close_tab(TabId id);
   // 수정된 탭을 차례로 보이며 묻는다. 모두 계속이면 then (창 닫기)
   void maybe_save_all(std::vector<TabId> ids, std::function<void()> then);
+  // 종료 때 수정된 탭이 둘 이상이면 먼저 (#484, unsaved_documents): 하나씩 확인 / 모두 저장 안 함 /
+  // 취소
+  enum class UnsavedChoice { kReview, kDiscardAll, kCancel };
+  [[nodiscard]] UnsavedChoice ask_unsaved_documents(const std::vector<TabId>& ids);
   // 뷰·QObject 를 떼고 다음 턴에 지운다 (그 탭의 신호 안에서 불릴 수 있다)
   void retire_tab(std::unique_ptr<Tab> tab);
   [[nodiscard]] std::unique_ptr<Tab> take_tab(Tab& tab);  // tabs_ 에서 꺼낸다

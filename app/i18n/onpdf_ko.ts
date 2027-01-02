@@ -2065,6 +2065,24 @@ No files were created.</source>
         <source>Wait for the edit to finish before closing this tab</source>
         <translation>편집이 끝난 뒤 이 탭을 닫을 수 있습니다</translation>
     </message>
+    <message numerus="yes">
+        <source>%n document(s) have unsaved changes.</source>
+        <translation>
+            <numerusform>저장하지 않은 문서가 %n개 있습니다.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>If you don&apos;t review them, the changes will be lost.</source>
+        <translation>확인하지 않으면 변경 내용을 잃습니다.</translation>
+    </message>
+    <message>
+        <source>Review Changes...</source>
+        <translation>하나씩 확인...</translation>
+    </message>
+    <message>
+        <source>Discard All</source>
+        <translation>모두 저장 안 함</translation>
+    </message>
     <message>
         <source>Applied the text you were editing. Try again</source>
         <translation>편집 중이던 글을 적용했습니다. 다시 시도하세요</translation>

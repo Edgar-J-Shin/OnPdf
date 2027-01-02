@@ -375,6 +375,10 @@ TEST_F(DocumentTabsTest, ClosingWindowAsksEachModifiedTab) {
       click_role(second, QMessageBox::RejectRole);
     });
   });
+  // 둘 이상이면 먼저 한 번에 묻는다 (#484) — [하나씩 확인]
+  when_dialog("unsaved_documents", [](QWidget* box) {
+    box->findChild<QAbstractButton*>(QStringLiteral("unsaved_review"))->click();
+  });
   window_.close();
   ASSERT_TRUE(spin_until([&] { return asked.size() == 2; }));
   pump_events(100);
@@ -390,6 +394,9 @@ TEST_F(DocumentTabsTest, ClosingWindowAsksEachModifiedTab) {
       ++answered;
       click_role(second, QMessageBox::DestructiveRole);
     });
+  });
+  when_dialog("unsaved_documents", [](QWidget* box) {
+    box->findChild<QAbstractButton*>(QStringLiteral("unsaved_review"))->click();
   });
   window_.close();
   ASSERT_TRUE(spin_until([&] { return !window_.isVisible(); }));
