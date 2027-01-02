@@ -225,7 +225,7 @@ TaskHandle DocumentHandleAccess::post_document_task(const DocumentHandle& handle
         }
         on_done(std::move(result));  // 정확히 한 번
       },
-      priority, kind, page);
+      priority, kind, page, state->id);  // 멈춤 감시가 문서를 안다 (#484)
 }
 
 template <class T>

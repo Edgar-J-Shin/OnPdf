@@ -41,14 +41,16 @@ enum class Priority { kLow = 0, kNormal = 1, kHigh = 2 };
 // 끝난다
 enum class TaskKind { kOther = 0, kOpen, kRender, kQuery, kModify, kSave };
 
+using DocumentId = std::uint64_t;  // 0 = 없음
+
 // 지금 실행 중인 작업 (어느 스레드에서든 읽기, 잠금 없음)
 struct RunningTask {
   TaskKind kind = TaskKind::kOther;
   std::chrono::steady_clock::time_point since;
   int page = -1;  // 렌더 작업의 쪽 (0 기준), 없으면 -1 — 경고 문구용
+  // 문서에 딸린 작업이면 그 문서 (#484 — 앱이 멈춘 탭의 파일 이름을 쓴다), 아니면 0
+  DocumentId document = 0;
 };
-
-using DocumentId = std::uint64_t;  // 0 = 없음
 
 // 큐에 넣은 작업의 취소 토큰. 복사 가능하며 작업이 끝난 뒤에도 안전하다.
 class TaskHandle {
@@ -97,14 +99,15 @@ class PdfiumWorker {
 
   // 작업을 큐에 넣는다. 워커가 이미 멈췄으면 호출 스레드에서 즉시 task(true) 를 실행하고 빈 핸들을
   // 돌려준다.
+  // document 는 멈춤 감시용 표시일 뿐이다 (DocumentHandle 이 자기 id 를 넘긴다)
   TaskHandle post(Task task, Priority priority = Priority::kNormal,
-                  TaskKind kind = TaskKind::kOther, int page = -1);
+                  TaskKind kind = TaskKind::kOther, int page = -1, DocumentId document = 0);
 
   // fn 을 워커에서 실행하고 결과를 future 로 받는다.
   // fn 은 Result<T> 또는 T 를 돌려줄 수 있다. 취소 → kCancelled, 예외 → kUnknown.
   template <class F>
   auto submit(F&& fn, Priority priority = Priority::kNormal, TaskKind kind = TaskKind::kOther,
-              int page = -1);
+              int page = -1, DocumentId document = 0);
 
   // 지금 실행 중인 작업의 종류와 시작 시각. 없으면 nullopt. 어느 스레드에서든 (#121 멈춤 감시)
   [[nodiscard]] std::optional<RunningTask> running_task() const noexcept;
@@ -147,7 +150,8 @@ struct SubmitResult<Result<R>> {
 }  // namespace detail
 
 template <class F>
-auto PdfiumWorker::submit(F&& fn, Priority priority, TaskKind kind, int page) {
+auto PdfiumWorker::submit(F&& fn, Priority priority, TaskKind kind, int page,
+                          DocumentId document) {
   using Raw = std::remove_cvref_t<std::invoke_result_t<F>>;
   static_assert(!std::is_void_v<Raw>, "submit 의 함수는 값 또는 Result<T> 를 돌려줘야 한다");
   using Wrapper = detail::SubmitResult<Raw>;
@@ -170,7 +174,7 @@ auto PdfiumWorker::submit(F&& fn, Priority priority, TaskKind kind, int page) {
           promise->set_value(make_error(ErrorCode::kUnknown, "task threw unknown exception"));
         }
       },
-      priority, kind, page);
+      priority, kind, page, document);
   return future;
 }
 

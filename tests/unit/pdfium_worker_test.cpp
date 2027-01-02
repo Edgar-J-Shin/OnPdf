@@ -1,6 +1,9 @@
 #include "onpdf/core/engine/pdfium_worker.h"
+#include "onpdf/core/engine/document_handle.h"
 
 #include "onpdf/core/engine/pdfium_library.h"
+
+#include "../test_support.h"
 
 #include <chrono>
 #include <future>
@@ -259,6 +262,43 @@ TEST(PdfiumWorker, RunningTaskReportsKindAndAge) {
   for (int i = 0; i < 100 && worker.running_task().has_value(); ++i)
     std::this_thread::sleep_for(5ms);
   EXPECT_FALSE(worker.running_task().has_value());
+}
+
+// 문서 작업은 그 문서를 알린다 (#484 — 멈춤 감시가 멈춘 탭의 파일 이름을 쓴다). 그냥 post 는 0
+TEST(PdfiumWorker, RunningTaskNamesDocument) {
+  PdfiumWorker worker;
+  auto opened = DocumentHandle::open(worker, onpdf::test::testdata("simple.pdf")).get();
+  ASSERT_TRUE(opened.has_value());
+  const DocumentHandle handle = std::move(*opened);
+  ASSERT_NE(handle.id(), 0u);
+  auto entered = std::make_shared<std::latch>(1);
+  auto release = std::make_shared<std::latch>(1);
+  auto edited = handle.modify([entered, release](EditableDocument&) -> Result<ChangeSet> {
+    entered->count_down();
+    release->wait();
+    return ChangeSet{};
+  });
+  entered->wait();
+  auto running = worker.running_task();
+  ASSERT_TRUE(running.has_value());
+  EXPECT_EQ(running->kind, TaskKind::kModify);
+  EXPECT_EQ(running->document, handle.id());
+  release->count_down();
+  EXPECT_TRUE(get_or_fail(edited).has_value());
+
+  auto plain_entered = std::make_shared<std::latch>(1);
+  auto plain_release = std::make_shared<std::latch>(1);
+  worker.post(
+      [plain_entered, plain_release](bool) {
+        plain_entered->count_down();
+        plain_release->wait();
+      },
+      Priority::kNormal, TaskKind::kRender, 0);
+  plain_entered->wait();
+  running = worker.running_task();
+  ASSERT_TRUE(running.has_value());
+  EXPECT_EQ(running->document, 0u);
+  plain_release->count_down();
 }
 
 }  // namespace

@@ -23,12 +23,14 @@ struct PdfiumWorkerImpl {
     PdfiumWorker::Task task;
     TaskKind kind = TaskKind::kOther;
     int page = -1;
+    DocumentId document = 0;  // (#484)
   };
 
   // ---- 실행 중 작업 (#121): 워커가 쓰고 아무 스레드나 읽는다. kind < 0 = 없음 ----
   std::atomic<int> running_kind{-1};
   std::atomic<std::int64_t> running_since_ns{0};
   std::atomic<int> running_page{-1};
+  std::atomic<DocumentId> running_document{0};
 
   // ---- 여러 스레드가 접근: mutex 로 보호 ----
   mutable std::mutex mutex;
@@ -44,7 +46,8 @@ struct PdfiumWorkerImpl {
   std::latch ready{1};
   std::jthread thread;
 
-  TaskHandle post(PdfiumWorker::Task task, Priority priority, TaskKind kind, int page);
+  TaskHandle post(PdfiumWorker::Task task, Priority priority, TaskKind kind, int page,
+                  DocumentId document = 0);
   [[nodiscard]] std::optional<RunningTask> running_task() const noexcept;
   void cancel_all() noexcept;
   void stop() noexcept;
