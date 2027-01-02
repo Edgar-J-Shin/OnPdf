@@ -658,7 +658,7 @@ void MainWindow::retire_tab(std::unique_ptr<Tab> tab) {
   tab->print_job.reset();
   tab->page_image_job.reset();
   // 렌더 자식은 메인에서 지우지 않는다 — 도는 요청이 있으면 수 초 막힌다 (#485)
-  render_reaper_.release(tab->session.release_render_process());
+  release_render_processes(*tab);
   for (QProgressDialog** progress : {&tab->print_progress, &tab->page_image_progress}) {
     if (*progress == nullptr) continue;
     (*progress)->hide();
@@ -9367,16 +9367,22 @@ void MainWindow::ensure_render_process(Tab& tab) {
   const std::optional<std::chrono::milliseconds> timeout = render_process_timeout();
   if (!timeout) {
     // 워커 렌더 (다음 문서부터). 쥐고 있던 자식은 메인에서 지우지 않는다 (#485)
-    render_reaper_.release(tab.session.release_render_process());
+    release_render_processes(tab);
     tab.render_process_timeout_applied = std::chrono::milliseconds{-1};
     return;
   }
   const auto existing = tab.session.render_process();
   if (existing && !existing->unavailable() && tab.render_process_timeout_applied == *timeout)
     return;
-  render_reaper_.release(tab.session.release_render_process());
+  // 같은 탭 다시 열기(되돌리기)면 지금 문서는 열기가 끝날 때까지 워커로 그리고, 열기가 실패해 그 문서가
+  // 남으면 세션이 새 자식을 붙인다 (DocumentSession::resume_render_process, 리뷰 W1)
+  release_render_processes(tab);
   tab.session.set_render_process(make_render_process(*timeout));
   tab.render_process_timeout_applied = *timeout;
+}
+
+void MainWindow::release_render_processes(Tab& tab) {
+  for (auto& process : tab.session.release_render_process()) render_reaper_.release(process);
 }
 
 void MainWindow::ensure_tab_render_process(Tab& tab) {
@@ -9404,7 +9410,7 @@ void MainWindow::keep_recent_render_processes() {
       if (oldest == nullptr || t->last_active < oldest->last_active) oldest = t.get();
     }
     if (live <= render_process_limit_ || oldest == nullptr) return;
-    render_reaper_.release(oldest->session.release_render_process());
+    release_render_processes(*oldest);
     oldest->render_process_timeout_applied = std::chrono::milliseconds{-1};
   }
 }

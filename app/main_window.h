@@ -980,6 +980,7 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] static bool tab_in_use(const Tab& tab) noexcept;  // 인쇄·쪽 이미지 내보내기 중
   [[nodiscard]] int document_tab_count() const;                    // 문서가 있는 탭 수
   void show_tab_limit_notice(int refused);  // tab_limit_notice — 열지 않은 파일 수
+  void release_render_processes(Tab& tab);  // 그 탭의 자식을 떼어 리퍼로 (#485)
   void on_render_process_restarted(Tab& tab, int page, const QString& reason);
   void on_render_process_unavailable(const QString& reason);
   [[nodiscard]] QString start_dir(DirKind kind, const QString& preferred = {}) const;

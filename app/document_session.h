@@ -14,6 +14,7 @@
 #include <QStringList>
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 namespace onpdf::app {
 
@@ -42,9 +43,10 @@ class DocumentSession : public QObject {
   [[nodiscard]] const std::shared_ptr<engine::RenderProcess>& render_process() const noexcept {
     return render_process_;
   }
-  // 오래 안 본 탭 (#485): 이벤트를 끊고 핸들에서 떼어 돌려준다(없으면 nullptr). 이후 렌더는 워커.
-  // 받은 쪽이 지운다 (engine::RenderProcessReaper — 소멸은 막힐 수 있다)
-  [[nodiscard]] std::shared_ptr<engine::RenderProcess> release_render_process();
+  // 오래 안 본 탭 (#485): 이벤트를 끊고 쥔 자식과 핸들에 붙은 자식을 떼어 돌려준다(없으면 빈 목록 —
+  // 둘은 보통 같고, 다시 열기 직전에 새 자식을 준비했으면 다르다). 이후 렌더는 워커. 받은 쪽이 지운다
+  // (engine::RenderProcessReaper — 소멸은 막힐 수 있다)
+  [[nodiscard]] std::vector<std::shared_ptr<engine::RenderProcess>> release_render_process();
   // 탭으로 돌아왔다 (#485): 새 자식을 쥐고(이벤트 연결) 열린 문서에 다시 붙인다 — 편집한 문서는
   // 지금 바이트로 연다. 문서가 없으면 다음 열기가 붙인다
   void reattach_render_process(std::shared_ptr<engine::RenderProcess> process);
@@ -71,6 +73,8 @@ class DocumentSession : public QObject {
   // password_required
   // 읽는 파일은 file, 알리는 경로는 path (보통 같다)
   void try_open(const QString& file, const QString& path, const QStringList& candidates, int index);
+  // 다시 열기가 실패해 지금 문서가 남았다: 열기 전에 바꾼 자식을 그 문서에 붙인다 (#485 리뷰 W1)
+  void resume_render_process();
 
   engine::PdfiumWorker& worker_;
   UiDispatcher& dispatcher_;

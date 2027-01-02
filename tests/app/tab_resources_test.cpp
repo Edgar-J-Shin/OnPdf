@@ -238,5 +238,38 @@ TEST_F(TabResourcesTest, QueueStopsAtTabLimit) {
   EXPECT_EQ(tabs()->count(), 2);
 }
 
+// 같은 탭 다시 열기(되돌리기)는 옛 자식을 떼고 새 자식을 쥔 채 연다 — 열기가 실패해 지금 문서가 남으면
+// 그 문서에 새 자식을 붙인다. 떼인 채 워커로만 그리면 안 된다 (리뷰 W1)
+TEST_F(TabResourcesTest, FailedReopenAttachesNewRenderChild) {
+  DocumentSession session(worker_, dispatcher_);
+  const auto make = [] {
+    engine::RenderProcess::Options o;
+    o.exe = onpdf::path_from_utf8(QCoreApplication::applicationFilePath().toStdString());
+    o.use_system_fonts = false;
+    return std::make_shared<engine::RenderProcess>(std::move(o));
+  };
+  int opened = 0;
+  int failed = 0;
+  QObject::connect(&session, &DocumentSession::opened, [&] { ++opened; });
+  QObject::connect(&session, &DocumentSession::open_failed, [&] { ++failed; });
+  session.set_render_process(make());
+  session.open(q(copy("simple.pdf", "a.pdf")));
+  ASSERT_TRUE(spin_until([&] { return opened == 1; }));
+  ASSERT_TRUE(session.handle().uses_render_process());
+  engine::RenderProcessReaper reaper;
+  for (auto& process : session.release_render_process()) reaper.release(process);
+  EXPECT_FALSE(session.handle().uses_render_process());
+  session.set_render_process(make());
+  session.open(q(dir_ / "missing.pdf"));
+  ASSERT_TRUE(spin_until([&] { return failed == 1; }));
+  EXPECT_TRUE(session.has_document()) << "실패한 열기는 지금 문서를 남긴다";
+  EXPECT_TRUE(spin_until([&] { return session.handle().uses_render_process(); }));
+  engine::RenderOptions options;
+  options.scale = 0.5f;
+  auto bitmap = session.handle().render_page(0, options).get();
+  ASSERT_TRUE(bitmap) << bitmap.error().message;
+  for (auto& process : session.release_render_process()) reaper.release(process);
+}
+
 }  // namespace
 }  // namespace onpdf::app
