@@ -6,8 +6,10 @@
 
 #include "onpdf/core/engine/render_process.h"
 
+#include "onpdf/core/engine/document_handle.h"
 #include "onpdf/core/engine/pdfium_document.h"
 #include "onpdf/core/engine/pdfium_library.h"
+#include "onpdf/core/engine/pdfium_worker.h"
 #include "onpdf/core/engine/render_child.h"
 #include "onpdf/core/engine/render_protocol.h"
 #include "onpdf/core/platform/ipc.h"
@@ -473,6 +475,175 @@ TEST_F(RenderProcessTest, HazardPagesAreRefusedByChildToo) {
 // 중간 부모(--orphan-parent)로 띄우고, 그것이 렌더 자식을 낳아 pid 를 파일에 적으면 중간 부모를
 // 죽여 손자가 사라지는지 본다. Windows 는 Job(KILL_ON_JOB_CLOSE) 이 커널에서 보장하고, 테스트가
 // 중간 부모를 자기 Job 에 넣어 죽이면 손자도 같은 Job 으로 죽어 판정이 무의미하다 — POSIX 만
+// ---------------------------------------------------------------- 핸들에서 떼고 다시 붙이기 (#485)
+
+class RenderProcessHandleTest : public RenderProcessTest {
+ protected:
+  RenderProcessHandleTest() : worker_(worker_options()) {}
+  static PdfiumWorker::Options worker_options() {
+    PdfiumWorker::Options o;
+    o.use_system_fonts = false;  // 자식(options_for)과 같은 글꼴 설정
+    return o;
+  }
+  DocumentHandle open_with_child(const std::filesystem::path& path,
+                                 const std::shared_ptr<RenderProcess>& process) {
+    auto f = DocumentHandle::open(worker_, path);
+    if (f.wait_for(30s) != std::future_status::ready) {
+      ADD_FAILURE() << "open timed out";
+      return {};
+    }
+    auto handle = f.get();
+    if (!handle) {
+      ADD_FAILURE() << handle.error().message;
+      return {};
+    }
+    handle->attach_render_process(process, path, "");
+    return *handle;
+  }
+  static Result<Bitmap> render(const DocumentHandle& handle, int page, float scale = 0.5f) {
+    RenderOptions opts;
+    opts.scale = scale;
+    auto f = handle.render_page(page, opts, Priority::kNormal);
+    if (f.wait_for(60s) != std::future_status::ready)
+      return make_error(ErrorCode::kUnknown, "test timeout");
+    return f.get();
+  }
+  // 워커 작업이 다 끝날 때까지 (다시 붙이기는 워커 작업이다)
+  void drain_worker() {
+    auto f = worker_.submit([] { return true; });
+    ASSERT_EQ(f.wait_for(30s), std::future_status::ready);
+  }
+  PdfiumWorker worker_;
+};
+
+TEST_F(RenderProcessHandleTest, DetachedHandleRendersOnWorker) {
+  auto process = std::make_shared<RenderProcess>(options_for());
+  DocumentHandle handle = open_with_child(testdata("simple.pdf"), process);
+  ASSERT_TRUE(handle.uses_render_process());
+  auto by_child = render(handle, 0);
+  ASSERT_TRUE(by_child.has_value()) << by_child.error().message;
+  EXPECT_EQ(process->stats().rendered, 1u);
+
+  EXPECT_EQ(handle.detach_render_process(), process);
+  EXPECT_FALSE(handle.uses_render_process());
+  EXPECT_EQ(handle.detach_render_process(), nullptr);  // 두 번째는 없다
+  auto by_worker = render(handle, 0);
+  ASSERT_TRUE(by_worker.has_value()) << by_worker.error().message;
+  EXPECT_EQ(process->stats().rendered, 1u);  // 뗀 자식은 그리지 않았다
+  EXPECT_EQ(by_worker->pixels, by_child->pixels);
+}
+
+TEST_F(RenderProcessHandleTest, ReattachOpensFileWhenUnedited) {
+  auto first = std::make_shared<RenderProcess>(options_for());
+  DocumentHandle handle = open_with_child(testdata("korean-embedded.pdf"), first);
+  auto before = render(handle, 0);
+  ASSERT_TRUE(before.has_value()) << before.error().message;
+  ASSERT_NE(handle.detach_render_process(), nullptr);
+
+  auto second = std::make_shared<RenderProcess>(options_for());
+  handle.reattach_render_process(second);
+  drain_worker();
+  ASSERT_TRUE(handle.uses_render_process());
+  auto after = render(handle, 0);
+  ASSERT_TRUE(after.has_value()) << after.error().message;
+  EXPECT_EQ(second->stats().rendered, 1u);
+  EXPECT_EQ(after->pixels, before->pixels);
+}
+
+TEST_F(RenderProcessHandleTest, ReattachUsesCurrentBytesAfterEdit) {
+  auto first = std::make_shared<RenderProcess>(options_for());
+  DocumentHandle handle = open_with_child(testdata("simple.pdf"), first);
+  auto upright = render(handle, 0);
+  ASSERT_TRUE(upright.has_value()) << upright.error().message;
+  ASSERT_NE(handle.detach_render_process(), nullptr);
+
+  // 떼어 둔 동안 쪽을 돌린다 — 디스크 파일은 그대로다
+  auto changed = handle.modify([](EditableDocument& d) -> Result<ChangeSet> {
+    if (auto r = d.set_page_rotation(0, 1); !r) return std::unexpected(r.error());
+    ChangeSet change;
+    change.pages = {0};
+    change.new_sizes.emplace_back(0, *d.page_size(0));
+    return change;
+  });
+  ASSERT_EQ(changed.wait_for(30s), std::future_status::ready);
+  auto change = changed.get();
+  ASSERT_TRUE(change.has_value()) << change.error().message;
+  handle.apply_change(*change);
+
+  auto second = std::make_shared<RenderProcess>(options_for());
+  handle.reattach_render_process(second);
+  drain_worker();
+  ASSERT_TRUE(handle.uses_render_process());
+  auto rotated = render(handle, 0);
+  ASSERT_TRUE(rotated.has_value()) << rotated.error().message;
+  EXPECT_EQ(second->stats().rendered, 1u);
+  EXPECT_EQ(rotated->width, upright->height);  // 파일이 아니라 지금 내용으로 열었다
+  EXPECT_EQ(rotated->height, upright->width);
+  ASSERT_NE(handle.detach_render_process(), nullptr);
+  auto by_worker = render(handle, 0);
+  ASSERT_TRUE(by_worker.has_value()) << by_worker.error().message;
+  EXPECT_EQ(by_worker->pixels, rotated->pixels);
+}
+
+TEST_F(RenderProcessHandleTest, ReattachSkippedWhenDetachedAgain) {
+  auto first = std::make_shared<RenderProcess>(options_for());
+  DocumentHandle handle = open_with_child(testdata("simple.pdf"), first);
+  ASSERT_NE(handle.detach_render_process(), nullptr);
+  // 워커를 잡아 둔 채 다시 붙이고 곧바로 뗀다 — 워커 작업은 붙이지 않아야 한다
+  std::promise<void> release;
+  std::promise<void> started;
+  auto blocker = worker_.submit([gate = release.get_future().share(), &started] {
+    started.set_value();
+    gate.wait();
+    return true;
+  });
+  started.get_future().wait();
+  auto second = std::make_shared<RenderProcess>(options_for());
+  handle.reattach_render_process(second);
+  EXPECT_EQ(handle.detach_render_process(), nullptr);  // 아직 붙지 않았다
+  release.set_value();
+  ASSERT_EQ(blocker.wait_for(30s), std::future_status::ready);
+  drain_worker();
+  EXPECT_FALSE(handle.uses_render_process());
+  EXPECT_EQ(second->stats().rendered, 0u);
+}
+
+TEST_F(RenderProcessTest, ReaperReleasesWithoutBlocking) {
+  onpdf::test::set_env("ONPDF_RENDER_CHILD_FAULT", "hang:0");
+  RenderProcessReaper reaper;
+  auto process = std::make_shared<RenderProcess>(options_for(30000ms));
+  process->open(testdata("simple.pdf"), "");
+  std::promise<Result<Bitmap>> done;
+  auto result = done.get_future();
+  process->render_page(0, RenderOptions{}, Priority::kNormal,
+                       [&done](Result<Bitmap> r) { done.set_value(std::move(r)); });
+  // 자식이 0쪽에서 멈췄다 — 도는 요청이 있는 프로세스를 놓는다
+  std::this_thread::sleep_for(300ms);
+  const auto t0 = std::chrono::steady_clock::now();
+  reaper.release(std::move(process));
+  EXPECT_LT(std::chrono::steady_clock::now() - t0, 50ms);
+  ASSERT_EQ(result.wait_for(15s), std::future_status::ready);
+  EXPECT_FALSE(result.get().has_value());
+  const auto deadline = std::chrono::steady_clock::now() + 15s;
+  while (reaper.pending() > 0 && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(20ms);
+  EXPECT_EQ(reaper.pending(), 0u);
+}
+
+TEST_F(RenderProcessTest, ReaperWaitsForOtherOwners) {
+  RenderProcessReaper reaper;
+  auto process = std::make_shared<RenderProcess>(options_for());
+  std::shared_ptr<RenderProcess> other = process;  // 다른 스레드의 사본 대신
+  reaper.release(std::move(process));
+  std::this_thread::sleep_for(200ms);
+  EXPECT_EQ(reaper.pending(), 1u);  // 사본이 남아 있어 기다린다
+  other.reset();
+  const auto deadline = std::chrono::steady_clock::now() + 5s;
+  while (reaper.pending() > 0 && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(20ms);
+  EXPECT_EQ(reaper.pending(), 0u);
+}
+
 TEST(RenderChild, ExitsWhenParentIsKilled) {
 #ifdef _WIN32
   GTEST_SKIP() << "Windows: job object KILL_ON_JOB_CLOSE (kernel)";
