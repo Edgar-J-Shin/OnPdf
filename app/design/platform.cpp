@@ -76,8 +76,51 @@ QKeySequence shortcut(Shortcut which, Platform platform) {
                  : QKeySequence(Qt::CTRL | Qt::Key_H);
     case Shortcut::kToggleProperties:  // macOS 에서 CTRL | ALT = ⌥⌘
       return QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_P);
+    case Shortcut::kCloseTab:
+    case Shortcut::kNextTab:
+    case Shortcut::kPrevTab:
+      return shortcuts(which, platform).value(0);
   }
   return {};
+}
+
+QList<QKeySequence> shortcuts(Shortcut which, Platform platform) {
+  // macOS 의 Control 키는 Qt::META(MetaModifier), ⌘ 는 ControlModifier 다. Shift+Tab 은
+  // Key_Backtab 으로 온다 — 플랫폼마다 Tab 으로 적힌 것도 있어 둘 다 둔다
+  const bool mac = platform == Platform::kMacOS;
+  const Qt::KeyboardModifiers control = mac ? Qt::MetaModifier : Qt::ControlModifier;
+  const Qt::KeyboardModifiers command = Qt::ControlModifier;  // Windows 는 Ctrl
+  const Qt::KeyboardModifiers shift = Qt::ShiftModifier;
+  const auto keys = [](Qt::KeyboardModifiers mods, Qt::Key key) {
+    return QKeySequence(QKeyCombination(mods, key));
+  };
+  switch (which) {
+    case Shortcut::kCloseTab:
+      if (mac) return {keys(command, Qt::Key_W)};
+      return {keys(command, Qt::Key_W), keys(command, Qt::Key_F4)};
+    case Shortcut::kNextTab:
+      if (mac) return {keys(control, Qt::Key_Tab), keys(command | shift, Qt::Key_BracketRight)};
+      return {keys(control, Qt::Key_Tab), keys(command, Qt::Key_PageDown)};
+    case Shortcut::kPrevTab:
+      if (mac) {
+        return {keys(control | shift, Qt::Key_Backtab), keys(control | shift, Qt::Key_Tab),
+                keys(command | shift, Qt::Key_BracketLeft)};
+      }
+      return {keys(control | shift, Qt::Key_Backtab), keys(control | shift, Qt::Key_Tab),
+              keys(command, Qt::Key_PageUp)};
+    default:
+      return {shortcut(which, platform)};
+  }
+}
+
+bool is_tab_navigation_key(const QKeySequence& keys, Platform platform) {
+  if (keys.isEmpty()) return false;
+  for (Shortcut which : {Shortcut::kCloseTab, Shortcut::kNextTab, Shortcut::kPrevTab}) {
+    for (const QKeySequence& candidate : shortcuts(which, platform)) {
+      if (candidate.matches(keys) == QKeySequence::ExactMatch) return true;
+    }
+  }
+  return false;
 }
 
 QString shortcut_text(const QKeySequence& keys) {

@@ -542,6 +542,31 @@
     </message>
 </context>
 <context>
+    <name>onpdf::app::DocumentTabBar</name>
+    <message>
+        <source>Close Tab</source>
+        <translation>탭 닫기</translation>
+    </message>
+    <message>
+        <source>%1, modified</source>
+        <translation>%1, 수정됨</translation>
+    </message>
+    <message>
+        <source>Documents</source>
+        <translation>문서</translation>
+    </message>
+    <message>
+        <source>Open File...</source>
+        <translation>파일 열기...</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n more tab(s)</source>
+        <translation>
+            <numerusform>탭 %n개 더</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
     <name>onpdf::app::DocumentView</name>
     <message>
         <source>This page cannot be displayed</source>

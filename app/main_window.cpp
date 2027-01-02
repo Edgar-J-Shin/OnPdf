@@ -63,6 +63,7 @@
 #include "settings_dialog.h"
 #include "side_panel.h"
 #include "start_page.h"
+#include "document_tab_bar.h"
 #include "status_strip.h"
 #include "structure_options_dialog.h"
 #include "thumbnail_panel.h"
@@ -291,6 +292,9 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   });
   connect(top_bar_, &TopBar::menu_requested, this, &MainWindow::show_more_menu);
   connect(top_bar_, &TopBar::settings_requested, this, &MainWindow::open_preferences);
+  // 문서 탭 (#483): [+] = 파일 열기. 고르기·닫기는 탭이 여럿일 때 (activate_tab·close_tab)
+  connect(top_bar_->document_tabs(), &DocumentTabBar::new_requested, this,
+          &MainWindow::on_open_action);
 
   outline_highlight_timer_ = new QTimer(this);
   outline_highlight_timer_->setObjectName(QStringLiteral("outline_highlight_timer"));
@@ -1430,6 +1434,7 @@ void MainWindow::update_title() {
       !top_bar_->has_document())
     top_bar_->set_document(QFileInfo(session_->path()).fileName(),
                            QDir::toNativeSeparators(session_->path()));
+  update_tab_bar();
   design::set_window_document(*this, session_->path());
   setWindowModified(document_modified());
   // 문서를 열었다 (#334): 자리가 기억과 다르거나, 문서 없을 때 꺼 둔 켜고 끄기 동작이 그대로면
@@ -1480,7 +1485,24 @@ QString MainWindow::font_notice_text() const {
 }
 
 bool MainWindow::document_modified() const {
-  return edit_->is_modified() || tab_->security_pending;
+  return tab_modified(*tab_);
+}
+
+bool MainWindow::tab_modified(const Tab& tab) const {
+  return tab.edit->is_modified() || tab.security_pending;
+}
+
+void MainWindow::update_tab_bar() {
+  if (top_bar_ == nullptr) return;
+  QList<DocumentTabItem> items;
+  int current = -1;
+  for (const auto& tab : tabs_) {
+    if (!tab->session.has_document()) continue;
+    if (tab.get() == tab_) current = static_cast<int>(items.size());
+    const QString path = tab->session.path();
+    items.append({QFileInfo(path).fileName(), QDir::toNativeSeparators(path), tab_modified(*tab)});
+  }
+  top_bar_->document_tabs()->set_tabs(items, current);
 }
 
 void MainWindow::update_edit_actions() {

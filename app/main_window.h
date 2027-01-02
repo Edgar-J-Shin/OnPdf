@@ -451,6 +451,7 @@ class MainWindow : public QMainWindow {
   bool eventFilter(QObject* watched, QEvent* event) override;
 
  private:
+  struct Tab;  // 문서마다의 상태 (#481) — 정의는 클래스 끝 (쓰는 중첩 타입들 뒤)
   void build_menus();
   void show_page_organizer(bool on);
   void step_page_thumb(int delta);  // 페이지 탭 썸네일 크기 (#336)  // 쪽 정리 격자 ↔ 문서 보기
@@ -552,6 +553,8 @@ class MainWindow : public QMainWindow {
   void find_similar_font();
   void show_font_notice(const std::optional<FontNotice>& notice);  // 카드 + 상태 바 칩
   void show_undo_notice(const QString& text, std::shared_ptr<const edit::Command> command);
+  // 상단 바의 문서 탭 목록 (#483): 문서가 있는 탭마다 이름·경로·수정 점. update_title 이 부른다
+  void update_tab_bar();
   void update_save_state();  // 상단 바 칩 "저장됨 / 저장 안 된 변경 n개" (update_title 이 부른다)
   void on_document_changed(const onpdf::engine::ChangeSet& change);
   void on_save();
@@ -849,6 +852,7 @@ class MainWindow : public QMainWindow {
                                                     const engine::StructureInput& source);
   // 저장하지 않은 변경: 편집(실행 취소 스택) 또는 보안 설정
   [[nodiscard]] bool document_modified() const;
+  [[nodiscard]] bool tab_modified(const Tab& tab) const;  // 편집 ∨ 보안 보류 (#483)
   // 리댁션 (#207): 도구(제한 문서면 권한 암호 해제 뒤) → 표시 → Annotate > Apply Redactions… 가
   // 워커 미리보기(preview_redaction) → 확인 창(RedactionDialog) → ApplyRedactionsCommand. 표시는
   // 세션 상태라 닫기·열기·분할 전에 confirm_discard_redaction_marks 가 묻는다

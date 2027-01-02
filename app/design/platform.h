@@ -6,6 +6,7 @@
 
 #include "design/tokens.h"
 #include <QKeySequence>
+#include <QList>
 #include <QString>
 
 class QMainWindow;
@@ -55,9 +56,21 @@ enum class Shortcut {
   kNewDocument,  // 공통 Ctrl/⌘+N — #351
   kReplace,      // Win: Ctrl+H (Office·메모장)            mac: ⌥⌘F — #467
   kToggleProperties,  // 오른쪽 패널 — Win: Ctrl+Alt+P  mac: ⌥⌘P (⌘P 는 인쇄) — #475
+  // 문서 탭 (#483). 보조 키는 shortcuts() 에만 있다
+  kCloseTab,  // Win: Ctrl+W, Ctrl+F4                  mac: ⌘W
+  kNextTab,   // Win: Ctrl+Tab, Ctrl+PgDn              mac: ⌃Tab, ⌘⇧]
+  kPrevTab,   // Win: Ctrl+Shift+Tab, Ctrl+PgUp        mac: ⌃⇧Tab, ⌘⇧[
 };
 
 [[nodiscard]] QKeySequence shortcut(Shortcut which, Platform platform = host_platform());
+
+// 주 키 + 보조 키 (QAction::setShortcuts 용). 첫째가 shortcut(which) 이다
+[[nodiscard]] QList<QKeySequence> shortcuts(Shortcut which, Platform platform = host_platform());
+
+// 문서 탭 전환·닫기 키인가 — 글 편집기(QTextEdit·QLineEdit)가 ShortcutOverride 로 먹지 않게
+// 넘길 때 쓴다 (#483)
+[[nodiscard]] bool is_tab_navigation_key(const QKeySequence& keys,
+                                         Platform platform = host_platform());
 
 // 안내 문구에 넣을 키 표기 ("Ctrl+O" / "⌘O") — 네이티브 형식
 [[nodiscard]] QString shortcut_text(const QKeySequence& keys);

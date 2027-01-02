@@ -8,6 +8,7 @@
 #include "command_palette.h"
 #include "design/platform.h"
 #include "design/shell_widgets.h"
+#include "document_tab_bar.h"
 #include "dialog_helpers.h"
 #include "document_view.h"
 #include "input_helpers.h"
@@ -22,6 +23,7 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMouseEvent>
+#include <QRegularExpression>
 #include <QSet>
 #include <QSettings>
 #include <QStatusBar>
@@ -246,7 +248,7 @@ TEST_F(TopBarTest, ShowsFileNameAndSaveState) {
 // 상단 바의 보이는 자식이 왼쪽부터 순서대로, 겹치지 않고, 바 안에 있다
 void expect_arranged(TopBar* bar) {
   int x = 0;
-  for (const char* name : {"top_bar_logo", "document_title", "work_tabs", "save_state",
+  for (const char* name : {"top_bar_logo", "document_tabs", "work_tabs", "save_state",
                            "command_search", "top_save", "menu_button"}) {
     auto* w = bar->findChild<QWidget*>(QLatin1String(name));
     ASSERT_NE(w, nullptr) << name;
@@ -514,6 +516,68 @@ TEST_F(TopBarTest, ShortcutsAreUnique) {
   for (design::Shortcut tab : {design::Shortcut::kWorkTab1, design::Shortcut::kWorkTab2,
                                design::Shortcut::kWorkTab3, design::Shortcut::kWorkTab4})
     EXPECT_TRUE(seen.contains(design::shortcut(tab).toString(QKeySequence::PortableText)));
+}
+
+// 문서 탭 막대 (#483): 탭마다 버튼, 지금 탭 = checked, 좁으면 줄고 그래도 모자라면 "⋯ N" 메뉴
+TEST(DocumentTabBarLayout, ShrinksThenOverflowsKeepingTheCurrentTabVisible) {
+  DocumentTabBar bar;
+  QList<DocumentTabItem> items;
+  for (int i = 0; i < 8; ++i)
+    items.append({QStringLiteral("document-%1.pdf").arg(i), QStringLiteral("/tmp/d%1.pdf").arg(i),
+                  i == 2});
+  bar.set_tabs(items, 6);
+  EXPECT_EQ(bar.count(), 8);
+  EXPECT_EQ(bar.current(), 6);
+  EXPECT_EQ(bar.current_title(), QStringLiteral("document-6.pdf"));
+  auto* tab6 = bar.findChild<QAbstractButton*>(QStringLiteral("document_tab_6"));
+  ASSERT_NE(tab6, nullptr);
+  EXPECT_TRUE(tab6->isChecked());
+  EXPECT_EQ(tab6->toolTip(), QStringLiteral("/tmp/d6.pdf"));
+  auto* tab2 = bar.findChild<QAbstractButton*>(QStringLiteral("document_tab_2"));
+  ASSERT_NE(tab2, nullptr);
+  EXPECT_TRUE(tab2->accessibleName().contains(QStringLiteral("document-2.pdf")));
+  EXPECT_NE(tab2->accessibleName(), QStringLiteral("document-2.pdf"));  // 수정됨
+
+  // 넓으면 전부 자연 폭
+  bar.resize(bar.sizeHint().width(), bar.sizeHint().height());
+  bar.show();
+  EXPECT_EQ(bar.overflow_count(), 0);
+  // 줄어들되 96px 아래로는 안 간다
+  bar.resize(8 * (DocumentTabBar::kMinTabWidth + 4) + 60, bar.height());
+  for (auto* b : bar.findChildren<QAbstractButton*>(QRegularExpression("^document_tab_\\d+$")))
+    if (b->isVisible()) EXPECT_GE(b->width(), DocumentTabBar::kMinTabWidth);
+  // 아주 좁으면 메뉴로 넘기고, 지금 탭(6)은 남는다
+  bar.resize(3 * DocumentTabBar::kMinTabWidth + 40, bar.height());
+  EXPECT_GT(bar.overflow_count(), 0);
+  EXPECT_TRUE(tab6->isVisible());
+  auto* more = bar.findChild<QAbstractButton*>(QStringLiteral("document_tabs_more"));
+  ASSERT_NE(more, nullptr);
+  EXPECT_TRUE(more->isVisible());
+  EXPECT_TRUE(bar.findChild<QAbstractButton*>(QStringLiteral("document_tab_new"))->isVisible());
+
+  // 신호: 누르기 = 고르기, 닫기 단추·가운데 단추 = 닫기
+  QList<int> chosen, closed;
+  QObject::connect(&bar, &DocumentTabBar::current_requested, [&](int i) { chosen.append(i); });
+  QObject::connect(&bar, &DocumentTabBar::close_requested, [&](int i) { closed.append(i); });
+  click(tab6);
+  EXPECT_EQ(chosen, QList<int>{6});
+  auto* close6 = tab6->findChild<QAbstractButton*>(QStringLiteral("document_tab_close"));
+  ASSERT_NE(close6, nullptr);
+  close6->click();
+  QMouseEvent press(QEvent::MouseButtonPress, QPointF(10, 10), tab6->mapToGlobal(QPointF(10, 10)),
+                    Qt::MiddleButton, Qt::MiddleButton, Qt::NoModifier);
+  QApplication::sendEvent(tab6, &press);
+  QMouseEvent release(QEvent::MouseButtonRelease, QPointF(10, 10),
+                      tab6->mapToGlobal(QPointF(10, 10)), Qt::MiddleButton, Qt::NoButton,
+                      Qt::NoModifier);
+  QApplication::sendEvent(tab6, &release);
+  EXPECT_EQ(closed, (QList<int>{6, 6}));
+
+  // 목록이 줄면 남는 버튼은 사라진다
+  bar.set_tabs({items[0]}, 0);
+  test::pump_events(10);  // 지운 버튼은 deleteLater
+  EXPECT_EQ(bar.findChild<QAbstractButton*>(QStringLiteral("document_tab_3")), nullptr);
+  EXPECT_EQ(bar.overflow_count(), 0);
 }
 
 }  // namespace
