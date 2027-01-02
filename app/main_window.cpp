@@ -82,6 +82,7 @@
 #include <QDate>
 #include <QDateTime>
 #include <QDesktopServices>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -91,7 +92,6 @@
 #include <QFontDatabase>
 #include <QInputDialog>
 #include <QKeySequence>
-#include <QDialogButtonBox>
 #include <QLabel>
 #include <QListWidget>
 #include <QLineEdit>
@@ -8419,7 +8419,10 @@ void MainWindow::on_password_required(Tab& tab, const QString& path) {
   const QString password = dialog.textValue();
   // 묻는 동안 다른 파일을 열면(macOS 파일 열기 이벤트) 여는 탭이 지워졌다 (리뷰 C2)
   Tab* const asked = find_tab(id);
-  if (asked == nullptr) return;
+  if (asked == nullptr) {
+    schedule_next_open();  // 여는 일이 끝났다 — 대기열이 돌면 다음 것 (#484)
+    return;
+  }
   if (!ok) {
     show_transient(tr("Cancel Opening"));
     end_opening_marker(*asked, path);  // (#131) 그 칸만 (#484)
