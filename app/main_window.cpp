@@ -1677,7 +1677,7 @@ void MainWindow::on_opened(const QString& path, int page_count) {
   thumbnail_panel_->set_current_page(std::max(0, view_->current_page()));
   page_grid_->set_current_page(std::max(0, view_->current_page()));
   tab_->document_generation = ++generation_counter_;
-  record_recent(path, session_->handle().info().security.requires_open_password);  // (#338)
+  record_recent(*tab_, path, session_->handle().info().security.requires_open_password);  // (#338)
   tab_->pending_insert.reset();
   cancel_image_import();
   tab_->signature_warned = false;
@@ -6041,6 +6041,7 @@ bool MainWindow::extract_pages(const std::vector<int>& pages, const QString& out
   // 원본 보안 그대로 (평문 원본이면 결과도 평문). 권한 암호 없이 연 암호 문서도 된다
   engine::OutputSecurity security = engine::OutputSecurity::copy(input.path, input.password);
   structure_kind_ = StructureKind::kExtract;
+  structure_source_password_ = session_->password();
   structure_outputs_ = {out};
   structure_folder_ = QFileInfo(output).absolutePath();
   show_structure_progress(tr("Extracting pages…"));
@@ -6325,7 +6326,8 @@ void MainWindow::on_structure_finished(bool cancelled) {
   }
   if (kind == StructureKind::kExtract && !outputs.empty()) {  // (#313) 새 파일을 열지 묻는다
     const int pages =
-        engine::QpdfTools::page_count(outputs.front(), session_->password().toStdString())
+        engine::QpdfTools::page_count(outputs.front(),
+                                      structure_source_password_.toStdString())
             .value_or(0);
     QMessageBox box(
         QMessageBox::Information, tr("Extract Pages"),
@@ -6338,7 +6340,8 @@ void MainWindow::on_structure_finished(bool cancelled) {
     box.setDefaultButton(open_new);
     box.exec();
     if (box.clickedButton() == open_new) {
-      open_file(QString::fromStdString(onpdf::path_to_utf8(outputs.front())), session_->password());
+      open_file(QString::fromStdString(onpdf::path_to_utf8(outputs.front())),
+                structure_source_password_);
     }
     return;
   }
@@ -6907,6 +6910,7 @@ bool MainWindow::start_save(const QString& path, std::function<void()> then) {
   UiDispatcher* dispatcher = &dispatcher_;
   QPointer<MainWindow> self(this);
   const std::uint64_t generation = tab_->document_generation;  // 문서를 열 때마다 증가
+  const TabId id = tab_->id;  // 저장 중에 탭을 바꾸거나 닫을 수 있다 (#483)
   engine::SaveOptions options;
   options.form_appearances = form_appearance_builder_;  // 폼 한글 값 AP 임베딩 (#163)
   options.security = tab_->output_security;                  // 문서 보안 (#181)
@@ -6921,18 +6925,23 @@ bool MainWindow::start_save(const QString& path, std::function<void()> then) {
       onpdf::path_from_utf8(std::string(utf8.constData(), static_cast<std::size_t>(utf8.size()))),
       std::move(options),
       // 워커 스레드: 메인으로 넘기기만
-      [dispatcher, self, path, generation, saved_ids,
+      [dispatcher, self, path, generation, id, saved_ids,
        then = std::move(then)](onpdf::Result<engine::SaveResult> result) {
         auto shared = std::make_shared<onpdf::Result<engine::SaveResult>>(std::move(result));
-        dispatcher->post_to(self, [path, generation, then, shared, saved_ids](MainWindow* window) {
-          window->tab_->saving = false;
-          window->top_bar_->set_save_busy(false);
-          QTimer::singleShot(0, window, [window] {
-            window->flush_form_commands();
-          });                                                      // 저장 중 쌓인 폼 입력 (#51)
-          if (generation != window->tab_->document_generation) return;  // 다른 문서로 바뀌었다
+        dispatcher->post_to(self, [path, generation, id, then, shared,
+                                   saved_ids](MainWindow* window) {
+          Tab* tab = window->find_tab(id);
+          if (tab == nullptr) return;  // 닫은 탭 (닫기는 저장 중에 막히므로 창이 닫히는 중)
+          tab->saving = false;
+          const bool current = tab == window->tab_;
+          if (current) window->top_bar_->set_save_busy(false);
+          // 저장 중 쌓인 폼 입력 (#51) — 그 탭을 볼 때
+          QTimer::singleShot(0, window, [window, id] {
+            if (Tab* t = window->find_tab(id))
+              window->run_for_tab(*t, [window] { window->flush_form_commands(); });
+          });
+          if (generation != tab->document_generation) return;  // 다른 문서로 바뀌었다
           if (!*shared) {
-            window->update_edit_actions();
             QString reason = QString::fromStdString(shared->error().message);
             if (shared->error().code == ErrorCode::kNotWritable) {
               reason = MainWindow::tr(
@@ -6943,48 +6952,58 @@ bool MainWindow::start_save(const QString& path, std::function<void()> then) {
                   "Cannot create a new file in this folder.\nSave it under another name in another "
                   "folder.");
             }
-            QMessageBox box(QMessageBox::Warning, MainWindow::tr("Could Not Save"),
-                            MainWindow::tr("%1\n\nThe original file was not changed.").arg(reason),
-                            QMessageBox::Ok, window);
-            box.setObjectName(QStringLiteral("save_failed"));
-            box.exec();
+            // 실패는 그 탭을 볼 때 알린다
+            window->run_for_tab(*tab, [window, reason] {
+              window->update_edit_actions();
+              QMessageBox box(
+                  QMessageBox::Warning, MainWindow::tr("Could Not Save"),
+                  MainWindow::tr("%1\n\nThe original file was not changed.").arg(reason),
+                  QMessageBox::Ok, window);
+              box.setObjectName(QStringLiteral("save_failed"));
+              box.exec();
+            });
             return;
           }
-          window->session_->set_path(path);
+          tab->session.set_path(path);
           saved_ids->saved = true;
           // 아직 ids 가 없으면 빈 목록(대응 불가) — ids 가 오면 채운다
-          window->tab_->disk_ids = saved_ids->ids.value_or(std::vector<std::uint64_t>{});
-          if (window
-                  ->tab_->output_security) {  // 디스크 파일의 암호가 바뀌었다 (#181) — 분할·다시 열기용
-            window->session_->set_password(
-                QString::fromStdString(window->tab_->output_security->reopen_password()));
+          tab->disk_ids = saved_ids->ids.value_or(std::vector<std::uint64_t>{});
+          if (tab->output_security) {  // 디스크 파일의 암호가 바뀌었다 (#181) — 분할·다시 열기용
+            tab->session.set_password(
+                QString::fromStdString(tab->output_security->reopen_password()));
           }
-          window->tab_->security_pending = false;
-          window->edit_->mark_saved();          // state_changed → 제목·동작 갱신
+          tab->security_pending = false;
+          tab->edit->mark_saved();              // state_changed → 제목·동작 갱신
           window->settings_->add_recent(path);  // (#129)
           // 저장한 디스크 파일의 열기 암호 (#338): 이번 저장의 보안 설정, 없으면 연 때 그대로
           window->record_recent(
-              path, window->tab_->output_security
-                        ? !window->tab_->output_security->user_password.empty()
-                        : window->session_->handle().info().security.requires_open_password);
+              *tab, path,
+              tab->output_security
+                  ? !tab->output_security->user_password.empty()
+                  : tab->session.handle().info().security.requires_open_password);
           window->remember_dir(DirKind::kSave, path);
           window->update_title();  // 편집 없이 보안만 바꾼 저장 (#181)
-          window->show_transient(
-              (*shared)->incremental
-                  ? MainWindow::tr("Saved (incrementally, to keep the signature)")
-              : (*shared)->security_changed ? MainWindow::tr("Saved with the new security settings")
-                                            : MainWindow::tr("Saved"));
+          window->update_tab_bar();
+          if (current) {
+            const engine::SaveResult& saved = **shared;
+            window->show_transient(
+                saved.incremental ? MainWindow::tr("Saved (incrementally, to keep the signature)")
+                : saved.security_changed ? MainWindow::tr("Saved with the new security settings")
+                                         : MainWindow::tr("Saved"));
+          }
           then();
         });
       });
   session_->handle().load_page_ids(
       engine::Priority::kHigh,
-      [dispatcher, self, generation, saved_ids](onpdf::Result<std::vector<std::uint64_t>> ids) {
+      [dispatcher, self, generation, id,
+       saved_ids](onpdf::Result<std::vector<std::uint64_t>> ids) {
         auto shared = std::make_shared<onpdf::Result<std::vector<std::uint64_t>>>(std::move(ids));
-        dispatcher->post_to(self, [generation, saved_ids, shared](MainWindow* window) {
-          if (generation != window->tab_->document_generation || !*shared) return;
+        dispatcher->post_to(self, [generation, id, saved_ids, shared](MainWindow* window) {
+          Tab* tab = window->find_tab(id);
+          if (tab == nullptr || generation != tab->document_generation || !*shared) return;
           saved_ids->ids = std::move(**shared);
-          if (saved_ids->saved) window->tab_->disk_ids = saved_ids->ids;
+          if (saved_ids->saved) tab->disk_ids = saved_ids->ids;
         });
       });
   return true;
@@ -6997,12 +7016,23 @@ CompareDialog* MainWindow::compare_with_original() {
   if (tab_->compare_dialog) tab_->compare_dialog->close();  // 새로 고침: 지금 상태로 다시 만든다
   auto* dialog = new CompareDialog(worker_, dispatcher_, this);
   tab_->compare_dialog = dialog;
-  connect(dialog, &CompareDialog::page_selected, this, [this](int page) {
+  const TabId id = tab_->id;  // 비교 창은 연 탭의 것이다 (#483)
+  connect(dialog, &CompareDialog::page_selected, this, [this, id](int page) {
+    Tab* tab = find_tab(id);
+    if (tab == nullptr) return;
+    if (tab != tab_) activate_tab(*tab);
+    if (tab != tab_) return;
     if (session_->has_document() && page >= 0 && page < view_->page_count())
       view_->go_to_page(page);
   });
-  connect(dialog, &CompareDialog::refresh_requested, this,
-          [this] { QTimer::singleShot(0, this, [this] { compare_with_original(); }); });
+  connect(dialog, &CompareDialog::refresh_requested, this, [this, id] {
+    QTimer::singleShot(0, this, [this, id] {
+      Tab* tab = find_tab(id);
+      if (tab == nullptr) return;
+      if (tab != tab_) activate_tab(*tab);
+      if (tab == tab_) compare_with_original();
+    });
+  });
 
   const QString path = session_->path();
   const bool has_backup = backup::exists_for(path);
@@ -7043,15 +7073,16 @@ CompareDialog* MainWindow::compare_with_original() {
   auto pending = std::make_shared<Pending>();
   const bool before_is_backup = has_backup;
   QPointer<MainWindow> self(this);
-  auto maybe_start = [self, pending, info, before_is_backup](CompareDialog* dialog) {
+  auto maybe_start = [self, id, pending, info, before_is_backup](CompareDialog* dialog) {
     if (!pending->saved || !pending->ids_done) return;
     if (!pending->error.isEmpty()) {
       dialog->fail(
           CompareDialog::tr("Could not prepare the current document: %1").arg(pending->error));
       return;
     }
-    if (self && pending->ids)
-      info->origin_of_after = self->compare_origin(*pending->ids, before_is_backup);
+    const Tab* tab = self ? self->find_tab(id) : nullptr;
+    if (tab != nullptr && pending->ids)
+      info->origin_of_after = self->compare_origin(*tab, *pending->ids, before_is_backup);
     dialog->start(*info);
   };
   const QByteArray utf8 = dialog->current_file_path().toUtf8();
@@ -7086,28 +7117,28 @@ CompareDialog* MainWindow::compare_with_original() {
 }
 
 std::optional<std::vector<int>> MainWindow::compare_origin(
-    const std::vector<std::uint64_t>& current_ids, bool before_is_backup) const {
+    const Tab& tab, const std::vector<std::uint64_t>& current_ids, bool before_is_backup) const {
   // 원본 쪽 번호 ← 쪽 id. 백업은 이번 세션에 만든 것만 — 그때의 디스크 순서(backup_ids_, 없으면
   // 연 순서). 디스크 파일은 이번 세션에 저장했으면 그때의 목록, 아니면 연 순서. 다른 세션 백업은
   // 알 수 없다
   const std::optional<std::vector<std::uint64_t>>* known = nullptr;  // nullptr = 알 수 없음
   bool opened_order = false;
   if (before_is_backup) {
-    if (QFileInfo(tab_->backed_up_path).canonicalFilePath() ==
-        QFileInfo(session_->path()).canonicalFilePath()) {
-      if (tab_->backup_ids)
-        known = &tab_->backup_ids;
+    if (QFileInfo(tab.backed_up_path).canonicalFilePath() ==
+        QFileInfo(tab.session.path()).canonicalFilePath()) {
+      if (tab.backup_ids)
+        known = &tab.backup_ids;
       else
         opened_order = true;
     }
-  } else if (tab_->disk_ids) {
-    known = &tab_->disk_ids;
+  } else if (tab.disk_ids) {
+    known = &tab.disk_ids;
   } else {
     opened_order = true;
   }
   std::map<std::uint64_t, int> index_of;
   if (opened_order) {
-    for (int k = 1; k <= tab_->opened_page_count; ++k)
+    for (int k = 1; k <= tab.opened_page_count; ++k)
       index_of[static_cast<std::uint64_t>(k)] = k - 1;
   } else if (known != nullptr) {
     for (std::size_t i = 0; i < (*known)->size(); ++i)
@@ -7458,13 +7489,20 @@ void MainWindow::on_apply_redactions() {
   UiDispatcher* dispatcher = &dispatcher_;
   QPointer<MainWindow> self(this);
   const std::uint64_t generation = tab_->document_generation;
+  const TabId id = tab_->id;
   session_->handle().preview_redaction(
       marks, options, engine::Priority::kHigh,
       // 워커 스레드: 메인으로 넘기기만
-      [dispatcher, self, generation, marks, options](Result<engine::RedactionPreview> preview) {
+      [dispatcher, self, generation, id, marks,
+       options](Result<engine::RedactionPreview> preview) {
         auto shared = std::make_shared<Result<engine::RedactionPreview>>(std::move(preview));
-        dispatcher->post_to(self, [generation, marks, options, shared](MainWindow* window) {
-          window->on_redaction_preview(generation, marks, options, std::move(*shared));
+        dispatcher->post_to(self, [generation, id, marks, options, shared](MainWindow* window) {
+          Tab* tab = window->find_tab(id);
+          if (tab == nullptr) return;  // 닫은 탭 (#483)
+          // 그 탭을 볼 때 대화상자를 연다
+          window->run_for_tab(*tab, [window, generation, marks, options, shared] {
+            window->on_redaction_preview(generation, marks, options, std::move(*shared));
+          });
         });
       });
 }
@@ -7590,8 +7628,15 @@ bool MainWindow::print_with(QPrinter& printer, PrintJob::Request request) {
   connect(
       job, &PrintJob::progress, progress, [progress](int done, int) { progress->setValue(done); },
       Qt::QueuedConnection);
-  connect(progress, &QProgressDialog::canceled, this, &MainWindow::cancel_print);
-  connect(job, &PrintJob::finished, this, &MainWindow::on_print_finished);
+  // 진행 창은 비모달이라 다른 탭을 보는 동안에도 남는다 — 인쇄한 탭으로 찾는다 (#483)
+  const TabId id = tab_->id;
+  connect(progress, &QProgressDialog::canceled, this, [this, id] {
+    Tab* tab = find_tab(id);
+    if (tab != nullptr && tab->print_job && tab->print_job->active()) tab->print_job->cancel();
+  });
+  connect(job, &PrintJob::finished, this, [this, id](PrintJob::Outcome outcome) {
+    if (Tab* tab = find_tab(id)) on_print_finished(*tab, outcome);
+  });
   const bool started = job->start();
   update_print_action();  // 시작한 뒤에야 active 라 인쇄 중 비활성이 반영된다
   return started;
@@ -7636,14 +7681,14 @@ void MainWindow::cancel_print() {
   if (tab_->print_job && tab_->print_job->active()) tab_->print_job->cancel();
 }
 
-void MainWindow::on_print_finished(PrintJob::Outcome outcome) {
-  if (tab_->print_progress != nullptr) {
-    tab_->print_progress->hide();
-    tab_->print_progress->deleteLater();
-    tab_->print_progress = nullptr;
+void MainWindow::on_print_finished(Tab& tab, PrintJob::Outcome outcome) {
+  if (tab.print_progress != nullptr) {
+    tab.print_progress->hide();
+    tab.print_progress->deleteLater();
+    tab.print_progress = nullptr;
   }
-  update_print_action();
-  const PrintJob* job = tab_->print_job.get();
+  if (&tab == tab_) update_print_action();  // 다른 탭이면 볼 때 activate_tab 이 고친다
+  const PrintJob* job = tab.print_job.get();
   switch (outcome) {
     case PrintJob::Outcome::kCompleted: {
       show_transient(tr("Printed %n sheet(s)", nullptr,
@@ -7651,9 +7696,11 @@ void MainWindow::on_print_finished(PrintJob::Outcome outcome) {
       if (job != nullptr && !job->failed_pages().empty()) {
         QStringList pages;
         for (int page : job->failed_pages()) pages << QString::number(page + 1);
-        QMessageBox::warning(
-            this, tr("Some pages could not be printed"),
-            tr("These pages were printed blank: %1").arg(pages.join(QStringLiteral(", "))));
+        // 경고는 그 탭을 볼 때 (어느 문서의 쪽인지 보이게)
+        run_for_tab(tab, [this, list = pages.join(QStringLiteral(", "))] {
+          QMessageBox::warning(this, tr("Some pages could not be printed"),
+                               tr("These pages were printed blank: %1").arg(list));
+        });
       }
       break;
     }
@@ -7661,9 +7708,11 @@ void MainWindow::on_print_finished(PrintJob::Outcome outcome) {
       show_transient(tr("Printing cancelled"));
       break;
     case PrintJob::Outcome::kFailed:
-      QMessageBox::warning(
-          this, tr("Could not print"),
-          tr("The printer cannot be opened or the document can no longer be read."));
+      run_for_tab(tab, [this] {
+        QMessageBox::warning(
+            this, tr("Could not print"),
+            tr("The printer cannot be opened or the document can no longer be read."));
+      });
       break;
   }
 }
@@ -9233,10 +9282,10 @@ void MainWindow::open_remembered(const QString& path) {
   }
 }
 
-void MainWindow::record_recent(const QString& path, bool locked) {
-  if (!session_->has_document() || path.isEmpty()) return;
+void MainWindow::record_recent(Tab& tab, const QString& path, bool locked) {
+  if (!tab.session.has_document() || path.isEmpty()) return;
   file_access_->remember(path);  // 다른 이름으로 저장한 새 파일도 (#360)
-  const engine::DocumentInfo& info = session_->handle().info();
+  const engine::DocumentInfo& info = tab.session.handle().info();
   settings_->set_recent_info(path, info.page_count, locked);
   // 열기 암호가 있는 문서는 첫 쪽 그림을 디스크에 남기지 않는다
   if (locked || info.page_sizes.empty()) {
@@ -9250,17 +9299,19 @@ void MainWindow::record_recent(const QString& path, bool locked) {
       std::min(recent_thumbs::kWidth / size.width, 2.0 * recent_thumbs::kWidth / size.height);
   engine::RenderOptions options;
   options.scale = static_cast<float>(scale);
-  const std::uint64_t generation = tab_->document_generation;
+  const std::uint64_t generation = tab.document_generation;
+  const TabId id = tab.id;
   UiDispatcher* dispatcher = &dispatcher_;
   QPointer<MainWindow> self(this);
   // 렌더 거절(위험 쪽 #121)·실패·취소는 썸네일 없이 둔다 (자리표시). 결과를 기다리지 않는다
-  (void)session_->handle().render_page(
+  (void)tab.session.handle().render_page(
       0, options, engine::Priority::kLow,
-      [dispatcher, self, generation, path](onpdf::Result<onpdf::Bitmap> result) {
+      [dispatcher, self, generation, id, path](onpdf::Result<onpdf::Bitmap> result) {
         if (!result) return;
         auto shared = std::make_shared<onpdf::Bitmap>(std::move(*result));
-        dispatcher->post_to(self, [generation, path, shared](MainWindow* window) {
-          if (generation != window->tab_->document_generation) return;  // 다른 문서를 열었다
+        dispatcher->post_to(self, [generation, id, path, shared](MainWindow* window) {
+          const Tab* tab = window->find_tab(id);  // 닫았거나 다른 문서를 열었다 (#483)
+          if (tab == nullptr || generation != tab->document_generation) return;
           recent_thumbs::save(path, to_qimage(std::move(*shared)));
           if (window->start_page_ != nullptr && window->start_page_->isVisible())
             window->refresh_start_page();

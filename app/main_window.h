@@ -202,7 +202,9 @@ class MainWindow : public QMainWindow {
   CompareDialog* compare_with_original();
   // 비교 원본의 쪽 번호로 지금 쪽 id 를 옮긴다 (#344). 대응할 수 없으면 nullopt
   [[nodiscard]] std::optional<std::vector<int>> compare_origin(
-      const std::vector<std::uint64_t>& current_ids, bool before_is_backup) const;
+      const std::vector<std::uint64_t>& current_ids, bool before_is_backup) const {
+    return compare_origin(*tab_, current_ids, before_is_backup);
+  }
   [[nodiscard]] QAction* compare_action() const noexcept { return compare_action_; }
   [[nodiscard]] QAction* undo_action() const noexcept { return undo_action_; }
   [[nodiscard]] QAction* redo_action() const noexcept { return redo_action_; }
@@ -455,6 +457,7 @@ class MainWindow : public QMainWindow {
 
  private:
   struct Tab;  // 문서마다의 상태 (#481) — 정의는 클래스 끝 (쓰는 중첩 타입들 뒤)
+  using TabId = std::uint64_t;  // 창 안에서 유일, 1부터 (0 = 없음) — 늦은 결과가 그 탭을 찾는다
   void build_menus();
   void show_page_organizer(bool on);
   void step_page_thumb(int delta);  // 페이지 탭 썸네일 크기 (#336)  // 쪽 정리 격자 ↔ 문서 보기
@@ -890,7 +893,7 @@ class MainWindow : public QMainWindow {
   // 도구(#207)
   enum class UnlockKind { kPrint, kSecurity, kRedaction };
   void prompt_print_unlock_password(const QString& note, UnlockKind kind = UnlockKind::kPrint);
-  void on_print_finished(PrintJob::Outcome outcome);
+  void on_print_finished(Tab& tab, PrintJob::Outcome outcome);
   void cancel_print();
   // 인쇄 중 새 문서를 열려 할 때 확인. "인쇄 취소하고 열기" 면 인쇄를 취소하고 true
   // closing 이면 "인쇄 취소하고 닫기" (탭을 닫을 때, #483)
@@ -904,7 +907,8 @@ class MainWindow : public QMainWindow {
   void on_export_page_images();
   bool confirm_page_image_overwrite(const QStringList& paths);
   bool confirm_cancel_page_images_for(const QString& path, bool closing = false);
-  void on_page_images_finished();
+  void on_page_images_finished(TabId id);
+  void show_page_images_report(const PageImageJob::Report& report, int total);
   void close_page_image_progress();
   void discard_page_image_job();
   void update_print_action();
@@ -933,7 +937,7 @@ class MainWindow : public QMainWindow {
   // 시작 화면 최근 문서 (#338): 설정 + 썸네일 캐시로 다시 채운다
   void refresh_start_page();
   // 열기·저장 성공: 쪽 수·암호 여부 기록 + 첫 쪽 썸네일 (암호 문서는 남기지 않는다)
-  void record_recent(const QString& path, bool locked);
+  void record_recent(Tab& tab, const QString& path, bool locked);
   // 최근 문서·고정·충돌 다시 열기 (#360): 북마크로 접근을 얻어 연다. 못 열면 안내
   void open_remembered(const QString& path);
   void open_dropped_path(
@@ -1153,6 +1157,8 @@ class MainWindow : public QMainWindow {
     kCompress
   } structure_kind_ = StructureKind::kNone;
   QString structure_folder_;
+  // 쪽 추출 결과를 여는 암호 = 원본 암호 (#313). 끝날 때 다른 탭을 보고 있을 수 있다 (#483)
+  QString structure_source_password_;
   // 복구 저장 (#281): 작업 스레드가 채우는 경고 (finished 신호가 happens-before 를 보장) + 사본을
   // 여는 암호
   std::shared_ptr<std::vector<std::string>> repair_warnings_;
@@ -1308,7 +1314,6 @@ class MainWindow : public QMainWindow {
   // 문서마다의 상태. 탭은 늘 하나 이상 있고, 문서가 없는 탭이 시작 화면을 보인다(세션에 문서 없음).
   // 여기 없는 멤버는 창의 것(도구·메뉴·셸·설정·글꼴·멈춤 감시·구조 작업·새 PDF). 멤버 순서 = 소멸의
   // 역순: 작업(인쇄·이미지) → 검색 → 색인·편집 → 세션 → 접근 권한
-  using TabId = std::uint64_t;  // 창 안에서 유일, 1부터 (0 = 없음) — 늦은 결과가 그 탭을 찾는다
   struct Tab {
     Tab(engine::PdfiumWorker& worker, UiDispatcher& dispatcher);
     ~Tab();
@@ -1453,6 +1458,8 @@ class MainWindow : public QMainWindow {
   // 지금 탭이면 바로, 아니면 그 탭을 볼 때 (뷰·공유 패널을 건드리는 일)
   void run_for_tab(Tab& tab, std::function<void()> fn);
   [[nodiscard]] Tab* find_tab(TabId id) const;  // 닫혔으면 nullptr
+  [[nodiscard]] std::optional<std::vector<int>> compare_origin(
+      const Tab& tab, const std::vector<std::uint64_t>& current_ids, bool before_is_backup) const;
   [[nodiscard]] int tab_index(const Tab& tab) const;  // 막대의 자리 (문서 있는 탭만), 없으면 -1
   [[nodiscard]] Tab* listed_tab(int index) const;     // 막대의 index 번째 탭
   [[nodiscard]] Tab* find_tab(const QString& path) const;  // 같은 파일을 연 탭 (여는 중 포함)
