@@ -494,6 +494,11 @@ AnnotationCards::AnnotationCards(QWidget* parent) : QWidget(parent) {
 }
 
 void AnnotationCards::set_index(AnnotationIndex* index) {
+  if (index == index_) return;
+  if (index_ != nullptr) {  // 다른 탭의 색인 (#483): 옛 색인의 changed 가 다시 그리지 않게
+    disconnect(index_, nullptr, this, nullptr);
+    index_->remove_viewer(this);
+  }
   index_ = index;
   if (index_ != nullptr) {
     index_->add_viewer(this);

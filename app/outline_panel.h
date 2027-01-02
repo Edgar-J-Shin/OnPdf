@@ -3,6 +3,8 @@
 #include "onpdf/core/view/outline.h"
 #include "onpdf/core/view/text_index.h"
 
+#include <QSet>
+#include <QString>
 #include <QStringList>
 #include <QWidget>
 #include <memory>
@@ -18,6 +20,14 @@ class QTreeView;
 
 namespace onpdf::app {
 
+// 목차 트리의 보기 상태 (#483): 탭을 바꿀 때 남겼다가 그 탭으로 돌아오면 항목 id 로 되살린다
+struct OutlineViewState {
+  QSet<QString> expanded;
+  QStringList selected;
+  int scroll = 0;
+  bool valid = false;  // 거짓 = 문서가 정한 처음 펼침
+};
+
 class OutlineModel;
 
 // 문서 목차 트리. 목차 스냅샷(shared_ptr<const Outline>)을 받아 표시한다 (PDFium 접근 없음).
@@ -32,6 +42,9 @@ class OutlinePanel : public QWidget {
   // nullptr·빈 목차 → 빈 안내. 손상(순환·깊이·개수 제한) 시 안내 문구를 함께 보인다.
   // keep_view_state 면(같은 문서의 편집 뒤) 펼침·선택·스크롤을 항목 id 로 되살린다
   void set_outline(std::shared_ptr<const view::Outline> outline, bool keep_view_state = false);
+  // restore 가 valid 면 그 펼침·선택·스크롤로 (다른 탭에서 돌아올 때)
+  void set_outline(std::shared_ptr<const view::Outline> outline, const OutlineViewState& restore);
+  [[nodiscard]] OutlineViewState view_state() const;  // 지금 트리의 펼침·선택·스크롤
   [[nodiscard]] const view::Outline* outline() const noexcept { return outline_.get(); }
   // 편집 가능 여부 (권한·바쁨·문서 상태까지 반영한 값). 끄면 버튼·끌기·F2 를 막고 reason 을 툴팁에
   void set_editable(bool editable, const QString& reason = {});

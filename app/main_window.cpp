@@ -111,6 +111,7 @@
 #include <QRegularExpression>
 #include <QScopedValueRollback>
 #include <QScrollBar>
+#include <QStackedWidget>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QStatusBar>
@@ -147,18 +148,20 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   auto* column = new QVBoxLayout(central);
   column->setContentsMargins(0, 0, 0, 0);
   column->setSpacing(0);
-  // 첫(빈) 탭 (#481): 세션·편집·색인은 탭이 소유하고, 뷰는 중앙 열의 자식이다
-  Tab& first_tab = add_tab();
-  first_tab.view = new DocumentView(central);
+  // 첫(빈) 탭 (#481): 세션·편집·색인은 탭이 소유하고, 뷰는 중앙 열의 뷰 스택에 탭마다 (#483)
+  document_stack_ = new QStackedWidget(central);
+  document_stack_->setObjectName(QStringLiteral("document_stack"));
+  tabs_.push_back(new_tab());
+  Tab& first_tab = *tabs_.back();
+  first_tab.view = new DocumentView(document_stack_);
+  document_stack_->addWidget(first_tab.view);
   activate(first_tab);
-  // 키 표기는 플랫폼 형식 (Windows "Ctrl+O" / macOS "⌘O")
-  view_->clear_document(tr("Open a file or drop it here (%1)")
-                            .arg(design::shortcut_text(QKeySequence(QKeySequence::Open))));
-  column->addWidget(view_, 1);
+  view_->clear_document(empty_view_text());
+  column->addWidget(document_stack_, 1);
   // 시작 화면 (UX 계획 2단계): 문서가 없을 때 뷰 대신 보인다 (update_title 이 바꾼다)
   start_page_ = new StartPage(central);
   column->addWidget(start_page_, 1);
-  view_->hide();
+  document_stack_->hide();
   // 페이지 탭 화면 (#336, 쪽 정리 #311): 문서 보기 자리에 제목·다크 쪽 툴바·큰 썸네일 격자·힌트
   // 줄. 툴바의 동작은 메뉴를 만든 뒤 채운다
   page_organizer_ = new PageOrganizer(central);
@@ -295,6 +298,9 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   // 문서 탭 (#483): [+] = 파일 열기. 고르기·닫기는 탭이 여럿일 때 (activate_tab·close_tab)
   connect(top_bar_->document_tabs(), &DocumentTabBar::new_requested, this,
           &MainWindow::on_open_action);
+  connect(top_bar_->document_tabs(), &DocumentTabBar::current_requested, this, [this](int index) {
+    if (Tab* tab = listed_tab(index)) activate_tab(*tab);
+  });
 
   outline_highlight_timer_ = new QTimer(this);
   outline_highlight_timer_->setObjectName(QStringLiteral("outline_highlight_timer"));
@@ -354,8 +360,7 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
                           tool_action(AnnotationTool::kSnapshot)},
                          view_->viewport());
   view_bar_->hide();
-  view_->viewport()->installEventFilter(this);
-  view_->installEventFilter(this);  // 읽기 모드의 Esc
+  install_view_filters(*view_);
   connect(view_bar_, &ViewControlBar::zoom_requested, this, [this](double zoom) {
     if (view_->has_document()) view_->set_zoom(zoom);
   });
@@ -471,15 +476,162 @@ MainWindow::Tab::Tab(engine::PdfiumWorker& worker, UiDispatcher& dispatcher)
 
 MainWindow::Tab::~Tab() = default;
 
-MainWindow::Tab& MainWindow::add_tab() {
-  tabs_.push_back(std::make_unique<Tab>(worker_, dispatcher_));
-  Tab& tab = *tabs_.back();
-  // QObject 는 창이 소유한다 (탭을 지울 때 deleteLater — 2단계)
-  tab.image_import = new ImageBatchImport(dispatcher_, this);  // (#349)
-  tab.recovery_timer = new QTimer(this);                       // (#379)
-  tab.recovery_timer->setObjectName(QStringLiteral("recovery_timer"));
-  tab.recovery_timer->setSingleShot(true);
+std::unique_ptr<MainWindow::Tab> MainWindow::new_tab() {
+  auto tab = std::make_unique<Tab>(worker_, dispatcher_);
+  tab->id = next_tab_id_++;
+  // QObject 는 창이 소유한다 (탭을 닫을 때 deleteLater)
+  tab->image_import = new ImageBatchImport(dispatcher_, this);  // (#349)
+  tab->recovery_timer = new QTimer(this);                       // (#379)
+  tab->recovery_timer->setObjectName(QStringLiteral("recovery_timer"));
+  tab->recovery_timer->setSingleShot(true);
   return tab;
+}
+
+std::unique_ptr<MainWindow::Tab> MainWindow::make_tab() {
+  std::unique_ptr<Tab> tab = new_tab();
+  tab->view = new DocumentView(document_stack_);
+  // 안 보는 탭의 뷰는 신호를 내지 않는다 (#483): 창의 처리기는 지금 뷰(별칭)를 기준으로 한다.
+  // 뷰 안의 연결(타이머·편집기·스크롤바)은 뷰가 받는 쪽이라 막히지 않는다
+  tab->view->blockSignals(true);
+  document_stack_->addWidget(tab->view);
+  tab->view->clear_document(empty_view_text());
+  install_view_filters(*tab->view);
+  connect_tab(*tab);
+  sync_view_settings(*tab, view_ != nullptr ? view_->tool() : AnnotationTool::kSelect);
+  return tab;
+}
+
+QString MainWindow::empty_view_text() {
+  // 키 표기는 플랫폼 형식 (Windows "Ctrl+O" / macOS "⌘O")
+  return tr("Open a file or drop it here (%1)")
+      .arg(design::shortcut_text(QKeySequence(QKeySequence::Open)));
+}
+
+void MainWindow::install_view_filters(DocumentView& view) {
+  view.viewport()->installEventFilter(this);  // 떠 있는 막대 자리 (eventFilter 는 지금 뷰만 본다)
+  view.installEventFilter(this);              // 읽기 모드의 Esc
+}
+
+void MainWindow::sync_view_settings(Tab& tab, AnnotationTool tool) {
+  DocumentView& view = *tab.view;
+  view.set_tool(tool);
+  if (two_page_action_ != nullptr) view.set_two_page(two_page_action_->isChecked());
+  if (dark_paper_action_ != nullptr) view.set_dark_paper(dark_paper_action_->isChecked());
+  view.set_cache_limit(static_cast<std::size_t>(settings_->cache_mb()) << 20);
+  view.set_double_click_edits(work_tab_ != WorkTab::kPages);
+}
+
+MainWindow::Tab* MainWindow::find_tab(TabId id) const {
+  for (const auto& tab : tabs_)
+    if (tab->id == id) return tab.get();
+  return nullptr;
+}
+
+int MainWindow::tab_index(const Tab& tab) const {
+  int index = 0;
+  for (const auto& t : tabs_) {
+    if (!t->session.has_document()) continue;  // 빈 탭(시작 화면)은 막대에 없다
+    if (t.get() == &tab) return index;
+    ++index;
+  }
+  return -1;
+}
+
+MainWindow::Tab* MainWindow::listed_tab(int index) const {
+  for (const auto& t : tabs_) {
+    if (!t->session.has_document()) continue;
+    if (index-- == 0) return t.get();
+  }
+  return nullptr;
+}
+
+void MainWindow::run_for_tab(Tab& tab, std::function<void()> fn) {
+  if (&tab == tab_) {
+    fn();
+  } else if (fn) {
+    tab.deferred.push_back(std::move(fn));
+  } else {
+    // 빈 함수 = 편집 상태 갱신 표시: 한 번만, 가장 나중 자리에 (볼 때 마지막 상태로 한 번)
+    std::erase_if(tab.deferred, [](const std::function<void()>& f) { return !f; });
+    tab.deferred.emplace_back();
+  }
+}
+
+void MainWindow::activate_tab(Tab& tab) {
+  if (&tab == tab_) return;
+  if (!settle_form_edits()) return;  // 옛 탭의 문서 위·폼 편집기를 확정한다 (못 하면 그대로)
+  // 1. 나가는 탭에 공유 패널의 것을 남긴다. 도구는 창 전체라 새 뷰로 옮긴다
+  Tab& old = *tab_;
+  old.outline_view = outline_panel_->view_state();
+  old.search_query = search_panel_->query();
+  const AnnotationTool tool = view_->tool();
+  old.view->blockSignals(true);
+  // 2. 별칭·보이는 뷰
+  activate(tab);
+  sync_view_settings(tab, tool);
+  view_->blockSignals(false);
+  document_stack_->setCurrentWidget(view_);
+  // 3. 떠 있는 막대를 새 뷰 위로. 선택 막대·되돌리기 안내는 옛 탭의 것이라 숨긴다
+  for (QWidget* overlay : std::initializer_list<QWidget*>{view_bar_, tool_strip_,
+                                                          selection_toolbar_, undo_notice_}) {
+    if (overlay == nullptr) continue;
+    overlay->setParent(view_->viewport());
+    overlay->hide();
+  }
+  if (selection_toolbar_timer_ != nullptr) selection_toolbar_timer_->stop();
+  // 4. 공유 패널을 그 탭의 것으로
+  if (session_->has_document()) {
+    thumbnail_panel_->set_document(session_->handle(), dispatcher_);
+    page_grid_->set_document(session_->handle(), dispatcher_);
+    thumbnail_panel_->set_current_page(std::max(0, view_->current_page()));
+    page_grid_->set_current_page(std::max(0, view_->current_page()));
+  } else {
+    thumbnail_panel_->clear_document();
+    page_grid_->clear_document();
+  }
+  outline_panel_->set_outline(tab.outline, tab.outline_view);
+  annotation_panel_->set_index(annotation_index_);
+  right_panel_->cards()->set_index(annotation_index_);
+  {
+    const QSignalBlocker blocker(search_panel_->line_edit());
+    search_panel_->line_edit()->setText(tab.search_query);
+  }
+  refresh_search_results();
+  update_search_status();
+  // 5. 창 상태
+  const int pages = session_->has_document() ? session_->handle().info().page_count : 0;
+  page_spin_->setRange(1, std::max(1, pages));
+  page_spin_->setEnabled(pages > 0);
+  page_total_label_->setText(pages > 0 ? tr("/ %1").arg(pages) : QString());
+  if (pages <= 0) set_document_status(tr("No document"));
+  update_title();
+  update_edit_actions();
+  update_history();
+  update_print_action();
+  update_outline_editing();
+  update_tool_state(view_->tool());
+  apply_right_panel();
+  update_properties_panel();
+  on_current_page_changed(view_->current_page());
+  place_tool_strip();
+  place_view_bar();
+  top_bar_->set_save_busy(tab.saving);
+  // 6. 안 보는 동안 미룬 일 (문서 바뀜·편집 실패·가져오기 — 일어난 순서대로)
+  const std::vector<std::function<void()>> work = std::exchange(tab.deferred, {});
+  for (std::size_t i = 0; i < work.size(); ++i) {
+    if (tab_ != &tab) {  // 미룬 일이 다른 탭으로 바꿨다 — 나머지는 이 탭을 다시 볼 때 (드묾)
+      tab.deferred.insert(tab.deferred.begin(), work.begin() + static_cast<std::ptrdiff_t>(i),
+                          work.end());
+      break;
+    }
+    if (work[i]) {
+      work[i]();
+    } else {
+      on_edit_state_changed();
+    }
+  }
+  update_tab_bar();
+  view_->setFocus();
 }
 
 void MainWindow::activate(Tab& tab) {
@@ -491,9 +643,12 @@ void MainWindow::activate(Tab& tab) {
 }
 
 // 탭 하나의 신호를 창에 잇는다 (#481). 같은 신호의 연결 순서는 탭을 나누기 전 생성자·
-// build_annotation_ui·build_tool_strip 의 순서 그대로다 (Qt 는 연결 순서로 부른다). 람다 안의
-// 별칭(view_·edit_·tab_)은 지금 탭의 것 — 여러 탭은 2단계에서 tab 으로 가른다
+// build_annotation_ui·build_tool_strip 의 순서 그대로다 (Qt 는 연결 순서로 부른다). 처리기 안의
+// 별칭(view_·edit_·tab_)은 지금 탭의 것이다 (#483): 안 보는 탭의 뷰는 신호를 막아 두고(make_tab),
+// 스크롤바·색인·편집·가져오기·복구 타이머는 탭 포인터 tp 로 가른다 — 그 탭에서 할 일은 바로,
+// 화면(뷰·공유 패널)을 건드리는 일은 run_for_tab 으로 그 탭을 볼 때
 void MainWindow::connect_tab(Tab& tab) {
+  Tab* const tp = &tab;
   connect(tab.view, &DocumentView::redaction_marks_changed, this,
           &MainWindow::on_redaction_marks_changed);
 
@@ -518,30 +673,41 @@ void MainWindow::connect_tab(Tab& tab) {
           &MainWindow::schedule_selection_toolbar);
   connect(tab.view, &DocumentView::text_line_selected, this,
           &MainWindow::schedule_selection_toolbar);
-  // 스크롤·편집 중에는 숨겼다가 멈추면 다시 띄운다 (시안)
-  connect(tab.view->verticalScrollBar(), &QScrollBar::valueChanged, this,
-          &MainWindow::schedule_selection_toolbar);
-  connect(tab.view->horizontalScrollBar(), &QScrollBar::valueChanged, this,
-          &MainWindow::schedule_selection_toolbar);
-  connect(tab.edit.get(), &EditController::state_changed, this,
-          &MainWindow::schedule_selection_toolbar);
+  // 스크롤·편집 중에는 숨겼다가 멈추면 다시 띄운다 (시안). 스크롤바는 뷰 안에서도 쓰이므로 신호를
+  // 막지 않고 여기서 거른다
+  connect(tab.view->verticalScrollBar(), &QScrollBar::valueChanged, this, [this, tp] {
+    if (tp == tab_) schedule_selection_toolbar();
+  });
+  connect(tab.view->horizontalScrollBar(), &QScrollBar::valueChanged, this, [this, tp] {
+    if (tp == tab_) schedule_selection_toolbar();
+  });
+  connect(tab.edit.get(), &EditController::state_changed, this, [this, tp] {
+    if (tp == tab_) schedule_selection_toolbar();
+  });
 
-  connect(tab.annotation_index.get(), &AnnotationIndex::changed, this, [this] {
+  connect(tab.annotation_index.get(), &AnnotationIndex::changed, this, [this, tp] {
     // 스레드(답글 수·상태)가 바뀌었다: 고른 주석의 속성·상태 메뉴를 다시 채운다
-    if (view_->selected_annotation()) {
+    if (tp == tab_ && view_->selected_annotation()) {
       update_properties_panel();
       sync_review_state_menu();
     }
   });
 
-  connect(tab.image_import, &ImageBatchImport::progress, this, [this](int done, int total) {
-    if (total > 1) show_transient(tr("Reading images… %1/%2").arg(done).arg(total));
+  connect(tab.image_import, &ImageBatchImport::progress, this, [this, tp](int done, int total) {
+    if (tp == tab_ && total > 1)
+      show_transient(tr("Reading images… %1/%2").arg(done).arg(total));
   });
   connect(tab.image_import, &ImageBatchImport::finished, this,
-          &MainWindow::on_image_import_finished);
+          [this, tp] { run_for_tab(*tp, [this] { on_image_import_finished(); }); });
 
+  // 문서 바뀜: 세대·복구·비교 창은 그 탭에 바로, 뷰·패널 무효화는 그 탭을 볼 때
   connect(tab.edit.get(), &EditController::document_changed, this,
-          &MainWindow::on_document_changed);
+          [this, tp](const engine::ChangeSet& change) {
+            tp->edit_generation = ++generation_counter_;
+            schedule_recovery(*tp);                                   // (#379)
+            if (tp->compare_dialog) tp->compare_dialog->set_stale();  // (#344) 새로 고침 안내
+            run_for_tab(*tp, [this, change] { on_document_changed(change); });
+          });
   connect(tab.view, &DocumentView::markup_requested, this, &MainWindow::on_markup_requested);
   connect(tab.view, &DocumentView::note_requested, this, &MainWindow::on_note_requested);
   connect(tab.view, &DocumentView::text_requested, this, &MainWindow::on_text_requested);
@@ -561,11 +727,11 @@ void MainWindow::connect_tab(Tab& tab) {
   connect(tab.view, &DocumentView::text_edit_requested, this, &MainWindow::on_text_edit_requested);
   // 문서 위 편집기 (#342): 대상이 사라져 뷰가 닫았다 — 확정하지 않는다
   connect(tab.view, &DocumentView::inline_editor_discarded, this,
-          [this] { tab_->inline_edit.reset(); });
+          [tp] { tp->inline_edit.reset(); });
   // 다른 편집(쪽·서식·실행 취소…) 앞에서 열린 편집기를 확정한다. 확정 명령을 시작했으면 이번
   // 요청은 하지 않는다 — 그 대상(줄 id·실행 취소 대상)이 확정으로 바뀐다
-  tab.edit->set_before_run([this] {
-    if (tab_->committing_inline || !tab_->inline_edit) return true;
+  tab.edit->set_before_run([this, tp] {
+    if (tp != tab_ || tp->committing_inline || !tp->inline_edit) return true;
     const InlineSettle result = settle_inline_edit();
     if (result == InlineSettle::kCommitted)
       show_transient(tr("Applied the text you were editing. Try again"));
@@ -629,66 +795,33 @@ void MainWindow::connect_tab(Tab& tab) {
   connect(tab.view, &DocumentView::erase_refused, this,
           [this] { show_transient(tr("Links and form fields cannot be erased")); });
   connect(tab.view, &DocumentView::ink_erase_requested, this, &MainWindow::on_ink_erase_requested);
-  connect(tab.edit.get(), &EditController::state_changed, this, [this] {
-    if (edit_->busy()) set_action(QStringLiteral("edit"));  // (#131)
-    if (!edit_->busy() && !tab_->jump_message.isEmpty()) {
-      // 점프가 끝났거나 그 사이 문서가 바뀌어 결과가 버려졌다 (#347): 진행 문구를 남기지 않는다
-      if (statusBar()->currentMessage() == tab_->jump_message) statusBar()->clearMessage();
-      tab_->jump_message.clear();
+  connect(tab.edit.get(), &EditController::state_changed, this, [this, tp] {
+    if (tp == tab_) {
+      on_edit_state_changed();
+      return;
     }
-    update_recovery();  // (#379)
-    update_edit_actions();
-    update_history();
-    update_title();
-    announce_line_edit();
-    (void)announce_replace(false);                      // (#467)
-    if (tab_->annotation_move_reselect && !edit_->busy()) {  // (#217)
-      const AnnotationMoveReselect r =
-          std::exchange(tab_->annotation_move_reselect, std::nullopt).value();
-      view_->reselect_annotation(r.page, r.command->annotation_id());
-    }
-    if (tab_->reply_reselect && !edit_->busy()) {  // (#389): "#index" 부모가 NM 을 받았다
-      const ReplyReselect r = std::exchange(tab_->reply_reselect, std::nullopt).value();
-      const std::string parent = r.parent_id();
-      const auto selected = view_->selected_annotation();
-      if (!parent.empty() && (!selected || selected->id != parent))
-        view_->reselect_annotation(r.page, parent);
-    }
-    if (tab_->freetext_reselect && !edit_->busy()) {  // (#390): 새 상자 / NM 을 받은 상자를 고른다
-      const ReplyReselect r = std::exchange(tab_->freetext_reselect, std::nullopt).value();
-      const std::string id = r.parent_id();
-      const auto selected = view_->selected_annotation();
-      if (!id.empty() && (!selected || selected->id != id)) view_->reselect_annotation(r.page, id);
-    }
-    if (tab_->line_reselect && !edit_->busy()) {  // (#391): NM 을 받은 "#index" 선
-      const ReplyReselect r = std::exchange(tab_->line_reselect, std::nullopt).value();
-      const std::string id = r.parent_id();
-      const auto selected = view_->selected_annotation();
-      if (!id.empty() && (!selected || selected->id != id)) view_->reselect_annotation(r.page, id);
-    }
-    if (tab_->stamp_reselect && !edit_->busy()) {  // (#392): 새 도장 / NM 을 받은 도장
-      const ReplyReselect r = std::exchange(tab_->stamp_reselect, std::nullopt).value();
-      const std::string id = r.parent_id();
-      const auto selected = view_->selected_annotation();
-      if (!id.empty() && (!selected || selected->id != id)) view_->reselect_annotation(r.page, id);
-    }
-    flush_pending_nudge();
-    if (!edit_->busy()) tab_->form_in_flight = false;
-    flush_form_commands();
-    flush_bookmark_renames();  // (#264)
+    // 안 보는 탭: 복구·폼 대기열 표시·수정 점만 그 탭에, 나머지(재선택·대기열·제목)는 볼 때 한 번
+    update_recovery(*tp);
+    if (!tp->edit->busy()) tp->form_in_flight = false;
+    run_for_tab(*tp, {});
+    update_tab_bar();
   });
-  connect(tab.edit.get(), &EditController::failed, this, &MainWindow::on_edit_failed);
+  connect(tab.edit.get(), &EditController::failed, this,
+          [this, tp](onpdf::ErrorCode code, const QString& message) {
+            run_for_tab(*tp, [this, code, message] { on_edit_failed(code, message); });
+          });
   // 이력 점프 (#347): 여러 단계면 진행과 결과를 상태 표시줄에
   connect(tab.edit.get(), &EditController::jump_progress, this,
-          [this](int done, int total, bool undo) {
+          [this, tp](int done, int total, bool undo) {
+    if (tp != tab_) return;  // 안 보는 탭의 진행 문구는 띄우지 않는다
     tab_->jump_message = undo ? tr("Undoing… %1/%2").arg(done).arg(total)
                          : tr("Redoing… %1/%2").arg(done).arg(total);
     statusBar()->showMessage(tab_->jump_message);  // 시간 제한 없음: 끝나면 state_changed 가 지운다
     selection_status_shown_ = false;
   });
   connect(tab.edit.get(), &EditController::jump_finished, this,
-          [this](int done, int total, bool undo) {
-    if (total < 2) return;     // 한 단계는 실행 취소·다시 실행처럼 조용히
+          [this, tp](int done, int total, bool undo) {
+    if (tp != tab_ || total < 2) return;  // 한 단계는 실행 취소·다시 실행처럼 조용히
     if (done < total) return;  // 중간 실패: failed 안내가 진행 문구를 이미 덮었다
     show_transient(undo ? tr("%n step(s) undone", nullptr, done)
                         : tr("%n step(s) redone", nullptr, done));
@@ -709,7 +842,7 @@ void MainWindow::connect_tab(Tab& tab) {
   connect(tab.view, &DocumentView::zoom_changed, this, &MainWindow::on_zoom_changed);
   connect(tab.view, &DocumentView::first_view_rendered, this, &MainWindow::on_first_view_rendered);
 
-  connect(tab.recovery_timer, &QTimer::timeout, this, &MainWindow::write_recovery);
+  connect(tab.recovery_timer, &QTimer::timeout, this, [this, tp] { write_recovery(*tp); });
 
   connect(tab.view, &DocumentView::tiles_changed, this, [this] {
     if (!status_timer_->isActive()) status_timer_->start();
@@ -723,13 +856,63 @@ void MainWindow::connect_tab(Tab& tab) {
 
   connect(tab.view, &DocumentView::context_menu_requested, this, &MainWindow::on_view_context_menu);
 
-  connect(tab.view->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
+  connect(tab.view->verticalScrollBar(), &QScrollBar::valueChanged, this, [this, tp] {
     // 스로틀: 진행 중이면 다시 시작하지 않는다 → 연속(관성) 스크롤 중에도 100ms 마다 갱신
-    if (sidebar_->isVisible() && sidebar_->currentWidget() == outline_panel_ &&
+    if (tp == tab_ && sidebar_->isVisible() && sidebar_->currentWidget() == outline_panel_ &&
         !outline_highlight_timer_->isActive()) {
       outline_highlight_timer_->start();
     }
   });
+}
+
+// 지금 탭의 편집 상태가 바뀌었다: 대기열을 흘리고 고칠 것을 다시 고르고 창을 맞춘다
+void MainWindow::on_edit_state_changed() {
+  if (edit_->busy()) set_action(QStringLiteral("edit"));  // (#131)
+  if (!edit_->busy() && !tab_->jump_message.isEmpty()) {
+    // 점프가 끝났거나 그 사이 문서가 바뀌어 결과가 버려졌다 (#347): 진행 문구를 남기지 않는다
+    if (statusBar()->currentMessage() == tab_->jump_message) statusBar()->clearMessage();
+    tab_->jump_message.clear();
+  }
+  update_recovery(*tab_);  // (#379)
+  update_edit_actions();
+  update_history();
+  update_title();
+  announce_line_edit();
+  (void)announce_replace(false);                      // (#467)
+  if (tab_->annotation_move_reselect && !edit_->busy()) {  // (#217)
+    const AnnotationMoveReselect r =
+        std::exchange(tab_->annotation_move_reselect, std::nullopt).value();
+    view_->reselect_annotation(r.page, r.command->annotation_id());
+  }
+  if (tab_->reply_reselect && !edit_->busy()) {  // (#389): "#index" 부모가 NM 을 받았다
+    const ReplyReselect r = std::exchange(tab_->reply_reselect, std::nullopt).value();
+    const std::string parent = r.parent_id();
+    const auto selected = view_->selected_annotation();
+    if (!parent.empty() && (!selected || selected->id != parent))
+      view_->reselect_annotation(r.page, parent);
+  }
+  if (tab_->freetext_reselect && !edit_->busy()) {  // (#390): 새 상자 / NM 을 받은 상자를 고른다
+    const ReplyReselect r = std::exchange(tab_->freetext_reselect, std::nullopt).value();
+    const std::string id = r.parent_id();
+    const auto selected = view_->selected_annotation();
+    if (!id.empty() && (!selected || selected->id != id)) view_->reselect_annotation(r.page, id);
+  }
+  if (tab_->line_reselect && !edit_->busy()) {  // (#391): NM 을 받은 "#index" 선
+    const ReplyReselect r = std::exchange(tab_->line_reselect, std::nullopt).value();
+    const std::string id = r.parent_id();
+    const auto selected = view_->selected_annotation();
+    if (!id.empty() && (!selected || selected->id != id)) view_->reselect_annotation(r.page, id);
+  }
+  if (tab_->stamp_reselect && !edit_->busy()) {  // (#392): 새 도장 / NM 을 받은 도장
+    const ReplyReselect r = std::exchange(tab_->stamp_reselect, std::nullopt).value();
+    const std::string id = r.parent_id();
+    const auto selected = view_->selected_annotation();
+    if (!id.empty() && (!selected || selected->id != id)) view_->reselect_annotation(r.page, id);
+  }
+  flush_pending_nudge();
+  if (!edit_->busy()) tab_->form_in_flight = false;
+  flush_form_commands();
+  flush_bookmark_renames();  // (#264)
 }
 
 namespace {
@@ -1408,7 +1591,7 @@ void MainWindow::update_title() {
     // 문서가 생기거나 사라질 때만 바꾼다 (편집마다 부르므로 목록을 매번 다시 읽지 않는다)
     if (!session_->has_document()) refresh_start_page();
     start_page_->setVisible(!session_->has_document());
-    view_->setVisible(session_->has_document());
+    document_stack_->setVisible(session_->has_document());
     // 문서가 닫히면 쪽 정리 화면도 닫는다 (새 문서는 문서 보기로 연다)
     set_page_organizer(false);
   }
@@ -6086,7 +6269,7 @@ void MainWindow::show_page_organizer(bool on) {
   }
   if (page_organizer_->isVisible() == on) return;
   // 격자를 펴는 동안 문서 보기는 숨긴다. 현재 쪽을 격자에서 고른 상태로 연다
-  view_->setVisible(!on && session_->has_document());
+  document_stack_->setVisible(!on && session_->has_document());
   page_organizer_->setVisible(on);
   if (on) {
     page_grid_->set_current_page(std::max(0, view_->current_page()));
@@ -6372,10 +6555,8 @@ void MainWindow::on_view_context_menu(const QPoint& global_pos, int page, onpdf:
   schedule_selection_toolbar();
 }
 
+// 지금 탭의 뷰·패널을 맞춘다. 세대·복구·비교 창은 connect_tab 이 그 탭에 먼저 했다 (#483)
 void MainWindow::on_document_changed(const onpdf::engine::ChangeSet& change) {
-  tab_->edit_generation = ++generation_counter_;
-  schedule_recovery();                                // (#379)
-  if (tab_->compare_dialog) tab_->compare_dialog->set_stale();  // (#344) 결과는 두고 새로 고침 안내
   tab_->pending_insert.reset();
   if (tab_->last_image_pages_command) {  // 이미지 쪽 삽입 결과 (#349)
     tab_->last_image_pages_command.reset();
@@ -6841,7 +7022,7 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     }
     save_window_state();                // 실제로 닫히는 유일한 경로 (#129)
     settings_->clear_session_marker();  // 정상 종료 (#131)
-    discard_recovery();                 // (#379)
+    discard_recovery(*tab_);            // (#379)
     event->accept();
     return;
   }
@@ -6995,7 +7176,7 @@ void MainWindow::show_security_dialog() {
   if (!tab_->output_security && was_plain && !chosen.encrypted()) return;  // 평문 그대로: 바꿀 것 없음
   tab_->output_security = chosen;
   tab_->security_pending = true;
-  update_recovery();  // 암호를 정했으면 평문 복구 파일을 남기지 않는다 (#379)
+  update_recovery(*tab_);  // 암호를 정했으면 평문 복구 파일을 남기지 않는다 (#379)
   update_title();
   update_edit_actions();
   show_transient(chosen.encrypted() ? tr("Security settings will be applied when you save")
@@ -7276,8 +7457,12 @@ void MainWindow::on_print_finished(PrintJob::Outcome outcome) {
 void MainWindow::load_outline(bool switch_tab) {
   tab_->outline_task.cancel();  // 이전 문서의 목차 순회가 아직 대기 중이면 워커를 점유하지 않게
   const std::uint64_t generation = tab_->outline_generation = ++generation_counter_;
+  const TabId id = tab_->id;
   // 편집 뒤 재로드(#256)는 옛 트리를 둔 채 바꿔 끼운다 — 펼침·선택·스크롤을 이어 받는다
-  if (switch_tab) outline_panel_->set_outline(nullptr);
+  if (switch_tab) {
+    tab_->outline.reset();
+    outline_panel_->set_outline(nullptr);
+  }
   // 주석 탭은 사용자가 고른 탭이라 문서를 바꿔도 그대로 둔다 (UX 3단계)
   // 주석 목록·검색 탭을 보고 있었으면 그대로 둔다
   const bool keep_annotations =
@@ -7288,15 +7473,23 @@ void MainWindow::load_outline(bool switch_tab) {
   tab_->outline_task = session_->handle().load_outline(
       engine::Priority::kNormal,
       // 워커 스레드: 메인으로 넘기기만
-      [dispatcher, self, generation, switch_tab](onpdf::Result<view::Outline> result) {
+      [dispatcher, self, id, generation, switch_tab](onpdf::Result<view::Outline> result) {
         auto shared = std::make_shared<onpdf::Result<view::Outline>>(std::move(result));
-        dispatcher->post_to(self, [generation, shared, switch_tab](MainWindow* window) {
-          if (generation != window->tab_->outline_generation) return;  // 그 사이 다른 문서를 열었다
+        dispatcher->post_to(self, [id, generation, shared, switch_tab](MainWindow* window) {
+          Tab* tab = window->find_tab(id);
+          // 그 사이 탭을 닫았거나 다른 문서를 열었다
+          if (tab == nullptr || generation != tab->outline_generation) return;
           std::shared_ptr<const view::Outline> outline;
           if (*shared) {
             outline = std::make_shared<const view::Outline>(std::move(**shared));
           } else if (shared->error().code != ErrorCode::kCancelled) {
-            window->show_transient(MainWindow::tr("Could not read the outline"));
+            if (tab == window->tab_)
+              window->show_transient(MainWindow::tr("Could not read the outline"));
+          }
+          tab->outline = outline;
+          if (tab != window->tab_) {  // 안 보는 탭 (#483): 볼 때 패널에. 트리 상태는 그때 것
+            if (switch_tab) tab->outline_view = {};
+            return;
           }
           window->outline_panel_->set_outline(outline, !switch_tab);
           window->update_outline_editing();
@@ -7619,11 +7812,14 @@ void MainWindow::reset_search() {
                                   [on_done, shared](MainWindow*) { on_done(std::move(*shared)); });
             });
       });
-  tab_->search->on_changed = [this] {
+  Tab* const tp = tab_;  // 안 보는 탭의 결과는 그 탭을 볼 때 패널이 다시 읽는다 (#483)
+  tab_->search->on_changed = [this, tp] {
+    if (tp != tab_) return;
     update_search_status();
     view_->viewport()->update();
   };
-  tab_->search->on_current_changed = [this] {
+  tab_->search->on_current_changed = [this, tp] {
+    if (tp != tab_) return;
     if (auto hit = tab_->search->current()) {
       // 자동 선택된 첫 결과는 사용자가 검색 시작 후 스크롤하지 않았을 때만 따라간다
       const bool user_moved = view_->verticalScrollBar()->value() != tab_->search_scroll_anchor;
@@ -8129,8 +8325,9 @@ void MainWindow::apply_settings() {
     applied_stall_seconds_ = seconds;
     stall_threshold_ = std::chrono::seconds(seconds);
   }
-  if (view_ != nullptr)
-    view_->set_cache_limit(static_cast<std::size_t>(settings_->cache_mb()) << 20);
+  for (const auto& tab : tabs_)  // 탭마다의 뷰 (#483)
+    if (tab->view != nullptr)
+      tab->view->set_cache_limit(static_cast<std::size_t>(settings_->cache_mb()) << 20);
 }
 
 void MainWindow::sync_text_size_combo() {
@@ -8410,52 +8607,52 @@ bool MainWindow::maybe_show_crash_notice(const QString& cli_file) {
 
 // ---------------------------------------------------------------- 저장하지 않은 편집 복구 (#379)
 
-bool MainWindow::recovery_allowed() {
-  if (!session_->has_document() || !screenshot_path_.isEmpty()) return false;
+bool MainWindow::recovery_allowed(Tab& tab) {
+  if (!tab.session.has_document() || !screenshot_path_.isEmpty()) return false;
   // 암호 문서, 이번에 암호를 정한 문서(메모리의 바이트는 평문이다)
-  if (session_->handle().info().security.encrypted || tab_->output_security) return false;
+  if (tab.session.handle().info().security.encrypted || tab.output_security) return false;
   // 리댁션 전 내용이 디스크에 남으면 안 된다. 실행 취소로 이력에서 사라져도 이 문서에서는 계속
   // 막는다
-  if (!tab_->recovery_redacted) {
-    const EditController::History history = edit_->history();
+  if (!tab.recovery_redacted) {
+    const EditController::History history = tab.edit->history();
     for (std::size_t i = 0; i < history.position; ++i)
-      tab_->recovery_redacted = tab_->recovery_redacted || history.entries[i].id == "redact";
+      tab.recovery_redacted = tab.recovery_redacted || history.entries[i].id == "redact";
   }
-  return !tab_->recovery_redacted;
+  return !tab.recovery_redacted;
 }
 
-void MainWindow::schedule_recovery() {
-  if (!recovery_allowed()) {
-    discard_recovery();
+void MainWindow::schedule_recovery(Tab& tab) {
+  if (!recovery_allowed(tab)) {
+    discard_recovery(tab);
     return;
   }
-  if (tab_->recovery_timer->isActive()) return;  // 이어지는 편집은 한 번에
+  if (tab.recovery_timer->isActive()) return;  // 이어지는 편집은 한 번에
   constexpr std::chrono::milliseconds kLongest{60000};
   // 무거운 문서는 워커를 쓰기에 10% 넘게 쓰지 않는다
-  tab_->recovery_timer->start(
-      std::max(recovery_delay_, std::min(tab_->recovery_cost * 10, kLongest)));
+  tab.recovery_timer->start(std::max(recovery_delay_, std::min(tab.recovery_cost * 10, kLongest)));
 }
 
-void MainWindow::update_recovery() {
-  if (edit_->busy() || tab_->saving) return;  // 끝나면 다시 온다
-  if (!document_modified() || !recovery_allowed()) discard_recovery();
+void MainWindow::update_recovery(Tab& tab) {
+  if (tab.edit->busy() || tab.saving) return;  // 끝나면 다시 온다
+  if (!tab_modified(tab) || !recovery_allowed(tab)) discard_recovery(tab);
 }
 
-void MainWindow::discard_recovery() {
-  tab_->recovery_timer->stop();
-  ++tab_->recovery_ticket;
-  tab_->recovery_slot.discard();
+void MainWindow::discard_recovery(Tab& tab) {
+  tab.recovery_timer->stop();
+  ++tab.recovery_ticket;
+  tab.recovery_slot.discard();
 }
 
-void MainWindow::write_recovery() {
-  if (tab_->saving || edit_->busy()) {
-    tab_->recovery_timer->start(std::chrono::milliseconds(500));
+void MainWindow::write_recovery(Tab& tab) {
+  if (tab.saving || tab.edit->busy()) {
+    tab.recovery_timer->start(std::chrono::milliseconds(500));
     return;
   }
-  if (!edit_->is_modified() || !recovery_allowed()) return;
-  const QString file = tab_->recovery_slot.prepare(session_->path());
+  if (!tab.edit->is_modified() || !recovery_allowed(tab)) return;
+  const QString file = tab.recovery_slot.prepare(tab.session.path());
   if (file.isEmpty()) return;  // 폴더를 못 만들었거나 다른 OnPdf 가 같은 파일을 편집 중이다
-  const int ticket = ++tab_->recovery_ticket;
+  const int ticket = ++tab.recovery_ticket;
+  const TabId id = tab.id;
   engine::SaveOptions options;
   options.form_appearances = form_appearance_builder_;
   options.untouched_verify_budget = std::chrono::milliseconds(0);  // 건드린 쪽만 확인 (#376)
@@ -8463,21 +8660,26 @@ void MainWindow::write_recovery() {
   QPointer<MainWindow> self(this);
   const auto started = std::chrono::steady_clock::now();
   // 저장과 같은 길로 쓴다: 목차 편집이 들어가고, 서명 문서는 증분이라 되살려도 서명이 유지된다
-  session_->handle().save(
+  tab.session.handle().save(
       onpdf::path_from_utf8(file.toUtf8().toStdString()), std::move(options),
       // 워커 스레드: 메인으로 넘기기만
-      [dispatcher, self, ticket, file, started](onpdf::Result<engine::SaveResult> result) {
+      [dispatcher, self, id, ticket, file, started](onpdf::Result<engine::SaveResult> result) {
         const auto cost = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - started);
         const bool ok = result.has_value();
-        dispatcher->post_to(self, [ticket, file, cost, ok](MainWindow* window) {
-          if (ticket != window->tab_->recovery_ticket) {
-            // 쓰는 사이에 저장했거나 버렸다. 같은 자리를 다시 맡지 않았으면 남은 파일을 지운다
-            if (!window->tab_->recovery_slot.active()) recovery::remove({.file = file});
+        dispatcher->post_to(self, [id, ticket, file, cost, ok](MainWindow* window) {
+          Tab* tab = window->find_tab(id);
+          if (tab == nullptr) {  // 쓰는 사이에 탭을 닫았다 (#483): 남은 파일을 지운다
+            recovery::remove({.file = file});
             return;
           }
-          window->tab_->recovery_cost = cost;
-          if (ok) window->tab_->recovery_slot.commit();  // 실패하면 이전 복구 파일이 그대로 남는다
+          if (ticket != tab->recovery_ticket) {
+            // 쓰는 사이에 저장했거나 버렸다. 같은 자리를 다시 맡지 않았으면 남은 파일을 지운다
+            if (!tab->recovery_slot.active()) recovery::remove({.file = file});
+            return;
+          }
+          tab->recovery_cost = cost;
+          if (ok) tab->recovery_slot.commit();  // 실패하면 이전 복구 파일이 그대로 남는다
         });
       });
 }

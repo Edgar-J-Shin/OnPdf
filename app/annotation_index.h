@@ -37,7 +37,8 @@ class AnnotationIndex : public QObject {
   void reset_pages();                                    // 쪽 수·순서가 바뀌었다
 
   // 이 위젯이 (창 안에서) 보이면 읽는다. 보는 쪽이 보이게 되면 request() 를 부른다
-  void add_viewer(QWidget* viewer);
+  void add_viewer(QWidget* viewer);     // 이미 있으면 넣지 않는다
+  void remove_viewer(QWidget* viewer);  // 탭을 바꿔 그 위젯이 다른 색인을 본다 (#483)
   void request();
 
   [[nodiscard]] bool has_document() const noexcept { return handle_.valid(); }

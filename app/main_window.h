@@ -28,6 +28,7 @@
 #include "inline_edit_model.h"
 #include "inline_text_editor.h"
 #include "new_document_dialog.h"
+#include "outline_panel.h"
 #include "page_image_job.h"
 #include "print_job.h"
 #include "properties_panel.h"
@@ -67,6 +68,7 @@ class QComboBox;
 class QProgressDialog;
 class QSpinBox;
 class QSplitter;
+class QStackedWidget;
 class QTimer;
 class QVBoxLayout;
 
@@ -569,11 +571,12 @@ class MainWindow : public QMainWindow {
                      std::optional<recovery::Entry> recovery = std::nullopt);
   // 복구 파일 (#379): 편집 뒤 잠시 모았다가 지금 문서를 앱 데이터 폴더에 쓴다. 암호 문서와 리댁션한
   // 문서는 쓰지 않는다. 저장·버리기·정상 종료면 지운다
-  [[nodiscard]] bool recovery_allowed();
-  void schedule_recovery();
-  void write_recovery();
-  void update_recovery();  // 저장된 상태로 돌아왔거나 쓰면 안 되게 바뀌었으면 지운다
-  void discard_recovery();
+  // 탭마다 (#483): 안 보는 탭의 편집·저장도 그 탭의 복구 파일을 고친다
+  [[nodiscard]] bool recovery_allowed(Tab& tab);
+  void schedule_recovery(Tab& tab);
+  void write_recovery(Tab& tab);
+  void update_recovery(Tab& tab);  // 저장된 상태로 돌아왔거나 쓰면 안 되게 바뀌었으면 지운다
+  void discard_recovery(Tab& tab);
   bool offer_recovery();  // 지난 실행이 남긴 편집을 되살릴지 묻는다. 되살리면 true
   [[nodiscard]] QString command_label(std::string_view id) const;
   void on_edit_failed(onpdf::ErrorCode code, const QString& message);
@@ -1304,6 +1307,7 @@ class MainWindow : public QMainWindow {
   // 문서마다의 상태. 탭은 늘 하나 이상 있고, 문서가 없는 탭이 시작 화면을 보인다(세션에 문서 없음).
   // 여기 없는 멤버는 창의 것(도구·메뉴·셸·설정·글꼴·멈춤 감시·구조 작업·새 PDF). 멤버 순서 = 소멸의
   // 역순: 작업(인쇄·이미지) → 검색 → 색인·편집 → 세션 → 접근 권한
+  using TabId = std::uint64_t;  // 창 안에서 유일, 1부터 (0 = 없음) — 늦은 결과가 그 탭을 찾는다
   struct Tab {
     Tab(engine::PdfiumWorker& worker, UiDispatcher& dispatcher);
     ~Tab();
@@ -1313,11 +1317,19 @@ class MainWindow : public QMainWindow {
     // 열린 문서의 접근 권한 (#360): 저장·백업이 같은 파일에 쓴다. 세션보다 먼저 — 문서가 닫힌 뒤에
     // 놓는다
     std::shared_ptr<void> document_access;
+    TabId id = 0;
     DocumentSession session;                          // 부모 없음 — 탭이 소유한다
     std::unique_ptr<EditController> edit;             // 실행 취소 스택
     std::unique_ptr<AnnotationIndex> annotation_index;  // 주석 트리·카드 공용 데이터 (#334)
     DocumentView* view = nullptr;                     // Qt 부모(중앙 열)가 소유
     std::unique_ptr<view::SearchSession> search;
+    // 탭을 바꿀 때 공유 패널에서 남긴 것 (#483): 목차 스냅숏·트리 보기 상태·검색어
+    std::shared_ptr<const view::Outline> outline;
+    OutlineViewState outline_view;
+    QString search_query;
+    // 안 보는 동안 미룬 일 (run_for_tab): 볼 때 차례로. 편집 상태 갱신은 한 번만(마지막에)
+    std::vector<std::function<void()>> deferred;
+    bool edit_state_pending = false;
     int search_scroll_anchor = 0;  // 검색 시작 시 스크롤 위치. 사용자가 움직였으면 첫 결과로 끌고
                                    // 가지 않는다
     std::optional<TextReplace> text_replace;  // 실행 중인 바꾸기 (#467)
@@ -1419,9 +1431,26 @@ class MainWindow : public QMainWindow {
     std::unique_ptr<PageImageJob> page_image_job;  // (#385)
   };
   std::uint64_t generation_counter_ = 0;  // 모든 탭의 세대 번호 — 늘 ++ 해서 쓴다 (0 은 없음)
-  Tab& add_tab();           // 빈 탭을 만든다 (신호는 connect_tab 이 따로)
+  // 빈 탭 (tabs_ 밖): 세션·편집·색인·타이머·가져오기. 뷰·신호는 make_tab 이
+  std::unique_ptr<Tab> new_tab();
+  // 뷰(document_stack_ 안, 신호 막음)·이벤트 필터·신호·창 보기 설정까지 갖춘 탭 (#483)
+  std::unique_ptr<Tab> make_tab();
   void activate(Tab& tab);  // tab_ 과 별칭 포인터를 그 탭으로
+  // 화면을 그 탭으로 (#483): 편집기 확정 → 공유 패널·떠 있는 막대·창 상태 → 미룬 일
+  void activate_tab(Tab& tab);
+  void install_view_filters(DocumentView& view);
+  // 창 전체 보기 값(도구·두 쪽·어두운 종이·캐시·두 번 클릭)을 그 탭의 뷰에
+  void sync_view_settings(Tab& tab, AnnotationTool tool);
+  [[nodiscard]] static QString empty_view_text();  // 문서 없는 뷰의 안내
   void connect_tab(Tab& tab);  // 뷰·편집·세션·색인·복구 타이머·이미지 가져오기의 신호를 창에
+  void on_edit_state_changed();  // 지금 탭의 편집 상태가 바뀌었다 (안 보는 탭은 볼 때 한 번)
+  // 지금 탭이면 바로, 아니면 그 탭을 볼 때 (뷰·공유 패널을 건드리는 일)
+  void run_for_tab(Tab& tab, std::function<void()> fn);
+  [[nodiscard]] Tab* find_tab(TabId id) const;  // 닫혔으면 nullptr
+  [[nodiscard]] int tab_index(const Tab& tab) const;  // 막대의 자리 (문서 있는 탭만), 없으면 -1
+  [[nodiscard]] Tab* listed_tab(int index) const;     // 막대의 index 번째 탭
+  QStackedWidget* document_stack_ = nullptr;  // 탭마다의 뷰 (objectName document_stack)
+  TabId next_tab_id_ = 1;
   std::vector<std::unique_ptr<Tab>> tabs_;  // 마지막 데이터 멤버 — 다른 멤버보다 먼저 사라진다
   Tab* tab_ = nullptr;                      // 지금 탭 (늘 유효)
 };
