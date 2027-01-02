@@ -162,7 +162,8 @@ void MainWindow::choose_stamp_image(const QString& path) {
   if (chosen.isEmpty()) {
     chosen = QFileDialog::getOpenFileName(
         this, tr("Stamp Image"),
-        start_dir(DirKind::kImage, QFileInfo(session_.path()).absolutePath()), image_file_filter());
+        start_dir(DirKind::kImage, QFileInfo(session_->path()).absolutePath()),
+        image_file_filter());
     if (chosen.isEmpty()) return;
     remember_dir(DirKind::kImage, chosen);
   }
@@ -199,11 +200,11 @@ QString MainWindow::stamp_change_block(const engine::AnnotationInfo& info) const
 bool MainWindow::stamp_delete_blocked(const engine::AnnotationInfo& info) const {
   // 다른 프로그램 도장·소스 없는 이미지 도장의 삭제 취소는 상태 토큰(문서 바이트) — 서명 문서는
   // 토큰을 뜰 수 없어 지우지 않는다
-  if (!info.stamp || !session_.has_document()) return false;
+  if (!info.stamp || !session_->has_document()) return false;
   const bool snapshot_ok =
       info.stamp->ours &&
       (info.stamp->kind == engine::StampKind::kText || info.stamp->has_source);
-  return !snapshot_ok && session_.handle().info().signature_count > 0;
+  return !snapshot_ok && session_->handle().info().signature_count > 0;
 }
 
 void MainWindow::on_stamp_requested(int page, onpdf::Rect rect) {
@@ -219,7 +220,7 @@ bool MainWindow::add_stamp_image_file(const QString& path, int page, onpdf::Rect
 
 bool MainWindow::place_stamp(int page, onpdf::Rect rect) {
   if (!stamp_allowed_ || !view_->has_document()) return false;
-  const auto& sizes = session_.handle().info().page_sizes;
+  const auto& sizes = session_->handle().info().page_sizes;
   if (page < 0 || static_cast<std::size_t>(page) >= sizes.size()) return false;
   if (!warn_signature_once()) return false;
   const engine::PageSize size = sizes[static_cast<std::size_t>(page)];
@@ -321,7 +322,7 @@ bool MainWindow::place_stamp(int page, onpdf::Rect rect) {
       std::vector<std::pair<int, engine::AnnotationSpec>>{{page, std::move(spec)}}, text_font_);
   if (!edit_->run(command)) return false;
   // 찍은 뒤에는 선택 도구로 돌아가 새 도장을 고른다 (바로 옮기거나 돌릴 수 있게)
-  stamp_reselect_ = ReplyReselect{page, [command] {
+  tab_->stamp_reselect = ReplyReselect{page, [command] {
                                     return command->items().empty()
                                                ? std::string()
                                                : command->items().front().second.id;
@@ -349,7 +350,7 @@ bool MainWindow::set_selected_stamp(engine::StampUpdate update, const QString& m
                                                          selected->id, std::move(update), face);
   if (edit_->run(command)) {
     if (selected->id.starts_with('#'))
-      stamp_reselect_ = ReplyReselect{view_->selected_annotation_page(),
+      tab_->stamp_reselect = ReplyReselect{view_->selected_annotation_page(),
                                       [command] { return command->annotation_id(); }};
     show_transient(message);
   }

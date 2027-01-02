@@ -137,7 +137,6 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
       file_access_(std::make_unique<FileAccessService>(*settings_)),
       dispatcher_(dispatcher),
       worker_(worker),
-      session_(worker, dispatcher, this),
       force_exit_([](int code) { std::_Exit(code); }) {
   setWindowTitle(design::window_title(QString()));
   design::apply_window_chrome(*this);
@@ -147,7 +146,10 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   auto* column = new QVBoxLayout(central);
   column->setContentsMargins(0, 0, 0, 0);
   column->setSpacing(0);
-  view_ = new DocumentView(central);
+  // 첫(빈) 탭 (#481): 세션·편집·색인은 탭이 소유하고, 뷰는 중앙 열의 자식이다
+  Tab& first_tab = add_tab();
+  first_tab.view = new DocumentView(central);
+  activate(first_tab);
   // 키 표기는 플랫폼 형식 (Windows "Ctrl+O" / macOS "⌘O")
   view_->clear_document(tr("Open a file or drop it here (%1)")
                             .arg(design::shortcut_text(QKeySequence(QKeySequence::Open))));
@@ -204,8 +206,7 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   sidebar_->add_panel(outline_panel_, tr("Contents"), QStringLiteral("panel_tab_contents"));
   // 주석 목록 (UX 개선 계획 3단계): 탭이 보일 때만 읽는다
   annotation_panel_ = new AnnotationPanel(sidebar_);
-  annotation_index_ = new AnnotationIndex(this);  // 트리·카드 공용 (#334)
-  annotation_panel_->set_index(annotation_index_);
+  annotation_panel_->set_index(annotation_index_);  // 트리·카드 공용 (#334), 탭의 것
   sidebar_->add_panel(annotation_panel_, tr("Annotations"),
                       QStringLiteral("panel_tab_annotations"));
   search_panel_ = new SearchPanel(sidebar_);
@@ -217,7 +218,7 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
     if (sidebar_->widget(index) == search_panel_) {
       search_panel_->line_edit()->setFocus(Qt::OtherFocusReason);
       // 검색 탭을 직접 골랐다 — 입력이 남아 있으면 바로 검색 (Ctrl/⌘+F 와 같은 결과)
-      if (search_ && !search_->active() && !search_panel_->query().trimmed().isEmpty())
+      if (tab_->search && !tab_->search->active() && !search_panel_->query().trimmed().isEmpty())
         on_search_query(search_panel_->query(), search_panel_->options());
     }
     if (!applying_panel_state_) search_restore_.reset();  // 직접 고른 탭이 새 기준이다
@@ -253,13 +254,6 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
           [this](int page, const QString& id) { edit_reply(page, id.toStdString()); });
   connect(right_panel_->cards(), &AnnotationCards::reply_delete_requested, this,
           [this](int page, const QString& id) { delete_reply(page, id.toStdString()); });
-  connect(annotation_index_, &AnnotationIndex::changed, this, [this] {
-    // 스레드(답글 수·상태)가 바뀌었다: 고른 주석의 속성·상태 메뉴를 다시 채운다
-    if (view_->selected_annotation()) {
-      update_properties_panel();
-      sync_review_state_menu();
-    }
-  });
   PropertiesPanel* properties = right_panel_->properties();
   connect(properties, &PropertiesPanel::review_state_edited, this,
           [this](engine::ReviewState state) {
@@ -269,7 +263,7 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   connect(properties, &PropertiesPanel::image_rect_edited, this, &MainWindow::on_image_rect_edited);
   connect(properties, &PropertiesPanel::find_similar_font, this, &MainWindow::find_similar_font);
   connect(properties, &PropertiesPanel::ignore_font_notice, this, [this] {
-    if (font_notice_) font_notice_ignored_.insert(font_notice_->box);
+    if (tab_->font_notice) tab_->font_notice_ignored.insert(tab_->font_notice->box);
     show_font_notice(std::nullopt);
   });
   connect(properties, &PropertiesPanel::recent_activated, this, [this](int page) {
@@ -323,13 +317,7 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   tool_label_->hide();
   set_document_status(tr("No document"));
 
-  edit_ = new EditController(dispatcher_, this);
   structure_job_ = new StructureJob(dispatcher_, this);
-  image_import_ = new ImageBatchImport(dispatcher_, this);  // (#349)
-  connect(image_import_, &ImageBatchImport::progress, this, [this](int done, int total) {
-    if (total > 1) show_transient(tr("Reading images… %1/%2").arg(done).arg(total));
-  });
-  connect(image_import_, &ImageBatchImport::finished, this, &MainWindow::on_image_import_finished);
   new_doc_import_ = new ImageBatchImport(dispatcher_, this);  // 새 PDF (#351)
   connect(new_doc_import_, &ImageBatchImport::progress, this, [this](int done, int total) {
     if (total > 1) show_transient(tr("Reading images… %1/%2").arg(done).arg(total));
@@ -381,188 +369,19 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   // 만든다
   right_panel_->properties()->set_field_actions(selection_font_action_, selection_size_action_,
                                                 selection_color_action_, align_menu_->menuAction());
-  connect(edit_, &EditController::document_changed, this, &MainWindow::on_document_changed);
-  connect(view_, &DocumentView::markup_requested, this, &MainWindow::on_markup_requested);
-  connect(view_, &DocumentView::note_requested, this, &MainWindow::on_note_requested);
-  connect(view_, &DocumentView::text_requested, this, &MainWindow::on_text_requested);
-  connect(view_, &DocumentView::text_box_selected, this, &MainWindow::on_text_box_selected);
-  connect(view_, &DocumentView::text_box_reselected, this,
-          [this](const DocumentView::SelectedTextBox&) {
-            update_edit_actions();
-            update_property_buttons();
-          });
-  connect(view_, &DocumentView::text_move_requested, this, &MainWindow::on_text_move_requested);
-  connect(view_, &DocumentView::annotation_move_requested, this,
-          &MainWindow::on_annotation_move_requested);
-  connect(view_, &DocumentView::annotation_nudge_requested, this,
-          &MainWindow::on_annotation_nudge_requested);
-  connect(view_, &DocumentView::text_delete_requested, this, &MainWindow::on_text_delete_requested);
-  connect(view_, &DocumentView::text_edit_requested, this, &MainWindow::on_text_edit_requested);
-  // 문서 위 편집기 (#342): 대상이 사라져 뷰가 닫았다 — 확정하지 않는다
-  connect(view_, &DocumentView::inline_editor_discarded, this, [this] { inline_edit_.reset(); });
-  // 다른 편집(쪽·서식·실행 취소…) 앞에서 열린 편집기를 확정한다. 확정 명령을 시작했으면 이번
-  // 요청은 하지 않는다 — 그 대상(줄 id·실행 취소 대상)이 확정으로 바뀐다
-  edit_->set_before_run([this] {
-    if (committing_inline_ || !inline_edit_) return true;
-    const InlineSettle result = settle_inline_edit();
-    if (result == InlineSettle::kCommitted)
-      show_transient(tr("Applied the text you were editing. Try again"));
-    return result == InlineSettle::kNone;
-  });
-  connect(view_, &DocumentView::image_requested, this, &MainWindow::on_image_requested);
-  connect(view_, &DocumentView::object_resize_requested, this,
-          &MainWindow::on_object_resize_requested);
-  connect(view_, &DocumentView::text_width_requested, this, &MainWindow::on_text_width_requested);
-  connect(view_, &DocumentView::object_nudge_requested, this,
-          &MainWindow::on_object_nudge_requested);
-  connect(view_, &DocumentView::locked_object_edit_attempted, this,
-          &MainWindow::explain_locked_object);
-  connect(view_, &DocumentView::text_line_selected, this, &MainWindow::on_text_line_selected);
-  connect(view_, &DocumentView::text_line_edit_requested, this,
-          &MainWindow::on_text_line_edit_requested);
-  connect(view_, &DocumentView::text_line_delete_requested, this,
-          &MainWindow::on_text_line_delete_requested);
-  connect(view_, &DocumentView::text_line_move_requested, this,
-          [this](int page, const QString& id, onpdf::Point delta) {
-            run_text_line_move(page, id.toStdString(), delta, false);
-          });
-  connect(view_, &DocumentView::text_line_nudge_requested, this,
-          &MainWindow::on_text_line_nudge_requested);
-  connect(view_, &DocumentView::text_paragraph_edit_requested, this,
-          &MainWindow::on_text_paragraph_edit_requested);
-  connect(view_, &DocumentView::form_field_clicked, this, &MainWindow::on_form_field_clicked);
-  connect(view_, &DocumentView::form_text_committed, this, &MainWindow::on_form_text_committed);
-  connect(view_, &DocumentView::ink_requested, this, &MainWindow::on_ink_requested);
-  connect(view_, &DocumentView::shape_requested, this, &MainWindow::on_shape_requested);
-  connect(view_, &DocumentView::freetext_requested, this,
-          &MainWindow::on_freetext_requested);  // (#390)
-  connect(view_, &DocumentView::annotation_resize_requested, this,
-          &MainWindow::on_annotation_resize_requested);
-  connect(view_, &DocumentView::line_requested, this, &MainWindow::on_line_requested);  // (#391)
-  connect(view_, &DocumentView::stamp_requested, this, &MainWindow::on_stamp_requested);  // (#392)
-  connect(view_, &DocumentView::snapshot_requested, this,
-          &MainWindow::on_snapshot_requested);  // (#395)
-  connect(view_, &DocumentView::line_endpoints_requested, this,
-          &MainWindow::on_line_endpoints_requested);
-  connect(view_, &DocumentView::annotation_selected, this, &MainWindow::on_annotation_selected);
-  connect(view_, &DocumentView::tool_changed, this, &MainWindow::update_tool_state);
-  connect(view_, &DocumentView::select_tool_requested, this, [this] {
-    if (tool_actions_[0] != nullptr) tool_actions_[0]->trigger();
-  });
-  // 편집 뒤 자동 재선택: 버튼·메뉴만 맞추고 상태 표시줄 안내("다시 만들었습니다" 등)는 그대로 둔다
-  connect(view_, &DocumentView::annotation_reselected, this, [this](const engine::AnnotationInfo&) {
-    update_edit_actions();
-    update_property_buttons();
-  });
-  connect(view_, &DocumentView::annotation_edit_requested, this,
-          &MainWindow::on_annotation_edit_requested);
-  connect(view_, &DocumentView::annotation_delete_requested, this,
-          [this](int, const QString&) { delete_selected_annotation(); });
-  // 지우개 (#330): 권한은 도구가, 실행 중인 편집은 annotation_edits_allowed_ 가 막는다
-  connect(view_, &DocumentView::annotation_erase_requested, this,
-          [this](int page, const QString& id) { delete_annotation(page, id.toStdString()); });
-  connect(view_, &DocumentView::erase_refused, this,
-          [this] { show_transient(tr("Links and form fields cannot be erased")); });
-  connect(view_, &DocumentView::ink_erase_requested, this, &MainWindow::on_ink_erase_requested);
-  connect(edit_, &EditController::state_changed, this, [this] {
-    if (edit_->busy()) set_action(QStringLiteral("edit"));  // (#131)
-    if (!edit_->busy() && !jump_message_.isEmpty()) {
-      // 점프가 끝났거나 그 사이 문서가 바뀌어 결과가 버려졌다 (#347): 진행 문구를 남기지 않는다
-      if (statusBar()->currentMessage() == jump_message_) statusBar()->clearMessage();
-      jump_message_.clear();
-    }
-    update_recovery();  // (#379)
-    update_edit_actions();
-    update_history();
-    update_title();
-    announce_line_edit();
-    (void)announce_replace(false);                      // (#467)
-    if (annotation_move_reselect_ && !edit_->busy()) {  // (#217)
-      const AnnotationMoveReselect r =
-          std::exchange(annotation_move_reselect_, std::nullopt).value();
-      view_->reselect_annotation(r.page, r.command->annotation_id());
-    }
-    if (reply_reselect_ && !edit_->busy()) {  // (#389): "#index" 부모가 NM 을 받았다
-      const ReplyReselect r = std::exchange(reply_reselect_, std::nullopt).value();
-      const std::string parent = r.parent_id();
-      const auto selected = view_->selected_annotation();
-      if (!parent.empty() && (!selected || selected->id != parent))
-        view_->reselect_annotation(r.page, parent);
-    }
-    if (freetext_reselect_ && !edit_->busy()) {  // (#390): 새 상자 / NM 을 받은 상자를 고른다
-      const ReplyReselect r = std::exchange(freetext_reselect_, std::nullopt).value();
-      const std::string id = r.parent_id();
-      const auto selected = view_->selected_annotation();
-      if (!id.empty() && (!selected || selected->id != id)) view_->reselect_annotation(r.page, id);
-    }
-    if (line_reselect_ && !edit_->busy()) {  // (#391): NM 을 받은 "#index" 선
-      const ReplyReselect r = std::exchange(line_reselect_, std::nullopt).value();
-      const std::string id = r.parent_id();
-      const auto selected = view_->selected_annotation();
-      if (!id.empty() && (!selected || selected->id != id)) view_->reselect_annotation(r.page, id);
-    }
-    if (stamp_reselect_ && !edit_->busy()) {  // (#392): 새 도장 / NM 을 받은 도장
-      const ReplyReselect r = std::exchange(stamp_reselect_, std::nullopt).value();
-      const std::string id = r.parent_id();
-      const auto selected = view_->selected_annotation();
-      if (!id.empty() && (!selected || selected->id != id)) view_->reselect_annotation(r.page, id);
-    }
-    flush_pending_nudge();
-    if (!edit_->busy()) form_in_flight_ = false;
-    flush_form_commands();
-    flush_bookmark_renames();  // (#264)
-  });
-  connect(edit_, &EditController::failed, this, &MainWindow::on_edit_failed);
-  // 이력 점프 (#347): 여러 단계면 진행과 결과를 상태 표시줄에
-  connect(edit_, &EditController::jump_progress, this, [this](int done, int total, bool undo) {
-    jump_message_ = undo ? tr("Undoing… %1/%2").arg(done).arg(total)
-                         : tr("Redoing… %1/%2").arg(done).arg(total);
-    statusBar()->showMessage(jump_message_);  // 시간 제한 없음: 끝나면 state_changed 가 지운다
-    selection_status_shown_ = false;
-  });
-  connect(edit_, &EditController::jump_finished, this, [this](int done, int total, bool undo) {
-    if (total < 2) return;     // 한 단계는 실행 취소·다시 실행처럼 조용히
-    if (done < total) return;  // 중간 실패: failed 안내가 진행 문구를 이미 덮었다
-    show_transient(undo ? tr("%n step(s) undone", nullptr, done)
-                        : tr("%n step(s) redone", nullptr, done));
-  });
-
-  connect(&session_, &DocumentSession::opened, this, &MainWindow::on_opened);
-  connect(&session_, &DocumentSession::password_required, this, &MainWindow::on_password_required);
-  connect(&session_, &DocumentSession::open_failed, this, &MainWindow::on_open_failed);
-  connect(&session_, &DocumentSession::render_process_restarted, this,
-          &MainWindow::on_render_process_restarted);  // (#137)
-  connect(&session_, &DocumentSession::render_process_unavailable, this,
-          &MainWindow::on_render_process_unavailable);
-  connect(view_, &DocumentView::current_page_changed, this, &MainWindow::on_current_page_changed);
-  connect(view_, &DocumentView::current_page_changed, this,
-          [this](int page) { set_action(QStringLiteral("render p.%1").arg(page + 1)); });  // (#131)
-  connect(view_, &DocumentView::zoom_changed, this, &MainWindow::on_zoom_changed);
-  connect(view_, &DocumentView::first_view_rendered, this, &MainWindow::on_first_view_rendered);
-  recovery_timer_ = new QTimer(this);  // (#379)
-  recovery_timer_->setObjectName(QStringLiteral("recovery_timer"));
-  recovery_timer_->setSingleShot(true);
-  connect(recovery_timer_, &QTimer::timeout, this, &MainWindow::write_recovery);
+  connect_tab(*tab_);  // 뷰·편집·세션·색인의 신호 (#481)
   // 타일이 도착할 때마다 캐시·렌더 통계를 갱신하되 1초에 한 번으로 묶는다
   status_timer_ = new QTimer(this);
   status_timer_->setObjectName(QStringLiteral("status_timer"));
   status_timer_->setSingleShot(true);
   status_timer_->setInterval(1000);
   connect(status_timer_, &QTimer::timeout, this, &MainWindow::refresh_status);
-  connect(view_, &DocumentView::tiles_changed, this, [this] {
-    if (!status_timer_->isActive()) status_timer_->start();
-  });
   // 워커 멈춤 감시 (#121): 렌더 작업이 상한을 넘으면 "응답 없음" 경고
   stall_timer_ = new QTimer(this);
   stall_timer_->setObjectName(QStringLiteral("stall_timer"));
   stall_timer_->setInterval(1000);
   connect(stall_timer_, &QTimer::timeout, this, &MainWindow::check_worker_stall);
   stall_timer_->start();
-  connect(view_, &DocumentView::page_refused, this, &MainWindow::on_page_refused);
-  connect(view_, &DocumentView::tool_blocked, this, &MainWindow::on_tool_blocked);
-  connect(view_, &DocumentView::selection_changed, this, [this] { update_edit_actions(); });
-  connect(view_, &DocumentView::link_activated, this, &MainWindow::on_link_activated);
-  connect(view_, &DocumentView::link_hovered, this, &MainWindow::on_link_hovered);
   connect(search_panel_, &SearchPanel::query_changed, this, &MainWindow::on_search_query);
   connect(search_panel_, &SearchPanel::next_requested, this, &MainWindow::on_find_next);
   connect(search_panel_, &SearchPanel::previous_requested, this, &MainWindow::on_find_previous);
@@ -572,7 +391,7 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
   connect(search_panel_, &SearchPanel::stop_requested, this, &MainWindow::stop_replace);
   connect(search_panel_, &SearchPanel::closed, this, &MainWindow::on_search_closed);
   connect(search_panel_, &SearchPanel::result_activated, this, [this](int page, std::size_t index) {
-    if (search_) search_->select(page, index);
+    if (tab_->search) tab_->search->select(page, index);
   });
   connect(thumbnail_panel_, &ThumbnailPanel::page_activated, this, [this](int page) {
     if (view_->has_document()) view_->go_to_page(page);
@@ -610,20 +429,12 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
           [this](const std::vector<int>& pages) { delete_pages(pages); });
   connect(page_grid_, &ThumbnailPanel::context_menu_requested, this,
           &MainWindow::on_thumbnail_context_menu);
-  connect(view_, &DocumentView::context_menu_requested, this, &MainWindow::on_view_context_menu);
   connect(outline_panel_, &OutlinePanel::item_activated, this, &MainWindow::on_outline_item);
   connect(outline_panel_, &OutlinePanel::add_requested, this, &MainWindow::add_bookmark);
   connect(outline_panel_, &OutlinePanel::remove_requested, this, &MainWindow::remove_bookmarks);
   connect(outline_panel_, &OutlinePanel::rename_requested, this, &MainWindow::rename_bookmark);
   connect(outline_panel_, &OutlinePanel::move_requested, this, &MainWindow::move_bookmarks);
   connect(outline_panel_, &OutlinePanel::retarget_requested, this, &MainWindow::retarget_bookmark);
-  connect(view_->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
-    // 스로틀: 진행 중이면 다시 시작하지 않는다 → 연속(관성) 스크롤 중에도 100ms 마다 갱신
-    if (sidebar_->isVisible() && sidebar_->currentWidget() == outline_panel_ &&
-        !outline_highlight_timer_->isActive()) {
-      outline_highlight_timer_->start();
-    }
-  });
   connect(sidebar_, &SidePanel::currentChanged, this, [this] { update_outline_highlight(); });
   connect(page_spin_, &QSpinBox::valueChanged, this, [this](int value) {
     if (view_->has_document() && view_->current_page() != value - 1) view_->go_to_page(value - 1);
@@ -637,9 +448,284 @@ MainWindow::MainWindow(engine::PdfiumWorker& worker, UiDispatcher& dispatcher, Q
 }
 
 MainWindow::~MainWindow() {
-  print_job_.reset();          // 신호 없이 취소 (printer_ 보다 먼저)
-  page_image_job_.reset();     // 쓰던 파일이 끝나기를 기다린다 (#385)
-  view_->set_search(nullptr);  // 세션이 먼저 사라지므로 뷰가 댕글 포인터를 들지 않게
+  // 공유 패널은 탭의 색인·검색을 빌려 쓴다 — 탭보다 먼저 푼다 (#481)
+  annotation_panel_->set_index(nullptr);
+  right_panel_->cards()->set_index(nullptr);
+  search_panel_->set_results(nullptr);
+  for (auto& tab : tabs_) {
+    tab->print_job.reset();       // 신호 없이 취소 (printer_ 보다 먼저)
+    tab->page_image_job.reset();  // 쓰던 파일이 끝나기를 기다린다 (#385)
+    if (tab->view != nullptr) tab->view->set_search(nullptr);  // 뷰는 세션 뒤에 사라진다
+  }
+  tabs_.clear();  // 세션·편집·색인 — 위젯(뷰·패널)보다 먼저, 멤버 순서대로
+}
+
+MainWindow::Tab::Tab(engine::PdfiumWorker& worker, UiDispatcher& dispatcher)
+    : session(worker, dispatcher, nullptr),
+      edit(std::make_unique<EditController>(dispatcher)),
+      annotation_index(std::make_unique<AnnotationIndex>()) {}
+
+MainWindow::Tab::~Tab() = default;
+
+MainWindow::Tab& MainWindow::add_tab() {
+  tabs_.push_back(std::make_unique<Tab>(worker_, dispatcher_));
+  Tab& tab = *tabs_.back();
+  // QObject 는 창이 소유한다 (탭을 지울 때 deleteLater — 2단계)
+  tab.image_import = new ImageBatchImport(dispatcher_, this);  // (#349)
+  tab.recovery_timer = new QTimer(this);                       // (#379)
+  tab.recovery_timer->setObjectName(QStringLiteral("recovery_timer"));
+  tab.recovery_timer->setSingleShot(true);
+  return tab;
+}
+
+void MainWindow::activate(Tab& tab) {
+  tab_ = &tab;
+  session_ = &tab.session;
+  view_ = tab.view;
+  edit_ = tab.edit.get();
+  annotation_index_ = tab.annotation_index.get();
+}
+
+// 탭 하나의 신호를 창에 잇는다 (#481). 같은 신호의 연결 순서는 탭을 나누기 전 생성자·
+// build_annotation_ui·build_tool_strip 의 순서 그대로다 (Qt 는 연결 순서로 부른다). 람다 안의
+// 별칭(view_·edit_·tab_)은 지금 탭의 것 — 여러 탭은 2단계에서 tab 으로 가른다
+void MainWindow::connect_tab(Tab& tab) {
+  connect(tab.view, &DocumentView::redaction_marks_changed, this,
+          &MainWindow::on_redaction_marks_changed);
+
+  connect(tab.view, &DocumentView::tool_changed, this, [this](AnnotationTool tool) {
+    tool_strip_->set_tool(tool);
+    update_color_icon();        // 텍스트 상자 도구는 글자 색을 보인다 (#390)
+    update_property_buttons();  // 두께·불투명도·크기도 그 도구의 기본값
+    place_tool_strip();         // 텍스트 도구면 글자 크기 칸이 더해진다
+  });
+
+  connect(tab.view, &DocumentView::selection_changed, this,
+          &MainWindow::schedule_selection_toolbar);
+  connect(tab.view, &DocumentView::annotation_selected, this,
+          &MainWindow::schedule_selection_toolbar);
+  connect(tab.view, &DocumentView::annotation_reselected, this,
+          &MainWindow::schedule_selection_toolbar);
+  connect(tab.view, &DocumentView::zoom_changed, this, &MainWindow::schedule_selection_toolbar);
+  connect(tab.view, &DocumentView::tool_changed, this, &MainWindow::schedule_selection_toolbar);
+  connect(tab.view, &DocumentView::text_box_selected, this,
+          &MainWindow::schedule_selection_toolbar);
+  connect(tab.view, &DocumentView::text_box_reselected, this,
+          &MainWindow::schedule_selection_toolbar);
+  connect(tab.view, &DocumentView::text_line_selected, this,
+          &MainWindow::schedule_selection_toolbar);
+  // 스크롤·편집 중에는 숨겼다가 멈추면 다시 띄운다 (시안)
+  connect(tab.view->verticalScrollBar(), &QScrollBar::valueChanged, this,
+          &MainWindow::schedule_selection_toolbar);
+  connect(tab.view->horizontalScrollBar(), &QScrollBar::valueChanged, this,
+          &MainWindow::schedule_selection_toolbar);
+  connect(tab.edit.get(), &EditController::state_changed, this,
+          &MainWindow::schedule_selection_toolbar);
+
+  connect(tab.annotation_index.get(), &AnnotationIndex::changed, this, [this] {
+    // 스레드(답글 수·상태)가 바뀌었다: 고른 주석의 속성·상태 메뉴를 다시 채운다
+    if (view_->selected_annotation()) {
+      update_properties_panel();
+      sync_review_state_menu();
+    }
+  });
+
+  connect(tab.image_import, &ImageBatchImport::progress, this, [this](int done, int total) {
+    if (total > 1) show_transient(tr("Reading images… %1/%2").arg(done).arg(total));
+  });
+  connect(tab.image_import, &ImageBatchImport::finished, this,
+          &MainWindow::on_image_import_finished);
+
+  connect(tab.edit.get(), &EditController::document_changed, this,
+          &MainWindow::on_document_changed);
+  connect(tab.view, &DocumentView::markup_requested, this, &MainWindow::on_markup_requested);
+  connect(tab.view, &DocumentView::note_requested, this, &MainWindow::on_note_requested);
+  connect(tab.view, &DocumentView::text_requested, this, &MainWindow::on_text_requested);
+  connect(tab.view, &DocumentView::text_box_selected, this, &MainWindow::on_text_box_selected);
+  connect(tab.view, &DocumentView::text_box_reselected, this,
+          [this](const DocumentView::SelectedTextBox&) {
+            update_edit_actions();
+            update_property_buttons();
+          });
+  connect(tab.view, &DocumentView::text_move_requested, this, &MainWindow::on_text_move_requested);
+  connect(tab.view, &DocumentView::annotation_move_requested, this,
+          &MainWindow::on_annotation_move_requested);
+  connect(tab.view, &DocumentView::annotation_nudge_requested, this,
+          &MainWindow::on_annotation_nudge_requested);
+  connect(tab.view, &DocumentView::text_delete_requested, this,
+          &MainWindow::on_text_delete_requested);
+  connect(tab.view, &DocumentView::text_edit_requested, this, &MainWindow::on_text_edit_requested);
+  // 문서 위 편집기 (#342): 대상이 사라져 뷰가 닫았다 — 확정하지 않는다
+  connect(tab.view, &DocumentView::inline_editor_discarded, this,
+          [this] { tab_->inline_edit.reset(); });
+  // 다른 편집(쪽·서식·실행 취소…) 앞에서 열린 편집기를 확정한다. 확정 명령을 시작했으면 이번
+  // 요청은 하지 않는다 — 그 대상(줄 id·실행 취소 대상)이 확정으로 바뀐다
+  tab.edit->set_before_run([this] {
+    if (tab_->committing_inline || !tab_->inline_edit) return true;
+    const InlineSettle result = settle_inline_edit();
+    if (result == InlineSettle::kCommitted)
+      show_transient(tr("Applied the text you were editing. Try again"));
+    return result == InlineSettle::kNone;
+  });
+  connect(tab.view, &DocumentView::image_requested, this, &MainWindow::on_image_requested);
+  connect(tab.view, &DocumentView::object_resize_requested, this,
+          &MainWindow::on_object_resize_requested);
+  connect(tab.view, &DocumentView::text_width_requested, this,
+          &MainWindow::on_text_width_requested);
+  connect(tab.view, &DocumentView::object_nudge_requested, this,
+          &MainWindow::on_object_nudge_requested);
+  connect(tab.view, &DocumentView::locked_object_edit_attempted, this,
+          &MainWindow::explain_locked_object);
+  connect(tab.view, &DocumentView::text_line_selected, this, &MainWindow::on_text_line_selected);
+  connect(tab.view, &DocumentView::text_line_edit_requested, this,
+          &MainWindow::on_text_line_edit_requested);
+  connect(tab.view, &DocumentView::text_line_delete_requested, this,
+          &MainWindow::on_text_line_delete_requested);
+  connect(tab.view, &DocumentView::text_line_move_requested, this,
+          [this](int page, const QString& id, onpdf::Point delta) {
+            run_text_line_move(page, id.toStdString(), delta, false);
+          });
+  connect(tab.view, &DocumentView::text_line_nudge_requested, this,
+          &MainWindow::on_text_line_nudge_requested);
+  connect(tab.view, &DocumentView::text_paragraph_edit_requested, this,
+          &MainWindow::on_text_paragraph_edit_requested);
+  connect(tab.view, &DocumentView::form_field_clicked, this, &MainWindow::on_form_field_clicked);
+  connect(tab.view, &DocumentView::form_text_committed, this, &MainWindow::on_form_text_committed);
+  connect(tab.view, &DocumentView::ink_requested, this, &MainWindow::on_ink_requested);
+  connect(tab.view, &DocumentView::shape_requested, this, &MainWindow::on_shape_requested);
+  connect(tab.view, &DocumentView::freetext_requested, this,
+          &MainWindow::on_freetext_requested);  // (#390)
+  connect(tab.view, &DocumentView::annotation_resize_requested, this,
+          &MainWindow::on_annotation_resize_requested);
+  connect(tab.view, &DocumentView::line_requested, this, &MainWindow::on_line_requested);  // (#391)
+  connect(tab.view, &DocumentView::stamp_requested, this,
+          &MainWindow::on_stamp_requested);  // (#392)
+  connect(tab.view, &DocumentView::snapshot_requested, this,
+          &MainWindow::on_snapshot_requested);  // (#395)
+  connect(tab.view, &DocumentView::line_endpoints_requested, this,
+          &MainWindow::on_line_endpoints_requested);
+  connect(tab.view, &DocumentView::annotation_selected, this, &MainWindow::on_annotation_selected);
+  connect(tab.view, &DocumentView::tool_changed, this, &MainWindow::update_tool_state);
+  connect(tab.view, &DocumentView::select_tool_requested, this, [this] {
+    if (tool_actions_[0] != nullptr) tool_actions_[0]->trigger();
+  });
+  // 편집 뒤 자동 재선택: 버튼·메뉴만 맞추고 상태 표시줄 안내("다시 만들었습니다" 등)는 그대로 둔다
+  connect(tab.view, &DocumentView::annotation_reselected, this,
+          [this](const engine::AnnotationInfo&) {
+    update_edit_actions();
+    update_property_buttons();
+  });
+  connect(tab.view, &DocumentView::annotation_edit_requested, this,
+          &MainWindow::on_annotation_edit_requested);
+  connect(tab.view, &DocumentView::annotation_delete_requested, this,
+          [this](int, const QString&) { delete_selected_annotation(); });
+  // 지우개 (#330): 권한은 도구가, 실행 중인 편집은 annotation_edits_allowed_ 가 막는다
+  connect(tab.view, &DocumentView::annotation_erase_requested, this,
+          [this](int page, const QString& id) { delete_annotation(page, id.toStdString()); });
+  connect(tab.view, &DocumentView::erase_refused, this,
+          [this] { show_transient(tr("Links and form fields cannot be erased")); });
+  connect(tab.view, &DocumentView::ink_erase_requested, this, &MainWindow::on_ink_erase_requested);
+  connect(tab.edit.get(), &EditController::state_changed, this, [this] {
+    if (edit_->busy()) set_action(QStringLiteral("edit"));  // (#131)
+    if (!edit_->busy() && !tab_->jump_message.isEmpty()) {
+      // 점프가 끝났거나 그 사이 문서가 바뀌어 결과가 버려졌다 (#347): 진행 문구를 남기지 않는다
+      if (statusBar()->currentMessage() == tab_->jump_message) statusBar()->clearMessage();
+      tab_->jump_message.clear();
+    }
+    update_recovery();  // (#379)
+    update_edit_actions();
+    update_history();
+    update_title();
+    announce_line_edit();
+    (void)announce_replace(false);                      // (#467)
+    if (tab_->annotation_move_reselect && !edit_->busy()) {  // (#217)
+      const AnnotationMoveReselect r =
+          std::exchange(tab_->annotation_move_reselect, std::nullopt).value();
+      view_->reselect_annotation(r.page, r.command->annotation_id());
+    }
+    if (tab_->reply_reselect && !edit_->busy()) {  // (#389): "#index" 부모가 NM 을 받았다
+      const ReplyReselect r = std::exchange(tab_->reply_reselect, std::nullopt).value();
+      const std::string parent = r.parent_id();
+      const auto selected = view_->selected_annotation();
+      if (!parent.empty() && (!selected || selected->id != parent))
+        view_->reselect_annotation(r.page, parent);
+    }
+    if (tab_->freetext_reselect && !edit_->busy()) {  // (#390): 새 상자 / NM 을 받은 상자를 고른다
+      const ReplyReselect r = std::exchange(tab_->freetext_reselect, std::nullopt).value();
+      const std::string id = r.parent_id();
+      const auto selected = view_->selected_annotation();
+      if (!id.empty() && (!selected || selected->id != id)) view_->reselect_annotation(r.page, id);
+    }
+    if (tab_->line_reselect && !edit_->busy()) {  // (#391): NM 을 받은 "#index" 선
+      const ReplyReselect r = std::exchange(tab_->line_reselect, std::nullopt).value();
+      const std::string id = r.parent_id();
+      const auto selected = view_->selected_annotation();
+      if (!id.empty() && (!selected || selected->id != id)) view_->reselect_annotation(r.page, id);
+    }
+    if (tab_->stamp_reselect && !edit_->busy()) {  // (#392): 새 도장 / NM 을 받은 도장
+      const ReplyReselect r = std::exchange(tab_->stamp_reselect, std::nullopt).value();
+      const std::string id = r.parent_id();
+      const auto selected = view_->selected_annotation();
+      if (!id.empty() && (!selected || selected->id != id)) view_->reselect_annotation(r.page, id);
+    }
+    flush_pending_nudge();
+    if (!edit_->busy()) tab_->form_in_flight = false;
+    flush_form_commands();
+    flush_bookmark_renames();  // (#264)
+  });
+  connect(tab.edit.get(), &EditController::failed, this, &MainWindow::on_edit_failed);
+  // 이력 점프 (#347): 여러 단계면 진행과 결과를 상태 표시줄에
+  connect(tab.edit.get(), &EditController::jump_progress, this,
+          [this](int done, int total, bool undo) {
+    tab_->jump_message = undo ? tr("Undoing… %1/%2").arg(done).arg(total)
+                         : tr("Redoing… %1/%2").arg(done).arg(total);
+    statusBar()->showMessage(tab_->jump_message);  // 시간 제한 없음: 끝나면 state_changed 가 지운다
+    selection_status_shown_ = false;
+  });
+  connect(tab.edit.get(), &EditController::jump_finished, this,
+          [this](int done, int total, bool undo) {
+    if (total < 2) return;     // 한 단계는 실행 취소·다시 실행처럼 조용히
+    if (done < total) return;  // 중간 실패: failed 안내가 진행 문구를 이미 덮었다
+    show_transient(undo ? tr("%n step(s) undone", nullptr, done)
+                        : tr("%n step(s) redone", nullptr, done));
+  });
+
+  connect(&tab.session, &DocumentSession::opened, this, &MainWindow::on_opened);
+  connect(&tab.session, &DocumentSession::password_required, this,
+          &MainWindow::on_password_required);
+  connect(&tab.session, &DocumentSession::open_failed, this, &MainWindow::on_open_failed);
+  connect(&tab.session, &DocumentSession::render_process_restarted, this,
+          &MainWindow::on_render_process_restarted);  // (#137)
+  connect(&tab.session, &DocumentSession::render_process_unavailable, this,
+          &MainWindow::on_render_process_unavailable);
+  connect(tab.view, &DocumentView::current_page_changed, this,
+          &MainWindow::on_current_page_changed);
+  connect(tab.view, &DocumentView::current_page_changed, this,
+          [this](int page) { set_action(QStringLiteral("render p.%1").arg(page + 1)); });  // (#131)
+  connect(tab.view, &DocumentView::zoom_changed, this, &MainWindow::on_zoom_changed);
+  connect(tab.view, &DocumentView::first_view_rendered, this, &MainWindow::on_first_view_rendered);
+
+  connect(tab.recovery_timer, &QTimer::timeout, this, &MainWindow::write_recovery);
+
+  connect(tab.view, &DocumentView::tiles_changed, this, [this] {
+    if (!status_timer_->isActive()) status_timer_->start();
+  });
+
+  connect(tab.view, &DocumentView::page_refused, this, &MainWindow::on_page_refused);
+  connect(tab.view, &DocumentView::tool_blocked, this, &MainWindow::on_tool_blocked);
+  connect(tab.view, &DocumentView::selection_changed, this, [this] { update_edit_actions(); });
+  connect(tab.view, &DocumentView::link_activated, this, &MainWindow::on_link_activated);
+  connect(tab.view, &DocumentView::link_hovered, this, &MainWindow::on_link_hovered);
+
+  connect(tab.view, &DocumentView::context_menu_requested, this, &MainWindow::on_view_context_menu);
+
+  connect(tab.view->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
+    // 스로틀: 진행 중이면 다시 시작하지 않는다 → 연속(관성) 스크롤 중에도 100ms 마다 갱신
+    if (sidebar_->isVisible() && sidebar_->currentWidget() == outline_panel_ &&
+        !outline_highlight_timer_->isActive()) {
+      outline_highlight_timer_->start();
+    }
+  });
 }
 
 namespace {
@@ -1078,13 +1164,13 @@ void MainWindow::open_file(const QString& path, const QString& password) {
 void MainWindow::continue_open(const QString& path, const QString& password,
                                std::optional<recovery::Entry> recovery) {
   // 인쇄 중이면 먼저 묻는다: 그대로 두면 열지 않고, 취소하고 열기를 고르면 인쇄를 취소한 뒤 연다
-  if (print_job_ && print_job_->active() && !confirm_cancel_print_for(path)) {
+  if (tab_->print_job && tab_->print_job->active() && !confirm_cancel_print_for(path)) {
     show_transient(tr("Not opened because a print job is running"));
     return;
   }
   if (exporting_page_images() && !confirm_cancel_page_images_for(path)) return;  // (#385)
   show_transient(tr("Opening: %1").arg(QFileInfo(path).fileName()));
-  print_unlock_.reset();
+  tab_->print_unlock.reset();
   // 세션 표식 (#131): 여는 중에 죽으면 다음 실행이 어떤 파일이었는지 안다
   SessionMarker marker;
   marker.path = QFileInfo(path).absoluteFilePath();
@@ -1099,15 +1185,15 @@ void MainWindow::continue_open(const QString& path, const QString& password,
   crash::set_last_action("open");
   ensure_render_process();  // (#137)
   cancel_new_document();    // 만들던 새 PDF 는 열지 않는다 (#351)
-  backed_up_path_.clear();  // 새로 연 파일은 다음 덮어쓰기 저장 때 다시 백업한다 (#315)
-  opened_page_count_ = 0;   // (#344) 열기에 성공하면 채운다
-  disk_ids_.reset();
-  backup_ids_.reset();
+  tab_->backed_up_path.clear();  // 새로 연 파일은 다음 덮어쓰기 저장 때 다시 백업한다 (#315)
+  tab_->opened_page_count = 0;   // (#344) 열기에 성공하면 채운다
+  tab_->disk_ids.reset();
+  tab_->backup_ids.reset();
   opening_recovery_ = std::move(recovery);
   if (opening_recovery_) {
-    session_.open_copy(opening_recovery_->file, path);
+    session_->open_copy(opening_recovery_->file, path);
   } else {
-    session_.open(path, password);
+    session_->open(path, password);
   }
 }
 
@@ -1118,20 +1204,20 @@ void MainWindow::on_open_action() {
 }
 
 void MainWindow::on_opened(const QString& path, int page_count) {
-  output_security_.reset();  // 보안 설정은 문서마다 (#181)
-  security_pending_ = false;
-  recovery_redacted_ = false;  // (#379)
+  tab_->output_security.reset();  // 보안 설정은 문서마다 (#181)
+  tab_->security_pending = false;
+  tab_->recovery_redacted = false;  // (#379)
   const std::optional<recovery::Entry> recovered = std::exchange(opening_recovery_, std::nullopt);
-  edit_->set_document(page_count > 0 ? session_.handle() : engine::DocumentHandle{});
+  edit_->set_document(page_count > 0 ? session_->handle() : engine::DocumentHandle{});
   update_title();
   statusBar()->clearMessage();  // "여는 중" 임시 메시지가 문서 정보를 가리지 않게
-  pending_form_commands_.clear();
-  form_in_flight_ = false;
-  if (page_count > 0 && session_.handle().info().form_type == engine::FormType::kXfaFull) {
+  tab_->pending_form_commands.clear();
+  tab_->form_in_flight = false;
+  if (page_count > 0 && session_->handle().info().form_type == engine::FormType::kXfaFull) {
     show_transient(tr("XFA forms are not supported (only the AcroForm part is shown)"));
   }
   if (page_count <= 0) {
-    print_unlock_.reset();
+    tab_->print_unlock.reset();
     settings_->clear_session_marker();  // (#131)
     if (!screenshot_path_.isEmpty()) {
       fail_screenshot(QStringLiteral("no pages"));
@@ -1140,12 +1226,12 @@ void MainWindow::on_opened(const QString& path, int page_count) {
     reset_search();
     discard_print_job();
     discard_page_image_job();
-    print_prefs_applied_ = false;
+    tab_->print_prefs_applied = false;
     update_print_action();
-    outline_task_.cancel();
-    ++outline_generation_;
-    ++document_generation_;
-    pending_insert_.reset();
+    tab_->outline_task.cancel();
+    tab_->outline_generation = ++generation_counter_;
+    tab_->document_generation = ++generation_counter_;
+    tab_->pending_insert.reset();
     cancel_image_import();
     thumbnail_panel_->clear_document();
     page_grid_->clear_document();
@@ -1163,30 +1249,30 @@ void MainWindow::on_opened(const QString& path, int page_count) {
   const StartZoom start_zoom = settings_->start_zoom();  // set_document 전에 읽는다 (#129)
   const ZoomKind last_kind = settings_->last_zoom_kind();
   const double last_zoom = settings_->last_zoom();
-  view_->set_document(session_.handle(), dispatcher_);
+  view_->set_document(session_->handle(), dispatcher_);
   apply_start_zoom(start_zoom, last_kind, last_zoom);
   view_->setFocus();
-  document_access_ = std::move(pending_access_);  // (#360) 이전 문서의 접근 권한은 놓는다
+  tab_->document_access = std::move(pending_access_);  // (#360) 이전 문서의 접근 권한은 놓는다
   settings_->add_recent(path);
   remember_dir(DirKind::kOpen, path);
   settings_->set_session_stage(QStringLiteral("viewing"));  // (#131)
   set_action(QStringLiteral("view"));
   discard_print_job();
   discard_page_image_job();
-  print_prefs_applied_ = false;
+  tab_->print_prefs_applied = false;
   update_print_action();
-  thumbnail_panel_->set_document(session_.handle(), dispatcher_);
-  page_grid_->set_document(session_.handle(), dispatcher_);
-  annotation_index_->set_document(session_.handle(), dispatcher_);
-  font_notice_ignored_.clear();
-  opened_page_count_ = page_count;  // 쪽 id 1..N = 이 순서 (#344)
+  thumbnail_panel_->set_document(session_->handle(), dispatcher_);
+  page_grid_->set_document(session_->handle(), dispatcher_);
+  annotation_index_->set_document(session_->handle(), dispatcher_);
+  tab_->font_notice_ignored.clear();
+  tab_->opened_page_count = page_count;  // 쪽 id 1..N = 이 순서 (#344)
   thumbnail_panel_->set_current_page(std::max(0, view_->current_page()));
   page_grid_->set_current_page(std::max(0, view_->current_page()));
-  ++document_generation_;
-  record_recent(path, session_.handle().info().security.requires_open_password);  // (#338)
-  pending_insert_.reset();
+  tab_->document_generation = ++generation_counter_;
+  record_recent(path, session_->handle().info().security.requires_open_password);  // (#338)
+  tab_->pending_insert.reset();
   cancel_image_import();
-  signature_warned_ = false;
+  tab_->signature_warned = false;
   load_outline(true);
   reset_search();
   // 검색 바가 열려 있으면 새 문서에서 같은 검색어로 다시 찾는다
@@ -1194,27 +1280,27 @@ void MainWindow::on_opened(const QString& path, int page_count) {
     on_search_query(search_panel_->query(), search_panel_->options());
   }
   if (recovered) {
-    recovery_slot_.adopt(*recovered);  // 저장하거나 버릴 때까지 파일을 남겨 둔다
-    disk_ids_.emplace();               // 디스크 파일과 쪽 순서를 맞출 수 없다 (#344)
+    tab_->recovery_slot.adopt(*recovered);  // 저장하거나 버릴 때까지 파일을 남겨 둔다
+    tab_->disk_ids.emplace();               // 디스크 파일과 쪽 순서를 맞출 수 없다 (#344)
     edit_->mark_recovered();
     show_transient(tr("Your unsaved changes were restored. Save to keep them"));
   }
   refresh_status();
   show_hazard_notice();  // 렌더 위험 쪽이 있으면 한 번 알린다 (#121)
   show_repair_notice();  // qpdf 가 손상을 복구하며 열었으면 복구 저장 안내 (#281)
-  if (print_unlock_) {   // 권한 암호로 다시 열었다 (#23)
-    const PendingPrintUnlock unlock = *print_unlock_;
-    print_unlock_.reset();
+  if (tab_->print_unlock) {   // 권한 암호로 다시 열었다 (#23)
+    const PendingPrintUnlock unlock = *tab_->print_unlock;
+    tab_->print_unlock.reset();
     if (unlock.page > 0) view_->go_to_page(unlock.page);
     if (unlock.kind == UnlockKind::kSecurity) {  // (#181)
-      if (session_.handle().info().security.owner_access) {
+      if (session_->handle().info().security.owner_access) {
         QTimer::singleShot(0, this, &MainWindow::show_security_dialog);
       } else {
         prompt_print_unlock_password(tr("That is not the permissions password."),
                                      UnlockKind::kSecurity);
       }
     } else if (unlock.kind == UnlockKind::kRedaction) {  // (#207)
-      if (session_.handle().info().security.owner_access) {
+      if (session_->handle().info().security.owner_access) {
         update_edit_actions();
         if (QAction* redact = tool_actions_[static_cast<int>(AnnotationTool::kRedact)];
             redact != nullptr && redact->isEnabled()) {
@@ -1225,7 +1311,7 @@ void MainWindow::on_opened(const QString& path, int page_count) {
         prompt_print_unlock_password(tr("That is not the permissions password."),
                                      UnlockKind::kRedaction);
       }
-    } else if (session_.handle().info().print.allowed) {
+    } else if (session_->handle().info().print.allowed) {
       show_transient(tr("Printing unlocked"));
       if (auto_print_after_unlock_)
         QTimer::singleShot(0, this, &MainWindow::on_print);  // 바로 인쇄 대화상자로
@@ -1314,20 +1400,20 @@ QString MainWindow::command_label(std::string_view id) const {
 void MainWindow::update_title() {
   update_save_state();
   update_view_controls();
-  if (start_page_ != nullptr && start_page_->isHidden() != session_.has_document()) {
+  if (start_page_ != nullptr && start_page_->isHidden() != session_->has_document()) {
     // 문서가 생기거나 사라질 때만 바꾼다 (편집마다 부르므로 목록을 매번 다시 읽지 않는다)
-    if (!session_.has_document()) refresh_start_page();
-    start_page_->setVisible(!session_.has_document());
-    view_->setVisible(session_.has_document());
+    if (!session_->has_document()) refresh_start_page();
+    start_page_->setVisible(!session_->has_document());
+    view_->setVisible(session_->has_document());
     // 문서가 닫히면 쪽 정리 화면도 닫는다 (새 문서는 문서 보기로 연다)
     set_page_organizer(false);
   }
-  page_organizer_action_->setEnabled(session_.has_document());
+  page_organizer_action_->setEnabled(session_->has_document());
   for (QAction* a : work_tab_actions_)
-    if (a != nullptr) a->setEnabled(session_.has_document());
-  if (reading_mode_action_ != nullptr) reading_mode_action_->setEnabled(session_.has_document());
-  if (!session_.has_document() && reading_mode_) set_reading_mode(false);
-  if (!session_.has_document()) {
+    if (a != nullptr) a->setEnabled(session_->has_document());
+  if (reading_mode_action_ != nullptr) reading_mode_action_->setEnabled(session_->has_document());
+  if (!session_->has_document() && reading_mode_) set_reading_mode(false);
+  if (!session_->has_document()) {
     top_bar_->clear_document();
     setWindowTitle(design::window_title(QString()));
     design::set_window_document(*this, QString());
@@ -1339,12 +1425,12 @@ void MainWindow::update_title() {
   }
   // [*] 자리에 수정 표시가 붙는다 (macOS 는 닫기 버튼의 점). 형식은 플랫폼 관례
   // (Windows "a.pdf - OnPdf", macOS "a.pdf" + 프록시 아이콘) — design/platform.h
-  setWindowTitle(design::window_title(QFileInfo(session_.path()).fileName()));
-  if (top_bar_->document_title() != QFileInfo(session_.path()).fileName() ||
+  setWindowTitle(design::window_title(QFileInfo(session_->path()).fileName()));
+  if (top_bar_->document_title() != QFileInfo(session_->path()).fileName() ||
       !top_bar_->has_document())
-    top_bar_->set_document(QFileInfo(session_.path()).fileName(),
-                           QDir::toNativeSeparators(session_.path()));
-  design::set_window_document(*this, session_.path());
+    top_bar_->set_document(QFileInfo(session_->path()).fileName(),
+                           QDir::toNativeSeparators(session_->path()));
+  design::set_window_document(*this, session_->path());
   setWindowModified(document_modified());
   // 문서를 열었다 (#334): 자리가 기억과 다르거나, 문서 없을 때 꺼 둔 켜고 끄기 동작이 그대로면
   if (right_panel_ != nullptr &&
@@ -1358,7 +1444,7 @@ void MainWindow::update_save_state() {
   if (top_bar_ == nullptr) return;
   QString text;
   design::StatusChip::Tone tone = design::StatusChip::Tone::kNeutral;
-  if (session_.has_document()) {
+  if (session_->has_document()) {
     tone = document_modified() ? design::StatusChip::Tone::kWarn : design::StatusChip::Tone::kGood;
     const std::optional<std::size_t> steps = edit_->unsaved_steps();
     if (!document_modified()) {
@@ -1377,7 +1463,7 @@ QString MainWindow::save_state_text() const {
 }
 
 void MainWindow::show_font_notice(const std::optional<FontNotice>& notice) {
-  font_notice_ = notice;
+  tab_->font_notice = notice;
   if (font_notice_label_ == nullptr) return;
   const int count = notice ? static_cast<int>(notice->missing.toUcs4().size()) : 0;
   const QString text = !notice     ? QString()
@@ -1394,21 +1480,21 @@ QString MainWindow::font_notice_text() const {
 }
 
 bool MainWindow::document_modified() const {
-  return edit_->is_modified() || security_pending_;
+  return edit_->is_modified() || tab_->security_pending;
 }
 
 void MainWindow::update_edit_actions() {
   if (updating_actions_) return;  // set_tool → annotation_selected → 여기로 되돌아오는 재진입 차단
   const QScopedValueRollback guard(updating_actions_, true);
-  const bool has_pages = session_.has_document() && session_.handle().valid() &&
-                         session_.handle().info().page_count > 0;
+  const bool has_pages = session_->has_document() && session_->handle().valid() &&
+                         session_->handle().info().page_count > 0;
   const bool printing = document_in_use();
   // 편집 가능 상태(작업 중이 아님)와 편집 종류별 문서 권한을 따로 본다
-  const bool idle = has_pages && !edit_->busy() && !saving_ && !printing;
+  const bool idle = has_pages && !edit_->busy() && !tab_->saving && !printing;
   const bool can_assemble =
-      has_pages && session_.handle().info().permissions.assemble;  // 쪽 회전·삭제·삽입
+      has_pages && session_->handle().info().permissions.assemble;  // 쪽 회전·삭제·삽입
   form_edits_allowed_ =
-      has_pages && session_.handle().info().permissions.fill_forms;  // 폼 (#51): 바쁘면 대기열
+      has_pages && session_->handle().info().permissions.fill_forms;  // 폼 (#51): 바쁘면 대기열
   view_->set_form_fillable(form_edits_allowed_);
   rotate_cw_action_->setEnabled(idle && can_assemble);
   rotate_ccw_action_->setEnabled(idle && can_assemble);
@@ -1426,8 +1512,8 @@ void MainWindow::update_edit_actions() {
   }
   thumbnail_panel_->set_editable(idle && can_assemble);
   page_grid_->set_editable(idle && can_assemble);
-  if (idle && can_assemble && pending_image_pages_ && pending_image_pages_->images &&
-      !last_image_pages_command_) {
+  if (idle && can_assemble && tab_->pending_image_pages && tab_->pending_image_pages->images &&
+      !tab_->last_image_pages_command) {
     // 디코딩이 끝났을 때 바빴다: 지금 넣는다 (이 함수 안에서 바로 실행하지 않는다 — 재진입)
     QTimer::singleShot(0, this, [this] { run_image_pages(); });
   }
@@ -1439,7 +1525,7 @@ void MainWindow::update_edit_actions() {
                                      ThumbnailPanel::step_grid_thumb(width, +1) != width);
   }
   update_outline_editing();  // (#256)
-  const bool can_annotate = has_pages && session_.handle().info().permissions.annotate;
+  const bool can_annotate = has_pages && session_->handle().info().permissions.annotate;
   const QString annotate_tip =
       has_pages && !can_annotate ? tr("This document does not allow annotations") : QString();
   // 도구는 권한으로만 켜고 끈다. 바쁨·저장·인쇄 중에는 요청(annotation_edits_allowed_)만 막아
@@ -1447,7 +1533,7 @@ void MainWindow::update_edit_actions() {
   annotation_edits_allowed_ = idle && can_annotate;
   {  // 답글·검토 상태 (#389): 주석 권한 + 서명 아님 + qpdf 가 읽음 (저장이 /IRT 를 쓴다)
     const std::string reply_block =
-        has_pages ? session_.handle().info().reply_block : std::string();
+        has_pages ? session_->handle().info().reply_block : std::string();
     reply_allowed_ = annotation_edits_allowed_ && reply_block.empty();
     const QString reply_reason = !has_pages             ? QString()
                                  : !can_annotate        ? annotate_tip
@@ -1498,7 +1584,7 @@ void MainWindow::update_edit_actions() {
     }
   }
   {  // 선·화살표 (#391): 주석 권한 + 서명 아님 + qpdf 가 읽음 (저장이 /Subtype /Line 을 쓴다)
-    const std::string block = has_pages ? session_.handle().info().reply_block : std::string();
+    const std::string block = has_pages ? session_->handle().info().reply_block : std::string();
     const bool line_ok = can_annotate && block.empty();
     line_allowed_ = annotation_edits_allowed_ && block.empty();
     const QString tip = has_pages && can_annotate && !block.empty() ? line_block_text(block)
@@ -1569,7 +1655,7 @@ void MainWindow::update_edit_actions() {
     view_->set_tool(AnnotationTool::kSelect);
   }
   {  // 스냅숏 (#395)·글자 복사: 복사 권한(비트 5)으로만. 권한을 잃으면 선택 도구로
-    const bool may_copy = has_pages && session_.handle().info().permissions.extract;
+    const bool may_copy = has_pages && session_->handle().info().permissions.extract;
     QAction* snapshot = tool_action(AnnotationTool::kSnapshot);
     snapshot->setEnabled(may_copy);
     snapshot->setStatusTip(has_pages && !may_copy
@@ -1618,7 +1704,7 @@ void MainWindow::update_edit_actions() {
   if (QAction* text_tool = tool_actions_[static_cast<int>(AnnotationTool::kText)];
       text_tool != nullptr) {
     const bool can_edit_contents =
-        has_pages && session_.handle().info().permissions.modify_contents;
+        has_pages && session_->handle().info().permissions.modify_contents;
     const bool text_ok = can_edit_contents && text_font_ != nullptr;
     text_edits_allowed_ = idle && text_ok;
     // 쪽 꾸밈 (#260): 텍스트 추가와 같은 조건
@@ -1634,8 +1720,8 @@ void MainWindow::update_edit_actions() {
     update_replace_state();  // (#467)
     cut_action_->setEnabled(content_edits_allowed_ && !view_->has_selection() &&
                             view_->selected_text_box().has_value());
-    view_->set_original_images_editable(!session_.has_document() ||
-                                        session_.handle().info().signature_count == 0);
+    view_->set_original_images_editable(!session_->has_document() ||
+                                        session_->handle().info().signature_count == 0);
     view_->set_text_editable(content_edits_allowed_);  // 이동·크기 조절 (글꼴과 무관)
     view_->set_nudge_enabled(can_edit_contents);       // 화살표는 바쁜 동안에도 받아 모은다
     if (QAction* image_tool = tool_actions_[static_cast<int>(AnnotationTool::kImage)];
@@ -1652,7 +1738,7 @@ void MainWindow::update_edit_actions() {
     if (QAction* redact_tool = tool_actions_[static_cast<int>(AnnotationTool::kRedact)];
         redact_tool !=
         nullptr) {  // 리댁션 (#207): 내용 수정 권한 + 서명 없음 (+ 소유자 — 도구가 해제)
-      const engine::DocumentInfo& info = session_.handle().info();
+      const engine::DocumentInfo& info = session_->handle().info();
       const bool signed_doc = has_pages && info.signature_count > 0;
       const bool restricted = has_pages && info.security.encrypted && !info.security.owner_access;
       const bool tool_ok = can_edit_contents && !signed_doc;
@@ -1697,7 +1783,7 @@ void MainWindow::update_edit_actions() {
   split_action_->setEnabled(has_pages && !structure_busy);
   extract_pages_action_->setEnabled(has_pages && !structure_busy);
   {  // 쪽을 이미지로 (#385): 내용 복사를 막은 문서에서는 이유를 보인다
-    const bool may_copy = has_pages && session_.handle().info().permissions.extract;
+    const bool may_copy = has_pages && session_->handle().info().permissions.extract;
     export_pages_action_->setEnabled(idle && may_copy);
     export_pages_action_->setStatusTip(has_pages && !may_copy
                                            ? tr("This document does not allow copying its content")
@@ -1706,8 +1792,8 @@ void MainWindow::update_edit_actions() {
   merge_action_->setEnabled(!structure_busy);
   start_page_->set_merge_enabled(!structure_busy);
   // 복구(#281)는 디스크 파일을 읽는다 — 쪽이 없어도(0쪽) 시도할 수 있다
-  repair_action_->setEnabled(session_.has_document() && !structure_busy);
-  compress_action_->setEnabled(session_.has_document() && !structure_busy);  // (#473) 복구와 같다
+  repair_action_->setEnabled(session_->has_document() && !structure_busy);
+  compress_action_->setEnabled(session_->has_document() && !structure_busy);  // (#473) 복구와 같다
   // 실행 취소 대상은 이미 허용된 편집이므로 작업 중이 아니면 된다
   undo_action_->setEnabled(idle && edit_->can_undo());
   redo_action_->setEnabled(idle && edit_->can_redo());
@@ -1717,15 +1803,15 @@ void MainWindow::update_edit_actions() {
                                           : tr("&Undo"));
   redo_action_->setText(edit_->can_redo() ? tr("&Redo %1").arg(command_label(edit_->redo_id()))
                                           : tr("&Redo"));
-  save_action_->setEnabled(session_.has_document() && document_modified() && !saving_ &&
+  save_action_->setEnabled(session_->has_document() && document_modified() && !tab_->saving &&
                            !edit_->busy());
-  security_action_->setEnabled(session_.has_document() && !saving_ && !edit_->busy());
-  save_as_action_->setEnabled(has_pages && !saving_ && !edit_->busy());
-  revert_action_->setEnabled(session_.has_document() && !saving_ && !edit_->busy() &&
-                             backup::exists_for(session_.path()));
-  compare_action_->setEnabled(session_.has_document() && !saving_ && !edit_->busy());
+  security_action_->setEnabled(session_->has_document() && !tab_->saving && !edit_->busy());
+  save_as_action_->setEnabled(has_pages && !tab_->saving && !edit_->busy());
+  revert_action_->setEnabled(session_->has_document() && !tab_->saving && !edit_->busy() &&
+                             backup::exists_for(session_->path()));
+  compare_action_->setEnabled(session_->has_document() && !tab_->saving && !edit_->busy());
   if (status_strip_ != nullptr)
-    status_strip_->set_backup(session_.has_document() && backup::exists_for(session_.path()));
+    status_strip_->set_backup(session_->has_document() && backup::exists_for(session_->path()));
 }
 
 void MainWindow::rotate_current_page(int quarter_turns) {
@@ -1751,7 +1837,7 @@ bool MainWindow::rotate_pages(std::vector<int> pages, int quarter_turns) {
 }
 
 bool MainWindow::warn_signature_once() {
-  if (signature_warned_ || session_.handle().info().signature_count <= 0) return true;
+  if (tab_->signature_warned || session_->handle().info().signature_count <= 0) return true;
   QMessageBox box(QMessageBox::Warning, tr("Signed Document"),
                   tr("This document has a digital signature. Changing pages or annotations may "
                      "invalidate it.\nContinue?"),
@@ -1762,7 +1848,7 @@ bool MainWindow::warn_signature_once() {
   box.setDefaultButton(cancel);
   box.exec();
   if (box.clickedButton() != go) return false;
-  signature_warned_ = true;
+  tab_->signature_warned = true;
   return true;
 }
 
@@ -1788,7 +1874,7 @@ bool MainWindow::delete_pages(std::vector<int> pages) {
   if (!delete_pages_action_->isEnabled() || !view_->has_document()) return false;
   pages = edit::normalize_pages(std::move(pages));
   if (pages.empty()) return false;
-  if (static_cast<int>(pages.size()) >= session_.handle().info().page_count) {
+  if (static_cast<int>(pages.size()) >= session_->handle().info().page_count) {
     show_transient(tr("A document must have at least one page"));
     return false;
   }
@@ -1803,7 +1889,7 @@ bool MainWindow::delete_pages(std::vector<int> pages) {
 bool MainWindow::duplicate_pages(std::vector<int> pages) {
   if (!duplicate_pages_action_->isEnabled() || !view_->has_document()) return false;
   pages = edit::normalize_pages(std::move(pages));
-  const int count = session_.handle().info().page_count;
+  const int count = session_->handle().info().page_count;
   if (pages.empty() || pages.front() < 0 || pages.back() >= count) return false;
   if (!warn_signature_once()) return false;
   const int n = static_cast<int>(pages.size());
@@ -1815,7 +1901,7 @@ bool MainWindow::duplicate_pages(std::vector<int> pages) {
 
 bool MainWindow::insert_blank_page(int at) {
   if (!insert_blank_page_action_->isEnabled() || !view_->has_document()) return false;
-  const auto& sizes = session_.handle().info().page_sizes;
+  const auto& sizes = session_->handle().info().page_sizes;
   const int count = static_cast<int>(sizes.size());
   if (count == 0) return false;
   at = std::clamp(at, 0, count);
@@ -1842,7 +1928,7 @@ PageToolbar* MainWindow::page_toolbar() const {
 bool MainWindow::move_pages(std::vector<int> pages, int drop_row) {
   if (!move_up_action_->isEnabled() || !view_->has_document()) return false;
   pages = edit::normalize_pages(std::move(pages));
-  const int count = session_.handle().info().page_count;
+  const int count = session_->handle().info().page_count;
   if (pages.empty() || drop_row < 0 || drop_row > count) return false;
   // 썸네일 행 기준 자리 → 블록을 뺀 뒤의 삽입 자리
   int dest = drop_row;
@@ -1863,7 +1949,7 @@ bool MainWindow::move_pages(std::vector<int> pages, int drop_row) {
 void MainWindow::move_selection(int delta) {
   std::vector<int> pages = edit::normalize_pages(target_pages());
   if (pages.empty()) return;
-  const int count = session_.handle().info().page_count;
+  const int count = session_->handle().info().page_count;
   if (delta < 0 && pages.front() == 0) return;
   if (delta > 0 && pages.back() >= count - 1) return;
   // 블록을 한 자리 위/아래로: 행 기준 자리는 첫 쪽 − 1 / 마지막 쪽 + 2
@@ -1875,7 +1961,7 @@ void MainWindow::on_insert_pages_action() {
   // PDF 하나 또는 이미지 여러 장 (#349 — 이미지는 장마다 새 쪽)
   const QStringList paths = QFileDialog::getOpenFileNames(
       this, tr("PDF or Images to Insert Pages From"),
-      start_dir(DirKind::kInsert, QFileInfo(session_.path()).absolutePath()),
+      start_dir(DirKind::kInsert, QFileInfo(session_->path()).absolutePath()),
       // 첫 형식이 둘 다 받아야 이미지도 고를 수 있다는 것이 보인다 (#349 리뷰 W3)
       tr("PDF documents and images (*.pdf %1)").arg(image_file_patterns()) + QStringLiteral(";;") +
           tr("PDF documents (*.pdf)") + QStringLiteral(";;") + image_file_filter());
@@ -1903,11 +1989,11 @@ bool MainWindow::insert_pages_from(const QString& path, int at, const QString& p
 
 bool MainWindow::insert_pages_with(const QString& path, int at, QStringList candidates) {
   if (!insert_pages_action_->isEnabled() || !view_->has_document() || path.isEmpty()) return false;
-  const int count = session_.handle().info().page_count;
+  const int count = session_->handle().info().page_count;
   at = std::clamp(at, 0, count);
   if (!warn_signature_once()) return false;
   const QString password = candidates.takeFirst();  // 나머지는 암호가 틀리면 조용히 (#204)
-  pending_insert_ = PendingInsert{path, at, std::move(candidates)};
+  tab_->pending_insert = PendingInsert{path, at, std::move(candidates)};
   const QByteArray utf8 = path.toUtf8();
   return edit_->run(std::make_shared<edit::InsertPagesCommand>(
       onpdf::path_from_utf8(std::string(utf8.constData(), static_cast<std::size_t>(utf8.size()))),
@@ -1916,7 +2002,7 @@ bool MainWindow::insert_pages_with(const QString& path, int at, QStringList cand
 
 bool MainWindow::insert_image_pages(const QStringList& paths, int at) {
   if (!insert_pages_action_->isEnabled() || !view_->has_document() || paths.isEmpty()) return false;
-  if (image_import_->active() || pending_image_pages_) {
+  if (tab_->image_import->active() || tab_->pending_image_pages) {
     show_transient(tr("Still inserting the previous images"));
     return false;
   }
@@ -1924,34 +2010,35 @@ bool MainWindow::insert_image_pages(const QStringList& paths, int at) {
     show_transient(tr("Drop at most %n image(s) at a time", nullptr, edit::kMaxImagePages));
     return false;
   }
-  const int count = session_.handle().info().page_count;
+  const int count = session_->handle().info().page_count;
   if (!warn_signature_once()) return false;
   PendingImagePages pending;
   pending.paths = paths;
   pending.at = std::clamp(at, 0, count);
-  pending.document = document_generation_;
+  pending.document = tab_->document_generation;
   start_image_import(std::move(pending), {});
   return true;
 }
 
 void MainWindow::start_image_import(PendingImagePages pending, std::vector<bool> force_pixels) {
   const QStringList paths = pending.paths;
-  pending_image_pages_ = std::move(pending);
-  if (!image_import_->start(paths, std::move(force_pixels))) {
-    pending_image_pages_.reset();
+  tab_->pending_image_pages = std::move(pending);
+  if (!tab_->image_import->start(paths, std::move(force_pixels))) {
+    tab_->pending_image_pages.reset();
     return;
   }
   if (paths.size() > 1) show_transient(tr("Reading images… %1/%2").arg(0).arg(paths.size()));
 }
 
 void MainWindow::on_image_import_finished() {
-  auto outcome = image_import_->take_outcome();
-  if (!pending_image_pages_ || pending_image_pages_->document != document_generation_) {
-    pending_image_pages_.reset();
+  auto outcome = tab_->image_import->take_outcome();
+  if (!tab_->pending_image_pages ||
+      tab_->pending_image_pages->document != tab_->document_generation) {
+    tab_->pending_image_pages.reset();
     return;
   }
   if (!outcome) {
-    pending_image_pages_.reset();
+    tab_->pending_image_pages.reset();
     const Error& error = outcome.error().error;
     show_transient(tr("Cannot read %1: %2")
                        .arg(QFileInfo(outcome.error().path).fileName(),
@@ -1965,40 +2052,42 @@ void MainWindow::on_image_import_finished() {
     jpeg.push_back(std::holds_alternative<engine::JpegBytes>(image.spec.source));
     images.push_back(std::move(image.spec.source));
   }
-  pending_image_pages_->jpeg = std::move(jpeg);
-  pending_image_pages_->images = std::move(images);
+  tab_->pending_image_pages->jpeg = std::move(jpeg);
+  tab_->pending_image_pages->images = std::move(images);
   run_image_pages();
 }
 
 void MainWindow::run_image_pages() {
-  if (!pending_image_pages_ || !pending_image_pages_->images || last_image_pages_command_) return;
-  if (pending_image_pages_->document != document_generation_ || !view_->has_document()) {
-    pending_image_pages_.reset();
+  if (!tab_->pending_image_pages || !tab_->pending_image_pages->images ||
+      tab_->last_image_pages_command)
+    return;
+  if (tab_->pending_image_pages->document != tab_->document_generation || !view_->has_document()) {
+    tab_->pending_image_pages.reset();
     return;
   }
   // 바쁘면(다른 편집·저장·인쇄) update_edit_actions 가 끝난 뒤 다시 부른다
   if (!insert_pages_action_->isEnabled()) {
-    if (!session_.handle().info().permissions.assemble) pending_image_pages_.reset();
+    if (!session_->handle().info().permissions.assemble) tab_->pending_image_pages.reset();
     return;
   }
-  const auto& sizes = session_.handle().info().page_sizes;
+  const auto& sizes = session_->handle().info().page_sizes;
   const int count = static_cast<int>(sizes.size());
   if (count == 0) {
-    pending_image_pages_.reset();
+    tab_->pending_image_pages.reset();
     return;
   }
   // 디코딩 동안 쪽이 줄었을 수 있다
-  const int at = std::clamp(pending_image_pages_->at, 0, count);
-  pending_image_pages_->at = at;
+  const int at = std::clamp(tab_->pending_image_pages->at, 0, count);
+  tab_->pending_image_pages->at = at;
   // 보이는 크기 (회전 반영) — 빈 쪽 넣기와 같은 이웃 쪽
   const engine::PageSize neighbor = sizes[static_cast<std::size_t>(at > 0 ? at - 1 : 0)];
   auto command = std::make_shared<edit::InsertImagePagesCommand>(
-      at, neighbor, std::move(*pending_image_pages_->images));
-  pending_image_pages_->images.reset();
-  last_image_pages_command_ = command;
+      at, neighbor, std::move(*tab_->pending_image_pages->images));
+  tab_->pending_image_pages->images.reset();
+  tab_->last_image_pages_command = command;
   if (!edit_->run(command)) {
-    last_image_pages_command_.reset();
-    pending_image_pages_.reset();
+    tab_->last_image_pages_command.reset();
+    tab_->pending_image_pages.reset();
     return;
   }
   show_undo_notice(tr("Inserted %n image(s) as pages", nullptr, command->count()), command);
@@ -2019,7 +2108,8 @@ void MainWindow::on_new_document(const QStringList& images) {
   // 없을 때만)
   maybe_save([this, images] {
     std::optional<DiscardedChanges> discarded;
-    if (document_modified()) discarded = DiscardedChanges{edit_generation_, security_pending_};
+    if (document_modified())
+      discarded = DiscardedChanges{tab_->edit_generation, tab_->security_pending};
     show_new_document_dialog(images, discarded);
   });
 }
@@ -2059,9 +2149,9 @@ bool MainWindow::start_new_document_job(const NewDocumentRequest& request, const
     show_transient(tr("A new PDF can have 1 to %n page(s)", nullptr, engine::kMaxNewPages));
     return false;
   }
-  if (session_.has_document()) {  // 열린 문서 위에 만들면 그 문서의 원본을 잃는다
+  if (session_->has_document()) {  // 열린 문서 위에 만들면 그 문서의 원본을 잃는다
     const auto out = onpdf::path_from_utf8(path.toUtf8().toStdString());
-    const auto open = onpdf::path_from_utf8(session_.path().toUtf8().toStdString());
+    const auto open = onpdf::path_from_utf8(session_->path().toUtf8().toStdString());
     std::error_code ec;
     if (std::filesystem::exists(out, ec) && std::filesystem::equivalent(out, open, ec)) {
       show_transient(tr("The new PDF must be a different file from the open document"));
@@ -2171,8 +2261,8 @@ void MainWindow::on_new_document_written(int generation, const QString& path,
   pending_new_.reset();
   // 저장 질문에서 "저장 안 함" 을 골랐고 그 뒤 바뀐 것이 없으면 다시 묻지 않는다 — 만드는 동안
   // 편집·보안 설정·리댁션 표시가 생겼으면 다시 묻는다 (리뷰 W1)
-  const bool unchanged = done.discarded && done.discarded->edits == edit_generation_ &&
-                         done.discarded->security == security_pending_ &&
+  const bool unchanged = done.discarded && done.discarded->edits == tab_->edit_generation &&
+                         done.discarded->security == tab_->security_pending &&
                          view_->redaction_marks().empty();
   if (unchanged && !worker_stalled()) {
     continue_open(done.path, {});
@@ -2201,17 +2291,17 @@ void MainWindow::cancel_new_document() {
 }
 
 void MainWindow::cancel_image_import() {
-  image_import_->cancel();
-  pending_image_pages_.reset();
-  last_image_pages_command_.reset();
+  tab_->image_import->cancel();
+  tab_->pending_image_pages.reset();
+  tab_->last_image_pages_command.reset();
 }
 
 void MainWindow::on_edit_failed(onpdf::ErrorCode code, const QString& message) {
   view_->line_move_failed();         // (#465) 미리 옮긴 선택 테두리를 되돌린다
-  last_decoration_command_.reset();  // (#260) 결과 안내는 성공했을 때만
-  if (pending_paragraph_) {          // 문단 리플로우 (#248)
-    PendingParagraph pending = std::move(*pending_paragraph_);
-    pending_paragraph_.reset();
+  tab_->last_decoration_command.reset();  // (#260) 결과 안내는 성공했을 때만
+  if (tab_->pending_paragraph) {          // 문단 리플로우 (#248)
+    PendingParagraph pending = std::move(*tab_->pending_paragraph);
+    tab_->pending_paragraph.reset();
     const std::string text = message.toStdString();
     if (auto overlap = engine::parse_paragraph_overlap(text)) {
       QMessageBox box(QMessageBox::Question, tr("Edit Paragraph"),
@@ -2251,10 +2341,10 @@ void MainWindow::on_edit_failed(onpdf::ErrorCode code, const QString& message) {
   }
   if (announce_replace(true)) return;             // (#467)
   if (object_edit_failed(code, message)) return;  // (#331)
-  if (last_image_pages_command_) {                // 이미지 쪽 삽입 (#349): 문서는 그대로다
-    last_image_pages_command_.reset();
-    PendingImagePages pending = std::move(*pending_image_pages_);
-    pending_image_pages_.reset();
+  if (tab_->last_image_pages_command) {                // 이미지 쪽 삽입 (#349): 문서는 그대로다
+    tab_->last_image_pages_command.reset();
+    PendingImagePages pending = std::move(*tab_->pending_image_pages);
+    tab_->pending_image_pages.reset();
     const bool any_jpeg = std::ranges::find(pending.jpeg, true) != pending.jpeg.end();
     if (code == ErrorCode::kInvalidFormat && !pending.retried && any_jpeg) {
       // PDFium 이 넣지 못한 JPEG(CMYK·일부 프로그레시브 등): JPEG 만 픽셀로 다시 디코딩한다
@@ -2267,27 +2357,27 @@ void MainWindow::on_edit_failed(onpdf::ErrorCode code, const QString& message) {
     show_transient(tr("Could not insert the images: %1").arg(message));
     return;
   }
-  if (pending_image_) {
-    const PendingImage pending = *pending_image_;
-    pending_image_.reset();
-    last_image_command_.reset();
+  if (tab_->pending_image) {
+    const PendingImage pending = *tab_->pending_image;
+    tab_->pending_image.reset();
+    tab_->last_image_command.reset();
     // PDFium 이 넣지 못한 JPEG(CMYK·일부 프로그레시브 등)은 디코딩해 픽셀로 다시 넣는다
     if (pending.jpeg && code == ErrorCode::kInvalidFormat && !pending.path.isEmpty()) {
       if (auto imported = import_image_file(pending.path, true)) {
         const engine::PageSize size =
-            session_.handle().info().page_sizes.at(static_cast<std::size_t>(pending.page));
+            session_->handle().info().page_sizes.at(static_cast<std::size_t>(pending.page));
         imported->spec.rect = place_image(size, pending.origin, imported->pixel_width,
                                           imported->pixel_height, pending.center);
-        pending_image_ =
+        tab_->pending_image =
             PendingImage{pending.path, pending.page, pending.origin, pending.center, false};
         if (run_add_image(pending.page, std::move(imported->spec))) return;
       }
     }
   }
-  if (pending_insert_ && code == ErrorCode::kPasswordRequired) {
+  if (tab_->pending_insert && code == ErrorCode::kPasswordRequired) {
     // 삽입 소스가 암호 문서: 묻고 같은 삽입을 다시 시도한다 (취소하면 끝)
-    const PendingInsert pending = *pending_insert_;
-    pending_insert_.reset();
+    const PendingInsert pending = *tab_->pending_insert;
+    tab_->pending_insert.reset();
     if (!pending.alternates.isEmpty()) {  // 같은 입력의 다음 후보(원문)로 먼저 (#204)
       insert_pages_with(pending.path, pending.at, pending.alternates);
       return;
@@ -2302,10 +2392,10 @@ void MainWindow::on_edit_failed(onpdf::ErrorCode code, const QString& message) {
     insert_pages_from(pending.path, pending.at, dialog.textValue());
     return;
   }
-  pending_insert_.reset();
-  if (last_redaction_command_) {  // 리댁션 적용 실패 (#207): 표시는 그대로 남는다
-    last_redaction_command_.reset();
-    redaction_remaining_.clear();
+  tab_->pending_insert.reset();
+  if (tab_->last_redaction_command) {  // 리댁션 적용 실패 (#207): 표시는 그대로 남는다
+    tab_->last_redaction_command.reset();
+    tab_->redaction_remaining.clear();
     if (message.startsWith(QStringLiteral("redaction verify"))) {
       show_transient(tr("Redaction could not be verified, so nothing was changed"));
     } else if (message.startsWith(QStringLiteral("redaction: "))) {
@@ -2607,8 +2697,6 @@ void MainWindow::build_annotation_ui() {
   clear_redaction_marks_action_->setObjectName(QStringLiteral("clear_redaction_marks"));
   clear_redaction_marks_action_->setStatusTip(tr("Remove all redaction marks without applying"));
   clear_redaction_marks_action_->setEnabled(false);
-  connect(view_, &DocumentView::redaction_marks_changed, this,
-          &MainWindow::on_redaction_marks_changed);
   menu->addSeparator();
   const engine::AnnotationKind kinds[3] = {engine::AnnotationKind::kHighlight,
                                            engine::AnnotationKind::kUnderline,
@@ -2695,7 +2783,7 @@ void MainWindow::build_annotation_ui() {
   undo_notice_ = new UndoNotice(view_->viewport());
   connect(undo_notice_, &UndoNotice::undo_requested, this, [this] {
     // 안내 뒤에 다른 편집이 있었으면 그것을 되돌리지 않는다
-    const auto want = undo_notice_command_.lock();
+    const auto want = tab_->undo_notice_command.lock();
     if (want != nullptr && edit_->undo_command() == want && undo_action_->isEnabled()) {
       undo_action_->trigger();
     } else {
@@ -2707,21 +2795,6 @@ void MainWindow::build_annotation_ui() {
   selection_toolbar_timer_->setSingleShot(true);
   selection_toolbar_timer_->setInterval(120);  // 끌어서 고르는 동안 깜박이지 않게
   connect(selection_toolbar_timer_, &QTimer::timeout, this, &MainWindow::update_selection_toolbar);
-  connect(view_, &DocumentView::selection_changed, this, &MainWindow::schedule_selection_toolbar);
-  connect(view_, &DocumentView::annotation_selected, this, &MainWindow::schedule_selection_toolbar);
-  connect(view_, &DocumentView::annotation_reselected, this,
-          &MainWindow::schedule_selection_toolbar);
-  connect(view_, &DocumentView::zoom_changed, this, &MainWindow::schedule_selection_toolbar);
-  connect(view_, &DocumentView::tool_changed, this, &MainWindow::schedule_selection_toolbar);
-  connect(view_, &DocumentView::text_box_selected, this, &MainWindow::schedule_selection_toolbar);
-  connect(view_, &DocumentView::text_box_reselected, this, &MainWindow::schedule_selection_toolbar);
-  connect(view_, &DocumentView::text_line_selected, this, &MainWindow::schedule_selection_toolbar);
-  // 스크롤·편집 중에는 숨겼다가 멈추면 다시 띄운다 (시안)
-  connect(view_->verticalScrollBar(), &QScrollBar::valueChanged, this,
-          &MainWindow::schedule_selection_toolbar);
-  connect(view_->horizontalScrollBar(), &QScrollBar::valueChanged, this,
-          &MainWindow::schedule_selection_toolbar);
-  connect(edit_, &EditController::state_changed, this, &MainWindow::schedule_selection_toolbar);
 }
 
 // 탭별 도구 줄 (#330): 문서 viewport 위 가운데. 보일지·자리는 place_tool_strip 이 정한다
@@ -2736,12 +2809,6 @@ void MainWindow::build_tool_strip() {
   tool_strip_ = new ToolStrip(actions, view_->viewport());
   connect(tool_strip_, &ToolStrip::color_picked, this,
           [this](const engine::Color& color) { set_annotation_color(color); });
-  connect(view_, &DocumentView::tool_changed, this, [this](AnnotationTool tool) {
-    tool_strip_->set_tool(tool);
-    update_color_icon();        // 텍스트 상자 도구는 글자 색을 보인다 (#390)
-    update_property_buttons();  // 두께·불투명도·크기도 그 도구의 기본값
-    place_tool_strip();         // 텍스트 도구면 글자 크기 칸이 더해진다
-  });
   update_color_icon();
   // 텍스트 크기 (텍스트 도구 전용)
   text_size_combo_ = tool_strip_->text_size_combo();
@@ -2770,7 +2837,7 @@ void MainWindow::build_tool_strip() {
 
 void MainWindow::place_tool_strip() {
   if (tool_strip_ == nullptr) return;
-  const bool wanted = tool_strip_->mode() != ToolStrip::Mode::kNone && session_.has_document() &&
+  const bool wanted = tool_strip_->mode() != ToolStrip::Mode::kNone && session_->has_document() &&
                       view_->has_document() && !page_organizer_visible() && !reading_mode_;
   const design::ShellMetrics& m = design::current().shell_metrics;
   const int width = view_->viewport()->width();
@@ -2797,7 +2864,7 @@ void MainWindow::schedule_selection_toolbar() {
 void MainWindow::show_undo_notice(const QString& text,
                                   std::shared_ptr<const edit::Command> command) {
   if (undo_notice_ == nullptr) return;
-  undo_notice_command_ = command;
+  tab_->undo_notice_command = command;
   undo_notice_->show_message(text);
 }
 
@@ -2821,10 +2888,10 @@ void MainWindow::update_properties_panel() {
     return;
   }
   if (const auto object = view_->selected_object();
-      object && object->kind == engine::ObjectKind::kImage && session_.has_document() &&
-      object->page >= 0 && object->page < session_.handle().info().page_count) {
+      object && object->kind == engine::ObjectKind::kImage && session_->has_document() &&
+      object->page >= 0 && object->page < session_->handle().info().page_count) {
     const engine::PageSize size =
-        session_.handle().info().page_sizes[static_cast<std::size_t>(object->page)];
+        session_->handle().info().page_sizes[static_cast<std::size_t>(object->page)];
     panel->show_image({object->bbox,
                        {size.width, size.height},
                        object->pixel_width,
@@ -2882,7 +2949,7 @@ void MainWindow::update_selection_toolbar() {
     }
     add_rect(view_->selected_annotation_page(), annot->rect);
   } else if (const auto line = view_->selected_line();
-             line && line->info.editable && session_.handle().info().signature_count == 0) {
+             line && line->info.editable && session_->handle().info().signature_count == 0) {
     target = SelectionTarget::kText;
     const bool paragraph = line->paragraph && line->info.paragraph != nullptr;
     add_rect(line->page, paragraph ? line->info.paragraph->bbox : line->info.bbox);
@@ -3385,7 +3452,7 @@ std::shared_ptr<const edit::FontFace> MainWindow::fallback_font_for(
     const std::string& base_font_name, const QString& text, FontStyle style, bool* matched) {
   if (font_catalog_ == nullptr) ensure_font_catalog();  // 끝나기 전에는 번들
   return choose_fallback_font(
-      font_catalog_.get(), text_font_, session_.handle().info().signature_count == 0,
+      font_catalog_.get(), text_font_, session_->handle().info().signature_count == 0,
       base_font_name, text.toUtf8().toStdString(), style,
       [this](const edit::FontEntry& entry) { return load_catalog_font(entry); }, matched);
 }
@@ -3612,14 +3679,14 @@ void MainWindow::on_text_box_selected(bool has, const DocumentView::SelectedText
   }
   if (box.kind == engine::ObjectKind::kText && !is_bundled_font(box.font_name))
     ensure_font_catalog();  // 서식을 바꿀 때 같은 글꼴을 찾는다 (#331)
-  if (pending_font_notice_ && pending_font_notice_->box == box.box &&
-      !font_notice_ignored_.contains(box.box)) {
-    show_font_notice(std::exchange(pending_font_notice_, std::nullopt));
-  } else if (font_notice_ && font_notice_->box != box.box) {
+  if (tab_->pending_font_notice && tab_->pending_font_notice->box == box.box &&
+      !tab_->font_notice_ignored.contains(box.box)) {
+    show_font_notice(std::exchange(tab_->pending_font_notice, std::nullopt));
+  } else if (tab_->font_notice && tab_->font_notice->box != box.box) {
     show_font_notice(std::nullopt);  // 다른 상자
   }
-  if (!pending_line_notice_.isEmpty()) {  // 줄 수정 뒤 새 상자 선택: 선택 문구 대신 안내 (#65)
-    statusBar()->showMessage(std::exchange(pending_line_notice_, QString()), 6000);
+  if (!tab_->pending_line_notice.isEmpty()) {  // 줄 수정 뒤 새 상자 선택: 선택 문구 대신 안내 (#65)
+    statusBar()->showMessage(std::exchange(tab_->pending_line_notice, QString()), 6000);
     selection_status_shown_ = true;
     return;
   }
@@ -3657,7 +3724,7 @@ void MainWindow::on_image_requested(int page, onpdf::Point pt) {
   if (!content_edits_allowed_) return;
   const QString path = QFileDialog::getOpenFileName(
       this, tr("Insert Image"),
-      start_dir(DirKind::kImage, QFileInfo(session_.path()).absolutePath()), image_file_filter());
+      start_dir(DirKind::kImage, QFileInfo(session_->path()).absolutePath()), image_file_filter());
   if (path.isEmpty()) return;
   remember_dir(DirKind::kImage, path);
   add_image_file(path, page, pt, false);
@@ -3677,10 +3744,10 @@ bool MainWindow::add_image_file(const QString& path, int page, onpdf::Point orig
     return false;
   }
   const engine::PageSize size =
-      session_.handle().info().page_sizes.at(static_cast<std::size_t>(page));
+      session_->handle().info().page_sizes.at(static_cast<std::size_t>(page));
   imported->spec.rect =
       place_image(size, origin, imported->pixel_width, imported->pixel_height, center);
-  pending_image_ = PendingImage{path, page, origin, center,
+  tab_->pending_image = PendingImage{path, page, origin, center,
                                 std::holds_alternative<engine::JpegBytes>(imported->spec.source)};
   return run_add_image(page, std::move(imported->spec));
 }
@@ -3694,10 +3761,10 @@ bool MainWindow::add_image(const QImage& image, int page, onpdf::Point origin, b
     return false;
   }
   const engine::PageSize size =
-      session_.handle().info().page_sizes.at(static_cast<std::size_t>(page));
+      session_->handle().info().page_sizes.at(static_cast<std::size_t>(page));
   imported->spec.rect =
       place_image(size, origin, imported->pixel_width, imported->pixel_height, center);
-  pending_image_ = PendingImage{QString(), page, origin, center, false};
+  tab_->pending_image = PendingImage{QString(), page, origin, center, false};
   return run_add_image(page, std::move(imported->spec));
 }
 
@@ -3705,10 +3772,10 @@ bool MainWindow::run_add_image(int page, engine::ImageSpec spec) {
   if (!warn_signature_once()) return false;
   auto command = std::make_shared<edit::AddImageCommand>(page, std::move(spec));
   if (!edit_->run(command)) {
-    pending_image_.reset();
+    tab_->pending_image.reset();
     return false;
   }
-  last_image_command_ = std::move(command);
+  tab_->last_image_command = std::move(command);
   return true;
 }
 
@@ -3720,15 +3787,16 @@ void MainWindow::on_annotation_move_requested(int page, const QString& id, onpdf
 }
 
 void MainWindow::on_annotation_nudge_requested(int page, const QString& id, onpdf::Point delta) {
-  if (!view_->has_document() || !session_.handle().info().permissions.annotate || id.isEmpty())
+  if (!view_->has_document() || !session_->handle().info().permissions.annotate || id.isEmpty())
     return;
   const std::vector<std::string> ids{id.toStdString()};
-  if (pending_nudge_ &&
-      (!pending_nudge_->annotation || pending_nudge_->page != page || pending_nudge_->ids != ids))
-    pending_nudge_.reset();
-  if (!pending_nudge_) pending_nudge_ = PendingNudge{page, ids, {0.0, 0.0}, true};
-  pending_nudge_->delta.x += delta.x;
-  pending_nudge_->delta.y += delta.y;
+  if (tab_->pending_nudge &&
+      (!tab_->pending_nudge->annotation || tab_->pending_nudge->page != page ||
+       tab_->pending_nudge->ids != ids))
+    tab_->pending_nudge.reset();
+  if (!tab_->pending_nudge) tab_->pending_nudge = PendingNudge{page, ids, {0.0, 0.0}, true};
+  tab_->pending_nudge->delta.x += delta.x;
+  tab_->pending_nudge->delta.y += delta.y;
   flush_pending_nudge();
 }
 
@@ -3747,7 +3815,7 @@ void MainWindow::run_annotation_move(int page, const std::string& id, onpdf::Poi
   if (!warn_signature_once()) return;
   auto command = std::make_shared<edit::MoveAnnotationCommand>(page, id, delta, keyboard, face);
   if (edit_->run(command) && id.starts_with('#'))
-    annotation_move_reselect_ = AnnotationMoveReselect{page, std::move(command)};
+    tab_->annotation_move_reselect = AnnotationMoveReselect{page, std::move(command)};
 }
 
 // ---------------------------------------------------------------- 텍스트 상자 (#390)
@@ -3784,7 +3852,7 @@ bool MainWindow::set_selected_freetext_style(
       freetext_face_for(*selected, QString::fromStdString(selected->contents)));
   if (edit_->run(command)) {
     if (selected->id.starts_with('#'))
-      freetext_reselect_ = ReplyReselect{view_->selected_annotation_page(),
+      tab_->freetext_reselect = ReplyReselect{view_->selected_annotation_page(),
                                          [command] { return command->annotation_id(); }};
     show_transient(message);
   }
@@ -3832,7 +3900,7 @@ void MainWindow::on_annotation_resize_requested(int page, const QString& id, onp
     if (!warn_signature_once()) return;
     auto command = std::make_shared<edit::ResizeAnnotationCommand>(page, annot_id, rect, nullptr);
     if (edit_->run(command) && annot_id.starts_with('#'))
-      stamp_reselect_ = ReplyReselect{page, [command] { return command->annotation_id(); }};
+      tab_->stamp_reselect = ReplyReselect{page, [command] { return command->annotation_id(); }};
     return;
   }
   if (!freetext_allowed_ || info->kind != engine::AnnotationKind::kFreeText) return;
@@ -3841,7 +3909,7 @@ void MainWindow::on_annotation_resize_requested(int page, const QString& id, onp
       page, annot_id, rect, freetext_face_for(*info, QString::fromStdString(info->contents)));
   // run 뒤에는 뷰 캐시 포인터(info)를 읽지 않는다 (리뷰 I2)
   if (edit_->run(command) && annot_id.starts_with('#'))
-    freetext_reselect_ = ReplyReselect{page, [command] { return command->annotation_id(); }};
+    tab_->freetext_reselect = ReplyReselect{page, [command] { return command->annotation_id(); }};
 }
 
 // ---------------------------------------------------------------- 선·화살표 (#391)
@@ -3855,7 +3923,7 @@ QString MainWindow::line_block_text(const std::string& block) const {
 
 void MainWindow::explain_line_block() {
   const std::string block =
-      session_.has_document() ? session_.handle().info().reply_block : std::string();
+      session_->has_document() ? session_->handle().info().reply_block : std::string();
   const QString reason = line_block_text(block);
   show_transient(reason.isEmpty() ? tr("Lines cannot be changed in this document right now")
                                   : reason);
@@ -3895,7 +3963,7 @@ void MainWindow::on_line_endpoints_requested(int page, const QString& id,
   update.points = points;
   auto command = std::make_shared<edit::SetLineCommand>(page, annot_id, std::move(update));
   if (edit_->run(command) && annot_id.starts_with('#'))
-    line_reselect_ = ReplyReselect{page, [command] { return command->annotation_id(); }};
+    tab_->line_reselect = ReplyReselect{page, [command] { return command->annotation_id(); }};
 }
 
 bool MainWindow::set_selected_line_style(const std::function<void(engine::LineState&)>& change,
@@ -3927,7 +3995,7 @@ bool MainWindow::set_selected_line_style(const std::function<void(engine::LineSt
                                                         selected->id, std::move(update));
   if (edit_->run(command)) {
     if (selected->id.starts_with('#'))
-      line_reselect_ = ReplyReselect{view_->selected_annotation_page(),
+      tab_->line_reselect = ReplyReselect{view_->selected_annotation_page(),
                                      [command] { return command->annotation_id(); }};
     show_transient(message);
   }
@@ -4002,21 +4070,23 @@ void MainWindow::sync_line_menus() {
 
 void MainWindow::on_object_nudge_requested(int page, const std::vector<std::string>& ids,
                                            onpdf::Point delta) {
-  if (!view_->has_document() || !session_.handle().info().permissions.modify_contents) return;
-  if (pending_nudge_ && (pending_nudge_->annotation || pending_nudge_->original_text ||
-                         pending_nudge_->page != page || pending_nudge_->ids != ids))
-    pending_nudge_.reset();
-  if (!pending_nudge_) pending_nudge_ = PendingNudge{page, ids, {0.0, 0.0}};
-  pending_nudge_->delta.x += delta.x;
-  pending_nudge_->delta.y += delta.y;
+  if (!view_->has_document() || !session_->handle().info().permissions.modify_contents) return;
+  if (tab_->pending_nudge &&
+      (tab_->pending_nudge->annotation || tab_->pending_nudge->original_text ||
+       tab_->pending_nudge->page != page || tab_->pending_nudge->ids != ids))
+    tab_->pending_nudge.reset();
+  if (!tab_->pending_nudge) tab_->pending_nudge = PendingNudge{page, ids, {0.0, 0.0}};
+  tab_->pending_nudge->delta.x += delta.x;
+  tab_->pending_nudge->delta.y += delta.y;
   flush_pending_nudge();
 }
 
 void MainWindow::flush_pending_nudge() {
-  if (!pending_nudge_ || edit_->busy()) return;  // 끝나면 state_changed 에서 다시
-  if (!(pending_nudge_->annotation ? annotation_edits_allowed_ : content_edits_allowed_)) return;
-  const PendingNudge nudge = std::move(*pending_nudge_);
-  pending_nudge_.reset();
+  if (!tab_->pending_nudge || edit_->busy()) return;  // 끝나면 state_changed 에서 다시
+  if (!(tab_->pending_nudge->annotation ? annotation_edits_allowed_ : content_edits_allowed_))
+    return;
+  const PendingNudge nudge = std::move(*tab_->pending_nudge);
+  tab_->pending_nudge.reset();
   if (nudge.delta.x == 0.0 && nudge.delta.y == 0.0) return;
   if (nudge.annotation) {
     run_annotation_move(nudge.page, nudge.ids.front(), nudge.delta, true);
@@ -4032,20 +4102,21 @@ void MainWindow::flush_pending_nudge() {
 
 // 원본 글 옮기기 (#465)
 void MainWindow::on_text_line_nudge_requested(int page, const QString& id, onpdf::Point delta) {
-  if (!view_->has_document() || !session_.handle().info().permissions.modify_contents) return;
+  if (!view_->has_document() || !session_->handle().info().permissions.modify_contents) return;
   const std::vector<std::string> ids{id.toStdString()};
-  if (pending_nudge_ && (!pending_nudge_->original_text || pending_nudge_->page != page ||
-                         pending_nudge_->ids != ids))
-    pending_nudge_.reset();
-  if (!pending_nudge_) pending_nudge_ = PendingNudge{page, ids, {0.0, 0.0}, false, true};
-  pending_nudge_->delta.x += delta.x;
-  pending_nudge_->delta.y += delta.y;
+  if (tab_->pending_nudge &&
+      (!tab_->pending_nudge->original_text || tab_->pending_nudge->page != page ||
+       tab_->pending_nudge->ids != ids))
+    tab_->pending_nudge.reset();
+  if (!tab_->pending_nudge) tab_->pending_nudge = PendingNudge{page, ids, {0.0, 0.0}, false, true};
+  tab_->pending_nudge->delta.x += delta.x;
+  tab_->pending_nudge->delta.y += delta.y;
   flush_pending_nudge();
 }
 
 void MainWindow::run_text_line_move(int page, const std::string& id, onpdf::Point delta,
                                     bool keyboard) {
-  if (session_.handle().info().signature_count > 0) {
+  if (session_->handle().info().signature_count > 0) {
     show_transient(tr("Text in a signed document cannot be edited"));
     view_->line_move_failed();
     return;
@@ -4142,19 +4213,19 @@ void MainWindow::on_form_text_committed(int page, const engine::FormWidgetInfo& 
 }
 
 void MainWindow::run_form_command(std::shared_ptr<edit::Command> command) {
-  pending_form_commands_.push_back(std::move(command));
+  tab_->pending_form_commands.push_back(std::move(command));
   flush_form_commands();
 }
 
 void MainWindow::flush_form_commands() {
   // 하나씩 순서대로: 앞 Command 가 끝나면(state_changed) 다음을 보낸다
-  if (pending_form_commands_.empty() || edit_->busy() || saving_) return;
-  auto command = std::move(pending_form_commands_.front());
-  pending_form_commands_.pop_front();
+  if (tab_->pending_form_commands.empty() || edit_->busy() || tab_->saving) return;
+  auto command = std::move(tab_->pending_form_commands.front());
+  tab_->pending_form_commands.pop_front();
   if (edit_->run(command)) {
-    form_in_flight_ = true;
+    tab_->form_in_flight = true;
   } else {
-    pending_form_commands_.clear();  // 문서 없음: 버린다
+    tab_->pending_form_commands.clear();  // 문서 없음: 버린다
   }
 }
 
@@ -4171,14 +4242,14 @@ bool MainWindow::settle_form_edits() {
   }
   view_->commit_form_editor();
   // 폼 편집만 기다린다 (다른 편집이 바쁜 경우는 호출자가 기존 규칙대로 "잠시 후" 안내)
-  if (pending_form_commands_.empty() && !form_in_flight_) return true;
+  if (tab_->pending_form_commands.empty() && !tab_->form_in_flight) return true;
   // 폼 Command 는 수 ms 다. 끝날 때까지 이벤트를 돌리며 기다린다 (상한 5초)
   QEventLoop loop;
   QTimer timeout;
   timeout.setSingleShot(true);
   connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
   const auto check = [this, &loop] {
-    if (pending_form_commands_.empty() && !form_in_flight_) loop.quit();
+    if (tab_->pending_form_commands.empty() && !tab_->form_in_flight) loop.quit();
   };
   const QMetaObject::Connection connection =
       connect(edit_, &EditController::state_changed, &loop, check, Qt::QueuedConnection);
@@ -4194,13 +4265,13 @@ bool MainWindow::paste_clipboard(std::optional<std::pair<int, onpdf::Point>> at)
   const QMimeData* mime = QApplication::clipboard()->mimeData();
   const int page = at ? at->first : std::max(0, view_->current_page());
   // 메뉴가 열려 있는 동안 앞선 편집이 끝나 쪽이 줄었을 수 있다
-  if (page >= session_.handle().info().page_count) return false;
+  if (page >= session_->handle().info().page_count) return false;
   if (view_->refused_pages().contains(page)) {  // 표시할 수 없는 쪽 (#121)
     on_tool_blocked(page);
     return false;
   }
   const engine::PageSize size =
-      session_.handle().info().page_sizes.at(static_cast<std::size_t>(page));
+      session_->handle().info().page_sizes.at(static_cast<std::size_t>(page));
   const onpdf::Point where = at ? at->second : onpdf::Point{size.width / 2, size.height / 2};
   if (mime != nullptr && mime->hasImage()) {
     const QImage image = qvariant_cast<QImage>(mime->imageData());
@@ -4249,7 +4320,7 @@ bool MainWindow::paste_text(const QString& clipboard_text, int page,
   // 긴 줄은 쪽 안에서 줄을 바꾼다. 자리를 누르지 않았으면 쪽 가운데에 맞춘다
   constexpr double kMargin = 36.0, kMinWidth = 72.0;
   const engine::PageSize size =
-      session_.handle().info().page_sizes.at(static_cast<std::size_t>(page));
+      session_->handle().info().page_sizes.at(static_cast<std::size_t>(page));
   const std::string utf8 = text.toUtf8().toStdString();
   const auto measure = [&](double width) {
     return edit::layout_text(*text_font_, utf8, text_size_, {}, 1.2, width);
@@ -4276,7 +4347,7 @@ bool MainWindow::cut_selected_text_box() {
   // 지우기가 거절되면(서명 경고 취소 등) 클립보드를 건드리지 않는다
   if (!delete_selected_text_box()) return false;
   // 복사 권한(비트 5)이 없으면 지우기만 하고 클립보드에는 쓰지 않는다 (#395)
-  if (!session_.handle().info().permissions.extract) {
+  if (!session_->handle().info().permissions.extract) {
     show_transient(tr("This document does not allow copying its content"));
     return true;
   }
@@ -4297,9 +4368,9 @@ void MainWindow::edit_text_at(int page, onpdf::Point pt) {
   // 줄 id 는 같은 문서 바이트에서만 유효하다 → 지금 바이트로 새로 받고, 그동안 편집했으면 버린다
   QPointer<MainWindow> self(this);
   UiDispatcher* dispatcher = &dispatcher_;
-  const int document = document_generation_;
-  const int edits = edit_generation_;
-  session_.handle().load_text_lines(
+  const std::uint64_t document = tab_->document_generation;
+  const std::uint64_t edits = tab_->edit_generation;
+  session_->handle().load_text_lines(
       page, engine::Priority::kHigh,
       [self, dispatcher, page, pt, document,
        edits](onpdf::Result<std::vector<engine::TextLineInfo>> result) {  // 워커 스레드
@@ -4316,7 +4387,8 @@ void MainWindow::edit_text_at(int page, onpdf::Point pt) {
         }
         dispatcher->post_to(
             self, [page, document, edits, line = std::move(line)](MainWindow* window) {
-              if (document != window->document_generation_ || edits != window->edit_generation_)
+              if (document != window->tab_->document_generation ||
+                  edits != window->tab_->edit_generation)
                 return;
               if (QApplication::activeModalWidget() != nullptr) return;  // 그새 다른 창을 열었다
               if (!line) {
@@ -4368,9 +4440,9 @@ QString MainWindow::line_reason_text(const engine::TextLineInfo& info) const {
 
 void MainWindow::on_text_line_selected(bool has, int page, const engine::TextLineInfo& info) {
   // 고른 글은 곧 고치거나 옮긴다 — 입력하는 동안 준비해 둔다 (#471)
-  if (has && content_edits_allowed_ && session_.has_document() &&
-      session_.handle().info().signature_count == 0 && (info.editable || info.movable()))
-    (void)session_.handle().warm_page_edit(page);
+  if (has && content_edits_allowed_ && session_->has_document() &&
+      session_->handle().info().signature_count == 0 && (info.editable || info.movable()))
+    (void)session_->handle().warm_page_edit(page);
   update_edit_actions();
   update_property_buttons();
   if (has) ensure_font_catalog();
@@ -4379,7 +4451,7 @@ void MainWindow::on_text_line_selected(bool has, int page, const engine::TextLin
     return;
   }
   QString text;
-  if (session_.has_document() && session_.handle().info().signature_count > 0) {
+  if (session_->has_document() && session_->handle().info().signature_count > 0) {
     text = tr("Text in a signed document cannot be edited");
   } else if (!info.editable) {
     text = line_reason_text(info);
@@ -4438,16 +4510,16 @@ bool MainWindow::run_line_replace(int page, const std::string& line_id, std::opt
   auto command = std::make_shared<edit::ReplaceTextLineCommand>(
       page, line_id, utf8, size, color, std::move(fallback_face), std::move(run_faces));
   if (new_face != nullptr) command->set_new_face(std::move(new_face));
-  pending_original_family_.clear();  // 글꼴 대체 카드의 검색어 (#334)
+  tab_->pending_original_family.clear();  // 글꼴 대체 카드의 검색어 (#334)
   if (const auto* lines = view_->text_lines(page))
     for (const engine::TextLineInfo& line : *lines)
-      if (line.id == line_id) pending_original_family_ = font_family_of(line.font_name);
-  if (pending_original_family_.isEmpty())
+      if (line.id == line_id) tab_->pending_original_family = font_family_of(line.font_name);
+  if (tab_->pending_original_family.isEmpty())
     if (const auto box = view_->selected_text_box(); box && box->page == page)
-      pending_original_family_ = font_family_of(box->font_name);
-  pending_line_edit_ = command;
+      tab_->pending_original_family = font_family_of(box->font_name);
+  tab_->pending_line_edit = command;
   if (!edit_->run(command)) {
-    pending_line_edit_.reset();
+    tab_->pending_line_edit.reset();
     return false;
   }
   return true;
@@ -4455,7 +4527,7 @@ bool MainWindow::run_line_replace(int page, const std::string& line_id, std::opt
 
 void MainWindow::on_text_line_edit_requested(int page, const engine::TextLineInfo& info) {
   if (!text_edits_allowed_ || text_font_ == nullptr) return;
-  if (session_.handle().info().signature_count > 0) {
+  if (session_->handle().info().signature_count > 0) {
     show_transient(tr("Text in a signed document cannot be edited"));
     return;
   }
@@ -4479,7 +4551,7 @@ void MainWindow::on_text_line_edit_requested(int page, const engine::TextLineInf
 
 void MainWindow::on_text_line_delete_requested(int page, const engine::TextLineInfo& info) {
   if (!content_edits_allowed_) return;
-  if (session_.handle().info().signature_count > 0) {
+  if (session_->handle().info().signature_count > 0) {
     show_transient(tr("Text in a signed document cannot be edited"));
     return;
   }
@@ -4492,32 +4564,32 @@ void MainWindow::on_text_line_delete_requested(int page, const engine::TextLineI
 
 void MainWindow::announce_line_edit() {
   if (edit_->busy()) return;
-  auto command = pending_line_edit_.lock();
+  auto command = tab_->pending_line_edit.lock();
   if (!command) return;
-  pending_line_edit_.reset();
+  tab_->pending_line_edit.reset();
   if (edit_->undo_command() != command) return;  // 실패했다 (on_edit_failed 가 알린다)
   if (auto* para = dynamic_cast<edit::ReplaceParagraphCommand*>(command.get())) {  // (#248)
-    pending_paragraph_.reset();
+    tab_->pending_paragraph.reset();
     tool_actions_[0]->setChecked(true);
     view_->set_tool(AnnotationTool::kSelect);
     view_->select_after_refresh(para->page(), para->box());
     if (para->font_chosen()) {  // 대체가 아니라 고른 글꼴이다 (#331)
-      pending_line_notice_ =
+      tab_->pending_line_notice =
           tr("Changed the font to %1").arg(QString::fromStdString(para->fallback_family()));
-      pending_font_notice_.reset();
+      tab_->pending_font_notice.reset();
       return;
     }
-    pending_line_notice_ = para->used_fallback()
+    tab_->pending_line_notice = para->used_fallback()
                                ? tr("Some characters are not in the original font, so %1 was used")
                                      .arg(QString::fromStdString(para->fallback_family()))
                                : QString();
     // 임시 문구와 달리 그 상자를 고르고 있는 동안 상태 막대에 남는다 (UX 계획 5번). 새로 고침이
     // 선택을 한 번 풀므로 다시 선택될 때(on_text_box_selected) 보인다
-    pending_font_notice_.reset();
+    tab_->pending_font_notice.reset();
     if (para->used_fallback())
-      pending_font_notice_ =
-          FontNotice{para->page(), para->box(), QString::fromStdString(para->missing_text()),
-                     pending_original_family_, QString::fromStdString(para->fallback_family())};
+      tab_->pending_font_notice = FontNotice{
+          para->page(), para->box(), QString::fromStdString(para->missing_text()),
+          tab_->pending_original_family, QString::fromStdString(para->fallback_family())};
     return;
   }
   auto* replace = dynamic_cast<edit::ReplaceTextLineCommand*>(command.get());
@@ -4530,22 +4602,22 @@ void MainWindow::announce_line_edit() {
   }
   // 안내는 새 상자의 선택 문구 뒤에 보여야 남는다 (재선택이 상태 표시줄을 덮는다)
   if (replace->font_chosen()) {  // (#331)
-    pending_line_notice_ =
+    tab_->pending_line_notice =
         tr("Changed the font to %1").arg(QString::fromStdString(replace->fallback_family()));
-    pending_font_notice_.reset();
+    tab_->pending_font_notice.reset();
     return;
   }
-  pending_line_notice_ = replace->used_fallback()
+  tab_->pending_line_notice = replace->used_fallback()
                              ? tr("Some characters are not in the original font, so %1 was used")
                                    .arg(QString::fromStdString(replace->fallback_family()))
                              : QString();
-  pending_font_notice_.reset();
+  tab_->pending_font_notice.reset();
   if (replace->used_fallback() && !replace->box().empty())
-    pending_font_notice_ =
-        FontNotice{replace->page(), replace->box(), QString::fromStdString(replace->missing_text()),
-                   pending_original_family_, QString::fromStdString(replace->fallback_family())};
-  if (replace->box().empty() && !pending_line_notice_.isEmpty())
-    show_transient(std::exchange(pending_line_notice_, QString()));
+    tab_->pending_font_notice = FontNotice{
+        replace->page(), replace->box(), QString::fromStdString(replace->missing_text()),
+        tab_->pending_original_family, QString::fromStdString(replace->fallback_family())};
+  if (replace->box().empty() && !tab_->pending_line_notice.isEmpty())
+    show_transient(std::exchange(tab_->pending_line_notice, QString()));
 }
 
 // 아래 내용 내리기를 할 수 없는 이유 (#252, engine::parse_paragraph_overlap 의 사유)
@@ -4579,13 +4651,13 @@ bool MainWindow::run_paragraph_replace(int page, const std::string& id, std::opt
   auto command = std::make_shared<edit::ReplaceParagraphCommand>(
       page, id, utf8, size, color, text_font_, std::move(fonts.faces), allow_overlap, push_below,
       restyle);
-  pending_paragraph_ =
+  tab_->pending_paragraph =
       PendingParagraph{page, id, text, size, color, runs, probe, std::move(restyle)};
-  pending_original_family_ = runs.empty() ? QString() : font_family_of(runs.front().font_name);
-  pending_line_edit_ = command;
+  tab_->pending_original_family = runs.empty() ? QString() : font_family_of(runs.front().font_name);
+  tab_->pending_line_edit = command;
   if (!edit_->run(command)) {
-    pending_paragraph_.reset();
-    pending_line_edit_.reset();
+    tab_->pending_paragraph.reset();
+    tab_->pending_line_edit.reset();
     return false;
   }
   return true;
@@ -4593,7 +4665,7 @@ bool MainWindow::run_paragraph_replace(int page, const std::string& id, std::opt
 
 void MainWindow::on_text_paragraph_edit_requested(int page, const engine::TextLineInfo& line) {
   if (!text_edits_allowed_ || text_font_ == nullptr || line.paragraph == nullptr) return;
-  if (session_.handle().info().signature_count > 0) {
+  if (session_->handle().info().signature_count > 0) {
     show_transient(tr("Text in a signed document cannot be edited"));
     return;
   }
@@ -4703,12 +4775,12 @@ void MainWindow::on_ink_requested(int page, const std::vector<onpdf::Point>& poi
 }
 
 void MainWindow::on_snapshot_requested(int page, onpdf::Rect rect) {
-  if (!session_.has_document()) return;
+  if (!session_->has_document()) return;
   copy_region_image(page, rect, /*may_retry=*/true);
 }
 
 void MainWindow::copy_region_image(int page, onpdf::Rect rect, bool may_retry) {
-  const engine::DocumentInfo& info = session_.handle().info();
+  const engine::DocumentInfo& info = session_->handle().info();
   if (page < 0 || page >= info.page_count || rect.w <= 0.0 || rect.h <= 0.0) return;
   if (!info.permissions.extract) {
     show_transient(tr("This document does not allow copying its content"));
@@ -4737,18 +4809,18 @@ void MainWindow::copy_region_image(int page, onpdf::Rect rect, bool may_retry) {
   const onpdf::Rect region{x0, y0, x1 - x0, y1 - y0};
   engine::RenderOptions options;
   options.scale = static_cast<float>(s);
-  snapshot_task_.cancel();
-  const int ticket = ++snapshot_ticket_;
-  const int doc_gen = document_generation_, edit_gen = edit_generation_;
+  tab_->snapshot_task.cancel();
+  const int ticket = ++tab_->snapshot_ticket;
+  const std::uint64_t doc_gen = tab_->document_generation, edit_gen = tab_->edit_generation;
   QPointer<MainWindow> self(this);
   UiDispatcher* dispatcher = &dispatcher_;
-  snapshot_task_ = session_.handle().render_region(
+  tab_->snapshot_task = session_->handle().render_region(
       page, options, region, engine::Priority::kHigh,
       [=](onpdf::Result<Bitmap> result) {
         auto shared = std::make_shared<onpdf::Result<Bitmap>>(std::move(result));
         dispatcher->post_to(self, [=](MainWindow* w) {
-          if (ticket != w->snapshot_ticket_ || doc_gen != w->document_generation_ ||
-              edit_gen != w->edit_generation_)
+          if (ticket != w->tab_->snapshot_ticket || doc_gen != w->tab_->document_generation ||
+              edit_gen != w->tab_->edit_generation)
             return;  // 그 사이 다른 요청·문서 교체·편집이 있었다
           if (!*shared) {
             const onpdf::ErrorCode code = shared->error().code;
@@ -4823,7 +4895,7 @@ void MainWindow::on_shape_requested(int page, engine::AnnotationKind kind, onpdf
 void MainWindow::set_work_tab(WorkTab tab) {
   if (syncing_work_tab_) return;
   // 페이지 탭은 문서가 있어야 한다 — 없으면 고른 탭 표시만 되돌린다
-  if (tab == WorkTab::kPages && !session_.has_document()) tab = last_document_tab_;
+  if (tab == WorkTab::kPages && !session_->has_document()) tab = last_document_tab_;
   // 문서 위 편집기는 탭을 떠나기 전에 확정한다 (#342). 막히면 탭을 바꾸지 않는다
   if (tab != work_tab_ && settle_inline_edit() == InlineSettle::kBlocked) {
     if (top_bar_ != nullptr) top_bar_->set_current_tab(work_tab_);
@@ -4927,7 +4999,7 @@ void MainWindow::apply_panel_state(WorkTab tab) {
 
 void MainWindow::update_page_selection_status() {
   if (status_strip_ == nullptr || page_grid_ == nullptr) return;
-  const bool pages = work_tab_ == WorkTab::kPages && session_.has_document();
+  const bool pages = work_tab_ == WorkTab::kPages && session_->has_document();
   status_strip_->set_page_selection(
       pages ? view_->page_count() : 0,
       pages ? static_cast<int>(page_grid_->selected_pages().size()) : 0);
@@ -4936,7 +5008,7 @@ void MainWindow::update_page_selection_status() {
 // ---------------------------------------------------------------- 읽기 모드·보기 플로팅 바 (#326)
 
 void MainWindow::set_reading_mode(bool on) {
-  on = on && session_.has_document();
+  on = on && session_->has_document();
   if (reading_mode_action_ != nullptr && reading_mode_action_->isChecked() != on) {
     reading_mode_action_->setChecked(on);  // triggered 가 아니라 다시 들어오지 않는다
   }
@@ -4960,7 +5032,7 @@ void MainWindow::set_reading_mode(bool on) {
 
 void MainWindow::place_view_bar() {
   if (view_bar_ == nullptr) return;
-  const bool wanted = work_tab_ == WorkTab::kView && session_.has_document() &&
+  const bool wanted = work_tab_ == WorkTab::kView && session_->has_document() &&
                       view_->has_document() && !page_organizer_visible();
   const design::ShellMetrics& m = design::current().shell_metrics;
   const QSize viewport = view_->viewport()->size();
@@ -4994,7 +5066,7 @@ void MainWindow::update_tool_state(AnnotationTool tool) {
 }
 
 void MainWindow::on_annotation_listed(int page, const QString& id, const onpdf::Rect& rect) {
-  if (!session_.has_document()) return;
+  if (!session_->has_document()) return;
   // 주석 목록에서 고른 주석: 선택 도구로 바꾸고 그 주석이 보이게 옮긴 뒤 고른다
   if (view_->tool() != AnnotationTool::kSelect) {
     tool_actions_[0]->setChecked(true);
@@ -5149,7 +5221,7 @@ bool MainWindow::add_reply(int page, const std::string& parent_id, const QString
   auto command = std::make_shared<edit::AddReplyCommand>(page, parent_id, body.toStdString(),
                                                          annotation_author());
   if (!edit_->run(command)) return false;
-  reply_reselect_ = ReplyReselect{page, [command] { return command->parent_id(); }};
+  tab_->reply_reselect = ReplyReselect{page, [command] { return command->parent_id(); }};
   return true;
 }
 
@@ -5162,7 +5234,7 @@ bool MainWindow::set_review_state(int page, const std::string& parent_id,
   auto command =
       std::make_shared<edit::SetReviewStateCommand>(page, parent_id, state, annotation_author());
   if (!edit_->run(command)) return false;
-  reply_reselect_ = ReplyReselect{page, [command] { return command->parent_id(); }};
+  tab_->reply_reselect = ReplyReselect{page, [command] { return command->parent_id(); }};
   return true;
 }
 
@@ -5320,7 +5392,7 @@ void MainWindow::on_merge_action() {
   if (!merge_action_->isEnabled()) return;
   const QString merge_dir =
       start_dir(DirKind::kMerge,
-                session_.has_document() ? QFileInfo(session_.path()).absolutePath() : QString());
+                session_->has_document() ? QFileInfo(session_->path()).absolutePath() : QString());
   const QStringList files =
       QFileDialog::getOpenFileNames(this, tr("PDFs to merge (combined in the order chosen)"),
                                     merge_dir, tr("PDF documents (*.pdf)"));
@@ -5393,7 +5465,7 @@ bool MainWindow::merge_files(std::vector<engine::StructureInput> inputs, const Q
 }
 
 void MainWindow::on_split_action() {
-  if (!split_action_->isEnabled() || !session_.has_document()) return;
+  if (!split_action_->isEnabled() || !session_->has_document()) return;
   // 분할은 디스크의 파일을 읽는다: 수정됐으면 먼저 저장할지 묻는다 (저장 안 함이면 디스크 상태로
   // 나눈다)
   if (document_modified() || !view_->redaction_marks().empty()) {
@@ -5404,8 +5476,8 @@ void MainWindow::on_split_action() {
 }
 
 void MainWindow::prompt_split() {
-  if (!session_.has_document()) return;
-  const engine::DocumentInfo& info = session_.handle().info();
+  if (!session_->has_document()) return;
+  const engine::DocumentInfo& info = session_->handle().info();
   // 쪽 수 + 결과 보안 (#195): 암호 문서는 기본 "원본과 같게", 권한 암호 없이 열었으면 풀거나 바꿀
   // 수 없다
   StructureOptionsDialog dialog(
@@ -5414,25 +5486,25 @@ void MainWindow::prompt_split() {
   if (dialog.exec() != QDialog::Accepted) return;
   const QString dir = QFileDialog::getExistingDirectory(
       this, tr("Folder for the split files"),
-      start_dir(DirKind::kSplit, QFileInfo(session_.path()).absolutePath()));
+      start_dir(DirKind::kSplit, QFileInfo(session_->path()).absolutePath()));
   if (dir.isEmpty()) return;
   remember_dir(DirKind::kSplit, dir);
   split_document(dialog.every(), dir,
-                 output_security_for(dialog, {onpdf::path_from_utf8(session_.path().toStdString()),
-                                              session_.password().toStdString()}));
+                 output_security_for(dialog, {onpdf::path_from_utf8(session_->path().toStdString()),
+                                              session_->password().toStdString()}));
 }
 
 bool MainWindow::split_document(int every, const QString& directory,
                                 engine::OutputSecurity security) {
-  if (!session_.has_document() || every <= 0 || directory.isEmpty() || structure_job_->active())
+  if (!session_->has_document() || every <= 0 || directory.isEmpty() || structure_job_->active())
     return false;
-  const int count = session_.handle().info().page_count;
+  const int count = session_->handle().info().page_count;
   const auto ranges = onpdf::ranges_every(every, count);
   if (ranges.empty()) return false;
   const engine::StructureInput input{
-      onpdf::path_from_utf8(session_.path().toUtf8().toStdString()),
-      session_.password().toStdString()};  // 암호 문서도 나눌 수 있게 (리뷰 W2)
-  const std::string stem = QFileInfo(session_.path()).completeBaseName().toUtf8().toStdString();
+      onpdf::path_from_utf8(session_->path().toUtf8().toStdString()),
+      session_->password().toStdString()};  // 암호 문서도 나눌 수 있게 (리뷰 W2)
+  const std::string stem = QFileInfo(session_->path()).completeBaseName().toUtf8().toStdString();
   const auto dir = onpdf::path_from_utf8(directory.toUtf8().toStdString());
   std::vector<std::filesystem::path> outs;
   for (std::size_t i = 0; i < ranges.size(); ++i) {
@@ -5475,7 +5547,7 @@ bool MainWindow::split_document(int every, const QString& directory,
 }
 
 void MainWindow::on_repair_action() {
-  if (!repair_action_->isEnabled() || !session_.has_document()) return;
+  if (!repair_action_->isEnabled() || !session_->has_document()) return;
   // 복구는 디스크의 파일을 읽는다: 수정됐으면 먼저 저장할지 묻는다 (분할과 같다)
   if (document_modified() || !view_->redaction_marks().empty()) {
     maybe_save([this] { prompt_repair(); });
@@ -5485,8 +5557,8 @@ void MainWindow::on_repair_action() {
 }
 
 void MainWindow::prompt_repair() {
-  if (!session_.has_document()) return;
-  const engine::DocumentInfo& info = session_.handle().info();
+  if (!session_->has_document()) return;
+  const engine::DocumentInfo& info = session_->handle().info();
   if (info.signature_count > 0) {
     // 재작성은 서명 검증을 깨뜨린다 — 원본은 불변이지만 사본에 대해 미리 알린다
     QMessageBox box(QMessageBox::Warning, tr("Save a Repaired Copy"),
@@ -5507,20 +5579,20 @@ void MainWindow::prompt_repair() {
       StructureOptionsDialog::Mode::kRepair,
       {info.page_count, info.security.encrypted, info.security.owner_access}, this);
   if (dialog.exec() != QDialog::Accepted) return;
-  const QFileInfo fi(session_.path());
+  const QFileInfo fi(session_->path());
   const QString suggested = start_dir(DirKind::kRepair, fi.absolutePath()) + QLatin1Char('/') +
                             fi.completeBaseName() + tr("-repaired.pdf");
   const QString output = QFileDialog::getSaveFileName(this, tr("Save Repaired Copy"), suggested,
                                                       tr("PDF documents (*.pdf)"));
   if (output.isEmpty()) return;
   remember_dir(DirKind::kRepair, output);
-  repair_document(output,
-                  output_security_for(dialog, {onpdf::path_from_utf8(session_.path().toStdString()),
-                                               session_.password().toStdString()}));
+  repair_document(output, output_security_for(
+                              dialog, {onpdf::path_from_utf8(session_->path().toStdString()),
+                                       session_->password().toStdString()}));
 }
 
 void MainWindow::on_extract_pages_action(std::vector<int> pages) {
-  if (!extract_pages_action_->isEnabled() || !session_.has_document() || pages.empty()) return;
+  if (!extract_pages_action_->isEnabled() || !session_->has_document() || pages.empty()) return;
   // 추출은 디스크의 파일을 읽는다: 수정됐으면 먼저 저장할지 묻는다 (분할과 같다)
   if (document_modified() || !view_->redaction_marks().empty()) {
     maybe_save([this, pages] { prompt_extract(pages); });
@@ -5530,14 +5602,14 @@ void MainWindow::on_extract_pages_action(std::vector<int> pages) {
 }
 
 void MainWindow::prompt_extract(const std::vector<int>& pages) {
-  if (!session_.has_document() || pages.empty()) return;
-  const int count = session_.handle().info().page_count;
+  if (!session_->has_document() || pages.empty()) return;
+  const int count = session_->handle().info().page_count;
   std::vector<int> valid;
   for (int page : pages) {
     if (page >= 0 && page < count) valid.push_back(page);
   }
   if (valid.empty()) return;
-  const QFileInfo source(session_.path());
+  const QFileInfo source(session_->path());
   const QString name = tr("%1 (pages).pdf").arg(source.completeBaseName());
   const QString output = QFileDialog::getSaveFileName(
       this, tr("Extract Pages"),
@@ -5549,11 +5621,11 @@ void MainWindow::prompt_extract(const std::vector<int>& pages) {
 }
 
 bool MainWindow::extract_pages(const std::vector<int>& pages, const QString& output) {
-  if (!session_.has_document() || output.isEmpty() || structure_job_->active()) return false;
+  if (!session_->has_document() || output.isEmpty() || structure_job_->active()) return false;
   const std::vector<PageRange> ranges = onpdf::ranges_from_pages(pages);
-  if (ranges.empty() || ranges.back().last > session_.handle().info().page_count) return false;
-  const engine::StructureInput input{onpdf::path_from_utf8(session_.path().toUtf8().toStdString()),
-                                     session_.password().toStdString()};
+  if (ranges.empty() || ranges.back().last > session_->handle().info().page_count) return false;
+  const engine::StructureInput input{onpdf::path_from_utf8(session_->path().toUtf8().toStdString()),
+                                     session_->password().toStdString()};
   const auto out = onpdf::path_from_utf8(output.toUtf8().toStdString());
   std::error_code ec;
   if (std::filesystem::exists(out, ec) && std::filesystem::equivalent(out, input.path, ec)) {
@@ -5578,9 +5650,9 @@ bool MainWindow::extract_pages(const std::vector<int>& pages, const QString& out
 }
 
 bool MainWindow::repair_document(const QString& output, engine::OutputSecurity security) {
-  if (!session_.has_document() || output.isEmpty() || structure_job_->active()) return false;
-  const engine::StructureInput input{onpdf::path_from_utf8(session_.path().toUtf8().toStdString()),
-                                     session_.password().toStdString()};
+  if (!session_->has_document() || output.isEmpty() || structure_job_->active()) return false;
+  const engine::StructureInput input{onpdf::path_from_utf8(session_->path().toUtf8().toStdString()),
+                                     session_->password().toStdString()};
   const auto out = onpdf::path_from_utf8(output.toUtf8().toStdString());
   std::error_code ec;
   if (std::filesystem::exists(out, ec) && std::filesystem::equivalent(out, input.path, ec)) {
@@ -5610,7 +5682,7 @@ bool MainWindow::repair_document(const QString& output, engine::OutputSecurity s
 }
 
 void MainWindow::on_compress_action() {
-  if (!compress_action_->isEnabled() || !session_.has_document()) return;
+  if (!compress_action_->isEnabled() || !session_->has_document()) return;
   // 디스크의 파일을 읽는다: 수정됐으면 먼저 저장할지 묻는다 (복구와 같다)
   if (document_modified() || !view_->redaction_marks().empty()) {
     maybe_save([this] { prompt_compress(); });
@@ -5620,8 +5692,8 @@ void MainWindow::on_compress_action() {
 }
 
 void MainWindow::prompt_compress() {
-  if (!session_.has_document()) return;
-  const engine::DocumentInfo& info = session_.handle().info();
+  if (!session_->has_document()) return;
+  const engine::DocumentInfo& info = session_->handle().info();
   if (info.signature_count > 0) {  // 다시 쓰면 서명 검증이 깨진다 (복구와 같다)
     QMessageBox box(QMessageBox::Warning, tr("Reduce File Size"),
                     tr("This document is digitally signed. The smaller copy is fully rewritten, "
@@ -5643,7 +5715,7 @@ void MainWindow::prompt_compress() {
   context.level = settings_->compress_level();
   StructureOptionsDialog dialog(StructureOptionsDialog::Mode::kCompress, context, this);
   if (dialog.exec() != QDialog::Accepted) return;
-  const QFileInfo fi(session_.path());
+  const QFileInfo fi(session_->path());
   const QString suggested = start_dir(DirKind::kCompress, fi.absolutePath()) + QLatin1Char('/') +
                             fi.completeBaseName() + tr("-smaller.pdf");
   const QString output = QFileDialog::getSaveFileName(this, tr("Save Smaller Copy"), suggested,
@@ -5653,15 +5725,15 @@ void MainWindow::prompt_compress() {
   if (context.lossy_allowed) settings_->set_compress_level(dialog.level());
   compress_document(
       output, dialog.level(),
-      output_security_for(dialog, {onpdf::path_from_utf8(session_.path().toStdString()),
-                                   session_.password().toStdString()}));
+      output_security_for(dialog, {onpdf::path_from_utf8(session_->path().toStdString()),
+                                   session_->password().toStdString()}));
 }
 
 bool MainWindow::compress_document(const QString& output, engine::CompressLevel level,
                                    engine::OutputSecurity security) {
-  if (!session_.has_document() || output.isEmpty() || structure_job_->active()) return false;
-  const engine::StructureInput input{onpdf::path_from_utf8(session_.path().toUtf8().toStdString()),
-                                     session_.password().toStdString()};
+  if (!session_->has_document() || output.isEmpty() || structure_job_->active()) return false;
+  const engine::StructureInput input{onpdf::path_from_utf8(session_->path().toUtf8().toStdString()),
+                                     session_->password().toStdString()};
   const auto out = onpdf::path_from_utf8(output.toUtf8().toStdString());
   std::error_code ec;
   if (std::filesystem::exists(out, ec) && std::filesystem::equivalent(out, input.path, ec)) {
@@ -5675,7 +5747,7 @@ bool MainWindow::compress_document(const QString& output, engine::CompressLevel 
   engine::CompressOptions options;
   options.level = level;
   // 사본의 쪽 수는 PDFium 이 센 값과 같아야 한다 — qpdf 가 손상 입력을 다르게 읽으면 거절
-  if (const int pages = session_.handle().info().page_count; pages > 0)
+  if (const int pages = session_->handle().info().page_count; pages > 0)
     options.expected_pages = pages;
   if (compress_cancel_for_testing_) {
     options.should_cancel = compress_cancel_for_testing_;
@@ -5847,7 +5919,7 @@ void MainWindow::on_structure_finished(bool cancelled) {
   }
   if (kind == StructureKind::kExtract && !outputs.empty()) {  // (#313) 새 파일을 열지 묻는다
     const int pages =
-        engine::QpdfTools::page_count(outputs.front(), session_.password().toStdString())
+        engine::QpdfTools::page_count(outputs.front(), session_->password().toStdString())
             .value_or(0);
     QMessageBox box(
         QMessageBox::Information, tr("Extract Pages"),
@@ -5860,7 +5932,7 @@ void MainWindow::on_structure_finished(bool cancelled) {
     box.setDefaultButton(open_new);
     box.exec();
     if (box.clickedButton() == open_new) {
-      open_file(QString::fromStdString(onpdf::path_to_utf8(outputs.front())), session_.password());
+      open_file(QString::fromStdString(onpdf::path_to_utf8(outputs.front())), session_->password());
     }
     return;
   }
@@ -5903,7 +5975,7 @@ void MainWindow::populate_thumbnail_menu(QMenu* menu, const std::vector<int>& pa
   const auto insert_at = [this](int index) {
     const QString path = QFileDialog::getOpenFileName(
         this, tr("PDF to Insert Pages From"),
-        start_dir(DirKind::kInsert, QFileInfo(session_.path()).absolutePath()),
+        start_dir(DirKind::kInsert, QFileInfo(session_->path()).absolutePath()),
         tr("PDF documents (*.pdf)"));
     if (path.isEmpty()) return;
     remember_dir(DirKind::kInsert, path);
@@ -5974,7 +6046,7 @@ void MainWindow::on_thumbnail_context_menu(const QPoint& global_pos,
 
 void MainWindow::set_page_organizer(bool on) {
   // 쪽 정리 = 페이지 탭 (#323). 끄면 마지막 문서 탭으로
-  on = on && session_.has_document();
+  on = on && session_->has_document();
   if (syncing_work_tab_) return;
   if (on != (work_tab_ == WorkTab::kPages)) {
     set_work_tab(on ? WorkTab::kPages : last_document_tab_);
@@ -5985,14 +6057,14 @@ void MainWindow::set_page_organizer(bool on) {
 }
 
 void MainWindow::show_page_organizer(bool on) {
-  on = on && session_.has_document();
+  on = on && session_->has_document();
   if (page_organizer_action_->isChecked() != on) {
     const QSignalBlocker blocker(page_organizer_action_);
     page_organizer_action_->setChecked(on);
   }
   if (page_organizer_->isVisible() == on) return;
   // 격자를 펴는 동안 문서 보기는 숨긴다. 현재 쪽을 격자에서 고른 상태로 연다
-  view_->setVisible(!on && session_.has_document());
+  view_->setVisible(!on && session_->has_document());
   page_organizer_->setVisible(on);
   if (on) {
     page_grid_->set_current_page(std::max(0, view_->current_page()));
@@ -6279,18 +6351,18 @@ void MainWindow::on_view_context_menu(const QPoint& global_pos, int page, onpdf:
 }
 
 void MainWindow::on_document_changed(const onpdf::engine::ChangeSet& change) {
-  ++edit_generation_;
+  tab_->edit_generation = ++generation_counter_;
   schedule_recovery();                                // (#379)
-  if (compare_dialog_) compare_dialog_->set_stale();  // (#344) 결과는 두고 새로 고침 안내
-  pending_insert_.reset();
-  if (last_image_pages_command_) {  // 이미지 쪽 삽입 결과 (#349)
-    last_image_pages_command_.reset();
-    pending_image_pages_.reset();
+  if (tab_->compare_dialog) tab_->compare_dialog->set_stale();  // (#344) 결과는 두고 새로 고침 안내
+  tab_->pending_insert.reset();
+  if (tab_->last_image_pages_command) {  // 이미지 쪽 삽입 결과 (#349)
+    tab_->last_image_pages_command.reset();
+    tab_->pending_image_pages.reset();
   }
-  if (!change.outline_changed) decorations_absent_for_.reset();  // (#264) 내용이 바뀌었다
+  if (!change.outline_changed) tab_->decorations_absent_for.reset();  // (#264) 내용이 바뀌었다
   if (change.structural) warn_if_numbers_stale();
-  if (last_decoration_command_) {  // 쪽 꾸밈 적용 결과 (#260)
-    const auto command = std::move(last_decoration_command_);
+  if (tab_->last_decoration_command) {  // 쪽 꾸밈 적용 결과 (#260)
+    const auto command = std::move(tab_->last_decoration_command);
     QString text =
         command->decorated_pages() > 0
             ? tr("Added page decorations to %n page(s)", nullptr, command->decorated_pages())
@@ -6302,17 +6374,17 @@ void MainWindow::on_document_changed(const onpdf::engine::ChangeSet& change) {
   }
   if (change.outline_changed && !change.structural && change.pages.empty()) {
     // 목차만 바뀌었다 (#256): 쪽·검색은 그대로, 목차만 다시 읽는다 (펼침·선택 유지)
-    if (last_bookmark_add_ && !last_bookmark_add_->item_id().empty())
-      outline_panel_->select_after_reload(QString::fromStdString(last_bookmark_add_->item_id()),
-                                          true);
-    last_bookmark_add_.reset();
+    if (tab_->last_bookmark_add && !tab_->last_bookmark_add->item_id().empty())
+      outline_panel_->select_after_reload(
+          QString::fromStdString(tab_->last_bookmark_add->item_id()), true);
+    tab_->last_bookmark_add.reset();
     load_outline(false);
     return;
   }
   if (change.structural) {
     // 쪽 수·순서가 바뀌었다: 뷰·썸네일을 새 쪽 목록으로 다시 세우고(현재 쪽은 새 범위로 클램프), 쪽
     // 번호·목차를 갱신한다
-    const int n = session_.handle().info().page_count;
+    const int n = session_->handle().info().page_count;
     page_spin_->setRange(
         1, std::max(1, n));  // 뷰 재구성이 current_page_changed 로 값을 넣기 전에 범위를 넓힌다
     page_total_label_->setText(tr("/ %1").arg(n));
@@ -6326,7 +6398,7 @@ void MainWindow::on_document_changed(const onpdf::engine::ChangeSet& change) {
     page_grid_->select_pages(change.selected_pages);
     thumbnail_panel_->select_pages(
         change.selected_pages);    // 옮긴·넣은·되살린 쪽을 다시 선택해 연속 조작이 이어진다
-    print_prefs_applied_ = false;  // 인쇄 기본값의 쪽 범위는 이전 쪽 수 기준이었다
+    tab_->print_prefs_applied = false;  // 인쇄 기본값의 쪽 범위는 이전 쪽 수 기준이었다
     load_outline(false);           // 목차 항목의 쪽 번호가 밀렸다 (탭은 바꾸지 않는다)
   } else {
     view_->invalidate_pages(change.pages, !change.new_sizes.empty());
@@ -6340,17 +6412,18 @@ void MainWindow::on_document_changed(const onpdf::engine::ChangeSet& change) {
     if (change.outline_changed) load_outline(false);
   }
   // 검색 결과 사각형은 이전 모양 기준 → 같은 검색어로 다시 찾는다
-  if (search_ && search_->active() && !search_panel_->query().trimmed().isEmpty()) {
+  if (tab_->search && tab_->search->active() && !search_panel_->query().trimmed().isEmpty()) {
     reset_search();
     on_search_query(search_panel_->query(), search_panel_->options());
   }
   announce_object_edit();  // (#331)
-  if (last_image_command_ && !last_image_command_->object_id().empty() && pending_image_) {
+  if (tab_->last_image_command && !tab_->last_image_command->object_id().empty() &&
+      tab_->pending_image) {
     // 방금 넣은 이미지: 선택 도구로 돌아가 그 이미지를 고른다 (목록이 새로 오면)
-    const int page = pending_image_->page;
-    const std::string id = last_image_command_->object_id();
-    pending_image_.reset();
-    last_image_command_.reset();
+    const int page = tab_->pending_image->page;
+    const std::string id = tab_->last_image_command->object_id();
+    tab_->pending_image.reset();
+    tab_->last_image_command.reset();
     tool_actions_[0]->setChecked(true);
     view_->set_tool(AnnotationTool::kSelect);
     view_->select_after_refresh(page, id);
@@ -6360,8 +6433,8 @@ void MainWindow::on_document_changed(const onpdf::engine::ChangeSet& change) {
     statusBar()->showMessage(
         tr("Letter spacing could not be restored; the edited text uses default spacing"), 6000);
   }
-  if (last_redaction_command_) {  // 리댁션 적용 완료 (#207): 적용한 표시는 지우고 결과를 알린다
-    const engine::RedactionResult& result = last_redaction_command_->result();
+  if (tab_->last_redaction_command) {  // 리댁션 적용 완료 (#207): 적용한 표시는 지우고 결과를 알린다
+    const engine::RedactionResult& result = tab_->last_redaction_command->result();
     std::set<int> pages;
     int shared = 0;
     for (const auto& p : result.pages) {
@@ -6375,13 +6448,13 @@ void MainWindow::on_document_changed(const onpdf::engine::ChangeSet& change) {
       text += QLatin1String(". ") +
               tr("%n image(s) are also used elsewhere and stay in the file", nullptr, shared);
     }
-    if (!redaction_remaining_.empty()) {
+    if (!tab_->redaction_remaining.empty()) {
       text += QLatin1String(". ") + tr("%n mark(s) could not be applied", nullptr,
-                                       static_cast<int>(redaction_remaining_.size()));
+                                       static_cast<int>(tab_->redaction_remaining.size()));
     }
-    last_redaction_command_.reset();
-    view_->set_redaction_marks(std::move(redaction_remaining_));
-    redaction_remaining_.clear();
+    tab_->last_redaction_command.reset();
+    view_->set_redaction_marks(std::move(tab_->redaction_remaining));
+    tab_->redaction_remaining.clear();
     statusBar()->showMessage(text, 8000);
   }
   refresh_status();
@@ -6389,12 +6462,12 @@ void MainWindow::on_document_changed(const onpdf::engine::ChangeSet& change) {
 
 void MainWindow::on_save() {
   if (!save_action_->isEnabled()) return;
-  start_save(session_.path(), [] {});
+  start_save(session_->path(), [] {});
 }
 
 void MainWindow::on_save_as() {
   if (!save_as_action_->isEnabled()) return;
-  const QString path = QFileDialog::getSaveFileName(this, tr("Save As"), session_.path(),
+  const QString path = QFileDialog::getSaveFileName(this, tr("Save As"), session_->path(),
                                                     tr("PDF documents (*.pdf)"));
   if (!path.isEmpty()) start_save(path, [] {});
 }
@@ -6404,35 +6477,35 @@ bool MainWindow::save_to(const QString& path) {
 }
 
 bool MainWindow::start_save(const QString& path, std::function<void()> then) {
-  if (!session_.has_document() || path.isEmpty()) return false;
+  if (!session_->has_document() || path.isEmpty()) return false;
   set_action(QStringLiteral("save"));      // (#131)
   if (!settle_form_edits()) return false;  // 입력 중인 칸·글까지 저장한다 (#51·#342)
-  if (saving_ || edit_->busy()) {          // 몇 ms 의 창이지만 조용히 멈추지 않는다 (리뷰 I1)
+  if (tab_->saving || edit_->busy()) {          // 몇 ms 의 창이지만 조용히 멈추지 않는다 (리뷰 I1)
     show_transient(tr("Cannot save right now. Try again in a moment"));
     return false;
   }
   // 원본 백업 (#315): 이번에 연 파일에 처음 덮어쓸 때만. 다른 이름으로 저장은 원본을 건드리지
   // 않는다
-  if (backed_up_path_.isEmpty() && QFileInfo::exists(path) &&
-      QFileInfo(path).canonicalFilePath() == QFileInfo(session_.path()).canonicalFilePath()) {
-    backed_up_path_ = path;
-    if (!backup::make(session_.path())) {
-      backed_up_path_.clear();  // 다음 저장에서 다시 시도한다. 저장 자체는 막지 않는다
+  if (tab_->backed_up_path.isEmpty() && QFileInfo::exists(path) &&
+      QFileInfo(path).canonicalFilePath() == QFileInfo(session_->path()).canonicalFilePath()) {
+    tab_->backed_up_path = path;
+    if (!backup::make(session_->path())) {
+      tab_->backed_up_path.clear();  // 다음 저장에서 다시 시도한다. 저장 자체는 막지 않는다
     } else {
-      backup_ids_ = disk_ids_;  // 백업한 디스크 파일의 쪽 순서 (#344 — 없으면 연 순서)
+      tab_->backup_ids = tab_->disk_ids;  // 백업한 디스크 파일의 쪽 순서 (#344 — 없으면 연 순서)
     }
   }
-  saving_ = true;
+  tab_->saving = true;
   top_bar_->set_save_busy(true);
   update_edit_actions();
   show_transient(tr("Saving…"));
   const QByteArray utf8 = path.toUtf8();
   UiDispatcher* dispatcher = &dispatcher_;
   QPointer<MainWindow> self(this);
-  const int generation = document_generation_;  // 문서를 열 때마다 증가
+  const std::uint64_t generation = tab_->document_generation;  // 문서를 열 때마다 증가
   engine::SaveOptions options;
   options.form_appearances = form_appearance_builder_;  // 폼 한글 값 AP 임베딩 (#163)
-  options.security = output_security_;                  // 문서 보안 (#181)
+  options.security = tab_->output_security;                  // 문서 보안 (#181)
   // 저장한 순간의 쪽 id (#344): 저장 중에는 편집이 막혀 있어 저장한 상태 그대로다. 저장 결과와
   // 어느 쪽이 먼저 오든 둘 다 오면 disk_ids_ 에
   struct SavedIds {
@@ -6440,7 +6513,7 @@ bool MainWindow::start_save(const QString& path, std::function<void()> then) {
     bool saved = false;
   };
   auto saved_ids = std::make_shared<SavedIds>();
-  session_.handle().save(
+  session_->handle().save(
       onpdf::path_from_utf8(std::string(utf8.constData(), static_cast<std::size_t>(utf8.size()))),
       std::move(options),
       // 워커 스레드: 메인으로 넘기기만
@@ -6448,12 +6521,12 @@ bool MainWindow::start_save(const QString& path, std::function<void()> then) {
        then = std::move(then)](onpdf::Result<engine::SaveResult> result) {
         auto shared = std::make_shared<onpdf::Result<engine::SaveResult>>(std::move(result));
         dispatcher->post_to(self, [path, generation, then, shared, saved_ids](MainWindow* window) {
-          window->saving_ = false;
+          window->tab_->saving = false;
           window->top_bar_->set_save_busy(false);
           QTimer::singleShot(0, window, [window] {
             window->flush_form_commands();
           });                                                      // 저장 중 쌓인 폼 입력 (#51)
-          if (generation != window->document_generation_) return;  // 다른 문서로 바뀌었다
+          if (generation != window->tab_->document_generation) return;  // 다른 문서로 바뀌었다
           if (!*shared) {
             window->update_edit_actions();
             QString reason = QString::fromStdString(shared->error().message);
@@ -6473,23 +6546,23 @@ bool MainWindow::start_save(const QString& path, std::function<void()> then) {
             box.exec();
             return;
           }
-          window->session_.set_path(path);
+          window->session_->set_path(path);
           saved_ids->saved = true;
           // 아직 ids 가 없으면 빈 목록(대응 불가) — ids 가 오면 채운다
-          window->disk_ids_ = saved_ids->ids.value_or(std::vector<std::uint64_t>{});
+          window->tab_->disk_ids = saved_ids->ids.value_or(std::vector<std::uint64_t>{});
           if (window
-                  ->output_security_) {  // 디스크 파일의 암호가 바뀌었다 (#181) — 분할·다시 열기용
-            window->session_.set_password(
-                QString::fromStdString(window->output_security_->reopen_password()));
+                  ->tab_->output_security) {  // 디스크 파일의 암호가 바뀌었다 (#181) — 분할·다시 열기용
+            window->session_->set_password(
+                QString::fromStdString(window->tab_->output_security->reopen_password()));
           }
-          window->security_pending_ = false;
+          window->tab_->security_pending = false;
           window->edit_->mark_saved();          // state_changed → 제목·동작 갱신
           window->settings_->add_recent(path);  // (#129)
           // 저장한 디스크 파일의 열기 암호 (#338): 이번 저장의 보안 설정, 없으면 연 때 그대로
           window->record_recent(
-              path, window->output_security_
-                        ? !window->output_security_->user_password.empty()
-                        : window->session_.handle().info().security.requires_open_password);
+              path, window->tab_->output_security
+                        ? !window->tab_->output_security->user_password.empty()
+                        : window->session_->handle().info().security.requires_open_password);
           window->remember_dir(DirKind::kSave, path);
           window->update_title();  // 편집 없이 보안만 바꾼 저장 (#181)
           window->show_transient(
@@ -6500,33 +6573,34 @@ bool MainWindow::start_save(const QString& path, std::function<void()> then) {
           then();
         });
       });
-  session_.handle().load_page_ids(
+  session_->handle().load_page_ids(
       engine::Priority::kHigh,
       [dispatcher, self, generation, saved_ids](onpdf::Result<std::vector<std::uint64_t>> ids) {
         auto shared = std::make_shared<onpdf::Result<std::vector<std::uint64_t>>>(std::move(ids));
         dispatcher->post_to(self, [generation, saved_ids, shared](MainWindow* window) {
-          if (generation != window->document_generation_ || !*shared) return;
+          if (generation != window->tab_->document_generation || !*shared) return;
           saved_ids->ids = std::move(**shared);
-          if (saved_ids->saved) window->disk_ids_ = saved_ids->ids;
+          if (saved_ids->saved) window->tab_->disk_ids = saved_ids->ids;
         });
       });
   return true;
 }
 
 CompareDialog* MainWindow::compare_with_original() {
-  if (!session_.has_document() || saving_) return nullptr;
+  if (!session_->has_document() || tab_->saving) return nullptr;
   if (!settle_form_edits()) return nullptr;  // 입력 중인 칸·글도 "지금 문서" 에 들어간다
   if (edit_->busy()) return nullptr;
-  if (compare_dialog_) compare_dialog_->close();  // 새로 고침: 지금 상태로 다시 만든다
+  if (tab_->compare_dialog) tab_->compare_dialog->close();  // 새로 고침: 지금 상태로 다시 만든다
   auto* dialog = new CompareDialog(worker_, dispatcher_, this);
-  compare_dialog_ = dialog;
+  tab_->compare_dialog = dialog;
   connect(dialog, &CompareDialog::page_selected, this, [this](int page) {
-    if (session_.has_document() && page >= 0 && page < view_->page_count()) view_->go_to_page(page);
+    if (session_->has_document() && page >= 0 && page < view_->page_count())
+      view_->go_to_page(page);
   });
   connect(dialog, &CompareDialog::refresh_requested, this,
           [this] { QTimer::singleShot(0, this, [this] { compare_with_original(); }); });
 
-  const QString path = session_.path();
+  const QString path = session_->path();
   const bool has_backup = backup::exists_for(path);
   auto info = std::make_shared<CompareDialog::StartInfo>();
   info->before_path = has_backup ? backup::path_for(path) : path;
@@ -6541,11 +6615,12 @@ CompareDialog* MainWindow::compare_with_original() {
             .arg(name, QLocale().toString(QFileInfo(path).lastModified(), QLocale::ShortFormat));
   }
   info->after_caption = tr("Current · %1").arg(save_state_text());
-  info->password = session_.password();
+  info->password = session_->password();
   info->show_revert_hint = has_backup;
   info->page = std::max(0, view_->current_page());
-  for (const std::optional<FontNotice>* notice : {&font_notice_, &pending_font_notice_}) {
-    if (!*notice || (*notice)->page < 0 || font_notice_ignored_.contains((*notice)->box)) continue;
+  for (const std::optional<FontNotice>* notice : {&tab_->font_notice, &tab_->pending_font_notice}) {
+    if (!*notice || (*notice)->page < 0 || tab_->font_notice_ignored.contains((*notice)->box))
+      continue;
     const FontNotice& n = **notice;
     info->font_notices.insert(n.page,
                               n.original_family.isEmpty()
@@ -6580,7 +6655,7 @@ CompareDialog* MainWindow::compare_with_original() {
   options.form_appearances = form_appearance_builder_;  // 저장과 같은 모양으로 (#163)
   UiDispatcher* dispatcher = &dispatcher_;
   QPointer<CompareDialog> target(dialog);
-  session_.handle().save(
+  session_->handle().save(
       onpdf::path_from_utf8(std::string(utf8.constData(), static_cast<std::size_t>(utf8.size()))),
       std::move(options),
       [dispatcher, target, pending, maybe_start](onpdf::Result<engine::SaveResult> result) {
@@ -6592,7 +6667,7 @@ CompareDialog* MainWindow::compare_with_original() {
           maybe_start(dialog);
         });
       });
-  session_.handle().load_page_ids(
+  session_->handle().load_page_ids(
       engine::Priority::kHigh,
       [dispatcher, target, pending, maybe_start](onpdf::Result<std::vector<std::uint64_t>> ids) {
         auto shared = std::make_shared<onpdf::Result<std::vector<std::uint64_t>>>(std::move(ids));
@@ -6614,21 +6689,22 @@ std::optional<std::vector<int>> MainWindow::compare_origin(
   const std::optional<std::vector<std::uint64_t>>* known = nullptr;  // nullptr = 알 수 없음
   bool opened_order = false;
   if (before_is_backup) {
-    if (QFileInfo(backed_up_path_).canonicalFilePath() ==
-        QFileInfo(session_.path()).canonicalFilePath()) {
-      if (backup_ids_)
-        known = &backup_ids_;
+    if (QFileInfo(tab_->backed_up_path).canonicalFilePath() ==
+        QFileInfo(session_->path()).canonicalFilePath()) {
+      if (tab_->backup_ids)
+        known = &tab_->backup_ids;
       else
         opened_order = true;
     }
-  } else if (disk_ids_) {
-    known = &disk_ids_;
+  } else if (tab_->disk_ids) {
+    known = &tab_->disk_ids;
   } else {
     opened_order = true;
   }
   std::map<std::uint64_t, int> index_of;
   if (opened_order) {
-    for (int k = 1; k <= opened_page_count_; ++k) index_of[static_cast<std::uint64_t>(k)] = k - 1;
+    for (int k = 1; k <= tab_->opened_page_count; ++k)
+      index_of[static_cast<std::uint64_t>(k)] = k - 1;
   } else if (known != nullptr) {
     for (std::size_t i = 0; i < (*known)->size(); ++i)
       index_of.emplace((**known)[i], static_cast<int>(i));
@@ -6647,7 +6723,7 @@ std::optional<std::vector<int>> MainWindow::compare_origin(
 
 void MainWindow::on_revert_action() {
   if (!revert_action_->isEnabled()) return;
-  const QString path = session_.path();
+  const QString path = session_->path();
   const QDateTime when = backup::time_for(path);
   QMessageBox box(
       QMessageBox::Question, tr("Revert to Original"),
@@ -6665,8 +6741,8 @@ void MainWindow::on_revert_action() {
 }
 
 bool MainWindow::revert_to_original() {
-  if (!session_.has_document() || saving_ || edit_->busy()) return false;
-  const QString path = session_.path();
+  if (!session_->has_document() || tab_->saving || edit_->busy()) return false;
+  const QString path = session_->path();
   if (!backup::exists_for(path)) return false;
   if (!backup::restore(path)) {
     QMessageBox box(QMessageBox::Warning, tr("Could Not Revert"),
@@ -6679,7 +6755,7 @@ bool MainWindow::revert_to_original() {
   }
   // 되돌린 파일을 다시 연다. 저장할지 묻지 않는다 — 버리기로 이미 확인했다
   view_->clear_redaction_marks();
-  continue_open(path, session_.password());
+  continue_open(path, session_->password());
   show_transient(tr("Reverted to the original"));
   return true;
 }
@@ -6687,7 +6763,7 @@ bool MainWindow::revert_to_original() {
 void MainWindow::maybe_save(std::function<void()> then) {
   // 입력 중인 칸·글도 "저장하지 않은 변경" 에 들어간다 (#51). 글꼴에 없는 글자로 막히면 멈춘다
   if (!settle_form_edits()) return;
-  if (session_.has_document() && !view_->redaction_marks().empty()) {  // (#207)
+  if (session_->has_document() && !view_->redaction_marks().empty()) {  // (#207)
     if (!confirm_discard_redaction_marks()) return;
     // 뒤의 저장 질문을 취소하면 표시도 남아야 한다 → 실제로 이어 갈 때 지운다
     then = [this, then = std::move(then)] {
@@ -6695,12 +6771,12 @@ void MainWindow::maybe_save(std::function<void()> then) {
       then();
     };
   }
-  if (!session_.has_document() || !document_modified()) {
+  if (!session_->has_document() || !document_modified()) {
     then();
     return;
   }
   QMessageBox box(QMessageBox::Warning, tr("Unsaved Changes"),
-                  tr("Save changes to %1?").arg(QFileInfo(session_.path()).fileName()),
+                  tr("Save changes to %1?").arg(QFileInfo(session_->path()).fileName()),
                   QMessageBox::NoButton, this);
   box.setObjectName(QStringLiteral("save_changes_question"));
   box.setInformativeText(tr("Your changes will be lost if you don't save them."));
@@ -6712,7 +6788,7 @@ void MainWindow::maybe_save(std::function<void()> then) {
   box.exec();
   if (box.clickedButton() == cancel || box.clickedButton() == nullptr) return;
   if (box.clickedButton() == save) {
-    start_save(session_.path(), std::move(then));
+    start_save(session_->path(), std::move(then));
     return;
   }
   then();  // 저장 안 함
@@ -6735,9 +6811,9 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     event->ignore();
     return;
   }
-  if (allow_close_ || !session_.has_document() ||
+  if (allow_close_ || !session_->has_document() ||
       (!document_modified() && view_->redaction_marks().empty())) {
-    if (saving_) {  // 저장이 끝날 때까지 닫지 않는다 (원본 교체 중)
+    if (tab_->saving) {  // 저장이 끝날 때까지 닫지 않는다 (원본 교체 중)
       event->ignore();
       return;
     }
@@ -6748,7 +6824,7 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     return;
   }
   event->ignore();  // 묻고, 저장이 끝난 뒤 다시 닫는다
-  if (saving_) return;
+  if (tab_->saving) return;
   maybe_save([this] {
     allow_close_ = true;
     QTimer::singleShot(0, this, &QWidget::close);
@@ -6758,10 +6834,10 @@ void MainWindow::closeEvent(QCloseEvent* event) {
 // ---------------------------------------------------------------- 인쇄
 
 void MainWindow::update_print_action() {
-  const bool has_pages = session_.has_document() && session_.handle().valid() &&
-                         session_.handle().info().page_count > 0;
-  const bool allowed = has_pages && session_.handle().info().print.allowed;
-  const bool busy = print_job_ && print_job_->active();
+  const bool has_pages = session_->has_document() && session_->handle().valid() &&
+                         session_->handle().info().page_count > 0;
+  const bool allowed = has_pages && session_->handle().info().print.allowed;
+  const bool busy = tab_->print_job && tab_->print_job->active();
   // 금지 문서도 켜 둔다: Cmd+P 가 권한 암호 해제 안내로 이어진다 (#23)
   print_action_->setEnabled(has_pages && !busy);
   const QString tip = has_pages && !allowed ? tr("This document does not allow printing. You can "
@@ -6773,16 +6849,16 @@ void MainWindow::update_print_action() {
 }
 
 void MainWindow::on_print() {
-  if (!print_action_->isEnabled() || !session_.has_document()) return;
-  if (!session_.handle().info().print.allowed) {  // 권한 암호로 해제할 수 있다 (#23)
+  if (!print_action_->isEnabled() || !session_->has_document()) return;
+  if (!session_->handle().info().print.allowed) {  // 권한 암호로 해제할 수 있다 (#23)
     offer_print_unlock();
     return;
   }
   if (!printer_) printer_ = std::make_unique<QPrinter>(QPrinter::HighResolution);
-  const auto& info = session_.handle().info();
-  if (!print_prefs_applied_) {
+  const auto& info = session_->handle().info();
+  if (!tab_->print_prefs_applied) {
     apply_print_preferences(*printer_, info.print, info.page_count);
-    print_prefs_applied_ = true;
+    tab_->print_prefs_applied = true;
   }
   const int current = std::max(0, view_->current_page());
   const auto run_dialog = [&](QWidget* parent) {
@@ -6792,18 +6868,18 @@ void MainWindow::on_print() {
                       QAbstractPrintDialog::PrintCurrentPage |
                       QAbstractPrintDialog::PrintCollateCopies | QAbstractPrintDialog::PrintToFile |
                       QAbstractPrintDialog::PrintShowPageSize);
-    dialog.setMinMax(1, session_.handle().info().page_count);
+    dialog.setMinMax(1, session_->handle().info().page_count);
     return dialog.exec() == QDialog::Accepted;
   };
   if (!run_dialog(this)) return;
   // 미리보기(#23): 용지 배치를 보고 배율·흑백을 고른다. 범위·용지를 바꾸려면 "설정…" 으로
   // 대화상자를 다시 연다 (선택한 배율·흑백은 유지)
-  PrintPreviewDialog preview(session_.handle(), dispatcher_, *printer_,
-                             make_print_request(*printer_, session_.handle().info(), current),
+  PrintPreviewDialog preview(session_->handle(), dispatcher_, *printer_,
+                             make_print_request(*printer_, session_->handle().info(), current),
                              this);
   connect(&preview, &PrintPreviewDialog::settings_requested, &preview, [&] {
     if (!run_dialog(&preview)) return;
-    PrintJob::Request again = make_print_request(*printer_, session_.handle().info(), current);
+    PrintJob::Request again = make_print_request(*printer_, session_->handle().info(), current);
     again.scaling = preview.request().scaling;
     again.grayscale = preview.request().grayscale;
     preview.set_request(std::move(again));
@@ -6829,27 +6905,27 @@ void MainWindow::offer_print_unlock() {
 }
 
 void MainWindow::prompt_print_unlock_password(const QString& note, UnlockKind kind) {
-  if (!session_.has_document()) return;
+  if (!session_->has_document()) return;
   QInputDialog dialog(this);
   dialog.setObjectName(QStringLiteral("print_unlock_password"));
   dialog.setWindowTitle(tr("Permissions Password"));
   dialog.setLabelText(
       (note.isEmpty() ? QString() : note + QLatin1Char('\n')) +
-      tr("Permissions password for %1:").arg(QFileInfo(session_.path()).fileName()));
+      tr("Permissions password for %1:").arg(QFileInfo(session_->path()).fileName()));
   dialog.setTextEchoMode(QLineEdit::Password);
   if (dialog.exec() != QDialog::Accepted) return;
   // 같은 파일을 그 암호로 다시 연다. 소유자 암호면 PDFium 이 권한 비트를 전부 켠다. 틀리면 세션이
   // 기존 문서를 유지한 채 password_required 를, 사용자 암호면 opened 를 보낸다
-  print_unlock_ = PendingPrintUnlock{std::max(0, view_->current_page()), kind};
-  session_.open(session_.path(), dialog.textValue());
+  tab_->print_unlock = PendingPrintUnlock{std::max(0, view_->current_page()), kind};
+  session_->open(session_->path(), dialog.textValue());
 }
 
 // ---------------------------------------------------------------- 문서 보안 (#181)
 
 void MainWindow::on_security_action() {
-  if (!session_.has_document() || saving_) return;
+  if (!session_->has_document() || tab_->saving) return;
   if (!settle_form_edits() || edit_->busy()) return;
-  const engine::DocumentInfo& info = session_.handle().info();
+  const engine::DocumentInfo& info = session_->handle().info();
   if (info.signature_count > 0) {  // 보안을 바꾸면 서명이 깨진다 — 저장은 증분 저장뿐
     QMessageBox box(QMessageBox::Information, tr("Document Security"),
                     tr("This document is signed. Changing its passwords would invalidate the "
@@ -6878,14 +6954,14 @@ void MainWindow::on_security_action() {
 }
 
 void MainWindow::show_security_dialog() {
-  if (!session_.has_document()) return;
+  if (!session_->has_document()) return;
   DocumentSecurityDialog::Initial initial;
-  if (output_security_) {  // 이미 정한 (저장 전후) 설정
-    initial.open_required = !output_security_->user_password.empty();
-    initial.restricted = !output_security_->owner_password.empty();
-    initial.permissions = output_security_->permissions;
+  if (tab_->output_security) {  // 이미 정한 (저장 전후) 설정
+    initial.open_required = !tab_->output_security->user_password.empty();
+    initial.restricted = !tab_->output_security->owner_password.empty();
+    initial.permissions = tab_->output_security->permissions;
   } else {
-    const engine::SecurityInfo& current = session_.handle().info().security;
+    const engine::SecurityInfo& current = session_->handle().info().security;
     initial.open_required = current.requires_open_password;
     initial.restricted = current.encrypted && !current.user_permissions.all();
     initial.permissions = current.user_permissions;
@@ -6893,10 +6969,10 @@ void MainWindow::show_security_dialog() {
   DocumentSecurityDialog dialog(initial, this);
   if (dialog.exec() != QDialog::Accepted) return;
   const engine::DocumentSecurity chosen = dialog.security();
-  const bool was_plain = !session_.handle().info().security.encrypted;
-  if (!output_security_ && was_plain && !chosen.encrypted()) return;  // 평문 그대로: 바꿀 것 없음
-  output_security_ = chosen;
-  security_pending_ = true;
+  const bool was_plain = !session_->handle().info().security.encrypted;
+  if (!tab_->output_security && was_plain && !chosen.encrypted()) return;  // 평문 그대로: 바꿀 것 없음
+  tab_->output_security = chosen;
+  tab_->security_pending = true;
   update_recovery();  // 암호를 정했으면 평문 복구 파일을 남기지 않는다 (#379)
   update_title();
   update_edit_actions();
@@ -6907,11 +6983,11 @@ void MainWindow::show_security_dialog() {
 // ---------------------------------------------------------------- 리댁션 (#207)
 
 void MainWindow::on_redact_tool_triggered() {
-  if (!session_.has_document()) {
+  if (!session_->has_document()) {
     tool_actions_[0]->setChecked(true);
     return;
   }
-  const engine::DocumentInfo& info = session_.handle().info();
+  const engine::DocumentInfo& info = session_->handle().info();
   if (info.security.encrypted && !info.security.owner_access) {
     // 사용자 암호로 연 제한 문서: 권한 암호로 다시 연다 (보안 변경과 같은 흐름, #185 규칙)
     tool_actions_[0]->setChecked(true);
@@ -6950,20 +7026,22 @@ void MainWindow::on_clear_redaction_marks() {
 
 void MainWindow::on_apply_redactions() {
   if (apply_redactions_action_ == nullptr || !apply_redactions_action_->isEnabled()) return;
-  if (!session_.has_document() || redaction_preview_pending_ || last_redaction_command_) return;
+  if (!session_->has_document() || tab_->redaction_preview_pending ||
+      tab_->last_redaction_command)
+    return;
   if (!settle_form_edits()) return;
   std::vector<engine::RedactionMark> marks = view_->redaction_marks();
   if (marks.empty()) return;
   engine::RedactionOptions options;
   options.cover = settings_->redaction_color();
   options.remove_images = settings_->redaction_remove_images();
-  redaction_preview_pending_ = true;
-  redaction_preview_generation_ = view_->redaction_marks_generation();
+  tab_->redaction_preview_pending = true;
+  tab_->redaction_preview_generation = view_->redaction_marks_generation();
   show_transient(tr("Checking redaction marks…"));
   UiDispatcher* dispatcher = &dispatcher_;
   QPointer<MainWindow> self(this);
-  const int generation = document_generation_;
-  session_.handle().preview_redaction(
+  const std::uint64_t generation = tab_->document_generation;
+  session_->handle().preview_redaction(
       marks, options, engine::Priority::kHigh,
       // 워커 스레드: 메인으로 넘기기만
       [dispatcher, self, generation, marks, options](Result<engine::RedactionPreview> preview) {
@@ -6974,11 +7052,12 @@ void MainWindow::on_apply_redactions() {
       });
 }
 
-void MainWindow::on_redaction_preview(int generation, std::vector<engine::RedactionMark> marks,
+void MainWindow::on_redaction_preview(std::uint64_t generation,
+                                      std::vector<engine::RedactionMark> marks,
                                       engine::RedactionOptions options,
                                       Result<engine::RedactionPreview> preview) {
-  redaction_preview_pending_ = false;
-  if (generation != document_generation_ || !session_.has_document()) return;
+  tab_->redaction_preview_pending = false;
+  if (generation != tab_->document_generation || !session_->has_document()) return;
   if (!preview) {
     show_transient(tr("Could not redact: %1").arg(QString::fromStdString(preview.error().message)));
     return;
@@ -6986,8 +7065,8 @@ void MainWindow::on_redaction_preview(int generation, std::vector<engine::Redact
   // 그 사이(워커 왕복·모달 대화상자 동안) 표시가 바뀌었으면 — 지우기·추가·쪽 구조 편집·문서 교체 —
   // 옛 사각형을 적용하지 않고 다시 요청하게 한다
   const auto marks_unchanged = [this, generation] {
-    return session_.has_document() && generation == document_generation_ &&
-           view_->redaction_marks_generation() == redaction_preview_generation_;
+    return session_->has_document() && generation == tab_->document_generation &&
+           view_->redaction_marks_generation() == tab_->redaction_preview_generation;
   };
   if (!marks_unchanged()) {
     show_transient(tr("Redaction marks changed. Choose Apply Redactions again"));
@@ -7013,20 +7092,20 @@ void MainWindow::on_redaction_preview(int generation, std::vector<engine::Redact
     applied[static_cast<std::size_t>(index)] = true;
   }
   if (apply.empty()) return;
-  if (!content_edits_allowed_ || edit_->busy() || saving_) {
+  if (!content_edits_allowed_ || edit_->busy() || tab_->saving) {
     show_transient(tr("Cannot redact right now. Try again in a moment"));
     return;
   }
-  redaction_remaining_.clear();
+  tab_->redaction_remaining.clear();
   for (std::size_t i = 0; i < marks.size(); ++i) {
-    if (!applied[i]) redaction_remaining_.push_back(marks[i]);
+    if (!applied[i]) tab_->redaction_remaining.push_back(marks[i]);
   }
-  last_redaction_command_ =
+  tab_->last_redaction_command =
       std::make_shared<edit::ApplyRedactionsCommand>(std::move(apply), chosen);
   show_transient(tr("Redacting…"));
-  if (!edit_->run(last_redaction_command_)) {
-    last_redaction_command_.reset();
-    redaction_remaining_.clear();
+  if (!edit_->run(tab_->last_redaction_command)) {
+    tab_->last_redaction_command.reset();
+    tab_->redaction_remaining.clear();
     show_transient(tr("Cannot redact right now. Try again in a moment"));
   }
 }
@@ -7049,20 +7128,20 @@ bool MainWindow::confirm_discard_redaction_marks() {
 }
 
 bool MainWindow::print_with(QPrinter& printer) {
-  if (!session_.has_document() || !session_.handle().valid()) return false;
-  return print_with(printer, make_print_request(printer, session_.handle().info(),
+  if (!session_->has_document() || !session_->handle().valid()) return false;
+  return print_with(printer, make_print_request(printer, session_->handle().info(),
                                                 std::max(0, view_->current_page())));
 }
 
 bool MainWindow::print_with(QPrinter& printer, PrintJob::Request request) {
-  if (!session_.has_document() || !session_.handle().valid()) return false;
-  if (print_job_ && print_job_->active()) return false;
+  if (!session_->has_document() || !session_->handle().valid()) return false;
+  if (tab_->print_job && tab_->print_job->active()) return false;
   if (!settle_form_edits()) return false;  // 입력 중인 칸 값으로 인쇄한다 (#51)
   if (edit_->busy()) {  // 편집 결과(쪽 크기)가 반영되기 전의 배치로 인쇄하지 않는다 (리뷰 I6)
     show_transient(tr("Applying edits. Try printing again in a moment"));
     return false;
   }
-  const engine::DocumentHandle handle = session_.handle();
+  const engine::DocumentHandle handle = session_->handle();
   if (!handle.info().print.allowed) {
     show_transient(tr("This document does not allow printing"));
     return false;
@@ -7071,25 +7150,25 @@ bool MainWindow::print_with(QPrinter& printer, PrintJob::Request request) {
     show_transient(tr("There are no pages to print"));
     return false;
   }
-  print_job_ = std::make_unique<PrintJob>(handle, dispatcher_, printer, std::move(request));
-  PrintJob* job = print_job_.get();
+  tab_->print_job = std::make_unique<PrintJob>(handle, dispatcher_, printer, std::move(request));
+  PrintJob* job = tab_->print_job.get();
 
-  delete print_progress_;
-  print_progress_ =
+  delete tab_->print_progress;
+  tab_->print_progress =
       new QProgressDialog(tr("Printing…"), tr("Cancel"), 0, job->total_sheets(), this);
-  print_progress_->setWindowTitle(tr("Print"));
+  tab_->print_progress->setWindowTitle(tr("Print"));
   // 비모달: 모달 진행 대화상자는 setValue 마다 이벤트를 안에서 처리해 인쇄 처리에 재진입을
   // 일으키고, macOS 에서는 시트 애니메이션이 메인 스레드를 수백 ms 붙잡는다. 문서 교체·창 닫기는
   // 인쇄를 취소한다
-  print_progress_->setWindowModality(Qt::NonModal);
-  print_progress_->setMinimumDuration(300);
-  print_progress_->setAutoClose(false);
-  print_progress_->setAutoReset(false);
-  auto* bar = new QProgressBar(print_progress_);
+  tab_->print_progress->setWindowModality(Qt::NonModal);
+  tab_->print_progress->setMinimumDuration(300);
+  tab_->print_progress->setAutoClose(false);
+  tab_->print_progress->setAutoReset(false);
+  auto* bar = new QProgressBar(tab_->print_progress);
   bar->setFormat(tr("%v / %m sheets"));  // 레이블을 매 장 바꾸면 대화상자 크기를 다시 계산한다
   bar->setTextVisible(true);
-  print_progress_->setBar(bar);
-  QProgressDialog* progress = print_progress_;
+  tab_->print_progress->setBar(bar);
+  QProgressDialog* progress = tab_->print_progress;
   // 다음 이벤트 턴에 갱신: 그리기 처리 시간에 UI 갱신이 섞이지 않게
   connect(
       job, &PrintJob::progress, progress, [progress](int done, int) { progress->setValue(done); },
@@ -7118,34 +7197,34 @@ bool MainWindow::confirm_cancel_print_for(const QString& path) {
 }
 
 void MainWindow::discard_print_job() {
-  if (!print_job_) return;
-  const bool was_active = print_job_->active();
-  print_job_.reset();  // 소멸자가 신호 없이 취소 → on_print_finished 가 오지 않으므로 진행 창은
+  if (!tab_->print_job) return;
+  const bool was_active = tab_->print_job->active();
+  tab_->print_job.reset();  // 소멸자가 신호 없이 취소 → on_print_finished 가 오지 않으므로 진행 창은
                        // 여기서 닫는다
-  if (print_progress_ != nullptr) {
-    print_progress_->hide();
-    print_progress_->deleteLater();
-    print_progress_ = nullptr;
+  if (tab_->print_progress != nullptr) {
+    tab_->print_progress->hide();
+    tab_->print_progress->deleteLater();
+    tab_->print_progress = nullptr;
   }
   if (was_active) show_transient(tr("Printing was cancelled to open a new document"));
 }
 
 bool MainWindow::document_in_use() const noexcept {
-  return (print_job_ && print_job_->active()) || exporting_page_images();
+  return (tab_->print_job && tab_->print_job->active()) || exporting_page_images();
 }
 
 void MainWindow::cancel_print() {
-  if (print_job_ && print_job_->active()) print_job_->cancel();
+  if (tab_->print_job && tab_->print_job->active()) tab_->print_job->cancel();
 }
 
 void MainWindow::on_print_finished(PrintJob::Outcome outcome) {
-  if (print_progress_ != nullptr) {
-    print_progress_->hide();
-    print_progress_->deleteLater();
-    print_progress_ = nullptr;
+  if (tab_->print_progress != nullptr) {
+    tab_->print_progress->hide();
+    tab_->print_progress->deleteLater();
+    tab_->print_progress = nullptr;
   }
   update_print_action();
-  const PrintJob* job = print_job_.get();
+  const PrintJob* job = tab_->print_job.get();
   switch (outcome) {
     case PrintJob::Outcome::kCompleted: {
       show_transient(tr("Printed %n sheet(s)", nullptr,
@@ -7173,8 +7252,8 @@ void MainWindow::on_print_finished(PrintJob::Outcome outcome) {
 // ---------------------------------------------------------------- 사이드바
 
 void MainWindow::load_outline(bool switch_tab) {
-  outline_task_.cancel();  // 이전 문서의 목차 순회가 아직 대기 중이면 워커를 점유하지 않게
-  const int generation = ++outline_generation_;
+  tab_->outline_task.cancel();  // 이전 문서의 목차 순회가 아직 대기 중이면 워커를 점유하지 않게
+  const std::uint64_t generation = tab_->outline_generation = ++generation_counter_;
   // 편집 뒤 재로드(#256)는 옛 트리를 둔 채 바꿔 끼운다 — 펼침·선택·스크롤을 이어 받는다
   if (switch_tab) outline_panel_->set_outline(nullptr);
   // 주석 탭은 사용자가 고른 탭이라 문서를 바꿔도 그대로 둔다 (UX 3단계)
@@ -7184,13 +7263,13 @@ void MainWindow::load_outline(bool switch_tab) {
   if (switch_tab && !keep_annotations) sidebar_->setCurrentWidget(thumbnail_panel_);
   UiDispatcher* dispatcher = &dispatcher_;
   QPointer<MainWindow> self(this);
-  outline_task_ = session_.handle().load_outline(
+  tab_->outline_task = session_->handle().load_outline(
       engine::Priority::kNormal,
       // 워커 스레드: 메인으로 넘기기만
       [dispatcher, self, generation, switch_tab](onpdf::Result<view::Outline> result) {
         auto shared = std::make_shared<onpdf::Result<view::Outline>>(std::move(result));
         dispatcher->post_to(self, [generation, shared, switch_tab](MainWindow* window) {
-          if (generation != window->outline_generation_) return;  // 그 사이 다른 문서를 열었다
+          if (generation != window->tab_->outline_generation) return;  // 그 사이 다른 문서를 열었다
           std::shared_ptr<const view::Outline> outline;
           if (*shared) {
             outline = std::make_shared<const view::Outline>(std::move(**shared));
@@ -7217,10 +7296,10 @@ void MainWindow::load_outline(bool switch_tab) {
 
 // 쪽 구조 편집 뒤 (#264): 쪽 번호가 든 꾸밈이 있으면 번호가 어긋났을 수 있다고 알린다 (고정 글)
 void MainWindow::warn_if_numbers_stale() {
-  const int generation = document_generation_;
+  const std::uint64_t generation = tab_->document_generation;
   UiDispatcher* dispatcher = &dispatcher_;
   QPointer<MainWindow> self(this);
-  (void)session_.handle().load_page_decorations(
+  (void)session_->handle().load_page_decorations(
       engine::Priority::kLow,
       // 워커 스레드: 메인으로 넘기기만
       [dispatcher, self, generation](onpdf::Result<engine::PageDecorationsInfo> result) {
@@ -7232,7 +7311,7 @@ void MainWindow::warn_if_numbers_stale() {
           numbered = numbered || text.find("{page") != std::string::npos;
         if (!numbered) return;
         dispatcher->post_to(self, [generation](MainWindow* window) {
-          if (generation != window->document_generation_) return;
+          if (generation != window->tab_->document_generation) return;
           window->statusBar()->showMessage(
               MainWindow::tr("Page numbers may no longer match the page order — apply page "
                              "decorations again to renumber"),
@@ -7253,27 +7332,27 @@ QString MainWindow::decoration_font_family() {
 
 void MainWindow::open_page_decorations() {
   if (!page_decorations_action_->isEnabled()) return;
-  if (decoration_images_generation_ !=
-      document_generation_) {  // (#268) 다른 문서의 이미지는 버린다
-    decoration_images_.clear();
-    decoration_images_generation_ = document_generation_;
+  if (tab_->decoration_images_generation !=
+      tab_->document_generation) {  // (#268) 다른 문서의 이미지는 버린다
+    tab_->decoration_images.clear();
+    tab_->decoration_images_generation = tab_->document_generation;
   }
-  if (decorations_absent_for_ == document_generation_) {  // (#264) 꾸밈이 없다고 이미 확인했다
+  if (tab_->decorations_absent_for == tab_->document_generation) {  // (#264) 꾸밈이 없다고 이미 확인했다
     show_page_decorations_dialog(engine::PageDecorationsInfo{});
     return;
   }
   statusBar()->showMessage(tr("Reading page decorations..."));
-  const int generation = document_generation_;
+  const std::uint64_t generation = tab_->document_generation;
   UiDispatcher* dispatcher = &dispatcher_;
   QPointer<MainWindow> self(this);
-  (void)session_.handle().load_page_decorations(
+  (void)session_->handle().load_page_decorations(
       engine::Priority::kHigh,
       // 워커 스레드: 메인으로 넘기기만
       [dispatcher, self, generation](onpdf::Result<engine::PageDecorationsInfo> result) {
         auto shared =
             std::make_shared<onpdf::Result<engine::PageDecorationsInfo>>(std::move(result));
         dispatcher->post_to(self, [generation, shared](MainWindow* window) {
-          if (generation != window->document_generation_) return;  // 그 사이 다른 문서를 열었다
+          if (generation != window->tab_->document_generation) return;  // 그 사이 다른 문서를 열었다
           window->show_page_decorations_dialog(*shared);
         });
       },
@@ -7288,21 +7367,21 @@ void MainWindow::show_page_decorations_dialog(
   int decorated = 0;
   if (info) {
     decorated = info->pages;
-    if (decorated == 0) decorations_absent_for_ = document_generation_;
+    if (decorated == 0) tab_->decorations_absent_for = tab_->document_generation;
     if (!info->config.empty()) {
       if (auto parsed = edit::parse_decorations(info->config)) initial = *parsed;
     }
   }
-  const auto& doc_info = session_.handle().info();
+  const auto& doc_info = session_->handle().info();
   const int page = std::clamp(view_->current_page(), 0, std::max(0, doc_info.page_count - 1));
   const engine::PageSize size = doc_info.page_sizes.at(static_cast<std::size_t>(page));
   edit::DecorationContext context;
   context.date = QLocale().toString(QDate::currentDate(), QLocale::ShortFormat).toStdString();
-  context.file = QFileInfo(session_.path()).fileName().toStdString();
+  context.file = QFileInfo(session_->path()).fileName().toStdString();
   std::shared_ptr<const edit::DecorationImageSource> cached;
   if (initial.image) {
-    if (auto it = decoration_images_.find(initial.image->fingerprint);
-        it != decoration_images_.end())
+    if (auto it = tab_->decoration_images.find(initial.image->fingerprint);
+        it != tab_->decoration_images.end())
       cached = it->second;
   }
   PageDecorationsDialog dialog(initial, decorated, doc_info.page_count, page, size, text_font_,
@@ -7314,7 +7393,7 @@ void MainWindow::show_page_decorations_dialog(
   options.scale =
       static_cast<float>(280.0 / std::max(size.width, size.height) * devicePixelRatioF());
   const qreal dpr = devicePixelRatioF();
-  (void)session_.handle().render_page(page, options, engine::Priority::kHigh,
+  (void)session_->handle().render_page(page, options, engine::Priority::kHigh,
                                       [dispatcher, target, dpr](onpdf::Result<Bitmap> bitmap) {
                                         if (!bitmap) return;
                                         auto shared = std::make_shared<Bitmap>(std::move(*bitmap));
@@ -7333,14 +7412,14 @@ void MainWindow::show_page_decorations_dialog(
     // 안 이미지를 둔다 (다시 만들지 않는다)
     if (spec->image && dialog.image_source() && spec->image != initial.image) {
       apply_options.image_source = dialog.image_source();
-      decoration_images_[spec->image->fingerprint] = dialog.image_source();
+      tab_->decoration_images[spec->image->fingerprint] = dialog.image_source();
     }
   }
   auto command =
       std::make_shared<edit::ApplyPageDecorationsCommand>(spec, text_font_, context, apply_options);
-  last_decoration_command_ = command;
+  tab_->last_decoration_command = command;
   statusBar()->showMessage(tr("Applying page decorations..."));
-  if (!edit_->run(command)) last_decoration_command_.reset();
+  if (!edit_->run(command)) tab_->last_decoration_command.reset();
 }
 
 // ---------------------------------------------------------------- 목차 편집 (#256)
@@ -7355,10 +7434,10 @@ QString MainWindow::outline_block_text(const std::string& block) const {
 }
 
 void MainWindow::update_outline_editing() {
-  const bool has_pages = session_.has_document() && session_.handle().valid() &&
-                         session_.handle().info().page_count > 0;
+  const bool has_pages = session_->has_document() && session_->handle().valid() &&
+                         session_->handle().info().page_count > 0;
   const bool printing = document_in_use();
-  const bool idle = has_pages && !edit_->busy() && !saving_ && !printing;
+  const bool idle = has_pages && !edit_->busy() && !tab_->saving && !printing;
   const view::Outline* outline = outline_panel_->outline();
   const bool editable = idle && outline != nullptr && outline->editable;
   const QString reason = outline != nullptr ? outline_block_text(outline->edit_block) : QString();
@@ -7387,11 +7466,11 @@ void MainWindow::add_bookmark(const QString& parent_id, int index) {
   spec.title = tr("Untitled").toStdString();
   spec.target = *target;
   auto command = std::make_shared<edit::AddOutlineItemCommand>(std::move(spec));
-  last_bookmark_add_ = command;
+  tab_->last_bookmark_add = command;
   // 사이드바가 닫혀 있거나 다른 탭이면 목차를 보여 준다 (바로 이름을 입력하게)
   if (!sidebar_->isVisible()) sidebar_action_->trigger();
   sidebar_->setCurrentWidget(outline_panel_);
-  if (!edit_->run(command)) last_bookmark_add_.reset();
+  if (!edit_->run(command)) tab_->last_bookmark_add.reset();
 }
 
 void MainWindow::remove_bookmarks(const QStringList& ids) {
@@ -7407,8 +7486,8 @@ void MainWindow::rename_bookmark(const QString& id, const QString& title) {
   const view::Outline* outline = outline_panel_->outline();
   if (outline == nullptr || !outline->editable) return;
   const bool printing = document_in_use();
-  if (edit_->busy() || saving_ || printing) {
-    pending_bookmark_renames_.emplace_back(id, title);
+  if (edit_->busy() || tab_->saving || printing) {
+    tab_->pending_bookmark_renames.emplace_back(id, title);
     return;
   }
   edit_->run(std::make_shared<edit::RenameOutlineItemCommand>(
@@ -7417,9 +7496,9 @@ void MainWindow::rename_bookmark(const QString& id, const QString& title) {
 
 void MainWindow::flush_bookmark_renames() {
   const bool printing = document_in_use();
-  if (pending_bookmark_renames_.empty() || edit_->busy() || saving_ || printing) return;
-  auto [id, title] = std::move(pending_bookmark_renames_.front());
-  pending_bookmark_renames_.pop_front();
+  if (tab_->pending_bookmark_renames.empty() || edit_->busy() || tab_->saving || printing) return;
+  auto [id, title] = std::move(tab_->pending_bookmark_renames.front());
+  tab_->pending_bookmark_renames.pop_front();
   rename_bookmark(id, title);
 }
 
@@ -7459,17 +7538,18 @@ void MainWindow::navigate_to(const onpdf::view::Link& target) {
     return;
   }
   // 목차: /XYZ 위치는 쪽을 열어야 쪽 포인트로 바꿀 수 있다 → 워커에서 변환 후 이동
-  const int generation = document_generation_;
+  const std::uint64_t generation = tab_->document_generation;
   const int page = target.page;
   UiDispatcher* dispatcher = &dispatcher_;
   QPointer<MainWindow> self(this);
-  session_.handle().resolve_location(
+  session_->handle().resolve_location(
       page, *target.user_location, engine::Priority::kHigh,
       [dispatcher, self, generation, page](onpdf::Result<onpdf::Point> result) {
         auto shared = std::make_shared<onpdf::Result<onpdf::Point>>(std::move(result));
         dispatcher->post_to(self, [generation, page, shared](MainWindow* window) {
           // 그 사이 다른 문서를 열었으면 버린다 (document_generation_ 은 문서를 열 때마다 증가)
-          if (generation != window->document_generation_ || !window->view_->has_document()) return;
+          if (generation != window->tab_->document_generation || !window->view_->has_document())
+            return;
           if (*shared) {
             window->view_->scroll_to_page_point(page, **shared);
           } else {
@@ -7494,15 +7574,15 @@ void MainWindow::reset_search() {
   // 결과 목록은 세션을 비소유로 본다 — 세션을 없애기 전에 먼저 비운다 (#326)
   search_results_timer_->stop();
   search_panel_->set_results(nullptr);
-  search_.reset();  // 진행 중 작업 취소, 늦은 콜백은 세션 수명 확인으로 무시
-  if (!session_.has_document()) {
+  tab_->search.reset();  // 진행 중 작업 취소, 늦은 콜백은 세션 수명 확인으로 무시
+  if (!session_->has_document()) {
     update_search_status();
     return;
   }
-  engine::DocumentHandle handle = session_.handle();
+  engine::DocumentHandle handle = session_->handle();
   UiDispatcher* dispatcher = &dispatcher_;
   QPointer<MainWindow> self(this);
-  search_ = std::make_unique<view::SearchSession>(
+  tab_->search = std::make_unique<view::SearchSession>(
       [handle, dispatcher, self](int page, const std::string& query, view::SearchOptions options,
                                  view::SearchSession::PageCallback on_done) {
         // kLow: 같은 우선순위 FIFO 라 텍스트 인덱스·프리페치 타일과 번갈아 처리된다 (굶기지 않음)
@@ -7517,23 +7597,23 @@ void MainWindow::reset_search() {
                                   [on_done, shared](MainWindow*) { on_done(std::move(*shared)); });
             });
       });
-  search_->on_changed = [this] {
+  tab_->search->on_changed = [this] {
     update_search_status();
     view_->viewport()->update();
   };
-  search_->on_current_changed = [this] {
-    if (auto hit = search_->current()) {
+  tab_->search->on_current_changed = [this] {
+    if (auto hit = tab_->search->current()) {
       // 자동 선택된 첫 결과는 사용자가 검색 시작 후 스크롤하지 않았을 때만 따라간다
-      const bool user_moved = view_->verticalScrollBar()->value() != search_scroll_anchor_;
-      if (!search_->current_is_automatic() || !user_moved) {
-        view_->reveal(hit->page, search_->current_rects());
-        search_scroll_anchor_ = view_->verticalScrollBar()->value();
+      const bool user_moved = view_->verticalScrollBar()->value() != tab_->search_scroll_anchor;
+      if (!tab_->search->current_is_automatic() || !user_moved) {
+        view_->reveal(hit->page, tab_->search->current_rects());
+        tab_->search_scroll_anchor = view_->verticalScrollBar()->value();
       }
     }
     update_search_status();
     view_->viewport()->update();
   };
-  view_->set_search(search_.get());
+  view_->set_search(tab_->search.get());
   update_search_status();
 }
 
@@ -7578,49 +7658,49 @@ void MainWindow::open_find() {
   }
   search_panel_->open_with(initial);
   // 다시 열었는데 입력이 그대로라 textChanged 가 오지 않는 경우: 비활성 세션이면 바로 검색
-  if (search_ && !search_->active() && !search_panel_->query().trimmed().isEmpty()) {
+  if (tab_->search && !tab_->search->active() && !search_panel_->query().trimmed().isEmpty()) {
     on_search_query(search_panel_->query(), search_panel_->options());
   }
 }
 
 void MainWindow::on_search_query(const QString& query, view::SearchOptions options) {
-  if (!search_) return;
+  if (!tab_->search) return;
   if (query.trimmed().isEmpty()) {
-    search_->clear();
+    tab_->search->clear();
     return;
   }
   const QByteArray utf8 = query.toUtf8();
-  search_scroll_anchor_ = view_->verticalScrollBar()->value();
-  search_->start(std::string(utf8.constData(), static_cast<std::size_t>(utf8.size())), options,
+  tab_->search_scroll_anchor = view_->verticalScrollBar()->value();
+  tab_->search->start(std::string(utf8.constData(), static_cast<std::size_t>(utf8.size())), options,
                  view_->page_count(), std::max(0, view_->current_page()));
 }
 
 void MainWindow::on_find_next() {
-  if (!search_ || !search_->active()) {
+  if (!tab_->search || !tab_->search->active()) {
     open_find();  // 입력이 있으면 검색을 시작한다
     return;
   }
-  if (search_->next()) {
-    if (search_->wrapped()) show_transient(tr("Searching again from the beginning"));
-  } else if (search_->searching()) {
+  if (tab_->search->next()) {
+    if (tab_->search->wrapped()) show_transient(tr("Searching again from the beginning"));
+  } else if (tab_->search->searching()) {
     show_transient(tr("Searching…"));
   }
 }
 
 void MainWindow::on_find_previous() {
-  if (!search_ || !search_->active()) {
+  if (!tab_->search || !tab_->search->active()) {
     open_find();
     return;
   }
-  if (search_->previous()) {
-    if (search_->wrapped()) show_transient(tr("Searching again from the end"));
-  } else if (search_->searching()) {
+  if (tab_->search->previous()) {
+    if (tab_->search->wrapped()) show_transient(tr("Searching again from the end"));
+  } else if (tab_->search->searching()) {
     show_transient(tr("Searching…"));
   }
 }
 
 void MainWindow::on_search_closed() {
-  if (search_) search_->clear();
+  if (tab_->search) tab_->search->clear();
   // Ctrl/⌘+F 로 열었으면 그 전 모습(접힘 또는 보던 탭)으로 돌아간다. 검색 탭을 직접 골랐으면 머문다
   if (search_restore_) {
     const QScopedValueRollback<bool> guard(applying_panel_state_, true);
@@ -7632,18 +7712,19 @@ void MainWindow::on_search_closed() {
 }
 
 void MainWindow::update_search_status() {
-  if (!search_) {
+  if (!tab_->search) {
     search_panel_->set_status(0, 0, false, false, false);
     refresh_search_results();
     update_replace_state();
     return;
   }
-  if (replace_next_ && !search_->searching()) select_after_replace();  // (#467)
+  if (tab_->replace_next && !tab_->search->searching()) select_after_replace();  // (#467)
   update_replace_state();
-  search_panel_->set_status(search_->current_ordinal(), search_->total(), search_->searching(),
-                            search_->truncated(), search_->no_text());
+  search_panel_->set_status(tab_->search->current_ordinal(), tab_->search->total(),
+                            tab_->search->searching(), tab_->search->truncated(),
+                            tab_->search->no_text());
   // 결과 목록: 검색 중에는 쪽마다 다시 채우지 않게 모아서, 비었거나 끝났으면 바로
-  if (search_->total() == 0 || !search_->searching()) {
+  if (tab_->search->total() == 0 || !tab_->search->searching()) {
     refresh_search_results();
   } else if (!search_results_timer_->isActive()) {
     search_results_timer_->start();
@@ -7652,13 +7733,13 @@ void MainWindow::update_search_status() {
 
 void MainWindow::refresh_search_results() {
   search_results_timer_->stop();
-  search_panel_->set_results(search_.get());
-  const auto hit = search_ ? search_->current() : std::nullopt;
+  search_panel_->set_results(tab_->search.get());
+  const auto hit = tab_->search ? tab_->search->current() : std::nullopt;
   if (!hit) {
     search_panel_->set_current(-1, 0);
     return;
   }
-  const auto* hits = search_->hits_on(hit->page);
+  const auto* hits = tab_->search->hits_on(hit->page);
   const auto it = hits != nullptr ? std::find(hits->begin(), hits->end(), hit->range)
                                   : decltype(hits->begin()){};
   if (hits == nullptr || it == hits->end()) {  // 잘려 나간 결과 등: 다른 줄을 고르지 않는다
@@ -7673,9 +7754,9 @@ void MainWindow::on_password_required(const QString& path) {
     fail_screenshot(QStringLiteral("password required"));
     return;
   }
-  if (print_unlock_) {                            // 권한 암호가 틀렸다 — 기존 문서는 그대로다 (#23)
-    const UnlockKind kind = print_unlock_->kind;  // (#181·#207)
-    print_unlock_.reset();
+  if (tab_->print_unlock) {                            // 권한 암호가 틀렸다 — 기존 문서는 그대로다 (#23)
+    const UnlockKind kind = tab_->print_unlock->kind;  // (#181·#207)
+    tab_->print_unlock.reset();
     prompt_print_unlock_password(tr("Wrong password."), kind);
     return;
   }
@@ -7691,14 +7772,14 @@ void MainWindow::on_password_required(const QString& path) {
     settings_->clear_session_marker();  // (#131)
     return;
   }
-  session_.open(path, password);
+  session_->open(path, password);
 }
 
 void MainWindow::on_open_failed(const QString& path, const QString& message) {
   settings_->clear_session_marker();  // (#131)
   pending_access_.reset();            // (#360)
   opening_recovery_.reset();          // (#379) 파일은 남긴다 — 다음 시작 때 다시 묻는다
-  print_unlock_.reset();
+  tab_->print_unlock.reset();
   if (!screenshot_path_.isEmpty()) {
     fail_screenshot(message);
     return;
@@ -7721,7 +7802,7 @@ void MainWindow::on_first_view_rendered() {
     }
     // --self-test: 렌더가 자식 프로세스에서 왔는지 (#137). 자식을 못 띄워 워커로 돌아갔으면 코드 4
     if (screenshot_requires_render_process_) {
-      const auto process = session_.render_process();
+      const auto process = session_->render_process();
       if (!process || process->stats().rendered == 0) {
         std::fprintf(stderr, "self-test: the render child process did not render the page\n");
         QApplication::exit(4);
@@ -7733,7 +7814,7 @@ void MainWindow::on_first_view_rendered() {
 }
 
 void MainWindow::on_copy() {
-  if (session_.has_document() && !session_.handle().info().permissions.extract) {  // (#395)
+  if (session_->has_document() && !session_->handle().info().permissions.extract) {  // (#395)
     show_transient(tr("This document does not allow copying its content"));
     return;
   }
@@ -7809,7 +7890,7 @@ void MainWindow::on_zoom_changed(double) {
 
 void MainWindow::update_view_controls() {
   if (view_bar_ == nullptr) return;
-  const bool has = session_.has_document() && view_->has_document();
+  const bool has = session_->has_document() && view_->has_document();
   if (status_strip_ != nullptr) status_strip_->set_zoom(view_->zoom(), has);
   for (QAction* action : {zoom_in_action_, zoom_out_action_, fit_width_action_, fit_page_action_})
     action->setEnabled(has);
@@ -8169,7 +8250,7 @@ void MainWindow::rebuild_recent_menu() {
   clear->setEnabled(!files.isEmpty());
   // 시작 화면 목록도 같이 — 문서가 열려 있으면 숨어 있으니 썸네일을 다시 읽지 않는다(update_title
   // 이 문서가 사라질 때 채운다)
-  if (!session_.has_document()) refresh_start_page();
+  if (!session_->has_document()) refresh_start_page();
 }
 
 QString MainWindow::start_dir(DirKind kind, const QString& preferred) const {
@@ -8308,17 +8389,17 @@ bool MainWindow::maybe_show_crash_notice(const QString& cli_file) {
 // ---------------------------------------------------------------- 저장하지 않은 편집 복구 (#379)
 
 bool MainWindow::recovery_allowed() {
-  if (!session_.has_document() || !screenshot_path_.isEmpty()) return false;
+  if (!session_->has_document() || !screenshot_path_.isEmpty()) return false;
   // 암호 문서, 이번에 암호를 정한 문서(메모리의 바이트는 평문이다)
-  if (session_.handle().info().security.encrypted || output_security_) return false;
+  if (session_->handle().info().security.encrypted || tab_->output_security) return false;
   // 리댁션 전 내용이 디스크에 남으면 안 된다. 실행 취소로 이력에서 사라져도 이 문서에서는 계속
   // 막는다
-  if (!recovery_redacted_) {
+  if (!tab_->recovery_redacted) {
     const EditController::History history = edit_->history();
     for (std::size_t i = 0; i < history.position; ++i)
-      recovery_redacted_ = recovery_redacted_ || history.entries[i].id == "redact";
+      tab_->recovery_redacted = tab_->recovery_redacted || history.entries[i].id == "redact";
   }
-  return !recovery_redacted_;
+  return !tab_->recovery_redacted;
 }
 
 void MainWindow::schedule_recovery() {
@@ -8326,32 +8407,33 @@ void MainWindow::schedule_recovery() {
     discard_recovery();
     return;
   }
-  if (recovery_timer_->isActive()) return;  // 이어지는 편집은 한 번에
+  if (tab_->recovery_timer->isActive()) return;  // 이어지는 편집은 한 번에
   constexpr std::chrono::milliseconds kLongest{60000};
   // 무거운 문서는 워커를 쓰기에 10% 넘게 쓰지 않는다
-  recovery_timer_->start(std::max(recovery_delay_, std::min(recovery_cost_ * 10, kLongest)));
+  tab_->recovery_timer->start(
+      std::max(recovery_delay_, std::min(tab_->recovery_cost * 10, kLongest)));
 }
 
 void MainWindow::update_recovery() {
-  if (edit_->busy() || saving_) return;  // 끝나면 다시 온다
+  if (edit_->busy() || tab_->saving) return;  // 끝나면 다시 온다
   if (!document_modified() || !recovery_allowed()) discard_recovery();
 }
 
 void MainWindow::discard_recovery() {
-  recovery_timer_->stop();
-  ++recovery_ticket_;
-  recovery_slot_.discard();
+  tab_->recovery_timer->stop();
+  ++tab_->recovery_ticket;
+  tab_->recovery_slot.discard();
 }
 
 void MainWindow::write_recovery() {
-  if (saving_ || edit_->busy()) {
-    recovery_timer_->start(std::chrono::milliseconds(500));
+  if (tab_->saving || edit_->busy()) {
+    tab_->recovery_timer->start(std::chrono::milliseconds(500));
     return;
   }
   if (!edit_->is_modified() || !recovery_allowed()) return;
-  const QString file = recovery_slot_.prepare(session_.path());
+  const QString file = tab_->recovery_slot.prepare(session_->path());
   if (file.isEmpty()) return;  // 폴더를 못 만들었거나 다른 OnPdf 가 같은 파일을 편집 중이다
-  const int ticket = ++recovery_ticket_;
+  const int ticket = ++tab_->recovery_ticket;
   engine::SaveOptions options;
   options.form_appearances = form_appearance_builder_;
   options.untouched_verify_budget = std::chrono::milliseconds(0);  // 건드린 쪽만 확인 (#376)
@@ -8359,7 +8441,7 @@ void MainWindow::write_recovery() {
   QPointer<MainWindow> self(this);
   const auto started = std::chrono::steady_clock::now();
   // 저장과 같은 길로 쓴다: 목차 편집이 들어가고, 서명 문서는 증분이라 되살려도 서명이 유지된다
-  session_.handle().save(
+  session_->handle().save(
       onpdf::path_from_utf8(file.toUtf8().toStdString()), std::move(options),
       // 워커 스레드: 메인으로 넘기기만
       [dispatcher, self, ticket, file, started](onpdf::Result<engine::SaveResult> result) {
@@ -8367,13 +8449,13 @@ void MainWindow::write_recovery() {
             std::chrono::steady_clock::now() - started);
         const bool ok = result.has_value();
         dispatcher->post_to(self, [ticket, file, cost, ok](MainWindow* window) {
-          if (ticket != window->recovery_ticket_) {
+          if (ticket != window->tab_->recovery_ticket) {
             // 쓰는 사이에 저장했거나 버렸다. 같은 자리를 다시 맡지 않았으면 남은 파일을 지운다
-            if (!window->recovery_slot_.active()) recovery::remove({.file = file});
+            if (!window->tab_->recovery_slot.active()) recovery::remove({.file = file});
             return;
           }
-          window->recovery_cost_ = cost;
-          if (ok) window->recovery_slot_.commit();  // 실패하면 이전 복구 파일이 그대로 남는다
+          window->tab_->recovery_cost = cost;
+          if (ok) window->tab_->recovery_slot.commit();  // 실패하면 이전 복구 파일이 그대로 남는다
         });
       });
 }
@@ -8439,14 +8521,15 @@ bool MainWindow::default_render_child_system_fonts() {
 
 void MainWindow::ensure_render_process() {
   if (!settings_->render_process() && !render_process_forced_) {
-    session_.set_render_process(nullptr);  // 워커 렌더 (다음 문서부터)
-    render_process_timeout_applied_ = std::chrono::milliseconds{-1};
+    session_->set_render_process(nullptr);  // 워커 렌더 (다음 문서부터)
+    tab_->render_process_timeout_applied = std::chrono::milliseconds{-1};
     return;
   }
   const std::chrono::milliseconds timeout =
       render_timeout_override_.value_or(std::chrono::seconds(settings_->render_timeout_seconds()));
-  const auto existing = session_.render_process();
-  if (existing && !existing->unavailable() && render_process_timeout_applied_ == timeout) return;
+  const auto existing = session_->render_process();
+  if (existing && !existing->unavailable() && tab_->render_process_timeout_applied == timeout)
+    return;
   engine::RenderProcess::Options options;
   options.exe =
       render_child_exe_.empty()
@@ -8455,8 +8538,8 @@ void MainWindow::ensure_render_process() {
   options.use_system_fonts = render_child_system_fonts_;
   options.timeout = timeout;
   options.report_dir = onpdf::path_from_utf8(report_dir().absolutePath().toUtf8().toStdString());
-  session_.set_render_process(std::make_shared<engine::RenderProcess>(std::move(options)));
-  render_process_timeout_applied_ = timeout;
+  session_->set_render_process(std::make_shared<engine::RenderProcess>(std::move(options)));
+  tab_->render_process_timeout_applied = timeout;
 }
 
 void MainWindow::on_render_process_restarted(int page, const QString& reason) {
@@ -8510,7 +8593,8 @@ void MainWindow::show_stall_warning() {
   const auto seconds = static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(
                                             std::chrono::steady_clock::now() - running->since)
                                             .count());
-  const QString file = session_.has_document() ? QFileInfo(session_.path()).fileName() : QString();
+  const QString file =
+      session_->has_document() ? QFileInfo(session_->path()).fileName() : QString();
   const QString where =
       running->page >= 0 ? tr("page %1 of '%2'").arg(running->page + 1).arg(file) : file;
   auto* box = new QMessageBox(
@@ -8547,7 +8631,7 @@ void MainWindow::on_tool_blocked(int page) {
 }
 
 void MainWindow::show_hazard_notice() {
-  const auto& hazards = session_.handle().info().hazards;
+  const auto& hazards = session_->handle().info().hazards;
   if (hazards.empty()) return;
   if (!settings_->hazard_notice()) {  // 설정에서 껐으면 상태 표시줄 한 줄만 (#129)
     show_transient(tr("%n page(s) cannot be displayed (hazardous pattern)", nullptr,
@@ -8570,7 +8654,7 @@ void MainWindow::show_hazard_notice() {
 }
 
 void MainWindow::show_repair_notice() {
-  const engine::DocumentInfo& info = session_.handle().info();
+  const engine::DocumentInfo& info = session_->handle().info();
   if (info.qpdf_health == engine::QpdfHealth::kOk) return;
   if (!settings_->repair_notice()) {  // 설정에서 껐으면 상태 표시줄 한 줄만 (hazard 와 같다)
     show_transient(tr("This document has structural damage — File > Save a Repaired Copy…"));
@@ -8598,11 +8682,11 @@ void MainWindow::show_repair_notice() {
 }
 
 void MainWindow::refresh_status() {
-  if (!session_.has_document() || !view_->has_document()) return;
+  if (!session_->has_document() || !view_->has_document()) return;
   const auto cache = view_->cache_stats();
   const auto sched = view_->scheduler_stats();
   set_document_status(tr("%1 · %2% · cache %3 MB · tile %4 ms")
-                          .arg(QFileInfo(session_.path()).fileName())
+                          .arg(QFileInfo(session_->path()).fileName())
                           .arg(static_cast<int>(view_->zoom() * 100.0 + 0.5))
                           .arg(static_cast<double>(cache.bytes) / (1024.0 * 1024.0), 0, 'f', 1)
                           .arg(sched.avg_render_ms, 0, 'f', 1));
@@ -8705,9 +8789,9 @@ void MainWindow::open_remembered(const QString& path) {
 }
 
 void MainWindow::record_recent(const QString& path, bool locked) {
-  if (!session_.has_document() || path.isEmpty()) return;
+  if (!session_->has_document() || path.isEmpty()) return;
   file_access_->remember(path);  // 다른 이름으로 저장한 새 파일도 (#360)
-  const engine::DocumentInfo& info = session_.handle().info();
+  const engine::DocumentInfo& info = session_->handle().info();
   settings_->set_recent_info(path, info.page_count, locked);
   // 열기 암호가 있는 문서는 첫 쪽 그림을 디스크에 남기지 않는다
   if (locked || info.page_sizes.empty()) {
@@ -8721,17 +8805,17 @@ void MainWindow::record_recent(const QString& path, bool locked) {
       std::min(recent_thumbs::kWidth / size.width, 2.0 * recent_thumbs::kWidth / size.height);
   engine::RenderOptions options;
   options.scale = static_cast<float>(scale);
-  const int generation = document_generation_;
+  const std::uint64_t generation = tab_->document_generation;
   UiDispatcher* dispatcher = &dispatcher_;
   QPointer<MainWindow> self(this);
   // 렌더 거절(위험 쪽 #121)·실패·취소는 썸네일 없이 둔다 (자리표시). 결과를 기다리지 않는다
-  (void)session_.handle().render_page(
+  (void)session_->handle().render_page(
       0, options, engine::Priority::kLow,
       [dispatcher, self, generation, path](onpdf::Result<onpdf::Bitmap> result) {
         if (!result) return;
         auto shared = std::make_shared<onpdf::Bitmap>(std::move(*result));
         dispatcher->post_to(self, [generation, path, shared](MainWindow* window) {
-          if (generation != window->document_generation_) return;  // 다른 문서를 열었다
+          if (generation != window->tab_->document_generation) return;  // 다른 문서를 열었다
           recent_thumbs::save(path, to_qimage(std::move(*shared)));
           if (window->start_page_ != nullptr && window->start_page_->isVisible())
             window->refresh_start_page();
