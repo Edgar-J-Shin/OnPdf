@@ -191,6 +191,7 @@ TEST_F(RenderProcessAppTest, DefaultIsOnAndUsesChild) {
   EXPECT_FALSE(w.document_view()->refused_pages().contains(0));
   // 끄면 다음 문서부터 워커 렌더
   Settings().set_render_process(false);
+  w.close_tab_action()->trigger();  // 같은 파일은 그 탭으로 가므로 먼저 닫는다 (#483)
   ASSERT_TRUE(open("simple.pdf"));
   ASSERT_TRUE(wait_visible_tiles());
   EXPECT_EQ(w.render_process(), nullptr);

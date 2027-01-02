@@ -2058,6 +2058,14 @@ No files were created.</source>
         <translation>검색</translation>
     </message>
     <message>
+        <source>Wait for saving to finish before closing this tab</source>
+        <translation>저장이 끝난 뒤 이 탭을 닫을 수 있습니다</translation>
+    </message>
+    <message>
+        <source>Wait for the edit to finish before closing this tab</source>
+        <translation>편집이 끝난 뒤 이 탭을 닫을 수 있습니다</translation>
+    </message>
+    <message>
         <source>Applied the text you were editing. Try again</source>
         <translation>편집 중이던 글을 적용했습니다. 다시 시도하세요</translation>
     </message>
@@ -2092,6 +2100,14 @@ No files were created.</source>
     <message>
         <source>Create a PDF with blank pages or from image files</source>
         <translation>빈 쪽이나 이미지 파일로 PDF 를 만듭니다</translation>
+    </message>
+    <message>
+        <source>&amp;Close Tab</source>
+        <translation>탭 닫기(&amp;C)</translation>
+    </message>
+    <message>
+        <source>Close the current document</source>
+        <translation>지금 문서를 닫습니다</translation>
     </message>
     <message>
         <source>Reduce File Si&amp;ze...</source>
@@ -2204,6 +2220,22 @@ No files were created.</source>
     <message>
         <source>Hide the tools to read</source>
         <translation>읽을 때 도구를 숨깁니다</translation>
+    </message>
+    <message>
+        <source>Ne&amp;xt Tab</source>
+        <translation>다음 탭(&amp;X)</translation>
+    </message>
+    <message>
+        <source>Show the next document tab</source>
+        <translation>다음 문서 탭을 봅니다</translation>
+    </message>
+    <message>
+        <source>Pre&amp;vious Tab</source>
+        <translation>이전 탭(&amp;V)</translation>
+    </message>
+    <message>
+        <source>Show the previous document tab</source>
+        <translation>이전 문서 탭을 봅니다</translation>
     </message>
     <message>
         <source>Mac App Store edition — updates come from the App Store</source>
@@ -3054,6 +3086,14 @@ If you know its permissions (owner) password, you can unlock printing.</source>
         <translation>이 문서는 인쇄가 허용되지 않습니다</translation>
     </message>
     <message>
+        <source>%1 is being printed. Cancel printing and close it?</source>
+        <translation>%1 을(를) 인쇄하는 중입니다. 인쇄를 취소하고 닫을까요?</translation>
+    </message>
+    <message>
+        <source>Cancel Printing and Close</source>
+        <translation>인쇄 취소하고 닫기</translation>
+    </message>
+    <message>
         <source>Page numbers may no longer match the page order — apply page decorations again to renumber</source>
         <translation>쪽 번호가 쪽 순서와 맞지 않을 수 있습니다 — 쪽 꾸밈을 다시 적용해 번호를 다시 매기세요</translation>
     </message>
@@ -3732,12 +3772,20 @@ The current file was not changed.</source>
         <translation>쪽을 내보내는 중…</translation>
     </message>
     <message>
+        <source>Pages of %1 are being exported as images. Cancel the export and close it?</source>
+        <translation>%1 의 쪽을 이미지로 내보내는 중입니다. 내보내기를 취소하고 닫을까요?</translation>
+    </message>
+    <message>
         <source>Pages are being exported as images. Cancel the export and open %1?</source>
         <translation>쪽을 이미지로 내보내는 중입니다. 내보내기를 취소하고 %1을(를) 열까요?</translation>
     </message>
     <message>
         <source>Cancel Export and Open</source>
         <translation>내보내기 취소하고 열기</translation>
+    </message>
+    <message>
+        <source>Cancel Export and Close</source>
+        <translation>내보내기 취소하고 닫기</translation>
     </message>
     <message>
         <source>Keep Exporting</source>

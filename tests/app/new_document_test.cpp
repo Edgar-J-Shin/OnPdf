@@ -195,16 +195,20 @@ TEST_F(NewDocumentTest, RefusesToCreateOverTheOpenDocument) {
   EXPECT_EQ(read_bytes(copy), before);
 }
 
+// 새 PDF 는 새 탭에 열리므로 수정된 문서가 있어도 묻지 않고 대화상자를 연다 (#483)
 TEST_F(NewDocumentTest, ModifiedDocumentAsksBeforeTheDialog) {
   open_copy("simple.pdf");
   ASSERT_TRUE(window_.rotate_pages({0}, 1));
   ASSERT_TRUE(spin_until([&] { return idle() && window_.isWindowModified(); }));
-  bool asked = false;
-  answer_message_box("save_changes_question", QMessageBox::RejectRole, &asked);
+  bool shown = false;
+  when_dialog("new_document_dialog", [&](QWidget* w) {
+    shown = true;
+    EXPECT_EQ(find_dialog("save_changes_question"), nullptr);
+    static_cast<QDialog*>(w)->reject();
+  });
   window_.findChild<QAction*>(QStringLiteral("new_document"))->trigger();
-  ASSERT_TRUE(spin_until([&] { return asked; }));
+  ASSERT_TRUE(spin_until([&] { return shown; }));
   pump_events(100);
-  EXPECT_EQ(find_dialog("new_document_dialog"), nullptr) << "취소하면 대화상자를 열지 않는다";
   EXPECT_TRUE(window_.isWindowModified());
 }
 
@@ -233,20 +237,21 @@ TEST_F(NewDocumentTest, ImagesDroppedOnTheStartPageFillTheDialog) {
   EXPECT_TRUE(image_kind);
 }
 
-// 수정된 문서가 열린 채 만들면 (저장 질문을 지나지 않은 진입점) 열기 전에 묻고, 취소하면 파일만
-// 남고 지금 문서를 유지한다 (#351 리뷰 W1)
+// 수정된 문서가 열린 채 만들면 새 파일은 새 탭에 열리고, 수정된 탭은 그대로 남는다 (#483)
 TEST_F(NewDocumentTest, OpeningTheNewFileAsksAboutUnsavedChanges) {
   open_copy("simple.pdf");
   ASSERT_TRUE(window_.rotate_pages({0}, 1));
   ASSERT_TRUE(spin_until([&] { return idle() && window_.isWindowModified(); }));
-  bool asked = false;
-  answer_message_box("save_changes_question", QMessageBox::RejectRole, &asked);
   NewDocumentRequest request;
   const auto target = dir_ / "blank.pdf";
   ASSERT_TRUE(window_.create_new_document(request, utf8_path(target)));
-  ASSERT_TRUE(spin_until([&] { return asked && !window_.new_document_active(); }));
-  pump_events(100);
+  ASSERT_TRUE(spin_until([&] {
+    return !window_.new_document_active() &&
+           window_.windowTitle().contains(QStringLiteral("blank.pdf"));
+  }));
   EXPECT_TRUE(std::filesystem::exists(target));
+  EXPECT_FALSE(window_.isWindowModified());
+  window_.findChild<QAction*>(QStringLiteral("prev_tab"))->trigger();
   EXPECT_TRUE(window_.windowTitle().contains(QStringLiteral("simple.pdf")));
   EXPECT_TRUE(window_.isWindowModified());
 }

@@ -234,16 +234,23 @@ TEST_F(RedactionToolTest, PendingMarksGuardOpeningAnotherFile) {
   mark_empty_area();
   ASSERT_EQ(view()->redaction_marks().size(), 1u);
   bool asked = false;
+  // 다른 파일은 새 탭이라 표시를 건드리지 않고, 표시가 남은 탭을 닫을 때 묻는다 (#483)
+  ASSERT_TRUE(open_path(testdata("simple.pdf")));
+  EXPECT_TRUE(view()->redaction_marks().empty());
+  window_.findChild<QAction*>(QStringLiteral("prev_tab"))->trigger();
+  EXPECT_EQ(view()->redaction_marks().size(), 1u);
   answer_message_box("redaction_pending", QMessageBox::RejectRole, &asked);
-  window_.open_file(QString::fromStdString(onpdf::path_to_utf8(testdata("simple.pdf"))));
+  window_.close_tab_action()->trigger();
   ASSERT_TRUE(spin_until([&] { return asked; }));
   EXPECT_TRUE(window_.windowTitle().contains(QStringLiteral("redact-quote.pdf")))
-      << "취소하면 열지 않는다";
+      << "취소하면 닫지 않는다";
   EXPECT_EQ(view()->redaction_marks().size(), 1u);
   asked = false;
   answer_message_box("redaction_pending", QMessageBox::DestructiveRole, &asked);
-  ASSERT_TRUE(open_path(testdata("simple.pdf")));
+  window_.close_tab_action()->trigger();
   EXPECT_TRUE(asked);
+  ASSERT_TRUE(
+      spin_until([&] { return window_.windowTitle().contains(QStringLiteral("simple.pdf")); }));
   EXPECT_TRUE(view()->redaction_marks().empty());
 }
 
@@ -288,7 +295,7 @@ TEST_F(RedactionToolTest, CancellingSaveQuestionKeepsMarks) {
   bool discard_asked = false, save_asked = false;
   answer_message_box("redaction_pending", QMessageBox::DestructiveRole, &discard_asked);
   answer_message_box("save_changes_question", QMessageBox::RejectRole, &save_asked);
-  window_.open_file(QString::fromStdString(onpdf::path_to_utf8(testdata("simple.pdf"))));
+  window_.close_tab_action()->trigger();  // 탭 닫기가 묻는다 (#483)
   ASSERT_TRUE(spin_until([&] { return save_asked; }));
   EXPECT_TRUE(discard_asked);
   EXPECT_TRUE(window_.windowTitle().contains(QStringLiteral("redact-image.pdf")));
@@ -314,7 +321,7 @@ TEST_F(RedactionToolTest, RestrictedDocumentAsksForPermissionsPassword) {
   window_.security_action()->trigger();
   window_.save_action()->trigger();
   ASSERT_TRUE(spin_until([&] { return !window_.saving() && !window_.isWindowModified(); }));
-  ASSERT_TRUE(open_path(testdata("bookmarks.pdf")));
+  window_.close_tab_action()->trigger();  // 같은 파일은 그 탭으로 가므로 먼저 닫는다 (#483)
   answer_input_dialog("password_prompt", QStringLiteral("u-pw"));
   ASSERT_TRUE(open_path(path));
   ASSERT_TRUE(window_.session().info().permissions.modify_contents);

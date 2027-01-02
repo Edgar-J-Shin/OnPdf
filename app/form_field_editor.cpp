@@ -1,5 +1,6 @@
 #include "form_field_editor.h"
 
+#include "design/platform.h"
 #include <QFocusEvent>
 #include <QHBoxLayout>
 #include <QKeyEvent>
@@ -79,6 +80,13 @@ void FormFieldEditor::cancel() {
 
 bool FormFieldEditor::eventFilter(QObject* watched, QEvent* event) {
   if (watched != line_ && watched != multi_) return QFrame::eventFilter(watched, event);
+  if (event->type() == QEvent::ShortcutOverride &&
+      design::is_tab_navigation_key(
+          QKeySequence(static_cast<QKeyEvent*>(event)->keyCombination()))) {
+    // 문서 탭 전환·닫기 (#483): 글 칸이 먹지 않게 창 단축키로 넘긴다 — 탭을 바꾸기 전에 확정한다
+    event->ignore();
+    return true;
+  }
   if (event->type() == QEvent::KeyPress) {
     auto* key = static_cast<QKeyEvent*>(event);
     if (key->key() == Qt::Key_Escape) {

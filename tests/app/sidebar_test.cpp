@@ -355,14 +355,21 @@ TEST_F(SidebarTest, OutlineHighlightTimerIsThrottledNotDebounced) {
 }
 
 // 다른 문서를 열면 이전 문서의 목차 로드 작업을 취소한다 (#12)
+// 다른 파일은 새 탭이라 앞 탭의 목차 로드를 건드리지 않고, 탭을 닫으면 그 탭의 로드를 취소한다
+// (#483)
 TEST_F(SidebarTest, ReopenCancelsPreviousOutlineLoad) {
   ASSERT_TRUE(open("bookmarks.pdf", 15));
   const engine::TaskHandle previous = window_.outline_task();
   ASSERT_TRUE(previous.valid());
   EXPECT_FALSE(previous.is_cancelled());
   ASSERT_TRUE(open("outline-cycle.pdf", 33));
-  EXPECT_TRUE(previous.is_cancelled());
-  EXPECT_FALSE(window_.outline_task().is_cancelled());
+  EXPECT_FALSE(previous.is_cancelled());
+  const engine::TaskHandle second = window_.outline_task();
+  ASSERT_TRUE(second.valid());
+  EXPECT_FALSE(second.is_cancelled());
+  window_.close_tab_action()->trigger();
+  EXPECT_TRUE(second.is_cancelled());
+  EXPECT_FALSE(previous.is_cancelled());
 }
 
 TEST_F(SidebarTest, OutlineIndentationFitsNarrowSidebar) {

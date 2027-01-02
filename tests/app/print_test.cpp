@@ -3,6 +3,7 @@
 
 #include "../test_support.h"
 #include "dialog_helpers.h"
+#include "document_tab_bar.h"
 #include "document_view.h"
 #include "main_window.h"
 #include "print_job.h"
@@ -496,50 +497,62 @@ void answer_print_question(bool cancel_and_open, bool* asked) {
   });
 }
 
-// 인쇄 중 새 문서를 열려 하면 먼저 묻는다: "인쇄 계속하기" 면 열지 않고, "인쇄 취소하고 열기" 면
-// 취소 후 연다 (#12)
+// 인쇄 중 다른 파일을 열면 새 탭에 열리고 인쇄는 그대로 간다 (#483). 인쇄 중인 탭을 닫을 때만
+// 묻는다: "인쇄 계속하기" 면 닫지 않고, "인쇄 취소하고 닫기" 면 취소 후 닫는다 (#12)
 TEST_F(PrintTest, OpeningWhilePrintingAsksFirst) {
   ASSERT_TRUE(open("large-1000.pdf"));
   auto printer = pdf_printer("busy.pdf");
   ASSERT_TRUE(window_.print_with(*printer));
   PrintJob* job = window_.print_job();
   ASSERT_TRUE(spin_until([&] { return job->printed_sheets() >= 2; }));
+  auto* tabs = window_.findChild<DocumentTabBar*>(QStringLiteral("document_tabs"));
+  ASSERT_NE(tabs, nullptr);
 
-  // 1) 인쇄 계속하기 → 열지 않는다
-  bool asked = false;
-  answer_print_question(false, &asked);
-  window_.open_file(QString::fromStdString(onpdf::path_to_utf8(testdata("bookmarks.pdf"))));
-  EXPECT_TRUE(asked);
+  // 1) 다른 파일 열기 → 묻지 않고 새 탭, 인쇄 계속 (묻는다면 모달이 열기를 막아 시간 초과)
+  ASSERT_TRUE(open("bookmarks.pdf"));
+  EXPECT_EQ(onpdf::test::find_dialog("print_busy_question"), nullptr);
+  EXPECT_EQ(tabs->count(), 2);
   const int before = job->printed_sheets();
   ASSERT_TRUE(spin_until([&] { return job->printed_sheets() >= before + 3; }));
+  EXPECT_TRUE(job->active());
+
+  // 2) 인쇄 중인 탭 닫기 → 묻는다, "인쇄 계속하기" 면 그대로
+  auto* prev = window_.findChild<QAction*>(QStringLiteral("prev_tab"));
+  auto* close = window_.findChild<QAction*>(QStringLiteral("close_tab"));
+  ASSERT_NE(prev, nullptr);
+  ASSERT_NE(close, nullptr);
+  prev->trigger();
+  ASSERT_TRUE(window_.windowTitle().contains(QStringLiteral("large-1000.pdf")));
+  bool asked = false;
+  answer_print_question(false, &asked);
+  close->trigger();
+  EXPECT_TRUE(asked);
+  EXPECT_EQ(tabs->count(), 2);
   EXPECT_EQ(window_.print_job(), job);
   EXPECT_TRUE(job->active());
-  EXPECT_TRUE(window_.windowTitle().contains(QStringLiteral("large-1000.pdf")));
 
-  // 2) 인쇄 취소하고 열기 → 취소 후 새 문서, 진행 창 닫힘
+  // 3) "인쇄 취소하고 닫기" → 탭이 닫히고 진행 창도 닫힌다
   asked = false;
-  bool cancelled = false;
-  QObject::connect(job, &PrintJob::finished,
-                   [&](PrintJob::Outcome o) { cancelled = o == PrintJob::Outcome::kCancelled; });
   answer_print_question(true, &asked);
-  ASSERT_TRUE(open("bookmarks.pdf"));
+  close->trigger();
   EXPECT_TRUE(asked);
+  ASSERT_TRUE(spin_until([&] { return tabs->count() == 1; }));
+  EXPECT_TRUE(window_.windowTitle().contains(QStringLiteral("bookmarks.pdf")));
   EXPECT_EQ(window_.print_job(), nullptr);
   QApplication::processEvents();
   for (auto* dialog : window_.findChildren<QProgressDialog*>()) EXPECT_FALSE(dialog->isVisible());
   EXPECT_TRUE(window_.print_action()->isEnabled());
 }
 
-// 인쇄 중 파일을 끌어놓으면 drop 처리는 바로 끝나고, 확인 대화상자는 다음 이벤트 턴에 뜬다 (#27).
-// drop 안에서 모달을 돌리면 끌기 원본(Finder)이 멈춘다
+// 인쇄 중 파일을 끌어놓으면 drop 처리는 바로 끝나고 (끌기 원본(Finder)이 멈추지 않게, #27)
+// 다음 이벤트 턴에 새 탭으로 열린다 — 인쇄는 원래 탭에서 계속된다 (#483)
 TEST_F(PrintTest, DropWhilePrintingDoesNotBlockDropEvent) {
   ASSERT_TRUE(open("large-1000.pdf"));
   auto printer = pdf_printer("drop.pdf");
   ASSERT_TRUE(window_.print_with(*printer));
-  ASSERT_TRUE(spin_until([&] { return window_.print_job()->printed_sheets() >= 1; }));
+  PrintJob* job = window_.print_job();
+  ASSERT_TRUE(spin_until([&] { return job->printed_sheets() >= 1; }));
 
-  bool asked = false;
-  answer_print_question(false, &asked);  // "인쇄 계속하기"
   QMimeData mime;
   mime.setUrls({QUrl::fromLocalFile(
       QString::fromStdString(onpdf::path_to_utf8(testdata("bookmarks.pdf"))))});
@@ -547,15 +560,15 @@ TEST_F(PrintTest, DropWhilePrintingDoesNotBlockDropEvent) {
   send_drag_enter(window_, at, mime);
   QDropEvent drop(at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
   QApplication::sendEvent(&window_, &drop);
-  // 대화상자에 답하기 전에 drop 이 돌아왔다 = drop 처리 안에서 모달을 돌리지 않았다
-  EXPECT_FALSE(asked) << "confirmation ran inside dropEvent";
   EXPECT_TRUE(drop.isAccepted());
-  ASSERT_TRUE(spin_until([&] { return asked; }, 3000));
-  EXPECT_TRUE(window_.print_job()->active());  // 계속하기 → 인쇄 유지, 문서 그대로
-  EXPECT_TRUE(window_.windowTitle().contains(QStringLiteral("large-1000.pdf")));
+  EXPECT_TRUE(window_.windowTitle().contains(QStringLiteral("large-1000.pdf")));  // 아직 그대로
+  ASSERT_TRUE(
+      spin_until([&] { return window_.windowTitle().contains(QStringLiteral("bookmarks.pdf")); }));
+  EXPECT_EQ(onpdf::test::find_dialog("print_busy_question"), nullptr);
+  EXPECT_TRUE(job->active());  // 원래 탭의 인쇄 유지
   // 지역 프린터가 창보다 먼저 사라지므로 끝내기 전에 인쇄를 멈춘다 (앱에서는 창이 프린터를 소유)
-  window_.print_job()->cancel();
-  ASSERT_TRUE(spin_until([&] { return !window_.print_job()->active(); }));
+  job->cancel();
+  ASSERT_TRUE(spin_until([&] { return !job->active(); }));
 }
 
 // 인쇄 중이 아니면 끌어놓은 파일이 (다음 이벤트 턴에) 열린다

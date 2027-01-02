@@ -163,13 +163,17 @@ void MainWindow::discard_page_image_job() {
   close_page_image_progress();
 }
 
-bool MainWindow::confirm_cancel_page_images_for(const QString& path) {
-  QMessageBox box(QMessageBox::Question, tr("Export Pages as Images"),
-                  tr("Pages are being exported as images. Cancel the export and open %1?")
-                      .arg(QFileInfo(path).fileName()),
-                  QMessageBox::NoButton, this);
+bool MainWindow::confirm_cancel_page_images_for(const QString& path, bool closing) {
+  const QString name = QFileInfo(path).fileName();
+  QMessageBox box(
+      QMessageBox::Question, tr("Export Pages as Images"),
+      closing ? tr("Pages of %1 are being exported as images. Cancel the export and close it?")
+                    .arg(name)
+              : tr("Pages are being exported as images. Cancel the export and open %1?").arg(name),
+      QMessageBox::NoButton, this);
   box.setObjectName(QStringLiteral("page_images_busy_question"));
-  QPushButton* go = box.addButton(tr("Cancel Export and Open"), QMessageBox::AcceptRole);
+  const QString verb = closing ? tr("Cancel Export and Close") : tr("Cancel Export and Open");
+  QPushButton* go = box.addButton(verb, QMessageBox::AcceptRole);
   box.setDefaultButton(box.addButton(tr("Keep Exporting"), QMessageBox::RejectRole));
   box.exec();
   if (box.clickedButton() != go) return false;

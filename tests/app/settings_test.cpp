@@ -440,7 +440,11 @@ TEST_F(SettingsTest, DialogApplyCancelDefaultsAndLanguageNotice) {
 
 TEST_F(SettingsTest, StartZoomApplied) {
   EXPECT_EQ(Settings().start_zoom(), StartZoom::kActualSize) << "기본은 100% (#353)";
-  make_window();
+  MainWindow& w = make_window();
+  // 같은 파일은 그 탭으로 가므로 다시 열기 전에 탭을 모두 닫는다 (#483)
+  auto close_tabs = [&] {
+    for (int i = 0; i < 4 && view()->has_document(); ++i) w.close_tab_action()->trigger();
+  };
   ASSERT_TRUE(open("korean-embedded.pdf"));
   EXPECT_EQ(view()->zoom_mode(), ZoomMode::kCustom);
   EXPECT_DOUBLE_EQ(view()->zoom(), 1.0);
@@ -453,11 +457,13 @@ TEST_F(SettingsTest, StartZoomApplied) {
   view()->set_zoom(2.0);
   EXPECT_EQ(Settings().last_zoom_kind(), ZoomKind::kCustom) << "배율 변경이 마지막 값으로 기록";
   EXPECT_DOUBLE_EQ(Settings().last_zoom(), 2.0);
+  close_tabs();
   ASSERT_TRUE(open("korean-embedded.pdf"));
   EXPECT_EQ(view()->zoom_mode(), ZoomMode::kCustom);
   EXPECT_DOUBLE_EQ(view()->zoom(), 2.0);
   // 실제 크기
   Settings().set_start_zoom(StartZoom::kActualSize);
+  close_tabs();
   ASSERT_TRUE(open("simple.pdf"));
   EXPECT_DOUBLE_EQ(view()->zoom(), 1.0);
 }
@@ -474,7 +480,7 @@ TEST_F(SettingsTest, AdvancedOptions) {
   EXPECT_EQ(find_dialog("render_hazards_notice"), nullptr);
   // 켜면 안내가 뜬다
   Settings().set_hazard_notice(true);
-  ASSERT_TRUE(open("simple.pdf"));
+  w.close_tab_action()->trigger();  // 같은 파일은 그 탭으로 가므로 먼저 닫는다 (#483)
   ASSERT_TRUE(open("pattern-bomb.pdf"));
   EXPECT_TRUE(spin_until([] { return find_dialog("render_hazards_notice") != nullptr; }, 5000));
   if (QWidget* notice = find_dialog("render_hazards_notice")) notice->close();

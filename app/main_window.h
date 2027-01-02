@@ -192,6 +192,7 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] engine::TaskHandle outline_task() const { return tab_->outline_task; }  // 테스트용
   [[nodiscard]] EditController* edit_controller() const noexcept { return edit_; }
   [[nodiscard]] QAction* save_action() const noexcept { return save_action_; }
+  [[nodiscard]] QAction* close_tab_action() const noexcept { return close_tab_action_; }
   [[nodiscard]] QAction* revert_action() const noexcept { return revert_action_; }
   // 원본으로 되돌리기 (#315): 처음 덮어써 저장하기 전 백업을 파일 자리에 되돌리고 다시 연다.
   // 묻지 않는다 (메뉴 동작이 먼저 확인한다). 백업이 없거나 저장 중이면 false
@@ -465,8 +466,8 @@ class MainWindow : public QMainWindow {
   void update_view_controls();    // 배율 표시·맞춤 체크·활성 상태
   void on_open_action();
   void on_opened(const QString& path, int page_count);
-  void on_password_required(const QString& path);
-  void on_open_failed(const QString& path, const QString& message);
+  void on_password_required(Tab& tab, const QString& path);  // 그 탭의 열기 (#483)
+  void on_open_failed(Tab& tab, const QString& path, const QString& message);
   void on_first_view_rendered();
   void on_copy();
   void on_select_all();
@@ -566,9 +567,18 @@ class MainWindow : public QMainWindow {
   bool start_save(const QString& path, std::function<void()> then);
   // 수정된 문서면 [저장][저장 안 함][취소] 를 묻는다. 계속해도 되면 then 을 (저장 성공 뒤에) 부른다
   void maybe_save(std::function<void()> then);
-  // recovery 가 있으면 그 복구 파일의 내용을 path 의 문서로 연다 (#379)
-  void continue_open(const QString& path, const QString& password = {},
-                     std::optional<recovery::Entry> recovery = std::nullopt);
+  // 열기 요청 (#483): 경로·암호·샌드박스 접근 권한(#360 — FileAccessService 의 권한)·복구 파일
+  struct OpenRequest {
+    QString path;
+    QString password;
+    std::shared_ptr<void> access;
+    std::optional<recovery::Entry> recovery;
+  };
+  // 같은 파일이면 그 탭으로, 지금 탭이 비었으면 그 탭에서, 아니면 숨은 새 탭에서 연다 (묻지 않는다)
+  void open_request(OpenRequest request);
+  // 그 탭에서 연다 (다시 열기·되돌리기도). recovery 가 있으면 그 복구 파일의 내용을 path 의
+  // 문서로 연다 (#379)
+  void continue_open(Tab& tab, OpenRequest request);
   // 복구 파일 (#379): 편집 뒤 잠시 모았다가 지금 문서를 앱 데이터 폴더에 쓴다. 암호 문서와 리댁션한
   // 문서는 쓰지 않는다. 저장·버리기·정상 종료면 지운다
   // 탭마다 (#483): 안 보는 탭의 편집·저장도 그 탭의 복구 파일을 고친다
@@ -883,7 +893,8 @@ class MainWindow : public QMainWindow {
   void on_print_finished(PrintJob::Outcome outcome);
   void cancel_print();
   // 인쇄 중 새 문서를 열려 할 때 확인. "인쇄 취소하고 열기" 면 인쇄를 취소하고 true
-  bool confirm_cancel_print_for(const QString& path);
+  // closing 이면 "인쇄 취소하고 닫기" (탭을 닫을 때, #483)
+  bool confirm_cancel_print_for(const QString& path, bool closing = false);
   void
   discard_print_job();  // 진행 중이던 인쇄를 조용히 버리고 진행 창을 닫는다 (새 문서가 열렸을 때)
   // 인쇄하거나 이미지로 내보내는 중: 쪽 번호·크기가 바뀌지 않게 편집을 막는다
@@ -892,7 +903,7 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] bool exporting_page_images() const noexcept;
   void on_export_page_images();
   bool confirm_page_image_overwrite(const QStringList& paths);
-  bool confirm_cancel_page_images_for(const QString& path);
+  bool confirm_cancel_page_images_for(const QString& path, bool closing = false);
   void on_page_images_finished();
   void close_page_image_progress();
   void discard_page_image_job();
@@ -933,7 +944,7 @@ class MainWindow : public QMainWindow {
   static constexpr double kMinTextSize = 1.0;
   static constexpr double kMaxTextSize = 500.0;
   void set_action(const QString& action);  // 세션 표식 last_action + 핸들러 버퍼 (#131)
-  void ensure_render_process();            // 열기 직전: 설정대로 자식 준비/해제 (#137)
+  void ensure_render_process(Tab& tab);    // 열기 직전: 설정대로 자식 준비/해제 (#137)
   void on_render_process_restarted(int page, const QString& reason);
   void on_render_process_unavailable(const QString& reason);
   [[nodiscard]] QString start_dir(DirKind kind, const QString& preferred = {}) const;
@@ -945,7 +956,6 @@ class MainWindow : public QMainWindow {
   std::unique_ptr<Settings> settings_;  // 가장 먼저 — 다른 멤버 초기값이 읽는다 (#129)
   // 기억한 파일 다시 열기 (#360 샌드박스 북마크). 열린 문서의 접근 권한은 그 탭(Tab::document_access)
   std::unique_ptr<FileAccessService> file_access_;
-  std::shared_ptr<void> pending_access_;  // 여는 중인 문서의 접근 권한 (성공하면 탭으로 옮긴다)
   UiDispatcher& dispatcher_;
   engine::PdfiumWorker& worker_;  // 멈춤 감시용 (#121). main.cpp 의 스택 객체 — 창보다 오래 산다
   // 지금 탭(tab_)의 것을 가리키는 별칭 (#481) — activate 만 고친다. 탭은 늘 하나 이상이라 null 이
@@ -1113,7 +1123,6 @@ class MainWindow : public QMainWindow {
   QAction* export_image_action_ = nullptr;
   // 복구 파일 (#379)
   std::chrono::milliseconds recovery_delay_{3000};  // 편집에서 쓰기까지
-  std::optional<recovery::Entry> opening_recovery_;  // 여는 중인 복구 파일
   QAction* undo_action_ = nullptr;
   QAction* undo_history_action_ = nullptr;  // (#347)
   QAction* redo_action_ = nullptr;
@@ -1214,26 +1223,18 @@ class MainWindow : public QMainWindow {
   void start_image_import(PendingImagePages pending, std::vector<bool> force_pixels);
   // 새 PDF (#351): 디코딩(이미지면) → 워커 create_document_safely → open. JPEG 을 PDFium 이 못
   // 넣으면 JPEG 만 픽셀로 한 번 더 (#349 와 같다)
-  // 저장 질문에서 "저장 안 함" 을 고른 순간의 상태 (리뷰 W1): 열 때까지 그대로면 다시 묻지 않는다
-  struct DiscardedChanges {
-    std::uint64_t edits = 0;  // Tab::edit_generation
-    bool security = false;  // security_pending_
-  };
   struct PendingNewDocument {
     NewDocumentRequest request;
     QString path;
     int generation = 0;  // new_doc_generation_ — 다른 문서를 열기 시작하면 버린다
-    std::optional<DiscardedChanges> discarded;  // 저장 질문에서 "저장 안 함" 을 골랐다
     bool retried = false;                       // 픽셀 재시도를 했다
     std::vector<bool> jpeg;                     // 이미지별: 원본 JPEG 바이트로 넣었다
   };
   ImageBatchImport* new_doc_import_ = nullptr;
   std::optional<PendingNewDocument> pending_new_;
   int new_doc_generation_ = 0;
-  void show_new_document_dialog(const QStringList& images,
-                                std::optional<DiscardedChanges> discarded);
-  bool start_new_document_job(const NewDocumentRequest& request, const QString& path,
-                              std::optional<DiscardedChanges> discarded);
+  void show_new_document_dialog(const QStringList& images);
+  bool start_new_document_job(const NewDocumentRequest& request, const QString& path);
   void start_new_document(std::vector<bool> force_pixels);
   void on_new_doc_import_finished();
   void write_new_document(std::vector<engine::NewPageSpec> pages);
@@ -1317,6 +1318,11 @@ class MainWindow : public QMainWindow {
     // 열린 문서의 접근 권한 (#360): 저장·백업이 같은 파일에 쓴다. 세션보다 먼저 — 문서가 닫힌 뒤에
     // 놓는다
     std::shared_ptr<void> document_access;
+    // 여는 중 (#483): 성공하면 document_access 로 옮기는 권한(비었으면 그대로 둔다 — 같은 파일 다시
+    // 열기), 여는 복구 파일
+    std::shared_ptr<void> pending_access;
+    std::optional<recovery::Entry> opening_recovery;
+    QString opening_path;  // 여는 중인 파일 (같은 파일을 두 번 열지 않는다). 끝나면 비운다
     TabId id = 0;
     DocumentSession session;                          // 부모 없음 — 탭이 소유한다
     std::unique_ptr<EditController> edit;             // 실행 취소 스택
@@ -1329,7 +1335,6 @@ class MainWindow : public QMainWindow {
     QString search_query;
     // 안 보는 동안 미룬 일 (run_for_tab): 볼 때 차례로. 편집 상태 갱신은 한 번만(마지막에)
     std::vector<std::function<void()>> deferred;
-    bool edit_state_pending = false;
     int search_scroll_anchor = 0;  // 검색 시작 시 스크롤 위치. 사용자가 움직였으면 첫 결과로 끌고
                                    // 가지 않는다
     std::optional<TextReplace> text_replace;  // 실행 중인 바꾸기 (#467)
@@ -1437,7 +1442,8 @@ class MainWindow : public QMainWindow {
   std::unique_ptr<Tab> make_tab();
   void activate(Tab& tab);  // tab_ 과 별칭 포인터를 그 탭으로
   // 화면을 그 탭으로 (#483): 편집기 확정 → 공유 패널·떠 있는 막대·창 상태 → 미룬 일
-  void activate_tab(Tab& tab);
+  // force 면 옛 탭의 편집기를 확정하지 못해도 바꾼다 (사용자가 연 문서가 도착했다)
+  void activate_tab(Tab& tab, bool force = false);
   void install_view_filters(DocumentView& view);
   // 창 전체 보기 값(도구·두 쪽·어두운 종이·캐시·두 번 클릭)을 그 탭의 뷰에
   void sync_view_settings(Tab& tab, AnnotationTool tool);
@@ -1449,8 +1455,25 @@ class MainWindow : public QMainWindow {
   [[nodiscard]] Tab* find_tab(TabId id) const;  // 닫혔으면 nullptr
   [[nodiscard]] int tab_index(const Tab& tab) const;  // 막대의 자리 (문서 있는 탭만), 없으면 -1
   [[nodiscard]] Tab* listed_tab(int index) const;     // 막대의 index 번째 탭
+  [[nodiscard]] Tab* find_tab(const QString& path) const;  // 같은 파일을 연 탭 (여는 중 포함)
+  void switch_tab(int step);  // 막대에서 step 칸 (끝에서 돌아간다)
+  void adopt_opening_tab();   // 숨은 탭의 열기가 성공했다: 지금 탭 오른쪽에 넣는다
+  void discard_opening_tab();
+  // 탭을 닫는다: 수정됐으면 묻고(저장 가능), 마지막 탭이면 문서만 닫고 시작 화면
+  void close_tab(Tab& tab);
+  void finish_close_tab(TabId id);
+  // 수정된 탭을 차례로 보이며 묻는다. 모두 계속이면 then (창 닫기)
+  void maybe_save_all(std::vector<TabId> ids, std::function<void()> then);
+  // 뷰·QObject 를 떼고 다음 턴에 지운다 (그 탭의 신호 안에서 불릴 수 있다)
+  void retire_tab(std::unique_ptr<Tab> tab);
+  [[nodiscard]] std::unique_ptr<Tab> take_tab(Tab& tab);  // tabs_ 에서 꺼낸다
+  QAction* close_tab_action_ = nullptr;
+  QAction* next_tab_action_ = nullptr;
+  QAction* prev_tab_action_ = nullptr;
   QStackedWidget* document_stack_ = nullptr;  // 탭마다의 뷰 (objectName document_stack)
   TabId next_tab_id_ = 1;
+  std::unique_ptr<Tab> opening_tab_;                // 새 탭의 열기가 끝날 때까지 (막대 밖)
+  std::vector<std::unique_ptr<Tab>> retired_tabs_;  // 닫은 탭 — 다음 턴에 지운다
   std::vector<std::unique_ptr<Tab>> tabs_;  // 마지막 데이터 멤버 — 다른 멤버보다 먼저 사라진다
   Tab* tab_ = nullptr;                      // 지금 탭 (늘 유효)
 };
